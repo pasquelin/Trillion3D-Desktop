@@ -13,6 +13,7 @@ use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 use super::games::MACRO_SUPPORT_CRATE;
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
+use super::test_options::TEST_OPTION_LIST;
 use super::test_support::TEST_SUPPORT;
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
@@ -321,21 +322,68 @@ pub enum Violation {
         /// The line, counted from one.
         line: usize,
     },
-    /// A declaration that is not of `[dev-dependencies]` turns on the option `test-support` of
-    /// its dependency.
-    TestSupportOutsideTests {
+    /// A declaration that is not of `[dev-dependencies]` turns on an option of the tests of its
+    /// dependency (`tools/hors-livre.tsv`), with no exception of the list for it.
+    TestOptionOutsideTests {
         /// The member that declares the dependency.
         from: String,
         /// The dependency whose option it turns on.
         to: String,
+        /// The option.
+        option: String,
     },
-    /// A feature of a member turns on an option `test-support`: of a dependency
-    /// (`dep/test-support`, `dep?/test-support`), or its own (`test-support`).
-    TestSupportByFeature {
+    /// A feature of a member that is not an option of the tests turns on one: of a dependency
+    /// (`dep/option`, `dep?/option`), or its own (`option`).
+    TestOptionByFeature {
         /// The member.
         package: String,
         /// Its feature that turns the option on.
         feature: String,
+        /// The option, as the feature writes it.
+        option: String,
+    },
+    /// A line of the list of what stays out of a shipped build names nothing of the workspace.
+    TestListUnknown {
+        /// The line, its kind and its name.
+        entry: String,
+    },
+    /// A source of a shipped crate places a module under a barrier of the tests, and the list of
+    /// what stays out of a shipped build does not name it.
+    TestModuleUnlisted {
+        /// The member.
+        package: String,
+        /// The source file that declares the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
+    /// A source of a shipped crate writes a module under a barrier of the tests within its own
+    /// file (`mod name { … }`): no file of a module of aids holds it.
+    TestModuleInline {
+        /// The member.
+        package: String,
+        /// The source file that writes the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
+    /// A source of a shipped crate places a module under a barrier of the tests in a file a
+    /// `#[path = "…"]` names: the name of that file may be another than the module's, so no
+    /// module of aids of the list would tell it.
+    TestModulePath {
+        /// The member.
+        package: String,
+        /// The source file that declares the module, relative to the root of the workspace.
+        file: String,
+        /// The module.
+        module: String,
+    },
+    /// A link under the `src/` of a shipped crate: never followed, its files could not be told.
+    TestSourceLink {
+        /// The member.
+        package: String,
+        /// The link, relative to the root of the workspace.
+        file: String,
     },
     /// The option `test-support` of a member turns on a dependency or a feature.
     TestSupportTurnsOn {
@@ -389,8 +437,13 @@ impl Violation {
             Self::CargoPathsOverride { .. } => "cargo-paths-override",
             Self::SecondToolchainFile { .. } => "second-toolchain-file",
             Self::UnstableFeatureAttribute { .. } => "unstable-feature-attribute",
-            Self::TestSupportOutsideTests { .. } => "test-support-outside-tests",
-            Self::TestSupportByFeature { .. } => "test-support-by-feature",
+            Self::TestOptionOutsideTests { .. } => "test-option-outside-tests",
+            Self::TestOptionByFeature { .. } => "test-option-by-feature",
+            Self::TestListUnknown { .. } => "test-list-unknown",
+            Self::TestModuleUnlisted { .. } => "test-module-unlisted",
+            Self::TestModuleInline { .. } => "test-module-inline",
+            Self::TestModulePath { .. } => "test-module-path",
+            Self::TestSourceLink { .. } => "test-source-link",
             Self::TestSupportTurnsOn { .. } => "test-support-turns-on",
         }
     }
@@ -604,11 +657,42 @@ impl Violation {
                 ("file", text(file)),
                 ("line", document::count(*line)),
             ],
-            Self::TestSupportOutsideTests { from, to } => {
-                vec![("crate", text(from)), ("dependency", text(to))]
+            Self::TestOptionOutsideTests { from, to, option } => vec![
+                ("crate", text(from)),
+                ("dependency", text(to)),
+                ("option", text(option)),
+            ],
+            Self::TestOptionByFeature {
+                package,
+                feature,
+                option,
+            } => vec![
+                ("crate", text(package)),
+                ("feature", text(feature)),
+                ("option", text(option)),
+            ],
+            Self::TestListUnknown { entry } => vec![("entry", text(entry))],
+            Self::TestModuleUnlisted {
+                package,
+                file,
+                module,
             }
-            Self::TestSupportByFeature { package, feature } => {
-                vec![("crate", text(package)), ("feature", text(feature))]
+            | Self::TestModuleInline {
+                package,
+                file,
+                module,
+            }
+            | Self::TestModulePath {
+                package,
+                file,
+                module,
+            } => vec![
+                ("crate", text(package)),
+                ("file", text(file)),
+                ("module", text(module)),
+            ],
+            Self::TestSourceLink { package, file } => {
+                vec![("crate", text(package)), ("file", text(file))]
             }
             Self::TestSupportTurnsOn { package, turned_on } => vec![
                 ("crate", text(package)),
@@ -912,17 +996,70 @@ impl fmt::Display for Violation {
                 "{file}:{line}: `{name}` turns on a feature of a nightly compiler: the \
                  workspace builds with the stable one"
             ),
-            Self::TestSupportOutsideTests { from, to } => write!(
+            Self::TestOptionOutsideTests { from, to, option } => write!(
                 formatter,
-                "`{from}` turns on `{TEST_SUPPORT}` of `{to}` outside `[dev-dependencies]`: \
-                 only a declaration of `[dev-dependencies]` asks the option, so that no build \
-                 shipped holds the aids of the tests"
+                "`{from}` turns on `{option}` of `{to}`, an option of the tests, outside \
+                 `[dev-dependencies]`: only a declaration of `[dev-dependencies]` asks it, so \
+                 that no build shipped holds the tests; an exception wanted in a build shipped \
+                 is written in `{TEST_OPTION_LIST}`"
             ),
-            Self::TestSupportByFeature { package, feature } => write!(
+            Self::TestOptionByFeature {
+                package,
+                feature,
+                option,
+            } => write!(
                 formatter,
-                "the feature `{feature}` of `{package}` turns on an option `{TEST_SUPPORT}`: \
-                 only a declaration of `[dev-dependencies]` asks it, never a feature, \
-                 `default` among them"
+                "the feature `{feature}` of `{package}` turns on `{option}`, an option of the \
+                 tests: only a declaration of `[dev-dependencies]`, or another option of the \
+                 tests, asks it, never a feature, `default` among them"
+            ),
+            Self::TestListUnknown { entry } => write!(
+                formatter,
+                "`{TEST_OPTION_LIST}` names `{entry}`, which nothing of the workspace is: no \
+                 member declares the option, the crate that asks no longer turns the option on \
+                 outside the tests, no source file under the `src/` of a member bears the name of \
+                 the module, or no member bears the name; remove the line or correct it"
+            ),
+            Self::TestModuleUnlisted {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` places the module `{module}` under a condition true only \
+                 with an option of the tests, and `{TEST_OPTION_LIST}` does not name it: name it \
+                 there as a module of aids (kind `module`, name `{package}/{module}`, or \
+                 `*/{module}` for every crate), so that no shipped program compiles its files"
+            ),
+            Self::TestModuleInline {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` writes the module `{module}` within itself, under a \
+                 condition true only with an option of the tests: no file of a module of aids \
+                 holds it, so no check can tell it in a shipped program; move it to a file of its \
+                 own and name it in `{TEST_OPTION_LIST}`"
+            ),
+            Self::TestModulePath {
+                package,
+                file,
+                module,
+            } => write!(
+                formatter,
+                "`{file}` of `{package}` places the module `{module}` under a condition true only \
+                 with an option of the tests, in a file a `#[path]` names: that file may bear \
+                 another name than the module, so no module of aids of `{TEST_OPTION_LIST}` would \
+                 tell it in a shipped program; remove the `#[path]` so that the file bears the \
+                 name of the module, and name it in the list"
+            ),
+            Self::TestSourceLink { package, file } => write!(
+                formatter,
+                "`{file}` under the sources of `{package}` is a link: the check of the modules of \
+                 aids never follows a link, which could lead out of the repository or around in \
+                 a loop, so the files it reaches could not be told; replace it with the files \
+                 themselves"
             ),
             Self::TestSupportTurnsOn { package, turned_on } => write!(
                 formatter,

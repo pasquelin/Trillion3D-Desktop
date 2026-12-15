@@ -7,7 +7,7 @@ use super::pointer::Pointer;
 use super::{Cursor, Event, Intent, Key, Look, Rect, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, TWICE};
+use crate::numbers::TWICE;
 use crate::text::{Cut, Text};
 
 /// The kind of a button of text.
@@ -38,16 +38,37 @@ pub enum ToolHost {
     Tab,
 }
 
-/// The state of a button, kept by the caller.
+/// Fixed (standard): the keys that press a button when the caller gives it the keys.
+pub(super) const PRESSING_KEYS: &[Key] = &[Key::Enter, Key::Space];
+
+/// The state of a control that is pressed, kept by the caller: a button, and the state a switch
+/// ([`super::Toggle`]) and a box to check ([`super::Checkbox`]) hold.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ButtonState {
     /// The pointer over it.
     pointer: Pointer,
     /// Whether it cannot be played.
-    pub disabled: bool,
+    disabled: bool,
 }
 
 impl ButtonState {
+    /// Whether it cannot be played.
+    #[inline]
+    pub fn disabled(&self) -> bool {
+        self.disabled
+    }
+
+    /// Makes it playable or not: the one way to grey a control that is pressed. Greyed, it lets
+    /// go of the press it held: the release that follows plays nothing, even once it can be
+    /// played again.
+    #[inline]
+    pub fn set_disabled(&mut self, disabled: bool) {
+        if disabled {
+            self.pointer.let_go();
+        }
+        self.disabled = disabled;
+    }
+
     /// A button at rest, playable.
     pub const AT_REST: Self = Self {
         pointer: Pointer::AT_REST,
@@ -65,20 +86,35 @@ impl ButtonState {
 
     /// Takes `event` for the button at `rect`; gives [`Intent::Pressed`] when it is pressed.
     pub fn event(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        let pressed = match event {
-            Event::Key(Key::Enter | Key::Space, _) => true,
-            _ => self.pointer.click(event, rect),
-        };
-        if pressed && !self.disabled {
+        if self.played(event, rect, PRESSING_KEYS) {
             Intent::Pressed
         } else {
             Intent::None
         }
     }
 
+    /// Takes `event` for the control at `rect`: whether it is played, by a click on it (the
+    /// main button down on it, then up on it) or by one of `keys`, and can be played. A control
+    /// that cannot be played takes no press, and greying it lets go of the one it held (it never
+    /// shows pressed, and a release on it plays nothing once it can be played again); the
+    /// pointer over it is followed all the same: its tooltip still says why.
+    pub(super) fn played(&mut self, event: Event<'_>, rect: Rect, keys: &[Key]) -> bool {
+        let played = match event {
+            Event::Key(key, _) => keys.contains(&key),
+            Event::Down(..) if self.disabled => false,
+            _ => self.pointer.click(event, rect),
+        };
+        played && !self.disabled
+    }
+
     /// Whether it shows as under the pointer (never when it cannot be played).
     pub fn lit(&self) -> bool {
         self.pointer.hover() && !self.disabled
+    }
+
+    /// Whether the main button went down on it and is not up yet.
+    pub fn pressed(&self) -> bool {
+        self.pointer.is_down()
     }
 
     /// Whether the pointer is over it, played or not (a control greyed still says why in its
@@ -155,17 +191,10 @@ impl Button {
         let lead = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
         let room = (rect.w - TWICE * look.button_padding - lead).max(0);
         let fitted = text.fit_cut(style, label, room, Cut::End);
-        let mut left = rect.x + (rect.w - lead - fitted.width()) / HALVES;
+        let mut left = rect.centred_x(lead + fitted.width());
         if let Some(icon) = glyph {
             let side = look.glyph_row;
-            text.icon(
-                canvas,
-                icon,
-                left,
-                rect.y + (rect.h - side) / HALVES,
-                side,
-                ink,
-            );
+            text.icon(canvas, icon, left, rect.centred_y(side), side, ink);
             left += lead;
         }
         text.draw_fitted(
@@ -195,10 +224,7 @@ impl ToolButton {
         let ground = if hovered { hover } else { ground };
         canvas.fill_rounded((rect.x, rect.y, rect.w, rect.h), look.radius_middle, ground);
         let side = look.rail_button.1;
-        let at = (
-            rect.x + (rect.w - side) / HALVES,
-            rect.y + (rect.h - side) / HALVES,
-        );
+        let at = (rect.centred_x(side), rect.centred_y(side));
         text.icon(canvas, Icon::Plus, at.0, at.1, side, glyph);
     }
 
@@ -251,8 +277,8 @@ impl ToolButton {
         text.icon(
             canvas,
             icon,
-            rect.x + (rect.w - glyph) / HALVES,
-            rect.y + (rect.h - glyph) / HALVES,
+            rect.centred_x(glyph),
+            rect.centred_y(glyph),
             glyph,
             look.faded(ink, state.disabled),
         );
@@ -290,14 +316,7 @@ impl ToolButton {
         let left = rect.x + room;
         let start = match icon {
             Some(icon) => {
-                text.icon(
-                    canvas,
-                    icon,
-                    left,
-                    rect.y + (rect.h - glyph) / HALVES,
-                    glyph,
-                    ink,
-                );
+                text.icon(canvas, icon, left, rect.centred_y(glyph), glyph, ink);
                 left + glyph + gap
             }
             None => left,
@@ -364,10 +383,51 @@ impl ToolButton {
             _ => ink,
         };
         (
-            rect.x + (rect.w - glyph) / HALVES,
-            rect.y + (rect.h - glyph) / HALVES,
+            rect.centred_x(glyph),
+            rect.centred_y(glyph),
             glyph,
             look.faded(ink, disabled),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_kit::click;
+    use super::*;
+
+    /// A press held when the button turns greyed is let go as it greys: its release, once the
+    /// button can be played again, plays nothing, with or without a press while greyed.
+    #[test]
+    fn greying_a_button_lets_go_of_the_press_held() {
+        let rect = Rect::new(0, 0, 20, 20);
+        let [down, up] = click((10.0, 10.0));
+        let mut state = ButtonState::AT_REST;
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(state.pressed());
+        state.set_disabled(true);
+        assert!(!state.pressed(), "the press held is let go");
+        state.set_disabled(false);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::None,
+            "the lost release plays nothing"
+        );
+        assert_eq!(state.event(down, rect), Intent::None);
+        state.set_disabled(true);
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert!(!state.pressed(), "a greyed press is not held");
+        state.set_disabled(false);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::None,
+            "the lost release plays nothing"
+        );
+        assert_eq!(state.event(down, rect), Intent::None);
+        assert_eq!(
+            state.event(up, rect),
+            Intent::Pressed,
+            "a whole click plays again"
+        );
     }
 }

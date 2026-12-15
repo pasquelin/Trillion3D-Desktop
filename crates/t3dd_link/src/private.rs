@@ -16,10 +16,11 @@ use crate::error::LinkError;
 const HOST_FILE_PREFIX: &str = "h";
 /// Fixed (format): the end of the name of the socket.
 const SOCKET_SUFFIX: &str = ".sock";
-/// Fixed (format): the end of the name of the announcement.
-const ANNOUNCEMENT_SUFFIX: &str = ".json";
-/// Fixed (format): the end of the name of the file of the token.
-const TOKEN_SUFFIX: &str = ".token";
+/// Fixed (format): the end of the name of the announcement: a file of JSON.
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
+/// Fixed (format): the end of the name of the file of a token: the host's, and the one of the
+/// server of the tool.
+pub const TOKEN_SUFFIX: &str = ".token";
 
 /// Fixed (format): the start of the name of the fallback folder, followed by the number of the
 /// user (§3.9.1).
@@ -61,6 +62,22 @@ pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const RIGHTS_MASK: u32 = 0o777;
 
+/// The name of the file of the host of process `pid` that ends in `suffix`.
+fn host_file_name(pid: u32, suffix: &str) -> String {
+    format!("{HOST_FILE_PREFIX}{pid}{suffix}")
+}
+
+/// The name of the announcement of the host of process `pid` in its private folder: the file a
+/// host writes and the tools read.
+pub fn announcement_file_name(pid: u32) -> String {
+    host_file_name(pid, ANNOUNCEMENT_SUFFIX)
+}
+
+/// The name of the file of the token of the host of process `pid` in its private folder.
+pub fn token_file_name(pid: u32) -> String {
+    host_file_name(pid, TOKEN_SUFFIX)
+}
+
 /// The paths of the files of one host in its private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostFiles {
@@ -77,11 +94,10 @@ pub(crate) struct HostFiles {
 impl HostFiles {
     /// The files of the process `pid` in `dir`.
     fn in_dir(dir: PathBuf, pid: u32) -> Self {
-        let name = |suffix: &str| dir.join(format!("{HOST_FILE_PREFIX}{pid}{suffix}"));
         Self {
-            socket: name(SOCKET_SUFFIX),
-            announcement: name(ANNOUNCEMENT_SUFFIX),
-            token: name(TOKEN_SUFFIX),
+            socket: dir.join(host_file_name(pid, SOCKET_SUFFIX)),
+            announcement: dir.join(announcement_file_name(pid)),
+            token: dir.join(token_file_name(pid)),
             dir,
         }
     }
@@ -201,8 +217,12 @@ fn fallback_dir(_root: &Path) -> Option<PathBuf> {
 
 /// Makes `dir` in 0700 when it is missing, then checks that it is a folder of the user alone,
 /// in 0700, not a link.
+///
+/// # Errors
+///
+/// The folder cannot be made or read, or it is not the user's alone.
 #[cfg(unix)]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 
     match fs::DirBuilder::new().mode(PRIVATE_DIR_MODE).create(dir) {
@@ -229,14 +249,22 @@ pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
 
 /// Makes `dir` when it is missing: its protection is that of the profile of the user, which
 /// nothing here reads (§3.9.1).
+///
+/// # Errors
+///
+/// The folder cannot be made.
 #[cfg(not(unix))]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     fs::create_dir_all(dir).map_err(LinkError::io("making the private folder"))
 }
 
 /// Writes `bytes` in a new file at `path`, readable by the user alone; a file left there by a
 /// process gone with the same number is replaced.
-pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
+///
+/// # Errors
+///
+/// The file cannot be made, written or made to last; a file cut short is removed.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
     remove_if_there(path).map_err(LinkError::io("removing an old file of the host"))?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -309,32 +337,10 @@ impl Drop for MadeFiles {
     }
 }
 
-/// A folder of the temporary folder of the system, its own to one test, removed when it goes.
-#[cfg(all(test, unix))]
-pub(crate) struct Scratch(pub(crate) PathBuf);
-
-#[cfg(all(test, unix))]
-impl Scratch {
-    /// A new folder named after the process and `name`.
-    pub(crate) fn new(name: &str) -> io::Result<Self> {
-        let path = std::env::temp_dir().join(format!("tl{}{name}", std::process::id()));
-        // A folder left by a process killed with the same number.
-        let _removed = fs::remove_dir_all(&path);
-        fs::create_dir(&path)?;
-        Ok(Self(path))
-    }
-}
-
-#[cfg(all(test, unix))]
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use t3dd_base::test_support::Outcome;
 
     use super::*;
 
@@ -344,11 +350,11 @@ mod tests {
     }
 
     #[test]
-    fn socket_dir_checked() -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new("dir")?;
+    fn socket_dir_checked() -> Outcome {
+        let scratch = crate::tests::new_folder("dir");
         // Missing: made in 0700, with the files of the host in it.
-        let set = scratch.0.join("t3dd");
-        let files = prepare(Some(&set), &scratch.0, 7, &fits)?;
+        let set = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
+        let files = prepare(Some(&set), scratch.path(), 7, &fits)?;
         assert_eq!(files.dir, set);
         assert_eq!(
             fs::metadata(&set)?.permissions().mode() & RIGHTS_MASK,
@@ -357,29 +363,29 @@ mod tests {
         assert!(files.socket.starts_with(&set) && files.token.starts_with(&set));
         // Too open: refused, never narrowed in silence.
         fs::set_permissions(&set, fs::Permissions::from_mode(0o755))?;
-        let refused = prepare(Some(&set), &scratch.0, 7, &fits);
+        let refused = prepare(Some(&set), scratch.path(), 7, &fits);
         assert!(
             matches!(refused, Err(LinkError::UnsafeDir { .. })),
             "{refused:?}"
         );
         // A file, or a link to a good folder: refused.
-        let file = scratch.0.join("file");
+        let file = scratch.path().join("file");
         fs::write(&file, b"")?;
         assert!(matches!(
-            prepare(Some(&file), &scratch.0, 7, &fits),
+            prepare(Some(&file), scratch.path(), 7, &fits),
             Err(LinkError::UnsafeDir { .. })
         ));
-        let good = scratch.0.join("good");
+        let good = scratch.path().join("good");
         make_private(&good)?;
-        let link = scratch.0.join("link");
+        let link = scratch.path().join("link");
         std::os::unix::fs::symlink(&good, &link)?;
         assert!(matches!(
-            prepare(Some(&link), &scratch.0, 7, &fits),
+            prepare(Some(&link), scratch.path(), 7, &fits),
             Err(LinkError::UnsafeDir { .. })
         ));
         // A file of the host is the user's alone, and goes with what made it.
         let mut made = MadeFiles::new();
-        let token = good.join("h7.token");
+        let token = good.join(token_file_name(7));
         write_private_file(&token, b"a token of the test")?;
         made.made(token.clone());
         assert_eq!(
@@ -399,25 +405,28 @@ mod tests {
         target_os = "visionos",
         target_os = "watchos"
     )))]
-    fn socket_path_too_long_falls_back() -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new("long")?;
+    fn socket_path_too_long_falls_back() -> Outcome {
+        let scratch = crate::tests::new_folder("long");
         let long = scratch
-            .0
+            .path()
             .join("a-folder-whose-name-is-far-too-long-for-the-address-of-a-socket");
-        let room = scratch.0.as_os_str().len() + FALLBACK_PREFIX.len() + 32;
+        let room = scratch.path().as_os_str().len() + FALLBACK_PREFIX.len() + 32;
         let short = |path: &Path| path.as_os_str().len() <= room;
-        let files = prepare(Some(&long), &scratch.0, 7, &short)?;
+        let files = prepare(Some(&long), scratch.path(), 7, &short)?;
         let uid = nix::unistd::geteuid().as_raw();
-        assert_eq!(files.dir, scratch.0.join(format!("{FALLBACK_PREFIX}{uid}")));
+        assert_eq!(
+            files.dir,
+            scratch.path().join(format!("{FALLBACK_PREFIX}{uid}"))
+        );
         assert!(!long.exists());
         // The fallback too long as well: refused, naming the path set.
         let never = |_: &Path| false;
-        match prepare(Some(&long), &scratch.0, 7, &never) {
+        match prepare(Some(&long), scratch.path(), 7, &never) {
             Err(LinkError::SocketPathTooLong { path }) => assert!(path.starts_with(&long)),
             other => return Err(format!("{other:?}").into()),
         }
         // No folder set: the fallback.
-        assert_eq!(prepare(None, &scratch.0, 7, &fits)?.dir, files.dir);
+        assert_eq!(prepare(None, scratch.path(), 7, &fits)?.dir, files.dir);
         Ok(())
     }
 
@@ -429,14 +438,17 @@ mod tests {
         target_os = "visionos",
         target_os = "watchos"
     ))]
-    fn no_fallback_where_no_shared_temporary_folder_is() -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new("mobile")?;
+    fn no_fallback_where_no_shared_temporary_folder_is() -> Outcome {
+        let scratch = crate::tests::new_folder("mobile");
         // No folder set, or one that cannot be made: refused, said by its code.
         assert!(matches!(
             prepare(None, fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
         ));
-        let unmade = scratch.0.join("missing").join("t3dd");
+        let unmade = scratch
+            .path()
+            .join("missing")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
         assert!(matches!(
             prepare(Some(&unmade), fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
@@ -445,9 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn a_private_folder_keeps_its_special_bits() -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new("setgid")?;
-        let dir = scratch.0.join("t3dd");
+    fn a_private_folder_keeps_its_special_bits() -> Outcome {
+        let scratch = crate::tests::new_folder("setgid");
+        let dir = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         make_private(&dir)?;
         // The bit a folder takes from a parent of a group: still the user's alone.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o2700))?;
@@ -483,9 +495,9 @@ mod tests {
     }
 
     #[test]
-    fn a_file_cut_short_is_removed() -> Result<(), Box<dyn std::error::Error>> {
-        let scratch = Scratch::new("cut")?;
-        let path = scratch.0.join("h.token");
+    fn a_file_cut_short_is_removed() -> Outcome {
+        let scratch = crate::tests::new_folder("cut");
+        let path = scratch.path().join("h.token");
         let file = FullAfter {
             file: fs::File::create(&path)?,
             left: 4,

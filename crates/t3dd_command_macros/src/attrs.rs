@@ -130,10 +130,15 @@ impl ResumableWord {
 pub(crate) enum ModuleOffWord {
     Refuse,
     Allow,
+    AnswersBlocked,
 }
 
 impl ModuleOffWord {
-    const WORDS: Words<Self> = &[("refuse", Self::Refuse), ("allow", Self::Allow)];
+    const WORDS: Words<Self> = &[
+        ("refuse", Self::Refuse),
+        ("allow", Self::Allow),
+        ("answers_blocked", Self::AnswersBlocked),
+    ];
 }
 
 /// A value of an attribute, and where it is written.
@@ -156,11 +161,53 @@ pub(crate) struct ExampleAttr {
     pub(crate) result: Option<LitStr>,
 }
 
+/// How a set names its module, or a topic its name: the name written, or the path of the
+/// constant that declares it (`module = crate::MODULE_NAME`, a `ModuleName`; `name =
+/// crate::TOPIC`, a `&str`), so that the name is written once.
+pub(crate) enum NameAttr {
+    Text(LitStr),
+    Declared(Path),
+}
+
+impl NameAttr {
+    /// Where the name is written, for a refusal.
+    pub(crate) fn span(&self) -> Span {
+        match self {
+            Self::Text(text) => text.span(),
+            Self::Declared(path) => path.span(),
+        }
+    }
+}
+
+/// Reads `= "<name>"` or `= <path>`; any other value is refused by `form`.
+fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
+    let value = meta.value()?;
+    if value.peek(LitStr) {
+        Ok(NameAttr::Text(value.parse()?))
+    } else if let Ok(path) = value.parse::<Path>() {
+        Ok(NameAttr::Declared(path))
+    } else {
+        Err(meta.error(form))
+    }
+}
+
+/// The refusal of a value of `module` that is neither a text nor a path.
+const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
+                           write `module = \"<name>\"` or `module = <path of its ModuleName>`";
+
+/// The refusal of a key a topic does not take, or of a name neither a text nor a path.
+const TOPIC_FORM: &str = "a topic takes `name = \"<domain>.<event>\"` or `name = <path of the \
+                          constant of its name>`";
+
+/// The refusal of a key a set does not take.
+const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
+                        or nothing for the foundation and the tool";
+
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
-    pub(crate) module: Option<LitStr>,
+    pub(crate) module: Option<NameAttr>,
 }
 
 /// What the attribute of a command says.
@@ -180,6 +227,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) when_module_off: Option<ModuleOffWord>,
     pub(crate) admin: Option<Span>,
     pub(crate) destructive: Option<Span>,
+    pub(crate) connection_state: Option<Span>,
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
     pub(crate) gesture: Option<LitStr>,
@@ -191,12 +239,61 @@ pub(crate) struct CommandAttrs {
     pub(crate) checked_by: Option<Path>,
     pub(crate) applied_at_boundary: Option<Path>,
     pub(crate) prepared_at_boundary: Option<Path>,
+    /// The argument that names the module the command switches.
+    pub(crate) switches_module: Option<LitStr>,
+    /// How the end of the command, an event, is waited for.
+    pub(crate) ending: Option<EndingAttr>,
+}
+
+/// What `ending(…)` says: the topics of the end, how its answer is built, and the command that
+/// reads the outcome again after `pending`.
+pub(crate) struct EndingAttr {
+    pub(crate) done: LitStr,
+    pub(crate) failed: Option<LitStr>,
+    pub(crate) answer: Path,
+    pub(crate) after_pending: LitStr,
+    /// Where it is written.
+    pub(crate) span: Span,
+}
+
+/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`; `failed` may be left
+/// out, for an end that cannot fail.
+fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
+    let (mut done, mut failed, mut answer, mut after_pending) = (None, None, None, None);
+    meta.parse_nested_meta(|inner| {
+        if inner.path.is_ident("done") {
+            set_once(&mut done, text_value(&inner)?, &inner)
+        } else if inner.path.is_ident("failed") {
+            set_once(&mut failed, text_value(&inner)?, &inner)
+        } else if inner.path.is_ident("answer") {
+            set_once(&mut answer, inner.value()?.parse()?, &inner)
+        } else if inner.path.is_ident("after_pending") {
+            set_once(&mut after_pending, text_value(&inner)?, &inner)
+        } else {
+            Err(inner
+                .error("an end by an event takes `done`, `failed`, `answer` and `after_pending`"))
+        }
+    })?;
+    match (done, answer, after_pending) {
+        (Some(done), Some(answer), Some(after_pending)) => Ok(EndingAttr {
+            done,
+            failed,
+            answer,
+            after_pending,
+            span: meta.path.span(),
+        }),
+        _ => Err(meta.error(
+            "an end by an event says its topic, how its answer is built and the command that \
+             reads it after `pending`: `ending(done = \"…\", failed = \"…\", answer = ANSWER, \
+             after_pending = \"…\")`",
+        )),
+    }
 }
 
 /// What the attribute of a topic says.
 #[derive(Default)]
 pub(crate) struct TopicAttrs {
-    pub(crate) name: Option<LitStr>,
+    pub(crate) name: Option<NameAttr>,
 }
 
 /// Reads `= "…"`.
@@ -336,11 +433,10 @@ impl SetAttrs {
         let mut read = Self::default();
         let parser = syn::meta::parser(|meta| {
             if meta.path.is_ident("module") {
-                set_once(&mut read.module, text_value(&meta)?, &meta)
+                let module = name_value(&meta, MODULE_FORM)?;
+                set_once(&mut read.module, module, &meta)
             } else {
-                Err(meta.error(
-                    "a set takes `module = \"<name>\"`, or nothing for the foundation and the tool",
-                ))
+                Err(meta.error(SET_FORM))
             }
         });
         syn::parse::Parser::parse2(parser, arguments)?;
@@ -411,6 +507,8 @@ impl CommandAttrs {
             flag_at(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
             flag_at(&mut self.destructive, meta)
+        } else if path.is_ident("connection_state") {
+            flag_at(&mut self.connection_state, meta)
         } else if path.is_ident("idempotent") {
             flag_at(&mut self.idempotent, meta)
         } else if path.is_ident("alloc_free") {
@@ -436,13 +534,18 @@ impl CommandAttrs {
             set_once(&mut self.applied_at_boundary, meta.value()?.parse()?, meta)
         } else if path.is_ident("prepared_at_boundary") {
             set_once(&mut self.prepared_at_boundary, meta.value()?.parse()?, meta)
+        } else if path.is_ident("switches_module") {
+            set_once(&mut self.switches_module, text_value(meta)?, meta)
+        } else if path.is_ident("ending") {
+            set_once(&mut self.ending, ending_value(meta)?, meta)
         } else {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
-                 `destructive`, `idempotent`, `alloc_free`, `gesture`, `priority`, `resumable`, \
-                 `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary` and \
-                 `prepared_at_boundary`",
+                 `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
+                 `priority`, `resumable`, \
+                 `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
+                 `prepared_at_boundary`, `switches_module` and `ending`",
             ))
         }
     }
@@ -458,9 +561,10 @@ impl TopicAttrs {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("name") {
-                set_once(&mut read.name, text_value(&meta)?, &meta)
+                let name = name_value(&meta, TOPIC_FORM)?;
+                set_once(&mut read.name, name, &meta)
             } else {
-                Err(meta.error("a topic takes `name = \"<domain>.<event>\"`"))
+                Err(meta.error(TOPIC_FORM))
             }
         })?;
         Ok(read)
@@ -529,19 +633,24 @@ impl Description {
     }
 }
 
-/// Fixed (format): the keys of the reflection that say how far a text is to be trusted: a
-/// result's, never an argument's.
-const TRUST_KEYS: [&str; 2] = ["untrusted", "trusted"];
+/// Fixed (format): the key of the reflection that leaves a field out of the walk: never on a
+/// field of the arguments or of the result of a command, whose box is kept from one call to
+/// the next and written by a copy that walks the fields (docs/design/commandes.md, amendment 85).
+pub(crate) const SKIP_KEY: &str = "skip";
 
-/// The keys of `#[reflect(…)]` that say how far a text is to be trusted, with where each is
-/// written; every other key is the reflection's, and passed over.
-pub(crate) fn trust_keys(attrs: &[Attribute]) -> syn::Result<Vec<(String, Span)>> {
+/// Fixed (format): the keys of the reflection a type of a command refuses on a field: `skip`,
+/// and the keys that say how far a text is to be trusted, a result's, never an argument's.
+pub(crate) const REFUSED_KEYS: &[&str] = &[SKIP_KEY, "untrusted", "trusted"];
+
+/// The keys of `#[reflect(…)]` among `keys`, with where each is written; every other key is
+/// the reflection's, and passed over.
+pub(crate) fn reflect_keys(attrs: &[Attribute], keys: &[&str]) -> syn::Result<Vec<(String, Span)>> {
     let mut found = Vec::new();
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("reflect")) {
         attr.parse_nested_meta(|meta| {
             if let Some(ident) = meta.path.get_ident() {
                 let text = ident.to_string();
-                if TRUST_KEYS.contains(&text.as_str()) {
+                if keys.contains(&text.as_str()) {
                     found.push((text, ident.span()));
                 }
             }

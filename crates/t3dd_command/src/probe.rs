@@ -33,10 +33,32 @@ pub(crate) enum Probe {
     FinishedLook,
     /// An arrival of a sleeper taken out of the queue of a track, by its boundary.
     SleeperArrival,
+    /// A track visited by a take of an envelope for its bit of room wanted.
+    RoomVisit,
+    /// A word of bits of room wanted read by a take of an envelope.
+    RoomWordRead,
 }
 
-/// The number of probes: one past the last.
-const PROBES: usize = Probe::SleeperArrival as usize + 1;
+t3dd_base::define_choice_table!(pub(crate) Probe {
+    FinishedPop,
+    InboundPop,
+    BoundaryClock,
+    DatedVisit,
+    OrderKey,
+    ReadsLookup,
+    RevisionWrite,
+    GlobalFrontPop,
+    SleeperPop,
+    DeclLookup,
+    InboundLook,
+    FinishedLook,
+    SleeperArrival,
+    RoomVisit,
+    RoomWordRead
+});
+
+/// The number of probes.
+const PROBES: usize = Probe::ALL.len();
 
 thread_local! {
     static COUNTS: [Cell<u64>; PROBES] = const { [const { Cell::new(0) }; PROBES] };
@@ -45,12 +67,12 @@ thread_local! {
 /// Counts one `probe` on this thread.
 pub(crate) fn count(probe: Probe) {
     COUNTS.with(|counts| {
-        let cell = &counts[probe as usize];
+        let cell = &counts[probe.rank()];
         cell.set(cell.get() + 1);
     });
 }
 
 /// What this thread counted of `probe` since its start.
 pub(crate) fn counted(probe: Probe) -> u64 {
-    COUNTS.with(|counts| counts[probe as usize].get())
+    COUNTS.with(|counts| counts[probe.rank()].get())
 }

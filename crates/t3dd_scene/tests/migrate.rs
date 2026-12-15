@@ -9,9 +9,11 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_base::StableId;
-use t3dd_scene::document::{Document, DocumentWriter, Replaced};
+use t3dd_scene::document::{Document, Replaced};
 use t3dd_scene::format::{KeptReason, ReadReport, SceneError, codes};
 use t3dd_scene::migrate::{
     BlockValue, FixtureProblem, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
@@ -25,8 +27,7 @@ use common::types::{
     migrations, one_object, read, read_with, types,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The problems the check of the examples of `steps` finds, in the order of the steps.
 fn fixture_problems(
@@ -298,8 +299,7 @@ fn newer_block_opens_rest() -> Outcome {
         scale: [1.0, 1.0, 1.0],
     };
     document.set_component(holder, &types, &moved, &mut Replaced::default())?;
-    let mut written = String::new();
-    DocumentWriter::new().write_text(&document, &mut written)?;
+    let written = written::written(&document)?;
     assert_eq!(
         written,
         text.replace("position = [1.0, 2.0, 3.0]", "position = [4.0, 5.0, 6.0]")
@@ -464,7 +464,8 @@ fn format_too_new_is_refused_cleanly() -> Outcome {
     assert_eq!(*error, SceneError::FormatTooNew { read: 2, engine: 1 });
     // A message, with its code and both versions.
     let message = error.to_string();
-    assert!(message.starts_with("scene.format_too_new: "), "{message}");
+    let head = format!("{}{}", codes::FORMAT_TOO_NEW, t3dd_base::CODE_SEPARATOR);
+    assert!(message.starts_with(&head), "{message}");
     assert!(
         message.contains("version 2") && message.contains("up to version 1"),
         "{message}"
@@ -517,9 +518,10 @@ fn a_step_of_an_object_splits_a_component() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn golden_files_open_current() -> Outcome {
-    let files = common::golden("v1")?;
+/// Every golden file of the folder `folder` opens in the current version: nothing kept aside, no
+/// remark, at least one object, each object ended.
+fn golden_folder_opens_current(folder: &str) -> Outcome {
+    let files = common::golden(folder)?;
     assert!(!files.is_empty());
     for (path, text) in files {
         let (records, report) = read(&text)?;
@@ -539,6 +541,11 @@ fn golden_files_open_current() -> Outcome {
         );
     }
     Ok(())
+}
+
+#[test]
+fn golden_files_open_current() -> Outcome {
+    golden_folder_opens_current("v1")
 }
 
 #[test]
@@ -571,26 +578,7 @@ fn the_golden_warehouse_reads_its_values() -> Outcome {
 
 #[test]
 fn save_golden_files_open_current() -> Outcome {
-    let files = common::golden("save/v1")?;
-    assert!(!files.is_empty());
-    for (path, text) in files {
-        let (records, report) = read(&text)?;
-        assert!(
-            records.kept.is_empty(),
-            "{}: {:?}",
-            path.display(),
-            records.kept
-        );
-        assert!(report.remarks.is_empty(), "{}", path.display());
-        assert!(!records.objects.is_empty(), "{}", path.display());
-        assert_eq!(
-            records.ended,
-            u32::try_from(records.objects.len())?,
-            "{}",
-            path.display()
-        );
-    }
-    Ok(())
+    golden_folder_opens_current("save/v1")
 }
 
 #[test]

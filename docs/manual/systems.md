@@ -87,7 +87,11 @@ what the freeze can see (`ecs.declaration_refused`): a switch, a predicted type 
 dense, a link never predicted, a `cosmetic` type local — in the very words of the refusals when
 your code compiles, read from one rule —, the key of order of a link and the type of a group
 key; and a type of the interface never predicted (`ecs.ui_type_predicted`). It cannot see whether the type is `Copy`, and the
-marks of a type are those its option needs, whatever the declaration says.
+marks of a type are those its option needs, whatever the declaration says. A declaration given
+the description of another type is refused too, whatever its kind (a component, a resource
+declared with `ResourceDecl::opaque`, an event); the refusal names the module that declares it
+and the stable name of the description it borrows (a hand-written description carries the identity
+of its own type, see [Describing your types](reflection.md)).
 
 `#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
 time of the step): a system that reads it runs at every step. `#[resource(predicted)]` declares
@@ -193,7 +197,7 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `cosmetic` | local to each machine: it writes only `cosmetic` types |
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
-| `passes = "physics.passes"` | names the key of a setting, an integer with bounds, that gives the count of passes the system is compiled in (`SystemDecl::passes_setting` judges the setting); never on an exclusive system nor a member of a family, and the key is segments `[a-z][a-z0-9_]*` joined by dots: refused when your code compiles (`ecs.passes_refused`) |
+| `passes = "physics.passes"` or `passes = PhysicsSettings::PASSES_NAME` | names the key of a setting, an integer with bounds, that gives the count of passes the system is compiled in (`SystemDecl::passes_setting` judges the setting): written as text, or as the path of the `<FIELD>_NAME` constant that `#[settings]` writes for the field, so the name is written once, in its declaration; never on an exclusive system nor a member of a family, and the key is segments `[a-z][a-z0-9_]*` joined by dots, checked in both forms: refused when your code compiles (`ecs.passes_refused`). Each pass is a node of its own; a parameter that shares its work between the passes reads, when it is built, the rank of its pass (`NeedBuild::pass`) and the count of passes the graph compiled (`NeedBuild::passes`), never the setting, whose value may have changed since |
 | `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
@@ -295,8 +299,13 @@ again and prepare the world for it. A mode received through the settings
 (`ecs.authority.check`) while a graph is bound waits: `World::authority_check_waiting()`
 gives it, as does `world.status` (`authority_check_waiting`, `rules_waiting`). The world
 takes it at the next application of its rules made with no graph bound
-(`World::apply_rules`). A direct call to `World::set_authority_check`, with no graph bound,
-sets the mode at once and replaces the one that waits: the last call wins, until the next
+(`World::apply_rules`). On a running program, the engine compiles the graphs of a world again
+for a mode written to its setting, and the value is said running for that world once those
+graphs are in force. Today the engine runs the main world alone; another world — whose graph
+of the steps alone is compiled again — is followed the same way as soon as the engine makes it
+be born. A mode written to a world the engine does not follow keeps waiting, and the journal
+says so (`module.world_graph_not_held`). A direct call to `World::set_authority_check`, with no
+graph bound, sets the mode at once and replaces the one that waits: the last call wins, until the next
 change of a set `ecs.*`, which brings back the mode of the settings (waiting, while a graph
 is bound). A `TestWorld` lets go of the nodes it keeps bound before it changes its mode,
 then builds its systems again, each then running as at its first run.
@@ -461,6 +470,29 @@ system may write `T` (`Query<'_, &mut T>`), to set up the rows that just arrived
 The result of a step is the same on one core or on many, and the same as when each system runs
 alone, one after the other, in the order of the graph.
 
+### What a parameter can ask of its plan
+
+A parameter of your own is a type that implements `SystemNeed`: it is built once with the
+system (`build`, given a `NeedBuild`), planned once before each run (`plan`, given a
+`NeedPlan`), then taken by each task (`fetch`, given a `RunCtx`). Beside the parameters of the
+table above, a parameter that writes one output per block of rows, or that follows the changes
+of the world at its own pace, can ask the following. A system none of whose parameters asks
+any of it pays nothing for it.
+
+| What it asks | Where | What it gets |
+|--------------|-------|--------------|
+| the blocks of the run | `NeedPlan::blocks()` | how many blocks the query that gives the blocks of the system (its first query) planned in this plan; `None` before that query is planned, so write the parameter after it, and for a system whose blocks no query gives |
+| the rows per block, archetype by archetype | `NeedBuild::want_block_runs()` at its building, then `NeedPlan::block_runs()` | for each archetype that query planned, in its order, its range of blocks and the rows a block of it holds at most: enough to reserve one output per block before the tasks run. The list is kept by the system and written again only when the archetypes or their blocks changed |
+| the rank of the block being walked | `ChunkView::block()`, on a view of the first query | the rank of the block among the blocks of the plan, whatever the range of the task: the index of the output to write. The view of another query says the rank in the plan of that query |
+| a call when there is no row | `NeedBuild::call_without_blocks()` | when the first query plans no block, the system still runs once, its task given the blocks `0..0`: the parameter can say what it has to say without a row (that everything was removed, for instance). Refused to a system that changes the structure (`ecs.declaration_refused`): write the structure in another system |
+| a run when nothing moved | `SystemNeed::asks_run` | answer `true` and the system runs although nothing it reads changed; a gate that is shut (`SystemNeed::gate`) still wins |
+| the changes since a version of its own | `NeedPlan::read_changes_since(version)` | the filters of changes of the queries and `RowsAdded` read the changes after that version for this run (`RunCtx::since`), 0 for every row; asked by two parameters, the oldest wins. When the system runs is not changed by it |
+| what the graph was built with | `NeedBuild::blocks_claimed()`, `phase()`, `module()`, `host()` | whether a query before it gives the blocks; the phase and the module of its system, to refuse a phase it does not serve or to declare under its module; and the object the one that assembles the graph lent every building (`SystemSetup::with_host`), to convert to the type it knows |
+| the removals waiting | `StorageShare::removals_after(version)` | at most how many entities were destroyed or components removed after a version, and whether the log of the structure still keeps them all, without reading a record: enough to reserve room before reading them |
+| the trims | `StorageShare::trims()` | a count that moves at each trim of the world that succeeds (`World::trim`): a parameter that holds room of its own gives it back at the first plan that sees it move |
+
+None of these allocates once the first plan is made, except at a plan where the query matches a new archetype: the list of the rows per block then grows by one.
+
 ### What is refused
 
 | Code | When |
@@ -474,6 +506,7 @@ alone, one after the other, in the order of the graph.
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
+| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system |
 | `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`

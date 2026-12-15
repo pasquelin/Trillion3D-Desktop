@@ -2,6 +2,7 @@
 //! program shares (`bench_runner::ParamsReader`): a missing or malformed field is an error,
 //! never a default of its own.
 
+use crate::fields;
 use crate::forms::Rate;
 use bench_runner::ParamsReader;
 use serde_json::Value;
@@ -34,8 +35,8 @@ pub fn rate(v: &Value) -> Option<Rate> {
             .filter(|&n| n >= 1)
     };
     Some(Rate {
-        num: part("num")?,
-        den: part("den")?,
+        num: part(fields::NUM)?,
+        den: part(fields::DEN)?,
     })
 }
 
@@ -47,7 +48,7 @@ mod tests {
     #[test]
     fn a_rate_is_read_whole_and_at_least_one() {
         let params = json!({ "n": 3, "rates": [{ "num": 24000, "den": 1001 }], "bad": [{ "num": 0, "den": 1 }] });
-        let r = ParamsReader(&params);
+        let r = ParamsReader::new(&params);
         assert_eq!(
             r.rates("rates"),
             Ok(vec![Rate {

@@ -2,20 +2,21 @@
 //! identity of generated objects, and the worlds of a process that share nothing.
 
 use std::thread;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::StableId;
 use t3dd_ecs::{
     CellKey, CellKey64, CellKey128, CellKeyPart, Component, ComponentSet, EcsError, EntityHandle,
     FingerprintForm, MachineId, REPLICATION_BUILT, ROLLBACK_BUILT, RuleId, StableIdentity,
-    Tracking, TypeRegistry, World, WorldSeed, generated_id,
+    Tracking, World, WorldSeed, generated_id,
 };
 use t3dd_math::draw;
 use t3dd_reflect::Reflect;
 
 use crate::support::{
     ALIAS_ON_A_NAME_TYPES, ALIASED_TYPES, EXTRA_TYPES, LAMP_TYPES, Lantern, Mood, NET_TYPES, One,
-    Outcome, Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, position_of,
-    rules, test_types, types_with_extra_first,
+    Position, TEST_TYPES, TWICE_ALIASED_TYPES, Two, Velocity, Wind, at, reflected, rules,
+    test_types, types_with_extra_first,
 };
 
 #[test]
@@ -32,12 +33,10 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
         other => return Err(format!("{other:?}").into()),
     }
     // The socle comes first, then the modules in their order.
-    assert_eq!(types.modules(), &["identity", "test"]);
+    assert_eq!(types.modules(), &["identity", "spatial", "test"]);
     assert!(types.key_of::<StableIdentity>() < Some(position));
     // A former name finds its type.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ALIASED_TYPES);
-    let aliased = registry.freeze()?;
+    let aliased = t3dd_ecs::test_support::types_of(&[&ALIASED_TYPES])?;
     let lantern = aliased.key_of::<Lantern>().ok_or("lantern")?;
     assert_eq!(aliased.type_by_name("alias.lantern")?, lantern);
     assert_eq!(aliased.type_by_name("alias.lamp")?, lantern);
@@ -51,20 +50,16 @@ fn type_by_name_aliases_and_absent_module() -> Outcome {
 #[test]
 fn freeze_refuses_a_name_that_names_two_types() {
     // One former name for two types.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TWICE_ALIASED_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&TWICE_ALIASED_TYPES]),
         Err(EcsError::DuplicateType {
             name: "alias.lamp",
             ..
         })
     ));
     // A former name that is the name of another type.
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ALIAS_ON_A_NAME_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&ALIAS_ON_A_NAME_TYPES]),
         Err(EcsError::DuplicateType {
             name: "alias.lantern",
             ..
@@ -88,45 +83,34 @@ static MISNAMED: ComponentSet = ComponentSet {
 
 #[test]
 fn freeze_refuses_what_cannot_hold() {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&MISNAMED);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&MISNAMED]),
         Err(EcsError::DeclarationRefused {
             ty: "test.position",
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&TEST_TYPES);
-    registry.declare(&TEST_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&TEST_TYPES, &TEST_TYPES]),
         Err(EcsError::DuplicateType {
             first: "test",
             second: "test",
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&LAMP_TYPES);
     assert!(matches!(
-        registry.freeze(),
+        t3dd_ecs::test_support::types_of(&[&LAMP_TYPES]),
         Err(EcsError::DeclarationRefused {
             ty: "lamp.lamp",
             ..
         })
     ));
-    let mut registry = TypeRegistry::new();
-    registry.declare(&EXTRA_TYPES);
-    assert!(registry.freeze().is_ok());
+    assert!(t3dd_ecs::test_support::types_of(&[&EXTRA_TYPES]).is_ok());
 }
 
 #[test]
 fn solo_build_pays_no_net_marks() -> Outcome {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&NET_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&NET_TYPES])?;
     let replicated = types.type_by_name("net.signal")?;
     let predicted = types.type_by_name("net.stance")?;
     let expected = |built: bool| {
@@ -192,7 +176,7 @@ fn preview_worlds_share_nothing() -> Outcome {
     }
     for ((rank, world), entity) in (0_u8..).zip(&worlds).zip(&entities) {
         assert_eq!(world.find_stable(id), Some(*entity));
-        assert_eq!(position_of(world, *entity)?, at(f32::from(rank)));
+        assert_eq!(reflected::<Position>(world, *entity)?, at(f32::from(rank)));
     }
     let ids: Vec<_> = worlds.iter().map(World::id).collect();
     assert!(ids.windows(2).all(|pair| pair.first() != pair.last()));
@@ -372,32 +356,20 @@ fn generated_id_same_any_machine() -> Outcome {
 /// The identity of the rule `town.house`: FNV-1a on 64 bits of its name, folded on 32.
 const RULE_TOWN_HOUSE: u32 = 3_137_612_903;
 
-/// FNV-1a on 64 bits, written here as published, folded on 32: the reference the identity
-/// of a rule is checked against.
-fn published_fnv_folded(name: &str) -> u32 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in name.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    let high = u32::try_from(hash >> 32).unwrap_or(0);
-    let low = u32::try_from(hash & u64::from(u32::MAX)).unwrap_or(0);
-    high ^ low
-}
-
 #[test]
 fn rule_identity_is_the_published_fnv() {
-    // The test vectors of the algorithm, and names of rules: the same values as before the
-    // identity of a rule called the one FNV-1a of the engine.
-    assert_eq!(published_fnv_folded("a"), (0xaf63_dc4c_u32) ^ 0x8601_ec8c);
-    for name in ["", "a", "town.house", "town.tree", "forest.oak_old"] {
-        assert_eq!(
-            RuleId::of_name(name).0,
-            published_fnv_folded(name),
-            "{name}"
-        );
+    // The test vectors of the algorithm (the empty text, "a": the published values of FNV-1a on
+    // 64 bits, their halves folded), and names of rules: the same values as before the identity
+    // of a rule called the one FNV-1a of the engine. Each written here, never computed again.
+    for (name, identity) in [
+        ("", 0xcbf2_9ce4_u32 ^ 0x8422_2325),
+        ("a", 0xaf63_dc4c_u32 ^ 0x8601_ec8c),
+        ("town.house", RULE_TOWN_HOUSE),
+        ("town.tree", 1_184_826_446),
+        ("forest.oak_old", 2_104_318_764),
+    ] {
+        assert_eq!(RuleId::of_name(name).0, identity, "{name}");
     }
-    assert_eq!(RuleId::of_name("town.house").0, RULE_TOWN_HOUSE);
 }
 
 /// The identities of the objects 0, 1 and 1000 of the rule `town.house` in the cell

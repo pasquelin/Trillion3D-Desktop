@@ -2,6 +2,7 @@
 //! loop, tried here by `link.local_transport = tcp`. It listens on the machine alone.
 
 use std::net::Ipv4Addr;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 use crate::LocalTransport;

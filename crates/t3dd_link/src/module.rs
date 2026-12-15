@@ -21,19 +21,18 @@
 
 use std::sync::Arc;
 
-use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _};
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, RunningModule,
-    ServiceContext, StartOutput, StopContext,
+    ServiceContext, StartOutput,
 };
 use t3dd_reflect::value_as;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
-use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec, TaskError, TaskSettings};
 
 use crate::doorbell::LinkDoorbell;
 use crate::endpoint::{Endpoint, EndpointHandle, HostDescription};
-use crate::error::{LinkError, codes};
+use crate::error::{LinkError, OWN_DIR_HINT, SHORTER_DIR_HINT, codes};
 use crate::settings::LinkSettings;
 
 /// Fixed (format): the name of the thread of the entry point, as the list of the threads
@@ -51,7 +50,9 @@ impl ModuleDefinition for LinkModule {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
         declared.settings(LinkSettings::DECL);
-        declared.error_codes(codes::ALL);
+        // `link.interrupted` is not among them: written by the commands with the envelope that
+        // carries it, it is in the table of every host, the module present or not.
+        declared.error_codes(&codes::LIST);
         Ok(declared)
     }
 
@@ -114,7 +115,17 @@ pub(crate) fn settings_of(copy: Option<&dyn SettingSetValue>) -> LinkSettings {
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,
-        "the module link opens without the copy of its settings: link.socket_dir, link.local_transport and link.max_message_bytes take their defaults until it starts again"
+        t3dd_base::joined_text!(
+            "the module ",
+            crate::MODULE_NAME.0,
+            " opens without the copy of its settings: ",
+            LinkSettings::SOCKET_DIR_NAME,
+            ", ",
+            LinkSettings::LOCAL_TRANSPORT_NAME,
+            " and ",
+            LinkSettings::MAX_MESSAGE_BYTES_NAME,
+            " take their defaults until it starts again"
+        )
     );
     LinkSettings::default()
 }
@@ -132,6 +143,10 @@ fn serve(endpoint: Endpoint) {
     }
 }
 
+/// What every refusal of a start of the module begins with, its name the declaration's.
+const NOT_STARTING: &str =
+    t3dd_base::joined_text!("the module ", crate::MODULE_NAME.0, " does not start: ");
+
 /// The refusal of a preparation of the module by `error`: its code kept, its cause in the fixed
 /// text of each case, never in an argument, which a message cuts; the whole of it, the path of
 /// a folder included, in the journal.
@@ -139,36 +154,46 @@ fn refused(error: &LinkError) -> EngineError {
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,
-        "the module link does not start: {}",
+        t3dd_base::joined_text!(NOT_STARTING, "{}"),
         error.to_string().as_str()
     );
     let message = match error {
         LinkError::UnsafeDir { .. } => t3dd_base::message!(
-            "the module link does not start: its private folder is not the user's alone; the journal names it";
-            hint = "set link.socket_dir to a folder of yours alone, in 0700"
+            t3dd_base::joined_text!(NOT_STARTING, "its private folder is not the user's alone; the journal names it");
+            hint = t3dd_base::joined_text!(OWN_DIR_HINT, ", in 0700")
         ),
         LinkError::NoPrivateDir => t3dd_base::message!(
-            "the module link does not start: the system gives no private folder of the user";
-            hint = "set link.socket_dir to a folder of yours alone"
+            t3dd_base::joined_text!(NOT_STARTING, "the system gives no private folder of the user");
+            hint = OWN_DIR_HINT
         ),
         LinkError::SocketPathTooLong { .. } => t3dd_base::message!(
-            "the module link does not start: the path of its socket is too long for the system, and so is its fallback";
-            hint = "set link.socket_dir to a shorter folder"
+            t3dd_base::joined_text!(NOT_STARTING, "the path of its socket is too long for the system, and so is its fallback");
+            hint = SHORTER_DIR_HINT
         ),
         LinkError::LocalTransportUnavailable { .. } => t3dd_base::message!(
-            "the module link does not start: the socket of the Unix domain asked by link.local_transport is not available";
-            hint = "set link.local_transport to unix_then_tcp or tcp"
+            t3dd_base::joined_text!(
+                NOT_STARTING, "the socket of the Unix domain asked by ",
+                LinkSettings::LOCAL_TRANSPORT_NAME,
+                " is not available"
+            );
+            hint = t3dd_base::joined_text!(
+                "set ",
+                LinkSettings::LOCAL_TRANSPORT_NAME,
+                " to unix_then_tcp or tcp"
+            )
         ),
         LinkError::WakerTaken => t3dd_base::message!(
-            "the module link does not start: the registry of the commands holds the waker of another entry point";
+            t3dd_base::joined_text!(NOT_STARTING, "the registry of the commands holds the waker of another entry point");
             hint = "one host serves its answers through one entry point"
         ),
-        LinkError::LoopLent => t3dd_base::message!(
-            "the module link does not start: the thread of its life before still holds its loop"
-        ),
-        _ => t3dd_base::message!(
-            "the module link does not start: the system refused its loop, its token, its socket or its files; the journal says why"
-        ),
+        LinkError::LoopLent => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the thread of its life before still holds its loop"
+        )),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the system refused its loop, its token, its socket or its files; the journal says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -178,16 +203,24 @@ fn refused(error: &LinkError) -> EngineError {
 fn thread_refused(error: &TaskError) -> EngineError {
     let message = match *error {
         TaskError::TooManyThreads { .. } => t3dd_base::message!(
-            "the module link does not start: every place for the dedicated threads is taken (task.max_dedicated_threads)";
-            hint = "raise task.max_dedicated_threads"
+            t3dd_base::joined_text!(
+                NOT_STARTING, "every place for the dedicated threads is taken (",
+                TaskSettings::MAX_DEDICATED_THREADS_NAME,
+                ")"
+            );
+            hint = t3dd_base::joined_text!("raise ", TaskSettings::MAX_DEDICATED_THREADS_NAME)
         ),
         TaskError::ThreadSpawnFailed { reason } => t3dd_base::message!(
-            "the module link does not start: the system refused the thread of its entry point: {reason}",
+            t3dd_base::joined_text!(
+                NOT_STARTING,
+                "the system refused the thread of its entry point: {reason}"
+            ),
             reason = reason
         ),
-        _ => t3dd_base::message!(
-            "the module link does not start: the scheduler refused the thread of its entry point; its code says why"
-        ),
+        _ => t3dd_base::message!(t3dd_base::joined_text!(
+            NOT_STARTING,
+            "the scheduler refused the thread of its entry point; its code says why"
+        )),
     };
     EngineError::new(error.code(), message)
 }
@@ -271,7 +304,7 @@ pub(crate) fn running_over(handle: EndpointHandle) -> Box<dyn RunningModule> {
 }
 
 impl RunningModule for Running {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
     /// The set `link.*` changed, or the module was installed (every field marked): the values
     /// that take effect without a restart go to the words the loop reads, those that differ
@@ -289,7 +322,6 @@ impl RunningModule for Running {
         }
     }
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        // The endpoint stops as the module drops.
-    }
+    // The endpoint stops as the module drops.
+    t3dd_module::stops_nothing!();
 }

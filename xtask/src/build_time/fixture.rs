@@ -7,7 +7,7 @@ use std::path::Path;
 use super::{DEFAULT_BUILD_SUBDIRECTORY, DEFAULT_PROFILE, Measure, Options, Seed};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
-use crate::workspace::Workspace;
+use crate::workspace::{DEFAULT_BUILD_FOLDER, MANIFEST, Workspace};
 
 /// What the library of the fixture crate `leaf` holds.
 pub(super) const LEAF_SOURCE: &str =
@@ -17,36 +17,36 @@ pub(super) const LEAF_SOURCE: &str =
 /// binary `app`, which both depend on `base` and on which nothing depends; and the
 /// library `tool`, a member that a plain `cargo build` leaves out.
 pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
-    let directory = TemporaryDirectory::create(label)?;
-    directory.write(".gitignore", "/target/\n")?;
+    let directory = TemporaryDirectory::create(label);
+    directory.write(t3dd_project::IGNORE_FILE, "/target/\n");
     directory.write(
-        "Cargo.toml",
+        MANIFEST,
         "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"app\", \"tool\"]\n\
          default-members = [\"crates/*\", \"app\"]\n",
-    )?;
-    directory.write("crates/base/Cargo.toml", &package_manifest("base", ""))?;
+    );
+    directory.write("crates/base/Cargo.toml", &package_manifest("base", ""));
     directory.write(
         "crates/base/src/lib.rs",
         "//! Base.\n\n/// One.\npub fn one() -> u32 {\n    1\n}\n",
-    )?;
+    );
     directory.write(
         "crates/leaf/Cargo.toml",
         &package_manifest("leaf", "[dependencies]\nbase = { path = \"../base\" }\n"),
-    )?;
-    directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE)?;
+    );
+    directory.write("crates/leaf/src/lib.rs", LEAF_SOURCE);
     directory.write(
         "app/Cargo.toml",
         &package_manifest(
             "app",
             "[dependencies]\nbase = { path = \"../crates/base\" }\n",
         ),
-    )?;
+    );
     directory.write(
         "app/src/main.rs",
         "//! App.\n\nfn main() {\n    println!(\"{}\", base::one());\n}\n",
-    )?;
-    directory.write("tool/Cargo.toml", &package_manifest("tool", ""))?;
-    directory.write("tool/src/lib.rs", "//! Tool.\n")?;
+    );
+    directory.write("tool/Cargo.toml", &package_manifest("tool", ""));
+    directory.write("tool/src/lib.rs", "//! Tool.\n");
     commit(&directory)?;
     Ok(directory)
 }
@@ -54,11 +54,11 @@ pub(super) fn fixture(label: &str) -> Result<TemporaryDirectory> {
 /// A workspace that exists only as its description: enough to place a layout. Its
 /// directory is a repository, as every workspace a measure runs on.
 pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
-    directory.write("README", "")?;
+    directory.write("README", "");
     commit(directory)?;
     Ok(Workspace::new(
         directory.path().to_path_buf(),
-        directory.path().join("target"),
+        directory.path().join(DEFAULT_BUILD_FOLDER),
         Vec::new(),
         Vec::new(),
     ))
@@ -79,7 +79,7 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         // Named, relative to the fixture: never the default under the target directory, which
         // the environment of the check (`CARGO_TARGET_DIR`) or a configuration of Cargo may move
         // into one shared by every test, with one lock.
-        build_directory: Some(Path::new("target").join(DEFAULT_BUILD_SUBDIRECTORY)),
+        build_directory: Some(Path::new(DEFAULT_BUILD_FOLDER).join(DEFAULT_BUILD_SUBDIRECTORY)),
         keep_build_directory: false,
         cargo_color: settings.cargo_color.color(),
         trial_timeout: None,
@@ -87,5 +87,10 @@ pub(super) fn options(measure: Measure) -> Result<Options> {
         cargo_arguments: Vec::new(),
         failed_log_lines: settings.shown_log_lines(),
         log_read_chunk_bytes: settings.log_chunk()?,
+        stop_reads: settings.stop_tries()?,
+        stop_read_pause: settings.stop_read_pause(),
+        stop_rounds: settings.stop_round_count()?,
+        #[cfg(unix)]
+        frozen_poll: settings.frozen_poll()?,
     })
 }

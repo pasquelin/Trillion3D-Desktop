@@ -9,11 +9,13 @@
 
 use core::any::Any;
 use core::num::NonZeroU32;
-use std::thread::Thread;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::NameId;
+pub use t3dd_gpu_words::{
+    DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,
+};
 
 use crate::backend::objects::NativeSlot;
 use crate::backend::submit::NativeBatch;
@@ -69,10 +71,13 @@ pub(crate) enum TargetSort {
     Offscreen,
 }
 
-impl TargetSort {
-    /// Fixed (structure): every sort, in the order of the variants.
-    pub(crate) const ALL: [Self; 3] = [Self::Window, Self::Runtime, Self::Offscreen];
+t3dd_base::define_choice_table!(pub(crate) TargetSort {
+    Window,
+    Runtime,
+    Offscreen
+} read byte);
 
+impl TargetSort {
     /// Its name, as `gpu.surface.list` writes it.
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
@@ -111,10 +116,13 @@ pub enum FinalPath {
     Direct,
 }
 
-impl FinalPath {
-    /// Fixed (structure): every path, in the order of the variants.
-    pub const ALL: [Self; 3] = [Self::Compose, Self::Copy, Self::Direct];
+t3dd_base::define_choice_table!(pub(crate) FinalPath {
+    Compose,
+    Copy,
+    Direct
+} read byte);
 
+impl FinalPath {
     /// Its name, as `gpu.surface.final_copy` and `gpu.surface.list` write it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -173,20 +181,19 @@ pub enum WindowKind {
     Other,
 }
 
-impl WindowKind {
-    /// Fixed (structure): every kind, in the order of the variants.
-    pub const ALL: [Self; 9] = [
-        Self::NoWindow,
-        Self::AppKit,
-        Self::UiKit,
-        Self::Win32,
-        Self::Xlib,
-        Self::Xcb,
-        Self::Wayland,
-        Self::AndroidNdk,
-        Self::Other,
-    ];
+t3dd_base::define_choice_table!(pub(crate) WindowKind {
+    NoWindow,
+    AppKit,
+    UiKit,
+    Win32,
+    Xlib,
+    Xcb,
+    Wayland,
+    AndroidNdk,
+    Other
+} read byte);
 
+impl WindowKind {
     /// Its name in lower case, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -199,48 +206,6 @@ impl WindowKind {
             Self::Wayland => "wayland",
             Self::AndroidNdk => "android_ndk",
             Self::Other => "other",
-        }
-    }
-}
-
-/// The colour space of the images of a surface.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
-pub enum SurfaceColorSpace {
-    /// sRGB, standard range.
-    Srgb,
-    /// Display P3.
-    DisplayP3,
-    /// sRGB, extended range.
-    ExtendedSrgb,
-    /// Linear sRGB, extended range (scRGB).
-    ExtendedLinearSrgb,
-    /// Perceptual quantizer (HDR10).
-    Pq,
-    /// Hybrid log-gamma.
-    Hlg,
-}
-
-impl SurfaceColorSpace {
-    /// Fixed (structure): every space, in the order of the variants.
-    pub const ALL: [Self; 6] = [
-        Self::Srgb,
-        Self::DisplayP3,
-        Self::ExtendedSrgb,
-        Self::ExtendedLinearSrgb,
-        Self::Pq,
-        Self::Hlg,
-    ];
-
-    /// Its name, as `gpu.surface.list` writes it.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Srgb => "srgb",
-            Self::DisplayP3 => "display_p3",
-            Self::ExtendedSrgb => "extended_srgb",
-            Self::ExtendedLinearSrgb => "extended_linear_srgb",
-            Self::Pq => "pq",
-            Self::Hlg => "hlg",
         }
     }
 }
@@ -268,21 +233,14 @@ pub enum PresentMode {
     Immediate,
 }
 
+t3dd_base::define_choice_table!(PresentMode {
+    Fifo,
+    FifoLatestReady,
+    Mailbox,
+    Immediate
+} read byte);
+
 impl PresentMode {
-    /// Fixed (structure): every mode, in the order of the variants; its rank is its bit in a
-    /// mask of modes.
-    pub const ALL: [Self; 4] = [
-        Self::Fifo,
-        Self::FifoLatestReady,
-        Self::Mailbox,
-        Self::Immediate,
-    ];
-
-    /// Its bit in a mask of modes: its rank in `ALL`.
-    pub(crate) const fn bit(self) -> u8 {
-        1 << (self as u8)
-    }
-
     /// Its name, as `gpu.surface.list` writes it.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -292,6 +250,13 @@ impl PresentMode {
             Self::Immediate => "immediate",
         }
     }
+}
+
+t3dd_base::define_flags! {
+    /// A set of modes of presentation, a bit per rank of `PresentMode::ALL`: those a surface
+    /// announces.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct PresentModes(u8) of PresentMode;
 }
 
 /// What a surface is made with, and what `configure` changes.
@@ -321,24 +286,22 @@ pub struct SurfaceDesc {
     pub present_mode: Option<PresentMode>,
 }
 
-/// The metadata of a high dynamic range.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum HdrMetadata {
-    /// HDR10: what Metal takes, and what Vulkan and DXGI take more (ignored under Metal).
-    Hdr10 {
-        /// The least luminance of the display, in nits.
-        min_nits: f32,
-        /// The most luminance of the display, in nits.
-        max_nits: f32,
-        /// The scale of the optical output.
-        optical_output_scale: f32,
-        /// The most luminance of the content, in nits.
-        max_content_nits: Option<f32>,
-        /// The most luminance of an image on average, in nits.
-        max_frame_average_nits: Option<f32>,
-    },
-    /// Hybrid log-gamma.
-    Hlg,
+impl SurfaceDesc {
+    /// The surface `name` of `extent` and `format`, opaque, in sRGB of the standard range,
+    /// presented by a copy, its images and its mode those the realization chooses.
+    pub const fn copied(name: NameId, extent: [u32; EXTENT_AXES], format: TextureFormat) -> Self {
+        Self {
+            name,
+            extent,
+            format,
+            color_space: SurfaceColorSpace::Srgb,
+            extended_range: false,
+            opaque: true,
+            wants: FinalPath::Copy,
+            images: None,
+            present_mode: None,
+        }
+    }
 }
 
 /// What became of the target time of a present.
@@ -350,17 +313,6 @@ pub enum TargetTime {
     Kept,
     /// No way of the API carries it: the time reported for the image is said `Estimated`.
     Ignored,
-}
-
-/// The kind of a time of presentation.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum PresentedKind {
-    /// The API says the image was displayed then.
-    Displayed,
-    /// The image was replaced before its display.
-    Replaced,
-    /// The API gives no time: an estimate.
-    Estimated,
 }
 
 /// A time of presentation, on the monotonic clock of the engine.
@@ -455,34 +407,6 @@ pub struct LinkUpdate {
     pub target_display: Nanos,
 }
 
-/// A range of rates of a display link: finite, positive, minimum ≤ preferred ≤ maximum.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct FrameRateRange {
-    /// The least rate, in hertz.
-    pub minimum_hz: f32,
-    /// The most rate, in hertz.
-    pub maximum_hz: f32,
-    /// The rate preferred, in hertz.
-    pub preferred_hz: Option<f32>,
-}
-
-/// What a display link is made with.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct DisplayLinkDesc {
-    /// Its latency, in images.
-    pub latency_frames: u8,
-    /// Its rates.
-    pub rate: FrameRateRange,
-}
-
-/// Where a display link says each update: the thread the delegate unparks; no code of the caller
-/// runs on the main thread.
-#[derive(Clone, Debug)]
-pub struct DisplayLinkSink {
-    /// The thread woken after each update.
-    pub wake: Thread,
-}
-
 /// What the layer gives a realization when it makes a surface.
 #[derive(Clone, Copy, Debug)]
 pub struct SurfaceMaking {
@@ -519,6 +443,22 @@ pub struct OutputLastWrite {
     pub stages: StageMask,
     /// Its accesses.
     pub accesses: AccessMask,
+}
+
+impl OutputLastWrite {
+    /// An output last written by a copy into it, left as the destination of a copy.
+    pub const COPY_WRITE: Self = Self {
+        layout: Layout::CopyDestination,
+        stages: StageMask::COPY,
+        accesses: AccessMask::COPY_WRITE,
+    };
+
+    /// An output last written as a colour attachment of a render pass, left in that layout.
+    pub const COLOR_WRITE: Self = Self {
+        layout: Layout::ColorTarget,
+        stages: StageMask::COLOR_OUTPUT,
+        accesses: AccessMask::COLOR_WRITE,
+    };
 }
 
 /// The final step of a present, one per path: what the caller gives `present` on the path of
@@ -591,6 +531,20 @@ pub trait SurfaceBackend: Send {
 
     /// The modes it announces.
     fn present_modes(&self) -> &[PresentMode];
+
+    /// Asks the system again what the surface carries (its formats with their colour spaces,
+    /// its modes), which `formats` and `present_modes` say from then on: off the image, at a
+    /// read asked of the surface (`docs/design/gpu.md` amendment 50 (h)). A realization whose
+    /// API fixes these lists for the life of a surface (a layer of Metal) keeps them: the
+    /// default; one whose system may change them (a chain of Vulkan or of DXGI moved to another
+    /// display, the reference set by a test) reads them again.
+    ///
+    /// # Errors
+    ///
+    /// What the API refused; `gpu.surface.window_unavailable`. The lists before are kept.
+    fn reread_capabilities(&mut self, _lent: &SurfaceTarget) -> Result<(), GpuError> {
+        Ok(())
+    }
 
     /// Its size, in pixels.
     fn extent(&self) -> [u32; EXTENT_AXES];

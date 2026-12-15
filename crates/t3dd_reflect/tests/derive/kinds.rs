@@ -101,7 +101,7 @@ pub struct Everything {
 }
 
 /// A value of every kind, at rest.
-fn everything() -> Result<Everything, Box<dyn std::error::Error>> {
+fn everything() -> Outcome<Everything> {
     Ok(Everything {
         on: false,
         small: 0,
@@ -248,8 +248,8 @@ fn a_type_of_each_kind() -> Outcome {
     assert!(
         field("target")?.flags.contains(
             FieldFlags::SAVED
-                .union(FieldFlags::ENTITY_REF)
-                .union(FieldFlags::REPLICATED)
+                .with(FieldFlags::ENTITY_REF)
+                .with(FieldFlags::REPLICATED)
         )
     );
     assert!(field("targets")?.flags.contains(FieldFlags::ENTITY_REF));

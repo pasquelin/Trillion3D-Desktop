@@ -20,13 +20,26 @@ kind = "socle"
 # the frozen registry and a source of calls, and the boundary reader gives its budget and its
 # bounds. t3dd_reflect is public: the resolved values of a set are a reflected value.
 # t3dd_module is public: the builder of an engine takes the modules present and the build mark.
-public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect", "t3dd_module"]
+# t3dd_alloc and t3dd_journal are public: the sets of settings of the memory and of the journal
+# hold their closed choices themselves (core.md amendment 78), as t3dd_command's do its own.
+public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_journal"]
 
 # The texts of the reflection (DEC-234): the descriptions of every command, setting and type, for a
 # development or test output; a shipped game is built without them. The marks of the build read it
 # in the resolved graph.
 [features]
 descriptions = ["t3dd_reflect/descriptions"]
+# The aids the tests of the crate and of the programs built on the facade share
+# (`test_support`: the launch of a host of a test, its folders of the user given as facts). Asked
+# only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md).
+test-support = []
+# The federation of the providers outside the host (docs/design/commandes.md, amendment 87 point
+# B10): the option of the registry of commands, the settings `command.provider.*` and the
+# commands `command.provider.*` (`t3dd_command::FEDERATION_SET`). Taken by the editor; a shipped
+# game does not take it.
+federation = ["t3dd_command/federation"]
 
 # The registry of settings, its application to the foundation and to the scheduler, and what a host
 # without a track serves MCP with (DEC-234): the foundation and its maths, its allocator, its tables
@@ -49,6 +62,19 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
 # The host of the modules of a host that runs a conductor (docs/design/core.md §3.7).
 t3dd_module = { path = "../t3dd_module" }
+# The four folders of the person, read once at the start (docs/design/core.md §3.7 step 1,
+# amendment 79): the rule the tooling reads too, without the facade.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
+
+# The stop signals of the system (docs/design/core.md amendment 53): on the systems of the Unix
+# family, SIGTERM, SIGINT and SIGHUP; under Windows, the console events.
+[target.'cfg(unix)'.dependencies]
+signal-hook = { workspace = true }
+# Whether the launcher ignores a stop signal, read before the engine listens to it.
+t3dd_unix_signal_disposition = { path = "../t3dd_unix_signal_disposition" }
+
+[target.'cfg(windows)'.dependencies]
+ctrlc = { workspace = true }
 
 # For the tests only, never in what the crate ships: the counter of the allocations of one
 # thread, for the test that proves a service lot where nothing changes allocates nothing; the
@@ -66,6 +92,11 @@ serde_json = { workspace = true }
 t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+# A system declared by hand and never built (`t3dd_ecs::test_support::system_by_hand`).
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency on
+# itself, never renamed.
+t3dd_engine = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true

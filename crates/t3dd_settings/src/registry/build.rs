@@ -15,8 +15,8 @@ use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultContext, DefaultRule, FieldBits, GroupName, MachineRule, OnlyIn, Scope, Selects,
-    SettingDecl, SettingSetDecl, Source, TakesEffect,
+    DefaultContext, DefaultRule, FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, Scope,
+    Selects, SettingDecl, SettingSetDecl, Source, TakesEffect, outweighs_admitted,
 };
 use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
@@ -25,8 +25,8 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
 use crate::registry::{
-    Ctx, ModuleState, Resolved, SetState, SettingInfo, SettingsRegistry, own_set, read_at,
-    scope_rank, write_at,
+    Ctx, ModuleState, Resolved, SETTING_MODULE, SetState, SettingInfo, SettingsRegistry, own_set,
+    read_at, scope_rank, write_at,
 };
 use crate::source::{
     EntryValue, FileError, FileLayer, ParsedSettingsFile, SourceEntry, SourceSnapshot, ValueOrigin,
@@ -74,6 +74,9 @@ pub enum SettingsError {
     DefaultCycle(Vec<&'static str>),
     /// A setting per key whose set of keys no one declared.
     UnknownKeySet(&'static str),
+    /// A rule `outweighs` of a set that links two settings of different scopes, or a setting
+    /// per key, named by the setting outweighed (`docs/design/reglages.md`, amendment 45).
+    OutweighsAcrossScopes(&'static str),
     /// A value of the command line refused, with the rank of its argument.
     CommandLine {
         /// The rank of the argument.
@@ -108,6 +111,17 @@ pub enum SettingsError {
         /// The rule it breaks.
         fault: KeySetFault,
     },
+    /// A setting of the simulation, of the registry itself (`setting.*`) or of the tooling
+    /// (`dev.*`) that takes the source for all the projects, which none of them ever does: the
+    /// rule of the derivation, held for a declaration written by hand (`docs/design/reglages.md`,
+    /// amendments 26 point 7 and 49).
+    AllProjectsNotAdmitted(&'static str),
+    /// A setting whose one source is the file for all the projects, which a shipped game, the CI
+    /// and a server never read: a constant for them (`docs/design/reglages.md`, amendment 49).
+    AllProjectsAlone(&'static str),
+    /// A file for all the projects given to a host of another profile than development, which
+    /// never reads one (`docs/design/reglages.md`, amendment 26, point 5): nothing of it posed.
+    AllProjectsAbsent(HostProfile),
 }
 
 /// The rule a set of keys breaks (`docs/design/reglages.md`, amendment 20).
@@ -190,6 +204,10 @@ impl SettingsError {
             Self::NotSimulation(_) => Some(codes::SOURCE_NOT_ALLOWED),
             Self::KeyDefaultRefused { refusal, .. } => refusal.code(),
             Self::BadName(_) | Self::Duplicate(_) | Self::OutsideDomain(_) => Some(codes::UNKNOWN),
+            Self::AllProjectsAbsent(_) => Some(codes::ALL_PROJECTS_ABSENT),
+            Self::AllProjectsNotAdmitted(_) | Self::AllProjectsAlone(_) => {
+                Some(codes::SOURCE_NOT_ALLOWED)
+            }
             _ => None,
         }
     }
@@ -237,6 +255,10 @@ impl fmt::Display for SettingsError {
             Self::UnknownKeySet(name) => {
                 write!(f, "`{name}` is per key of a set of keys no one declared")
             }
+            Self::OutweighsAcrossScopes(name) => write!(
+                f,
+                "the rule `outweighs` of its set links `{name}` to a setting of another scope, or per key"
+            ),
             Self::CommandLine {
                 argument,
                 refusal,
@@ -280,6 +302,20 @@ impl fmt::Display for SettingsError {
                 write_refusal(f, refusal, &[])
             }
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
+            Self::AllProjectsNotAdmitted(name) => write!(
+                f,
+                "`{name}` takes the source `all_projects`: a setting of the simulation, of the \
+                 registry (`setting.*`) or of the tooling (`dev.*`) never comes from the \
+                 all-projects file"
+            ),
+            Self::AllProjectsAlone(name) => write!(
+                f,
+                "`{name}` takes the source `all_projects` alone: a shipped game, the CI and a \
+                 server never read it; add `session`, `user` or `project`"
+            ),
+            Self::AllProjectsAbsent(profile) => {
+                f.write_str(&codes::all_projects_absent_text(*profile))
+            }
         }
     }
 }
@@ -315,9 +351,22 @@ pub struct CommandLineSetting {
 pub struct FreezeReport {
     /// The warnings and the errors that do not stop the start.
     pub notes: Vec<Note>,
-    /// The errors of the files, each at its place, with the path of its file.
-    pub file_errors: Vec<(Box<str>, FileError)>,
+    /// The errors of the files, each at its place: the faults of their reading, the lines
+    /// refused at the cap of every list or by the judgment of a set, each with the path of its
+    /// file and the layer it feeds, carried from where the error is born: what a host reads the
+    /// layer of a refusal from, never from a text.
+    pub file_errors: Vec<(Box<str>, FileLayer, FileError)>,
+    /// How many of the errors of each file in `file_errors`, the first of them, are faults of its
+    /// reading (the preparation of its source included), counted as a swap counts them
+    /// (`SwapOutcome::read_errors`): the others are entries the registry refused. A file with no
+    /// error is not named. The count holds for the first block of a file's errors: cutting
+    /// `file_errors` by it is exact for one file, or for the first file in error.
+    pub read_errors: Vec<(Box<str>, usize)>,
 }
+
+/// The lines refused, at the cap of every list or by the judgment of a set, each with the file it
+/// is written in (empty for a value a command or the command line gave) and the layer it feeds.
+pub(crate) type RefusedLines = Vec<(Box<str>, FileLayer, FileError)>;
 
 /// Whether the profile of the host is a shipped game.
 pub(crate) fn is_shipped(profile: HostProfile) -> bool {
@@ -338,9 +387,6 @@ pub struct SettingsBuilder {
     error: Option<SettingsError>,
 }
 
-/// The module that declares the settings of the registry itself.
-const REGISTRY_MODULE: ModuleName = ModuleName("setting");
-
 impl SettingsBuilder {
     /// A builder for the host `host`, of profile `profile`, with the directory of the known
     /// modules (to say `module_absent` of a domain of a module not taken). The settings of the
@@ -358,7 +404,7 @@ impl SettingsBuilder {
             command_line: Vec::new(),
             error: None,
         };
-        if let Err(error) = builder.add_set(REGISTRY_MODULE, own_set()) {
+        if let Err(error) = builder.add_set(SETTING_MODULE, own_set()) {
             builder.error = Some(error);
         }
         builder
@@ -388,6 +434,7 @@ impl SettingsBuilder {
         }) {
             return Err(SettingsError::UnknownKeySet(setting.name));
         }
+        self.check_outweighs(set)?;
         let keys = self
             .index
             .add_set(module, set, keep)
@@ -396,6 +443,31 @@ impl SettingsBuilder {
                 IndexRefusal::Duplicate(name) => SettingsError::Duplicate(name),
             })?;
         self.sets.push((module, set, keys));
+        Ok(())
+    }
+
+    /// The rule `outweighs` of `set` links only settings of one scope, none per key
+    /// (`docs/design/reglages.md`, amendment 45): judged on the default of the set for this
+    /// host, each field asked once; a pair the default does not show is set aside when the
+    /// registry reads it (`SettingsRegistry::outweighing`).
+    fn check_outweighs(&self, set: &'static SettingSetDecl) -> Result<(), SettingsError> {
+        let Some(rule) = set.outweighs else {
+            return Ok(());
+        };
+        let values = (set.new_default)(&DefaultContext {
+            host: self.host,
+            profile: self.profile,
+        });
+        for (at, setting) in set.settings.iter().enumerate() {
+            let Ok(field) = u16::try_from(at).map(FieldIndex) else {
+                break;
+            };
+            if let Some(other) = rule(&*values, field)
+                && !outweighs_admitted(set, field, other)
+            {
+                return Err(SettingsError::OutweighsAcrossScopes(setting.name));
+            }
+        }
         Ok(())
     }
 
@@ -484,6 +556,17 @@ impl SettingsBuilder {
         if let Some(error) = self.error {
             return Err(error);
         }
+        // The file for all the projects, given to a host without that source
+        // (`Source::read_by`), is refused whole, never posed (`docs/design/reglages.md`,
+        // amendment 26).
+        if !Source::AllProjects.read_by(self.profile)
+            && self
+                .files
+                .iter()
+                .any(|file| file.origin.layer == FileLayer::AllProjects)
+        {
+            return Err(SettingsError::AllProjectsAbsent(self.profile));
+        }
         let context = DefaultContext {
             host: self.host,
             profile: self.profile,
@@ -506,6 +589,7 @@ impl SettingsBuilder {
         registry.take_key_defaults()?;
         let order = registry.link()?;
         registry.order_scopes(&order);
+        registry.rank_derived_members();
         step_done("declarations");
         let mut report = FreezeReport::default();
         // The files are judged at the most the cap of every list admits, since the project may
@@ -606,6 +690,12 @@ fn key_twice(keys: &[DeclaredKey]) -> Option<KeySetFault> {
     None
 }
 
+/// The beginnings of the names of the settings that never take the source for all the projects:
+/// those of the registry itself and those of the tooling. The rule of the derivation
+/// (`t3dd_settings_macros`, which may not depend on this crate, holds its texts), held again at
+/// the freeze for a declaration written by hand.
+const NEVER_ALL_PROJECTS: &[&str] = &["setting.", "dev."];
+
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
 fn check_declaration(
@@ -634,6 +724,17 @@ fn check_declaration(
     }
     if setting.simulation && setting.scope != Scope::Track {
         return Err(SettingsError::SimulationNotPerTrack(name));
+    }
+    if setting.sources.contains(Source::AllProjects)
+        && (setting.simulation
+            || NEVER_ALL_PROJECTS
+                .iter()
+                .any(|start| name.starts_with(start)))
+    {
+        return Err(SettingsError::AllProjectsNotAdmitted(name));
+    }
+    if setting.sources.writable() == crate::decl::SourceSet::of(&[Source::AllProjects]) {
+        return Err(SettingsError::AllProjectsAlone(name));
     }
     match setting.takes_effect {
         TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } if reason.is_empty() => {
@@ -675,6 +776,9 @@ impl SettingsRegistry {
             user_origin: None,
             user_refused_lists: Vec::new(),
             session_list_files: Vec::new(),
+            all_projects: SourceSnapshot::default(),
+            all_projects_errors: Vec::new(),
+            all_projects_unreadable: false,
             project: SourceSnapshot::default(),
             platforms: Vec::new(),
             applying: Vec::new(),
@@ -800,6 +904,7 @@ impl SettingsRegistry {
             module: module_rank,
             keys: by_field,
             members: keys.to_vec(),
+            derived_members: Vec::new(),
             reference,
             changed: FieldBits::for_fields(decl.settings.len()),
             scoped,
@@ -932,6 +1037,25 @@ impl SettingsRegistry {
         }
         self.check_fact_cycles()?;
         self.order()
+    }
+
+    /// Ranks, in each set, its members whose default is a rule in the order of the
+    /// dependencies (`topo`, from `order`): a dry run recomputes them in that order, each rule
+    /// after what it reads.
+    fn rank_derived_members(&mut self) {
+        for at in 0..self.sets.len() {
+            let mut derived: Vec<SettingKey> = self.sets[at]
+                .members
+                .iter()
+                .copied()
+                .filter(|key| {
+                    self.info(*key)
+                        .is_some_and(|info| info.decl.default.is_derived())
+                })
+                .collect();
+            derived.sort_unstable_by_key(|key| self.info(*key).map_or(u32::MAX, |info| info.topo));
+            self.sets[at].derived_members = derived;
+        }
     }
 
     /// The settings `name` names: one setting, or every setting of a family (`prefix.*`).
@@ -1102,7 +1226,12 @@ impl SettingsRegistry {
         });
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
+            let read_errors = prepared.errors.len();
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
+            if prepared.layer == FileLayer::AllProjects {
+                self.all_projects_errors.clone_from(&prepared.errors);
+                self.all_projects_unreadable = prepared.whole_refused;
+            }
             if !prepared.errors.is_empty() {
                 // Each error keeps the file it comes from: two files may err at the same place.
                 let path = prepared
@@ -1110,9 +1239,14 @@ impl SettingsRegistry {
                     .origin
                     .as_ref()
                     .map_or_else(Box::default, |origin| origin.path.clone());
-                report
-                    .file_errors
-                    .extend(prepared.errors.drain(..).map(|error| (path.clone(), error)));
+                let layer = prepared.layer;
+                report.read_errors.push((path.clone(), read_errors));
+                report.file_errors.extend(
+                    prepared
+                        .errors
+                        .drain(..)
+                        .map(|error| (path.clone(), layer, error)),
+                );
             }
             for kept in &prepared.kept {
                 report.notes.push(Note {
@@ -1142,6 +1276,7 @@ impl SettingsRegistry {
                 }));
             }
             match prepared.layer {
+                FileLayer::AllProjects => self.all_projects = snapshot,
                 FileLayer::Project => self.project = snapshot,
                 FileLayer::Platform(name) => {
                     if self.platforms.iter().any(|held| held.name == name) {
@@ -1192,7 +1327,12 @@ impl SettingsRegistry {
         for mut list in held_lists {
             if entry_past_cap(&list.entry.value, cap) {
                 let error = list_refusal(&self.index, list.key, list.entry.origin);
-                report.file_errors.push((list.path, error));
+                let layer = if list.session {
+                    FileLayer::Session
+                } else {
+                    FileLayer::User
+                };
+                report.file_errors.push((list.path, layer, error));
                 if !list.session {
                     remember_refused(&mut self.user_refused_lists, list.key);
                 }
@@ -1211,8 +1351,8 @@ impl SettingsRegistry {
         }
     }
 
-    /// Refuses, in every layer the registry holds, each list past `cap`: the project, the
-    /// platforms, the files of profiles and the profiles compiled from them, the player, the
+    /// Refuses, in every layer the registry holds, each list past `cap`: the project, the file for
+    /// all the projects, the platforms, the files of profiles and the profiles compiled from them, the player, the
     /// session and its entries aimed at a world, an output or a user profile, born or not, and
     /// in each live context its scene or the file of its user profile. Each refusal goes to
     /// `refused` with the file of its entry (none for a value a command or the command line
@@ -1221,25 +1361,39 @@ impl SettingsRegistry {
     /// With `marks`, each setting refused is marked where its entry reached: it falls to the
     /// next source in the same pass. The one judgment of the layers at a cap, the freeze's and
     /// that of a swap that lowers the cap; a pass over their entries, linear in their items.
-    pub(crate) fn refuse_held_lists(
-        &mut self,
-        cap: u32,
-        refused: &mut Vec<(Box<str>, FileError)>,
-        marks: bool,
-    ) {
+    pub(crate) fn refuse_held_lists(&mut self, cap: u32, refused: &mut RefusedLines, marks: bool) {
         let common = refused.len();
         let index = &self.index;
         let leaving = &mut self.leaving;
-        let snapshots = core::iter::once(&mut self.project)
+        let snapshots = core::iter::once((FileLayer::Project, &mut self.project))
             .chain(
                 self.platforms
                     .iter_mut()
-                    .map(|platform| &mut platform.snapshot),
+                    .map(|platform| (FileLayer::Platform(platform.name), &mut platform.snapshot)),
             )
-            .chain(self.profile_files.iter_mut().map(|(_, snapshot)| snapshot));
-        for snapshot in snapshots {
-            refuse_in_snapshot(index, snapshot, cap, refused, leaving);
+            .chain(
+                self.profile_files
+                    .iter_mut()
+                    .map(|(layer, snapshot)| (*layer, snapshot)),
+            );
+        for (layer, snapshot) in snapshots {
+            refuse_in_snapshot(index, (layer, snapshot), cap, refused, leaving);
         }
+        // The file for all the projects: its refusals are said on its row too, kept with the
+        // faults of its reading (`docs/design/reglages.md`, amendment 49).
+        let all_projects = refused.len();
+        refuse_in_snapshot(
+            index,
+            (FileLayer::AllProjects, &mut self.all_projects),
+            cap,
+            refused,
+            leaving,
+        );
+        self.all_projects_errors.extend(
+            refused[all_projects..]
+                .iter()
+                .map(|(_, _, error)| error.clone()),
+        );
         // The profiles compiled from the files: each value names the file it is written in.
         for profile in self.book.profiles_mut() {
             let files = &profile.files;
@@ -1247,7 +1401,7 @@ impl SettingsRegistry {
                 index,
                 &mut profile.values,
                 cap,
-                |(_, entry)| files.get(entry.file).cloned().unwrap_or_default(),
+                |(_, entry)| crate::registry::profiles::profile_file(files, entry.file),
                 (refused, leaving),
             );
         }
@@ -1257,12 +1411,12 @@ impl SettingsRegistry {
         let user_file = self.user_origin.as_ref().map(|origin| &*origin.path);
         refuse_in_store(
             index,
-            &mut self.user,
+            (FileLayer::User, &mut self.user),
             cap,
             |_| user_file,
             (refused, leaving),
         );
-        for (_, error) in &refused[player..] {
+        for (_, _, error) in &refused[player..] {
             if let Some(key) = error.key {
                 remember_refused(&mut self.user_refused_lists, key);
             }
@@ -1270,7 +1424,7 @@ impl SettingsRegistry {
         let session_files = &self.session_list_files;
         refuse_in_store(
             index,
-            &mut self.session,
+            (FileLayer::Session, &mut self.session),
             cap,
             |key| crate::registry::sorted_get(session_files, key).map(|path| &**path),
             (refused, leaving),
@@ -1280,11 +1434,11 @@ impl SettingsRegistry {
             index,
             &mut self.deferred,
             cap,
-            |_| Box::default(),
+            |_| (Box::default(), FileLayer::Session),
             (refused, leaving),
         );
         if marks {
-            for (_, error) in &refused[common..] {
+            for (_, _, error) in &refused[common..] {
                 if let Some(key) = error.key {
                     self.mark_everywhere(key);
                 }
@@ -1308,9 +1462,10 @@ impl SettingsRegistry {
                 continue;
             };
             let first = refused.len();
-            refuse_in_snapshot(index, &mut context.own, cap, refused, leaving);
+            let own_layer = context.name.own_layer();
+            refuse_in_snapshot(index, (own_layer, &mut context.own), cap, refused, leaving);
             if matches!(ctx, Ctx::User(_)) {
-                for (_, error) in &refused[first..] {
+                for (_, _, error) in &refused[first..] {
                     if let Some(key) = error.key {
                         remember_refused(&mut context.refused_lists, key);
                     }
@@ -1320,11 +1475,11 @@ impl SettingsRegistry {
                 index,
                 &mut context.session,
                 cap,
-                |_| Box::default(),
+                |_| (Box::default(), FileLayer::Session),
                 (refused, leaving),
             );
             if marks {
-                for (_, error) in &refused[first..] {
+                for (_, _, error) in &refused[first..] {
                     if let Some(key) = error.key {
                         self.mark(key, ctx);
                     }
@@ -1648,6 +1803,7 @@ pub fn value_before_freeze(
             .iter()
             .filter(|file| {
                 let source = match file.origin.layer {
+                    FileLayer::AllProjects => Source::AllProjects,
                     FileLayer::Project => Source::Project,
                     FileLayer::User => Source::User,
                     FileLayer::Session => Source::Session,
@@ -1682,6 +1838,7 @@ fn layer_rank(layer: FileLayer) -> u8 {
     /// The layers, in the order files are installed: the rank of each is its place.
     #[derive(Clone, Copy)]
     enum Rank {
+        AllProjects,
         Project,
         Platform,
         EngineProfiles,
@@ -1692,6 +1849,7 @@ fn layer_rank(layer: FileLayer) -> u8 {
         Session,
     }
     (match layer {
+        FileLayer::AllProjects => Rank::AllProjects,
         FileLayer::Project => Rank::Project,
         FileLayer::Platform(_) => Rank::Platform,
         FileLayer::EngineProfiles => Rank::EngineProfiles,
@@ -1774,30 +1932,32 @@ impl HeldEntry for (Address, SettingKey, SourceEntry) {
 }
 
 /// Takes out of `entries` each list past `cap`, the others kept in their order. Each one goes
-/// to `refused` with the file `file_of` names for it, and its value to `leaving`, to be freed
-/// off the frame.
+/// to `refused` with the file and the layer `file_of` names for it, and its value to `leaving`,
+/// to be freed off the frame.
 fn refuse_lists_in<E: HeldEntry>(
     index: &DeclIndex,
     entries: &mut Vec<E>,
     cap: u32,
-    file_of: impl Fn(&E) -> Box<str>,
-    (refused, leaving): (&mut Vec<(Box<str>, FileError)>, &mut Vec<SettingValue>),
+    file_of: impl Fn(&E) -> (Box<str>, FileLayer),
+    (refused, leaving): (&mut RefusedLines, &mut Vec<SettingValue>),
 ) {
     for entry in entries.extract_if(.., |entry| entry_past_cap(entry.value(), cap)) {
         let error = list_refusal(index, entry.key(), entry.origin());
-        refused.push((file_of(&entry), error));
+        let (file, layer) = file_of(&entry);
+        refused.push((file, layer, error));
         if let EntryValue::Value(value) = entry.into_value() {
             crate::registry::release_into(value, leaving);
         }
     }
 }
 
-/// Takes out of `snapshot` each list past `cap`, an error of its file each (`refuse_lists_in`).
+/// Takes out of `snapshot`, the source of `layer`, each list past `cap`, an error of its file
+/// each (`refuse_lists_in`).
 fn refuse_in_snapshot(
     index: &DeclIndex,
-    snapshot: &mut SourceSnapshot,
+    (layer, snapshot): (FileLayer, &mut SourceSnapshot),
     cap: u32,
-    refused: &mut Vec<(Box<str>, FileError)>,
+    refused: &mut RefusedLines,
     leaving: &mut Vec<SettingValue>,
 ) {
     let file = snapshot.origin.as_ref().map(|origin| &*origin.path);
@@ -1805,7 +1965,7 @@ fn refuse_in_snapshot(
         index,
         &mut snapshot.values,
         cap,
-        |(_, entry)| file_of(entry.origin, file),
+        |(_, entry)| (file_of(entry.origin, file), layer),
         (refused, leaving),
     );
 }
@@ -1814,10 +1974,10 @@ fn refuse_in_snapshot(
 /// gives the file a setting's entry read from a file comes from.
 fn refuse_in_store<'f>(
     index: &DeclIndex,
-    store: &mut [Option<SourceEntry>],
+    (layer, store): (FileLayer, &mut [Option<SourceEntry>]),
     cap: u32,
     file: impl Fn(SettingKey) -> Option<&'f str>,
-    (refused, leaving): (&mut Vec<(Box<str>, FileError)>, &mut Vec<SettingValue>),
+    (refused, leaving): (&mut RefusedLines, &mut Vec<SettingValue>),
 ) {
     for (at, slot) in store.iter_mut().enumerate() {
         let (Some(key), Some(entry)) = (crate::registry::key_at(at), slot.as_ref()) else {
@@ -1828,6 +1988,7 @@ fn refuse_in_store<'f>(
         }
         refused.push((
             file_of(entry.origin, file(key)),
+            layer,
             list_refusal(index, key, entry.origin),
         ));
         if let Some(SourceEntry {
@@ -1852,17 +2013,12 @@ fn file_of(origin: ValueOrigin, file: Option<&str>) -> Box<str> {
 /// The error of the entry of `key` posed at `origin`, a list past the cap of every list: the
 /// code and the message of an entry the registry refuses, at its place.
 fn list_refusal(index: &DeclIndex, key: SettingKey, origin: ValueOrigin) -> FileError {
-    FileError {
-        code: codes::LIST_TOO_LONG,
-        at: match origin {
-            ValueOrigin::File(place) => place,
-            _ => Default::default(),
-        },
-        message: Box::from(index.name(key)),
-        key: Some(key),
-        element: None,
-        further: Vec::new(),
-    }
+    FileError::of_entry(
+        codes::LIST_TOO_LONG,
+        origin.place(),
+        Box::from(index.name(key)),
+        Some(key),
+    )
 }
 
 /// Keeps `key` among the settings whose list a file of the player gave and the registry
@@ -1938,6 +2094,26 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The beginnings of the names the derivation keeps from the file for all the projects, read
+    /// from its source: `t3dd_settings_macros` exports macros only, so the two lists are one by
+    /// this comparison (`docs/design/reglages.md`, amendment 49, point 15).
+    #[test]
+    fn the_derivation_and_the_freeze_keep_the_same_settings_from_all_projects() {
+        const EXPAND: &str = include_str!("../../../t3dd_settings_macros/src/expand.rs");
+        let start = EXPAND
+            .find("const NEVER_ALL_PROJECTS")
+            .unwrap_or_else(|| panic!("the list of the derivation"));
+        let list = &EXPAND[start..];
+        let list = &list[..list.find("];").unwrap_or(list.len())];
+        // Each item is `("<beginning>", "<why>")`: the first text after each `(`.
+        let written: Vec<&str> = list
+            .split('(')
+            .skip(1)
+            .filter_map(|item| item.split('"').nth(1))
+            .collect();
+        assert_eq!(written, NEVER_ALL_PROJECTS);
+    }
 
     #[test]
     fn slow_freeze_names_each_step_and_its_time() {

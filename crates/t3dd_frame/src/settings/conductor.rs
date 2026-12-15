@@ -10,8 +10,9 @@
 
 use t3dd_base::{NameKey, Rate};
 use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names;
 use t3dd_settings::{
-    CombinationError, FactView, SettingRef, SettingSetValue, SettingType, SettingValue, Settings,
+    CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
 };
 
 use crate::clock::{ClockMode, StepMode};
@@ -29,6 +30,10 @@ pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 /// most steps pending (`frame.pipeline.max_pending_ticks`), whose rule `auto` is
 /// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
 pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
+
+/// The name of `frame.sim.rate_hz`, which the rules of the settings of other modules read: the
+/// name its declaration holds, never a copy of it (`frame.md` amendment 54, point 1).
+pub const SIM_RATE_SETTING: &str = FrameSimSettings::RATE_HZ_NAME;
 
 /// Setting bound (frame.sim.rate_hz): the fewest steps per second of a track, one.
 pub const SIM_RATE_LOWEST: Rate = Rate::whole(1);
@@ -113,15 +118,10 @@ pub struct FrameTracksSettings {
     pub limit: u16,
 }
 
-/// The full name of `setting`, at compile time.
-const fn setting_name(setting: SettingRef) -> &'static str {
-    setting.set.settings[setting.field.index()].name
-}
-
 /// The settings a room at start above the most tracks puts in cause.
 const TRACKS_IN_CAUSE: &[&str] = &[
-    setting_name(FrameTracksSettings::INITIAL),
-    setting_name(FrameTracksSettings::LIMIT),
+    FrameTracksSettings::INITIAL_NAME,
+    FrameTracksSettings::LIMIT_NAME,
 ];
 
 /// The check of the set `frame.tracks`: the room at start within the most tracks, judged by
@@ -162,6 +162,16 @@ pub struct FramePipelineSettings {
               scope = track, sources = "project", writer = author,
               takes_effect = reload(resource("frame_slots"), reason = "the ring of the track and its bounds of catching up are taken at its next lot of service"))]
     pub max_pending_ticks: Option<u32>,
+
+    /// What a trim keeps of the room of each lane of a free slot of the track, in thousandths of
+    /// what the lane held at its last lot, its need: the rest goes back to the system, on a
+    /// worker, at the lot of service that trims.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: a trim gives back what passes the need of the last lot of each free slot, so that a lot of the same size allocates nothing after; a project that wants everything back for a track set aside lowers it",
+              scope = track, sources = "project, user", writer = author,
+              takes_effect = next_boundary)]
+    pub trim_keep_permille: u32,
 }
 
 /// The settings `frame.sim.*` that bound catching up and dropping time.
@@ -226,7 +236,7 @@ pub struct FrameSimSettings {
 }
 
 /// The settings a rate outside its bounds puts in cause.
-const RATE_IN_CAUSE: &[&str] = &[setting_name(FrameSimSettings::RATE_HZ)];
+const RATE_IN_CAUSE: &[&str] = &[FrameSimSettings::RATE_HZ_NAME];
 
 /// The check of the set `frame.sim`: the rate within its bounds, which a `Rate` holds in the
 /// check of its set.
@@ -234,14 +244,20 @@ fn sim_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match set.read(FrameSimSettings::RATE_HZ.field) {
         SettingValue::Rate(rate) if !rate_within_bounds(rate) => Err(CombinationError {
             settings: RATE_IN_CAUSE,
-            reason: "the steps per second of a track lie outside the bounds `setting.describe frame.sim.rate_hz` gives",
+            reason: t3dd_base::joined_text!(
+                "the steps per second of a track lie outside the bounds `setting.describe ",
+                FrameSimSettings::RATE_HZ_NAME,
+                "` gives"
+            ),
         }),
         _ => Ok(()),
     }
 }
 
-/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, by exact products.
-fn rate_within_bounds(rate: Rate) -> bool {
+/// Whether `rate` lies within `SIM_RATE_LOWEST` and `SIM_RATE_HIGHEST`, the bounds the
+/// declaration of `frame.sim.rate_hz` gives, by exact products: what a track asked at another rate
+/// than the main track's is held to (`docs/design/core.md` amendment 59).
+pub fn rate_within_bounds(rate: Rate) -> bool {
     // `a.num × b.den`: `a ≤ b` exactly when `cross(a, b) ≤ cross(b, a)`, the denominators
     // positive.
     let cross = |a: Rate, b: Rate| u64::from(a.num()) * u64::from(b.den());
@@ -333,6 +349,60 @@ pub struct FrameOutputSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
     pub phase_master: NameKey,
+    /// How long a stage that may skip goes without being shown before it counts as hidden (a
+    /// window reduced, a view nobody shows), beside `hidden_after_periods` of its own periods:
+    /// every image launched, or a rest for want of news, shows it, and a stage at rest is never
+    /// hidden. A hidden stage costs nothing more: its runs of publications close, and it receives
+    /// the whole scene when it draws again (`frame.md` amendment 38 point 2 (i)).
+    #[reflect(range(1..=600_000), unit = "ms")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: half a second without being shown is no drawing a person follows, and bounds what a hidden stage costs; a stage slower than that is judged on its own periods",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub hidden_after_ms: u32,
+    /// The periods of its own a stage that may skip goes without being shown, past which, and
+    /// past `hidden_after_ms`, it counts as hidden: one image late is a stage that lags, two in a
+    /// row one that no longer draws at its cadence. At least two: at one, an image a hair late
+    /// would hide a stage that draws (`frame.md` amendment 38 point 9).
+    #[reflect(range(2..=1000), unit = "count(periods)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: one image late is a stage that lags; two in a row, one that no longer draws at its cadence",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the conductor reads it when it is made"))]
+    pub hidden_after_periods: u32,
+}
+
+/// The settings `frame.output.*` of the board of the outputs (`OutputBoard`): its places of
+/// activity, read when a stage is added, and the requests of stages it holds in flight, read when
+/// it is made.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.output_board_settings", version = 1, default)]
+#[settings(domain = "frame.output", group = none)]
+pub struct OutputBoardSettings {
+    /// The places of activity of an output stage: the modules that hold the image of the stage
+    /// moving (a camera, the effects, the interface, the accumulation of the render) each take
+    /// one, given back when their key drops at the end of their module. Reserved when the stage
+    /// is added: no allocation when a place is taken. Past them, a module is refused
+    /// (`frame.activity_holders_full`) and draws by its requests.
+    #[reflect(range(1..=1024), unit = "count(holders)")]
+    #[setting(default = 32, machine = none,
+              origin = "reasoning: a few modules per stage hold an activity (camera, effects, interface, temporal render), and each place comes back when its key drops at the end of its module: stops and restarts never use them up (frame.md amendment 22 point 3)",
+              scope = output, sources = "project", writer = author,
+              takes_effect = reload(resource("output_activity"), reason = "the places of a stage are reserved when the stage is added"))]
+    pub activity_holders_max: u32,
+
+    /// The requests of an output stage in flight on the board: asked by a module
+    /// (`OutputBoard::add_stage`) and whose answer the module has not read yet. It bounds the
+    /// queue of the requests and their cases of answer together, never the stages alive: a case
+    /// comes back as soon as its module reads the answer. Past it, the request comes back whole
+    /// to its module, which asks again at its next point of service. Not in effect yet: the board
+    /// keeps the declared value.
+    #[reflect(range(1..=256), unit = "count(requests)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: an editor that opens its layout again asks its main window and its floating panels at once, about half a dozen, doubled for the margin; a request past the bound comes back to its module, which asks again, never lost (frame.md amendment 39 point 8)",
+              sources = "project", writer = author,
+              takes_effect = reload(host, reason = "not in effect yet: the board keeps the declared value, its queue reserved when it is made"))]
+    pub stage_requests_max: u32,
 }
 
 /// The settings `frame.pacing.*` that the conductor reads.
@@ -386,7 +456,7 @@ pub struct FrameWaitSettings {
     /// or `futex_deadline` (Linux and Android). By default, the rule of the system: helpers
     /// under Windows and Xbox, a park elsewhere. A method the system does not carry is refused
     /// when the host builds the wait (`frame.wait_method_unavailable`).
-    #[setting(default = derived(wait_method_rule, reads = ["os"]),
+    #[setting(default = derived(wait_method_rule, reads = [fact_names::OS]),
               origin = "to_measure: bench/prep-frame-attente (Q-W1)",
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
@@ -394,7 +464,7 @@ pub struct FrameWaitSettings {
 
     /// The margin before a deadline the method `park_then_spin` spins over, after its park.
     #[reflect(range(0..=2000), unit = "us")]
-    #[setting(default = derived(wait_margin_rule, reads = ["os"]),
+    #[setting(default = derived(wait_margin_rule, reads = [fact_names::OS]),
               origin = "measure: bench/resultats/P1/prep-frame-attente.json (Q-W1, the measuring machine only): no margin from 25 to 500 us brings the 99th centile under 50 us, and 500 us costs 36 % of a core at a deadline of 1 ms; the other platforms: to_measure",
               sources = "platform", writer = author,
               takes_effect = next_boundary)]
@@ -456,45 +526,65 @@ mod tests {
 
     /// The settings whose §9 says already that they take effect when the host starts.
     const AT_START_BY_THE_DESIGN: [&str; 3] = [
-        "frame.tracks.initial",
-        "frame.wait.precision_window",
-        "frame.wait.helper_slice_ms",
+        FrameTracksSettings::INITIAL_NAME,
+        FrameWaitSettings::PRECISION_WINDOW_NAME,
+        FrameWaitSettings::HELPER_SLICE_MS_NAME,
     ];
 
-    /// The eleven settings of the clock of a track and the three of the wait, and when each
-    /// takes effect (§9): seven at the next boundary, five with the ring of the track, two with a
-    /// new anchor of its clock.
-    const OF_THE_CLOCK: [(&str, TakesEffectAt); 14] = [
-        ("frame.sim.rate_hz", TakesEffectAt::Reload(TRACK_CLOCK)),
-        ("frame.sim.step_mode", TakesEffectAt::Boundary),
-        ("frame.wait.method", TakesEffectAt::Boundary),
-        ("frame.wait.spin_margin_us", TakesEffectAt::Boundary),
-        ("frame.wait.play_slice_us", TakesEffectAt::Boundary),
-        ("frame.time_scale", TakesEffectAt::Boundary),
+    /// The eleven settings of the clock of a track, the three of the wait and the one of the trim
+    /// of the ring, and when each takes effect (§9): eight at the next boundary, five with the
+    /// ring of the track, two with a new anchor of its clock.
+    const OF_THE_CLOCK: [(&str, TakesEffectAt); 15] = [
         (
-            "frame.sim.variable.min_step_fraction",
+            FrameSimSettings::RATE_HZ_NAME,
+            TakesEffectAt::Reload(TRACK_CLOCK),
+        ),
+        (FrameSimSettings::STEP_MODE_NAME, TakesEffectAt::Boundary),
+        (FrameWaitSettings::METHOD_NAME, TakesEffectAt::Boundary),
+        (
+            FrameWaitSettings::SPIN_MARGIN_US_NAME,
             TakesEffectAt::Boundary,
         ),
-        ("frame.sim.variable.max_step_ticks", TakesEffectAt::Boundary),
         (
-            "frame.sim.catchup_span_ms",
+            FrameWaitSettings::PLAY_SLICE_US_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (FrameTimeSettings::TIME_SCALE_NAME, TakesEffectAt::Boundary),
+        (
+            FrameVariableStepSettings::MIN_STEP_FRACTION_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameVariableStepSettings::MAX_STEP_TICKS_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameSimSettings::CATCHUP_SPAN_MS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         (
-            "frame.sim.max_ticks_per_job",
+            FrameSimSettings::MAX_TICKS_PER_JOB_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         (
-            "frame.sim.max_backlog_ticks",
-            TakesEffectAt::Reload(FRAME_SLOTS),
-        ),
-        ("frame.sim.backlog_lots", TakesEffectAt::Reload(FRAME_SLOTS)),
-        (
-            "frame.pipeline.max_pending_ticks",
+            FrameSimSettings::MAX_BACKLOG_TICKS_NAME,
             TakesEffectAt::Reload(FRAME_SLOTS),
         ),
         (
-            "frame.lockstep.substeps",
+            FrameSimSettings::BACKLOG_LOTS_NAME,
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        (
+            FramePipelineSettings::MAX_PENDING_TICKS_NAME,
+            TakesEffectAt::Reload(FRAME_SLOTS),
+        ),
+        // Read by node S5 at the next trim (`frame.md` amendment 21 point 5 (d)).
+        (
+            FramePipelineSettings::TRIM_KEEP_PERMILLE_NAME,
+            TakesEffectAt::Boundary,
+        ),
+        (
+            FrameLockstepSettings::SUBSTEPS_NAME,
             TakesEffectAt::Reload(TRACK_CLOCK),
         ),
     ];
@@ -506,9 +596,10 @@ mod tests {
         Reload(ReloadTarget),
     }
 
-    /// The ten settings the conductor reads when it is made take effect when the host starts,
+    /// The twelve settings the conductor reads when it is made take effect when the host starts,
     /// none promising an effect it does not have; the nine of the
-    /// clock of a track take effect as the §9 says, by the resources the loop reloads.
+    /// clock of a track take effect as the §9 says, by the resources the loop reloads, and the
+    /// share a trim keeps at the next trim.
     #[test]
     fn each_setting_takes_effect_when_the_conductor_is_made() {
         let (mut at_start, mut of_the_clock) = (0, 0);
@@ -543,12 +634,12 @@ mod tests {
             }
         }
         assert_eq!(
-            at_start, 10,
+            at_start, 12,
             "the settings the conductor reads when it is made"
         );
         assert_eq!(
-            of_the_clock, 14,
-            "the settings of the clock of a track and of the wait"
+            of_the_clock, 15,
+            "the settings of the clock of a track, of the wait and of the trim of the ring"
         );
     }
 }

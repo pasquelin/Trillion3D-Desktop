@@ -1,5 +1,5 @@
-//! What the tests of the facade share: the wait for a fact, bounded by a count of looks, never by a
-//! delay; the folder of a test, removed at its end, with its project and the three folders of the
+//! What the tests of the facade share: the wait for a fact, under the bound of a wait of the
+//! tests; the folder of a test, removed at its end, with its project and the three folders of the
 //! user (configuration, data, cache) given as facts, so that nothing of the person running the
 //! tests is read or written; one test at a time; the loop of a host served on a thread of its
 //! own; the rest of that loop, and a record of the journal written at rest.
@@ -9,21 +9,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
-use t3dd_engine::{HostLaunch, HostState, LoopWaker, RunningHost, start};
+use t3dd_engine::test_support::{launch_arguments, user_folders};
+use t3dd_engine::{HostLaunch, HostState, LoopWaker, ProgramCommands, RunningHost, start};
 use t3dd_journal::{JournalFilter, SubjectFilter};
 use t3dd_settings::SettingSetDecl;
 
-/// The looks a test gives a fact before it fails: past them, the fact never comes.
-const LOOKS: usize = 1 << 26;
+/// The host a start gives, or the test fails with its refusal.
+pub fn started(outcome: Result<RunningHost, t3dd_engine::EngineError>) -> RunningHost {
+    outcome.unwrap_or_else(|error| panic!("the host starts: {}", t3dd_engine::error_text(&error)))
+}
 
-/// Waits for `fact`, the thread yielding between two looks; fails past `LOOKS` looks.
+/// Waits for `fact`, the thread yielding between two looks; fails past `TEST_WAIT_LIMIT`.
 pub fn wait_for(what: &str, mut fact: impl FnMut() -> bool) {
     wait_for_value(what, || fact().then_some(()));
 }
 
 /// Waits for the value `look` gives, the thread yielding between two looks; fails past
-/// `LOOKS` looks.
+/// `TEST_WAIT_LIMIT`.
 pub fn wait_for_value<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
     match look_for(look) {
         Some(value) => value,
@@ -31,16 +35,15 @@ pub fn wait_for_value<T>(what: &str, look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-/// The value `look` gives, the thread yielding between two looks; `None` past `LOOKS` looks,
-/// for a caller that says more of the fact that never came.
+/// The value `look` gives, the thread yielding between two looks; `None` past
+/// `TEST_WAIT_LIMIT`, for a caller that says more of the fact that never came.
 pub fn look_for<T>(mut look: impl FnMut() -> Option<T>) -> Option<T> {
-    for _ in 0..LOOKS {
-        if let Some(value) = look() {
-            return Some(value);
-        }
-        std::thread::yield_now();
-    }
-    None
+    let mut value = None;
+    let _came = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+        value = look();
+        value.is_some()
+    });
+    value
 }
 
 /// Waits for `line` in the file of the journal `file`, `step` run before each look: what moves
@@ -54,13 +57,10 @@ pub fn wait_for_line(file: &Path, line: &str, mut step: impl FnMut()) {
     });
 }
 
-/// Numbers the folders of the tests of a process apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// A project of a test, in a folder of its own, removed at the end, failed or not.
 pub struct Project {
     /// The folder of the test.
-    pub root: PathBuf,
+    folder: TestFolder,
     /// The name of the folder of the project, under the folder of the test.
     name: &'static str,
 }
@@ -76,62 +76,39 @@ impl Project {
     pub fn named(name: &'static str, project_toml: Option<&str>) -> Self {
         let project = Self {
             name,
-            root: std::env::temp_dir().join(format!(
-                "t3dd-engine-{}-{}",
-                std::process::id(),
-                FOLDERS.fetch_add(1, Ordering::Relaxed)
-            )),
+            folder: TestFolder::new("t3dd-engine"),
         };
-        let made = project
-            .user_folders()
+        let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
-            .chain([project.folder().join("settings")]);
+            .chain([project.folder().join(t3dd_settings::SETTINGS_FOLDER)]);
         for folder in made {
             if let Err(error) = std::fs::create_dir_all(&folder) {
                 panic!("the folder of a test is made: {error}");
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(project.folder().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(project.folder().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }
         project
     }
 
+    /// The folder of the test.
+    pub fn root(&self) -> &Path {
+        self.folder.path()
+    }
+
     /// The folder of the project.
     pub fn folder(&self) -> PathBuf {
-        self.root.join(self.name)
-    }
-
-    /// The folder of configuration of the user, given as a fact: the root `user`.
-    pub fn user(&self) -> PathBuf {
-        self.root.join("user")
-    }
-
-    /// The three folders of the user, by the name of their fact, under the folder of the test.
-    fn user_folders(&self) -> [(&'static str, PathBuf); 3] {
-        [
-            ("os.user_config_dir", self.user()),
-            ("os.user_data_dir", self.root.join("data")),
-            ("os.user_cache_dir", self.root.join("cache")),
-        ]
+        self.root().join(self.name)
     }
 
     /// The arguments of a launch on this project, then `more`.
     pub fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let mut arguments = vec![
-            String::from("--project"),
-            self.folder().display().to_string(),
-        ];
-        arguments.extend(
-            self.user_folders()
-                .iter()
-                .map(|(fact, folder)| format!("--fact={fact}={}", text(folder))),
-        );
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
+        launch_arguments(self.root(), &self.folder(), more)
     }
 
     /// What launches a host of the kind `tool` on this project with `more`, passing `sets`.
@@ -141,21 +118,13 @@ impl Project {
             profile: HostProfile::Headless,
             arguments: self.arguments(more),
             sets,
+            program: ProgramCommands::NONE,
         }
     }
 
     /// A host started on this project with `more`, passing `sets`.
     pub fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
-        match start(self.launching(more, sets)) {
-            Ok(host) => host,
-            Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-        }
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.root);
+        started(start(self.launching(more, sets)))
     }
 }
 
@@ -240,8 +209,12 @@ pub struct RestLook {
     pub armed: bool,
     /// A drain of the journal is posted and not ended.
     pub drain_on_its_way: bool,
-    /// A ring of the journal is marked as holding records.
-    pub ring_marked: bool,
+    /// Something written waits for a drain the loop at rest must be woken for: a ring marked by a
+    /// record of a thread that runs, or a request for the file
+    /// (`t3dd_journal::test_support::record_waits_for_a_drain`). A ring whose thread ended is
+    /// not read (`core.md` amendment 35 point 13): the end of a worker of a host stopped earlier
+    /// may land at any rest.
+    pub record_waits: bool,
     /// The counts of the loop.
     pub counts: RestCounts,
 }
@@ -257,7 +230,7 @@ impl RestLook {
             armed,
             asleep: state.asleep(),
             drain_on_its_way: t3dd_engine::journal_drain_on_its_way(),
-            ring_marked: t3dd_journal::any_ring_pending(),
+            record_waits: t3dd_journal::test_support::record_waits_for_a_drain(),
             counts: RestCounts {
                 lots: state.lots(),
                 sleeps: state.sleeps(),
@@ -268,9 +241,10 @@ impl RestLook {
     }
 
     /// Whether the loop rests: asleep and armed, so that no wake of this rest is on its way,
-    /// no drain on its way, no ring marked.
+    /// no drain on its way, and nothing written that waits for a drain the loop must be woken
+    /// for.
     pub fn at_rest(&self) -> bool {
-        self.asleep && self.armed && !self.drain_on_its_way && !self.ring_marked
+        self.asleep && self.armed && !self.drain_on_its_way && !self.record_waits
     }
 }
 

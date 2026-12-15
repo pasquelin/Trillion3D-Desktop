@@ -2,6 +2,7 @@
 //! de référence »). Every number is decoded in the type of its field, every text is seen; the
 //! sums must be equal between candidates, or the measure is wrong.
 
+use crate::fields;
 use serde_json::{Value, json};
 
 /// The field whose numbers are double precision; every other float is single precision.
@@ -124,8 +125,8 @@ impl Checksum {
 
     pub fn to_json(self) -> Value {
         json!({
-            "objects": self.objects,
-            "blocks": self.blocks,
+            fields::OBJECTS: self.objects,
+            fields::BLOCKS: self.blocks,
             "numbers": self.numbers,
             // As text: a JSON number past 2^53 loses digits in many readers.
             "number_bits": self.number_bits.to_string(),

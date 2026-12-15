@@ -2,6 +2,7 @@
 //! same for two builds whose keys differ, NaN brought to one pattern, `-0.0` kept.
 
 use t3dd_base::StableId;
+use t3dd_base::test_support::Outcome;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{
     ComponentFilter, EcsError, EcsRules, EntityHandle, FingerprintForm, FingerprintsWritten,
@@ -9,7 +10,7 @@ use t3dd_ecs::{
 };
 
 use crate::support::{
-    Aim, Holds, Mood, Nothing, One, Outcome, Position, Two, Velocity, Visible, Zone, at, rules,
+    Aim, Holds, Mood, Nothing, One, Position, Two, Velocity, Visible, Zone, at, rules,
     rules_with_chunk, test_types, test_world, types_with_extra_first,
 };
 

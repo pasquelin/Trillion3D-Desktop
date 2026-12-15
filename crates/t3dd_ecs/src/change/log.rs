@@ -13,9 +13,16 @@
 //! the bound is kept until its step ends, counted, and goes at the next step. Out of a step (a
 //! world that never steps: a tool, a test), the bound holds record by record.
 //!
-//! The segments are marks in one ring of records whose room is kept: once its high mark is
-//! reached, the log allocates nothing, however many steps go by; a loader makes room before a
-//! batch (`World::reserve_rows`, `World::reserve_log`).
+//! The segments are marks in two rings of records — every record, and the removals again —
+//! whose room is kept: once their high marks are reached, the log allocates nothing, however
+//! many steps go by; a loader makes room before a batch (`World::reserve_rows`,
+//! `World::reserve_log`).
+//!
+//! The removals — the destructions and the components removed — are written a second time in a
+//! ring of their own, segmented by the same marks, kept on the same window, counted in the same
+//! bound and read with the same rule of the gap (docs/design/ecs.md amendment 31 point 45): a
+//! reader of the removals alone (`World::removals_since`) walks them only, never the creations,
+//! the additions or the links. A creation writes nothing more.
 
 use crate::held::bytes_of;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -25,12 +32,13 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_settings::SettingRef;
 
 use crate::change::{VersionRange, WorldVersion};
-use crate::entity::observer::StructureRecord;
+use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::registry::KeyMap;
 use crate::registry::error::{BoundValue, EcsError};
 use crate::settings::EcsLogSettings;
 
-/// The memory account of the structure log: the room of its ring of records.
+/// The memory account of the structure log: the room of its two rings of records and of the
+/// table of its segments.
 pub(crate) const LOG_ACCOUNT: &str = "ecs.log";
 
 /// Fixed (structure): the segments of steps the table holds past the window of steps
@@ -65,6 +73,48 @@ const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
 /// the bound.
 const RING_GROWTH: usize = 2;
 
+/// What a cut out of a step leaves at most: the bytes of the bound, and the records of each
+/// ring, by its rank (`Ring::rank`).
+#[derive(Clone, Copy, Debug)]
+struct CutLimits {
+    bytes: u64,
+    records: [usize; Ring::COUNT],
+}
+
+impl CutLimits {
+    /// The bound of bytes alone.
+    const fn bytes(bytes: u64) -> Self {
+        Self {
+            bytes,
+            records: [usize::MAX; Ring::COUNT],
+        }
+    }
+}
+
+/// Sets the room of `ring` to `room` records, out of a step: grown when it is more, given back
+/// when it is less (its records then fit in it); nothing when it is the room it has.
+fn set_room(ring: &mut VecDeque<StructureRecord>, room: usize) {
+    if room > ring.capacity() {
+        ring.reserve_exact(room - ring.len());
+    } else if room < ring.capacity() {
+        ring.shrink_to(room.max(ring.len()));
+    }
+}
+
+/// The records at the end of `records` that hold, their removals counted twice (they are
+/// written in both rings), in `most` records.
+fn tail_within(records: &[StructureRecord], most: usize) -> usize {
+    let mut taken = 0_usize;
+    records
+        .iter()
+        .rev()
+        .take_while(|record| {
+            taken = taken.saturating_add(1 + usize::from(is_removal(record)));
+            taken <= most
+        })
+        .count()
+}
+
 /// Refuses a window `value` a reader of the structure log asks for past `most`, the bound of
 /// `setting`: the refusal says the range of a request, from the least value of the type (0
 /// withdraws a request), formed on the refusal only.
@@ -85,6 +135,15 @@ fn at_most(setting: SettingRef, value: u32, most: u32) -> Result<(), EcsError> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LogReaderId(pub &'static str);
 
+/// A place in the log: the record of rank `rank` among those of the version `version`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) struct LogPosition {
+    /// The version.
+    pub(crate) version: WorldVersion,
+    /// The rank among the records of that version.
+    pub(crate) rank: u32,
+}
+
 /// What a read of the log found besides its records.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct LogRead {
@@ -93,6 +152,64 @@ pub struct LogRead {
     pub gap: Option<VersionRange>,
     /// The records given.
     pub records: u64,
+}
+
+/// Whether `record` says a removal: an entity destroyed or a component removed, what the
+/// second ring of the log keeps; never a creation, an addition or a link.
+pub(crate) fn is_removal(record: &StructureRecord) -> bool {
+    matches!(
+        record.kind(),
+        StructureKind::Destroy | StructureKind::Remove
+    )
+}
+
+/// The removals among `records`.
+fn removals_in(records: &[StructureRecord]) -> usize {
+    records.iter().filter(|record| is_removal(record)).count()
+}
+
+/// The version of the last removal the log was given, in a word of the storage read without
+/// borrowing the log: a reader of the removals with nothing after its version returns at once
+/// (docs/design/ecs.md amendment 31 point 45). Written by the exclusive code once the records
+/// are in the log, or said a gap when the log could not take them; it only grows.
+#[derive(Debug, Default)]
+pub(crate) struct LastRemoval(AtomicU64);
+
+impl LastRemoval {
+    /// A removal was given to the log at `version`.
+    pub(crate) fn note(&self, version: u64) {
+        self.0.fetch_max(version, Ordering::Release);
+    }
+
+    /// Whether a removal was given to the log after `since`: one atomic load.
+    pub(crate) fn after(&self, since: WorldVersion) -> bool {
+        self.0.load(Ordering::Acquire) > since.0
+    }
+}
+
+/// One of the two rings of the log, its rank the index of what the log keeps per ring.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Ring {
+    /// Every record.
+    Changes,
+    /// The removals alone, written a second time.
+    Removals,
+}
+
+t3dd_base::define_choice_table!(pub(crate) Ring { Changes, Removals });
+
+impl Ring {
+    /// The rings of the log: a removal is written in each, so a record cut frees at most this
+    /// many.
+    const COUNT: usize = Ring::ALL.len();
+
+    /// The other ring.
+    const fn other(self) -> Ring {
+        match self {
+            Ring::Changes => Ring::Removals,
+            Ring::Removals => Ring::Changes,
+        }
+    }
 }
 
 /// One segment: the records of one step, or those made out of a step at one version of a
@@ -104,6 +221,9 @@ struct Segment {
     base: u64,
     /// Its records, the first ones of the ring after those of the older segments.
     len: usize,
+    /// Its removals, the first ones of the ring of the removals after those of the older
+    /// segments: each also one of its records.
+    removals: usize,
     /// Whether it is the segment of a step, which the window counts.
     step: bool,
 }
@@ -113,12 +233,22 @@ impl Segment {
     fn version_of(&self, record: &StructureRecord) -> u64 {
         self.base.saturating_add(u64::from(record.node()))
     }
+
+    /// Its records in `ring`.
+    fn len_in(&self, ring: Ring) -> usize {
+        match ring {
+            Ring::Changes => self.len,
+            Ring::Removals => self.removals,
+        }
+    }
 }
 
 /// The structure log of a world.
 pub(crate) struct StructureLog {
     /// The records of the segments kept, the oldest first.
     records: VecDeque<StructureRecord>,
+    /// The removals among them, written a second time, the oldest first.
+    removals: VecDeque<StructureRecord>,
     /// The segments kept, the oldest first.
     segments: VecDeque<Segment>,
     /// The segments of steps among them, the step under way included.
@@ -132,6 +262,8 @@ pub(crate) struct StructureLog {
     oversized: AtomicU64,
     /// The records a loader made room for, not written yet.
     promised: usize,
+    /// The removals a loader made room for in their ring, not written yet.
+    promised_removals: usize,
     /// The segments the table keeps room for: those of the current window (the rule of the
     /// world and the readers living) and of the boundaries between its steps, never past what
     /// `ecs.log.max_bytes` holds; set when the log is made and when a reader widens or
@@ -159,12 +291,14 @@ impl StructureLog {
         account.block_taken(0);
         let mut log = Self {
             records: VecDeque::new(),
+            removals: VecDeque::new(),
             segments: VecDeque::new(),
             steps: 0,
             windows: Vec::new(),
             lost_until: 0,
             oversized: AtomicU64::new(0),
             promised: 0,
+            promised_removals: 0,
             segment_room: 0,
             counted: 0,
             account,
@@ -214,10 +348,11 @@ impl StructureLog {
         Ok(())
     }
 
-    /// The bytes of the room of the ring and of the table of the segments.
+    /// The bytes of the room of the two rings and of the table of the segments.
     fn room(&self) -> usize {
         self.records
             .capacity()
+            .saturating_add(self.removals.capacity())
             .saturating_mul(size_of::<StructureRecord>())
             .saturating_add(
                 self.segments
@@ -226,9 +361,15 @@ impl StructureLog {
             )
     }
 
-    /// The bytes the bound counts: the records kept and the table of their segments.
+    /// The records of the two rings: those the bound counts.
+    fn kept(&self) -> usize {
+        self.records.len().saturating_add(self.removals.len())
+    }
+
+    /// The bytes the bound counts: the records of the two rings and the table of their
+    /// segments.
     fn bound_bytes(&self) -> u64 {
-        bytes_of(self.records.len(), RECORD_BYTES)
+        bytes_of(self.kept(), RECORD_BYTES)
             .saturating_add(bytes_of(self.segments.len(), size_of::<Segment>()))
     }
 
@@ -294,8 +435,8 @@ impl StructureLog {
     pub(crate) fn reserve(&mut self, records: usize, max_bytes: u64) -> Result<(), EcsError> {
         // The table of the segments counts in the bound, the segment they may start with it.
         let room = self
-            .most_records(max_bytes, self.segments.len().saturating_add(1))
-            .saturating_sub(self.records.len());
+            .room_for_records(max_bytes)
+            .saturating_sub(self.promised_removals);
         let promised = self.promised.saturating_add(records).min(room);
         // The records, and the mark of the segment they may start.
         let reserved = self
@@ -310,6 +451,47 @@ impl StructureLog {
         Ok(())
     }
 
+    /// The records `max_bytes` holds past those the two rings keep, beside the table of the
+    /// segments and the segment a batch may start.
+    fn room_for_records(&self, max_bytes: u64) -> usize {
+        self.most_records(max_bytes, self.segments.len().saturating_add(1))
+            .saturating_sub(self.kept())
+    }
+
+    /// Makes room for a batch of `records` records that may all be removals — destructions,
+    /// components removed —, each in both rings, without an allocation later: a loader before
+    /// its batch, out of a frame (`World::reserve_log`); a batch of creations makes room in the
+    /// first ring alone (`reserve`). The two promises together never pass the records
+    /// `max_bytes` holds, each record of the batch counted twice. `Full` when the memory is
+    /// refused, nothing promised then.
+    pub(crate) fn reserve_with_removals(
+        &mut self,
+        records: usize,
+        max_bytes: u64,
+    ) -> Result<(), EcsError> {
+        let free = self
+            .room_for_records(max_bytes)
+            .saturating_sub(self.promised.saturating_add(self.promised_removals));
+        // The first ring first, a removal being one of its records; the second with what is
+        // left.
+        let changes = records.min(free);
+        let removals = records.min(free - changes);
+        let promised = self.promised.saturating_add(changes);
+        let promised_removals = self.promised_removals.saturating_add(removals);
+        let reserved = self
+            .records
+            .try_reserve_exact(promised)
+            .and_then(|()| self.removals.try_reserve_exact(promised_removals))
+            .and_then(|()| self.segments.try_reserve(1));
+        // The room taken is counted, a refusal included.
+        self.count();
+        reserved.map_err(|_| EcsError::Full)?;
+        // Written once all are made: a refusal promises nothing.
+        self.promised = promised;
+        self.promised_removals = promised_removals;
+        Ok(())
+    }
+
     /// The records made room for and not written yet: what a loader keeps to give its promise
     /// back (`withdraw_promise`) when the rest of its reserve fails.
     pub(crate) fn promised(&self) -> usize {
@@ -320,6 +502,13 @@ impl StructureLog {
     /// the next trim, but is no more counted as promised.
     pub(crate) fn withdraw_promise(&mut self, promised: usize) {
         self.promised = self.promised.min(promised);
+        self.bound_promises();
+    }
+
+    /// Each removal promised is also a record promised: when the promise of the first ring
+    /// goes down, that of the second never stays above it.
+    fn bound_promises(&mut self) {
+        self.promised_removals = self.promised_removals.min(self.promised);
     }
 
     /// The most records `max_bytes` holds beside a table of `segments` segments.
@@ -332,7 +521,9 @@ impl StructureLog {
     /// shared, at the end of the step.
     pub(crate) fn end_step(&self, max_bytes: u64) {
         let last_step = self.segments.iter().rev().find(|segment| segment.step);
-        if last_step.is_some_and(|last| bytes_of(last.len, RECORD_BYTES) > max_bytes) {
+        if last_step.is_some_and(|last| {
+            bytes_of(last.len.saturating_add(last.removals), RECORD_BYTES) > max_bytes
+        }) {
             self.oversized.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -344,6 +535,7 @@ impl StructureLog {
         self.segments.push_back(Segment {
             base,
             len: 0,
+            removals: 0,
             step: true,
         });
         self.steps += 1;
@@ -365,6 +557,8 @@ impl StructureLog {
             self.steps -= 1;
         }
         self.records.drain(..oldest.len.min(self.records.len()));
+        self.removals
+            .drain(..oldest.removals.min(self.removals.len()));
         // A segment goes only while another is kept after it: the versions lost end where the
         // next starts, or later when a later cut said so; they never go back, so that a gap
         // once said is never withdrawn.
@@ -375,11 +569,22 @@ impl StructureLog {
     /// Appends the records of one application, made at `version`: in the segment of the step
     /// (`bound` none); out of a step (`bound` given), in the segment of that version of the
     /// boundary, made when there is none, the bound held before they come: only the end of
-    /// them it keeps, and room made by the oldest records first.
-    pub(crate) fn append(&mut self, version: u64, records: &[StructureRecord], bound: Option<u64>) {
+    /// them it keeps, and room made by the oldest records first. Its removals are written a
+    /// second time, in their ring. Returns whether `records` held a removal, kept or said lost
+    /// in the gap: what the version of the last removal follows (`LastRemoval`).
+    pub(crate) fn append(
+        &mut self,
+        version: u64,
+        records: &[StructureRecord],
+        bound: Option<u64>,
+    ) -> bool {
         if records.is_empty() {
-            return;
+            return false;
         }
+        // Out of a step the bound counts the removals before they come; in a step they are
+        // counted as they are written, in one walk.
+        let given = bound.map_or(0, |_| removals_in(records));
+        let mut removals = given;
         let fits = self.segments.back().is_some_and(|last| match bound {
             None => version
                 .checked_sub(last.base)
@@ -388,61 +593,168 @@ impl StructureLog {
         });
         let mut records = records;
         if let Some(max_bytes) = bound {
-            // Out of a step, only the end the bound keeps comes in: the records before it are
-            // lost at once, their version said lost to the readers; and the oldest records go
-            // before the new come, so that the ring never grows past the bound.
+            // Out of a step, only the end the bound keeps comes in, its removals counted twice:
+            // the records before it are lost at once, their version said lost to the readers;
+            // and the oldest records go before the new come, so that the rings never grow past
+            // the bound.
             let segments = self.segments.len().saturating_add(usize::from(!fits));
             let most = self.most_records(max_bytes, segments);
-            if records.len() > most {
-                records = records.get(records.len() - most..).unwrap_or_default();
+            if records.len().saturating_add(removals) > most {
+                let kept = tail_within(records, most);
+                records = records.get(records.len() - kept..).unwrap_or_default();
+                removals = removals_in(records);
                 self.lost_until = self.lost_until.max(version.saturating_add(1));
             }
             let mark = if fits { 0 } else { size_of::<Segment>() };
-            let incoming = bytes_of(records.len(), RECORD_BYTES).saturating_add(bytes_of(1, mark));
-            self.bound_out_of_step(max_bytes.saturating_sub(incoming));
+            let incoming = bytes_of(records.len().saturating_add(removals), RECORD_BYTES)
+                .saturating_add(bytes_of(1, mark));
+            let bytes = max_bytes.saturating_sub(incoming);
+            self.cut_oldest(CutLimits::bytes(bytes));
             if records.is_empty() {
                 self.count();
-                return;
+                return given > 0;
             }
-            // The ring grows as it would, but never past the records the bound holds.
-            let needed = self.records.len().saturating_add(records.len());
-            if needed > self.records.capacity() {
-                let grown = self
-                    .records
-                    .capacity()
-                    .saturating_mul(RING_GROWTH)
-                    .clamp(needed, most.max(needed));
-                self.records.reserve_exact(grown - self.records.len());
-            }
+            self.make_room([records.len(), removals], bytes, most);
         }
         if !fits {
             self.segments.push_back(Segment {
                 base: version,
                 len: 0,
+                removals: 0,
                 step: false,
             });
         }
         let Some(last) = self.segments.back_mut() else {
-            return;
+            return given > 0;
         };
         let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
+        // One walk writes both rings: each record in the first, a removal in the second too.
+        self.records.reserve(records.len());
+        let mut written = 0_usize;
+        for record in records {
+            let record = record.at_node(node);
+            self.records.push_back(record);
+            if is_removal(&record) {
+                self.removals.push_back(record);
+                written += 1;
+            }
+        }
         last.len = last.len.saturating_add(records.len());
-        self.records
-            .extend(records.iter().map(|record| record.at_node(node)));
+        last.removals = last.removals.saturating_add(written);
         self.promised = self.promised.saturating_sub(records.len());
+        self.promised_removals = self.promised_removals.saturating_sub(written);
+        self.bound_promises();
         if let Some(max_bytes) = bound {
-            self.bound_out_of_step(max_bytes);
+            self.cut_oldest(CutLimits::bytes(max_bytes));
         }
         self.count();
+        given > 0 || written > 0
     }
 
-    /// Out of a step: the oldest segments past `max_bytes` go, but the segment of the last step
-    /// and the last segment, which lose only the oldest records the bound asks for: a step that
+    /// Out of a step, before `incoming` records come in each ring, by its rank (`Ring::rank`):
+    /// sets the room of the two rings, together within `most` records, and lets the oldest
+    /// records go, within `bytes` too, until each ring holds its own in its room.
+    ///
+    /// No room goes under what comes and what is promised: what comes in a ring and the
+    /// promise a loader made it past that (`promised`, `promised_removals`). Where the two
+    /// together would pass the bound, what comes wins and the rest of the promise is withdrawn,
+    /// as `bound_promises` does; the oldest records go for the rest. A ring that needs more
+    /// doubles (`RING_GROWTH`), up to the bound less what the other must take: a long run of
+    /// changes at the boundary moves the rings a logarithmic count of times. It takes the room
+    /// the other holds past its own needs only when that room makes a whole doubling, never a
+    /// record at a time; and when it cannot even take what comes, the other keeps only what
+    /// comes in it and its promise. Once a long run of one kind of change has cut the records
+    /// of the other kind, the log so keeps about the whole bound in records. Past the bound
+    /// still (a step too large, a bound lowered), the ring that does not grow gives back down
+    /// to its needs, or to what the other leaves.
+    fn make_room(&mut self, incoming: [usize; Ring::COUNT], bytes: u64, most: usize) {
+        let (changes, removals) = (Ring::Changes.rank(), Ring::Removals.rank());
+        // The promise that outlives this append, withdrawn first in the ring of the removals
+        // where it would pass the bound beside what comes.
+        let mut survives = [0; Ring::COUNT];
+        survives[changes] = self.promised.saturating_sub(incoming[changes]);
+        survives[removals] = self.promised_removals.saturating_sub(incoming[removals]);
+        let mut over = incoming[changes]
+            .saturating_add(incoming[removals])
+            .saturating_add(survives[changes])
+            .saturating_add(survives[removals])
+            .saturating_sub(most);
+        for at in [removals, changes] {
+            let withdrawn = over.min(survives[at]);
+            survives[at] -= withdrawn;
+            over -= withdrawn;
+        }
+        let least: [usize; Ring::COUNT] =
+            core::array::from_fn(|at| incoming[at].saturating_add(survives[at]));
+        self.promised = self.promised.min(least[changes]);
+        self.promised_removals = self.promised_removals.min(least[removals]);
+        self.bound_promises();
+        let mut lens = [0; Ring::COUNT];
+        let mut room = [0; Ring::COUNT];
+        for ring in Ring::ALL {
+            let records = self.ring(ring);
+            lens[ring.rank()] = records.len();
+            room[ring.rank()] = records.capacity();
+        }
+        let need: [usize; Ring::COUNT] =
+            core::array::from_fn(|at| lens[at].saturating_add(least[at]));
+        let mut grows = [false; Ring::COUNT];
+        for (ring, other) in Ring::ALL
+            .iter()
+            .map(|ring| (ring.rank(), ring.other().rank()))
+        {
+            if need[ring] <= room[ring] {
+                continue;
+            }
+            grows[ring] = true;
+            let want = room[ring]
+                .saturating_mul(RING_GROWTH)
+                .min(most.saturating_sub(least[other]))
+                .max(need[ring]);
+            let free = most.saturating_sub(room[other]);
+            if want > free {
+                if most.saturating_sub(need[other]) >= want {
+                    // The room the other holds past its needs makes the whole doubling.
+                    room[other] = most - want;
+                } else if free < least[ring] {
+                    // This ring cannot even take what comes: the other keeps only its own.
+                    room[other] = most.saturating_sub(want).max(least[other]);
+                }
+            }
+            room[ring] = room[ring].max(want.min(most.saturating_sub(room[other])));
+        }
+        for (ring, other) in Ring::ALL
+            .iter()
+            .rev()
+            .map(|ring| (ring.rank(), ring.other().rank()))
+        {
+            if !grows[ring] && room[ring].saturating_add(room[other]) > most {
+                room[ring] = room[ring].min(need[ring].max(most.saturating_sub(room[other])));
+            }
+        }
+        self.cut_oldest(CutLimits {
+            bytes,
+            records: core::array::from_fn(|at| room[at].saturating_sub(least[at])),
+        });
+        set_room(&mut self.records, room[changes]);
+        set_room(&mut self.removals, room[removals]);
+    }
+
+    /// Out of a step: the oldest segments past `limits` go, but the segment of the last step
+    /// and the last segment, which lose only the oldest records the limits ask for: a step that
     /// passed the bound alone keeps its newest records for the readers of the boundary.
-    fn bound_out_of_step(&mut self, max_bytes: u64) {
+    fn cut_oldest(&mut self, limits: CutLimits) {
         loop {
-            let over = self.bound_bytes().saturating_sub(max_bytes);
-            if over == 0 {
+            let over = self.bound_bytes().saturating_sub(limits.bytes);
+            let over_changes = self
+                .records
+                .len()
+                .saturating_sub(limits.records[Ring::Changes.rank()]);
+            let over_removals = self
+                .removals
+                .len()
+                .saturating_sub(limits.records[Ring::Removals.rank()]);
+            if over == 0 && over_changes == 0 && over_removals == 0 {
                 return;
             }
             let alone = self.segments.len() == 1;
@@ -454,18 +766,43 @@ impl StructureLog {
                 self.drop_oldest();
                 continue;
             }
-            // The oldest records the bound asks for, in one cut: the versions of a segment
-            // only grow, so the last one cut is the newest lost.
-            let cut = usize::try_from(over)
+            // The oldest records the limits ask for, in one cut, a removal freeing its second
+            // record too: the versions of a segment only grow, so the last one cut is the
+            // newest lost. The removals among them are the first ones of their ring. A record
+            // cut frees at most two records, one of each ring: the first `least` go whatever
+            // they are, read once in a tight pass for the count of their removals; the rest is
+            // read one by one, until the cut frees enough.
+            let len = segment.len.min(self.records.len());
+            let least = usize::try_from(over.div_ceil(bytes_of(Ring::COUNT, RECORD_BYTES)))
                 .unwrap_or(usize::MAX)
-                .div_ceil(RECORD_BYTES)
-                .min(segment.len);
+                .max(over_changes)
+                .max(over_removals)
+                .min(len);
+            let mut cut_removals = self
+                .records
+                .range(..least)
+                .filter(|record| is_removal(record))
+                .count();
+            let mut cut = least;
+            let mut freed = bytes_of(least.saturating_add(cut_removals), RECORD_BYTES);
+            for record in self.records.range(least..len) {
+                if freed >= over && cut_removals >= over_removals {
+                    break;
+                }
+                let removal = usize::from(is_removal(record));
+                freed = freed.saturating_add(bytes_of(1 + removal, RECORD_BYTES));
+                cut += 1;
+                cut_removals += removal;
+            }
+            let cut_removals = cut_removals.min(segment.removals);
             let Some(newest) = cut.checked_sub(1).and_then(|last| self.records.get(last)) else {
                 return;
             };
             let version = segment.version_of(newest);
             self.records.drain(..cut);
+            self.removals.drain(..cut_removals);
             segment.len -= cut;
+            segment.removals -= cut_removals;
             self.lost_until = self.lost_until.max(version.saturating_add(1));
         }
     }
@@ -495,20 +832,29 @@ impl StructureLog {
             .is_some_and(|version| version >= range.start.0)
     }
 
-    /// The rank in the ring of the first record of `segment`, whose first record is at `first`,
-    /// made after `since`: `first` when the segment starts after `since`, its end when its last
-    /// record is at or before it (a reader that reads at each step), else a search by halves, as
-    /// the versions of a segment only grow.
-    fn first_after(&self, segment: &Segment, first: usize, since: u64) -> usize {
+    /// One of the two rings.
+    fn ring(&self, ring: Ring) -> &VecDeque<StructureRecord> {
+        match ring {
+            Ring::Changes => &self.records,
+            Ring::Removals => &self.removals,
+        }
+    }
+
+    /// The rank in `ring` of the first record of `segment`, whose first record there is at
+    /// `first`, made after `since`: `first` when the segment starts after `since`, its end
+    /// when its last record is at or before it (a reader that reads at each step), else a
+    /// search by halves, as the versions of a segment only grow.
+    fn first_after(&self, ring: Ring, segment: &Segment, first: usize, since: u64) -> usize {
+        let records = self.ring(ring);
         let mut low = first;
-        let mut high = first.saturating_add(segment.len);
+        let mut high = first.saturating_add(segment.len_in(ring));
         if segment.base > since || low == high {
             return low;
         }
         // Counted for the test of the cost of `read_since`.
         #[cfg(test)]
         self.reads.fetch_add(1, Ordering::Relaxed);
-        let last = self.records.get(high - 1);
+        let last = records.get(high - 1);
         if last.is_some_and(|record| segment.version_of(record) <= since) {
             return high;
         }
@@ -519,7 +865,7 @@ impl StructureLog {
             // Counted for the test of the cost of `read_since`.
             #[cfg(test)]
             self.reads.fetch_add(1, Ordering::Relaxed);
-            match self.records.get(middle) {
+            match records.get(middle) {
                 Some(record) if segment.version_of(record) <= since => low = middle + 1,
                 _ => high = middle,
             }
@@ -527,69 +873,152 @@ impl StructureLog {
         low
     }
 
-    /// Calls `f` with each record made after `since`, in the order of the log, with its
-    /// version; says the gap when versions after `since` are lost. The segment that may hold
-    /// the first record after `since` is found by halves among the bases of the segments, that
+    /// Calls `f` with each record of `ring` made after `since` — every record, or the removals
+    /// alone (an entity destroyed, a component removed) —, in the order of the log, with its
+    /// version; says the gap when versions after `since` are lost. The segment that may hold the
+    /// first record after `since` is found by halves among the bases of the segments, that
     /// record by halves in it (the bases of the segments and the versions of a segment only
     /// grow): the cost is the records given and the segments they are in, plus two searches by
-    /// halves, never a walk of the records at or before `since`.
+    /// halves, never a walk of the records at or before `since`; in the ring of the removals,
+    /// the creations, the additions and the links after `since` cost nothing. The world reads
+    /// so every record or the removals after a version; a page that stops reads through
+    /// `read_from_while`.
     pub(crate) fn read_since(
         &self,
+        ring: Ring,
         since: WorldVersion,
         f: &mut dyn FnMut(WorldVersion, &StructureRecord),
     ) -> LogRead {
+        self.read_ring_while(
+            ring,
+            LogPosition {
+                version: since.next(),
+                rank: 0,
+            },
+            &mut |version, record| {
+                f(version, record);
+                true
+            },
+        )
+    }
+
+    /// Calls `f` with each record from `at` on — the record of rank `at.rank` among those of
+    /// the version `at.version`, then every later one — in the order of the log, with its
+    /// version, until `f` answers `false`: a reader that has what it wants (a page of
+    /// `world.change.list`) reads no record more, and the next page starts at the position of
+    /// the record it stopped at, found by the same searches by halves, the records of the pages
+    /// before never read again. Says the gap when versions from `at.version` are lost.
+    pub(crate) fn read_from_while(
+        &self,
+        at: LogPosition,
+        f: &mut dyn FnMut(WorldVersion, &StructureRecord) -> bool,
+    ) -> LogRead {
+        self.read_ring_while(Ring::Changes, at, f)
+    }
+
+    /// `read_from_while` in `ring`. Generic, and private, so that the reader that never stops
+    /// (`read_since`) has its answer `true` folded into the walk: one call through `f` a record,
+    /// not two.
+    fn read_ring_while<F>(&self, ring: Ring, at: LogPosition, f: &mut F) -> LogRead
+    where
+        F: FnMut(WorldVersion, &StructureRecord) -> bool + ?Sized,
+    {
         let mut read = LogRead::default();
-        let first_wanted = since.0.saturating_add(1);
+        let first_wanted = at.version.0;
         if first_wanted < self.lost_until {
             read.gap = Some(VersionRange {
                 start: WorldVersion(first_wanted),
                 end: WorldVersion(self.lost_until),
             });
         }
-        // A segment whose next starts at or before the version wanted holds nothing new: the
-        // first segment read is the last one that starts at or before it, or the first.
-        let start = self
-            .segments
-            .partition_point(|segment| segment.base <= first_wanted)
-            .saturating_sub(1);
+        let records = self.ring(ring);
+        let start = self.first_segment(first_wanted);
         // The records of the segments read are the last ones of the ring.
         let after: usize = self
             .segments
             .range(start..)
-            .map(|segment| segment.len)
+            .map(|segment| segment.len_in(ring))
             .sum();
-        let mut first = self.records.len().saturating_sub(after);
-        // Only the first segment read may hold records at or before `since`.
-        let from = self
-            .segments
-            .get(start)
-            .map_or(first, |segment| self.first_after(segment, first, since.0));
+        let mut first = records.len().saturating_sub(after);
+        // Only the first segment read may hold records before the position: the first record of
+        // its version, then `at.rank` further when they all are of that version (the records of
+        // one version are side by side), else the first record of a later version.
+        let from = self.segments.get(start).map_or(first, |segment| {
+            let of_version = match first_wanted.checked_sub(1) {
+                Some(since) => self.first_after(ring, segment, first, since),
+                None => first,
+            };
+            let rank = usize::try_from(at.rank).unwrap_or(usize::MAX);
+            let end = first.saturating_add(segment.len_in(ring));
+            let jumped = of_version.saturating_add(rank);
+            let within = rank == 0
+                || (jumped <= end
+                    && records
+                        .get(jumped - 1)
+                        .is_some_and(|record| segment.version_of(record) == first_wanted));
+            if within {
+                jumped
+            } else {
+                self.first_after(ring, segment, first, first_wanted)
+            }
+        });
         for segment in self.segments.range(start..) {
-            let end = first.saturating_add(segment.len);
-            for record in self.records.range(first.max(from)..end) {
+            let end = first.saturating_add(segment.len_in(ring));
+            for record in records.range(first.max(from)..end) {
                 // Counted for the test of the cost of `read_since`.
                 #[cfg(test)]
                 self.reads.fetch_add(1, Ordering::Relaxed);
-                f(WorldVersion(segment.version_of(record)), record);
+                let go_on = f(WorldVersion(segment.version_of(record)), record);
                 read.records += 1;
+                if !go_on {
+                    return read;
+                }
             }
             first = end;
         }
         read
     }
 
+    /// At most how many removals the log holds after `since`, and whether it keeps every
+    /// version after it: the removals of the segments that may hold a version after `since`,
+    /// summed from their counts (the segment that holds `since + 1`, or the last one that starts
+    /// before it, counts whole: a bound from above), and whether `since + 1` is at or past the
+    /// versions lost. No record is read: the cost is the segments after `since`.
+    pub(crate) fn removals_after(&self, since: WorldVersion) -> (usize, bool) {
+        let first_wanted = since.next().0;
+        let count = self
+            .segments
+            .range(self.first_segment(first_wanted)..)
+            .fold(0_usize, |count, segment| {
+                count.saturating_add(segment.len_in(Ring::Removals))
+            });
+        (count, first_wanted >= self.lost_until)
+    }
+
+    /// The first segment that may hold a record at or after the version `first_wanted`: a
+    /// segment whose next starts at or before it holds nothing new, so the last one that starts
+    /// at or before it, or the first.
+    fn first_segment(&self, first_wanted: u64) -> usize {
+        self.segments
+            .partition_point(|segment| segment.base <= first_wanted)
+            .saturating_sub(1)
+    }
+
     /// Writes every record kept again at the new key of its type (`World::rekey`), in place:
     /// the versions, the segments and the windows of the readers stay, so that a reader reads
     /// after the new keys what it would have read before, at them, without a gap. A record of a
-    /// type the new keys forget is kept and names no type. Returns the records written, and
-    /// those of them that lost their type. Linear in the records kept; nothing allocated,
-    /// nothing that can fail.
+    /// type the new keys forget is kept and names no type. The removals are written again with
+    /// them, counted once. Returns the records written, and those of them that lost their type.
+    /// Linear in the records kept; nothing allocated, nothing that can fail.
     pub(crate) fn rekey(&mut self, map: &KeyMap) -> (u64, u64) {
         let mut untyped = 0_u64;
         for record in self.records.iter_mut() {
             let rekeyed = record.rekeyed(map);
             untyped += u64::from(record.key().is_some() && rekeyed.key().is_none());
             *record = rekeyed;
+        }
+        for removal in self.removals.iter_mut() {
+            *removal = removal.rekeyed(map);
         }
         (
             u64::try_from(self.records.len()).unwrap_or(u64::MAX),
@@ -602,16 +1031,17 @@ impl StructureLog {
         self.oversized.load(Ordering::Relaxed)
     }
 
-    /// The bytes the log holds: the room of its ring and of its table.
+    /// The bytes the log holds: the room of its rings and of its table.
     pub(crate) fn held(&self) -> u64 {
         u64::try_from(self.room()).unwrap_or(u64::MAX)
     }
 
-    /// Gives back the room of the ring and of the table past what they hold, the room made for
+    /// Gives back the room of the rings and of the table past what they hold, the room made for
     /// a loader with it; returns the bytes given back. Out of a frame (`World::trim`).
     pub(crate) fn trim(&mut self) -> u64 {
         let before = self.room();
         self.records.shrink_to_fit();
+        self.removals.shrink_to_fit();
         // The room of the window stays, and never less than the segments held and those the
         // next step adds before the oldest go: a step opened after a trim allocates nothing,
         // even when the window was narrowed and is still full of the wider one.
@@ -621,6 +1051,7 @@ impl StructureLog {
         );
         self.windows.shrink_to_fit();
         self.promised = 0;
+        self.promised_removals = 0;
         self.count();
         u64::try_from(before.saturating_sub(self.room())).unwrap_or(u64::MAX)
     }
@@ -635,17 +1066,13 @@ impl Drop for StructureLog {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
-
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
     use crate::registry::error::BoundValue;
+    use crate::test_support::step_versions;
 
-    /// What a test of the log returns.
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The fewest steps the log keeps, the lower bound of `ecs.log.retained_ticks`.
     const FEWEST_STEPS: u32 = *EcsLogSettings::RETAINED_TICKS_RANGE.start();
@@ -667,19 +1094,12 @@ mod tests {
         log.reads.swap(0, Ordering::Relaxed)
     }
 
-    fn log(name: &'static str) -> Result<StructureLog, Box<dyn std::error::Error>> {
+    fn log(name: &'static str) -> Outcome<StructureLog> {
         Ok(StructureLog::new(
             t3dd_alloc::declare_account(name)?,
             FEWEST_STEPS,
             u64::MAX,
         )?)
-    }
-
-    fn range(start: u64, end: u64) -> VersionRange {
-        VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(end),
-        }
     }
 
     #[test]
@@ -693,15 +1113,52 @@ mod tests {
             log.end_step(16);
         }
         let mut seen = Vec::new();
-        let read = log.read_since(WorldVersion(19), &mut |version, _| seen.push(version.0));
+        let read = log.read_since(Ring::Changes, WorldVersion(19), &mut |version, _| {
+            seen.push(version.0)
+        });
         assert_eq!(seen, [24, 24, 24]);
         assert_eq!(read.gap, None);
-        let read = log.read_since(WorldVersion(0), &mut |_, _| {});
-        assert_eq!(read.gap, Some(range(1, 20)));
-        assert!(log.any_in(range(20, 30)));
-        assert!(!log.any_in(range(25, 30)));
+        let read = log.read_since(Ring::Changes, WorldVersion(0), &mut |_, _| {});
+        assert_eq!(read.gap, Some(step_versions(1, 19)));
+        assert!(log.any_in(step_versions(20, 10)));
+        assert!(!log.any_in(step_versions(25, 5)));
         // Each step passed the bound alone, counted once when it ended.
         assert_eq!(log.oversized(), 3);
+        Ok(())
+    }
+
+    /// The removals after a version are counted from the segments, never from a record read:
+    /// the segment that holds the version counts whole, a bound from above; a version the log
+    /// lost says so, as a read of the log would.
+    #[test]
+    fn the_log_counts_its_removals_and_says_its_gap() -> Outcome {
+        let mut log = log("test.ecs.log.removals_after")?;
+        let removal = StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Destroy, 0);
+        // Two removals in the step from 10, three and a creation in the step from 20.
+        log.open_step(10, 2, u64::MAX);
+        log.append(12, &[removal; 2], None);
+        log.open_step(20, 2, u64::MAX);
+        log.append(24, &[removal, record(), removal, removal], None);
+        taken_reads(&log);
+        assert_eq!(log.removals_after(WorldVersion(9)), (5, true));
+        assert_eq!(log.removals_after(WorldVersion(19)), (3, true));
+        // Inside the step from 20: counted whole.
+        assert_eq!(log.removals_after(WorldVersion(22)), (3, true));
+        assert_eq!(log.removals_after(WorldVersion(24)), (3, true));
+        assert_eq!(taken_reads(&log), 0, "no record read");
+        // A window of two steps: the step from 10 goes, its versions lost.
+        log.open_step(30, 2, u64::MAX);
+        log.open_step(40, 2, u64::MAX);
+        for (since, kept) in [(9, false), (18, false), (19, true), (25, true)] {
+            assert_eq!(
+                log.removals_after(WorldVersion(since)).1,
+                kept,
+                "after {since}"
+            );
+            let read = log.read_since(Ring::Removals, WorldVersion(since), &mut |_, _| {});
+            assert_eq!(read.gap.is_none(), kept, "the gap of a read after {since}");
+        }
+        assert_eq!(log.removals_after(WorldVersion(9)).0, 3);
         Ok(())
     }
 
@@ -713,9 +1170,9 @@ mod tests {
         for _ in 0..10 {
             log.append(7, &[record(); 2], Some(bound));
         }
-        let read = log.read_since(WorldVersion(6), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(6), &mut |_, _| {});
         assert_eq!(read.records, 4);
-        assert_eq!(read.gap, Some(range(7, 8)));
+        assert_eq!(read.gap, Some(step_versions(7, 1)));
         Ok(())
     }
 
@@ -730,21 +1187,23 @@ mod tests {
         log.open_step(15, 2, u64::MAX);
         log.append(16, &[record()], None);
         let mut seen = Vec::new();
-        log.read_since(WorldVersion(13), &mut |version, _| seen.push(version.0));
+        log.read_since(Ring::Changes, WorldVersion(13), &mut |version, _| {
+            seen.push(version.0)
+        });
         assert_eq!(seen, [14, 14, 16]);
-        assert!(!log.any_in(range(15, 15)));
-        assert!(log.any_in(range(15, 19)));
-        assert!(log.any_in(range(14, 15)));
+        assert!(!log.any_in(step_versions(15, 0)));
+        assert!(log.any_in(step_versions(15, 4)));
+        assert!(log.any_in(step_versions(14, 1)));
         // A window of two steps finished: the first step goes, the boundary after it stays
         // with the step it comes before.
         log.open_step(20, 2, u64::MAX);
         log.open_step(25, 2, u64::MAX);
-        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(13), &mut |_, _| {});
         assert_eq!((read.gap, read.records), (None, 3));
         // One step more: the boundary and the step 15 go; the gap ends where the log starts.
         log.open_step(30, 2, u64::MAX);
-        let read = log.read_since(WorldVersion(13), &mut |_, _| {});
-        assert_eq!((read.gap, read.records), (Some(range(14, 20)), 0));
+        let read = log.read_since(Ring::Changes, WorldVersion(13), &mut |_, _| {});
+        assert_eq!((read.gap, read.records), (Some(step_versions(14, 6)), 0));
         Ok(())
     }
 
@@ -758,13 +1217,13 @@ mod tests {
         }
         log.open_step(20, 2, u64::MAX);
         taken_reads(&log);
-        assert!(!log.any_in(range(20, 25)));
+        assert!(!log.any_in(step_versions(20, 5)));
         assert_eq!(taken_reads(&log), 1);
         // Records at or past the end of the range are skipped, the first one under it answers.
         log.append(22, &[record(); 3], None);
-        assert!(log.any_in(range(20, 25)));
+        assert!(log.any_in(step_versions(20, 5)));
         assert_eq!(taken_reads(&log), 1);
-        assert!(!log.any_in(range(15, 20)));
+        assert!(!log.any_in(step_versions(15, 5)));
         assert_eq!(taken_reads(&log), 4);
         Ok(())
     }
@@ -788,10 +1247,15 @@ mod tests {
         found
     }
 
-    /// The records `read_since` gives after `since`, each with its version, and what it found.
-    fn read_all(log: &StructureLog, since: u64) -> (Vec<(u64, StructureRecord)>, LogRead) {
+    /// The records `read_since` gives after `since` in `ring`, each with its version, and what
+    /// it found.
+    fn read_ring(
+        log: &StructureLog,
+        ring: Ring,
+        since: u64,
+    ) -> (Vec<(u64, StructureRecord)>, LogRead) {
         let mut seen = Vec::new();
-        let read = log.read_since(WorldVersion(since), &mut |version, record| {
+        let read = log.read_since(ring, WorldVersion(since), &mut |version, record| {
             seen.push((version.0, *record));
         });
         (seen, read)
@@ -803,10 +1267,7 @@ mod tests {
         (from..from + count)
             .map(|position| {
                 let index = t3dd_base::noise::saturated_u32(position);
-                record_of(EntityHandle::from_raw(RawHandle::new(
-                    index,
-                    NonZeroU32::MIN,
-                )))
+                record_of(EntityHandle::first_of(index))
             })
             .collect()
     }
@@ -829,7 +1290,7 @@ mod tests {
         // Before everything, at a record, between two records of a step, at the end of a
         // segment, in the holes between the segments, at the last record, after everything.
         for since in [0, 2, 3, 9, 10, 25, 28, 48, 49, 55, 60, 69, 70, 84, 85, 1000] {
-            let (seen, read) = read_all(&log, since);
+            let (seen, read) = read_ring(&log, Ring::Changes, since);
             let walked = walked_since(&log, since);
             assert_eq!(seen, walked, "since {since}");
             assert_eq!(read.records, u64::try_from(walked.len())?);
@@ -839,9 +1300,10 @@ mod tests {
         log.open_step(90, 2, u64::MAX);
         log.open_step(95, 2, u64::MAX);
         for since in [0, 20, 69, 84, 90] {
-            let (seen, read) = read_all(&log, since);
+            let (seen, read) = read_ring(&log, Ring::Changes, since);
             assert_eq!(seen, walked_since(&log, since), "since {since}");
-            let lost = (since + 1 < log.lost_until).then(|| range(since + 1, log.lost_until));
+            let lost = (since + 1 < log.lost_until)
+                .then(|| step_versions(since + 1, log.lost_until - since - 1));
             assert_eq!(read.gap, lost);
         }
         Ok(())
@@ -868,7 +1330,7 @@ mod tests {
         // From the middle of the large segment: its last record, then a search by halves.
         taken_reads(&log);
         let mut versions = Vec::new();
-        let read = log.read_since(WorldVersion(1008), &mut |version, _| {
+        let read = log.read_since(Ring::Changes, WorldVersion(1008), &mut |version, _| {
             versions.push(version.0);
         });
         let last = 10 + VERSIONS - 1;
@@ -882,17 +1344,17 @@ mod tests {
         // `a_search_that_finds_only_the_last_record_new_never_reads_it_again`.
         assert!(taken_reads(&log) <= read.records + 1 + halving_probes(big - 1));
         // After every version: nothing given, the last record read and no more.
-        let read = log.read_since(WorldVersion(2001), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(2001), &mut |_, _| {});
         assert_eq!(read.records, 0);
         assert_eq!(taken_reads(&log), 1);
         // In the hole between the two steps: the last record of the large segment, no search,
         // then the records given.
-        let read = log.read_since(WorldVersion(1500), &mut |_, _| {});
+        let read = log.read_since(Ring::Changes, WorldVersion(1500), &mut |_, _| {});
         assert_eq!(read.records, 3);
         assert_eq!(taken_reads(&log), 1 + read.records);
         // A read allocates nothing.
         let allocations = allocation_counter::measure(|| {
-            log.read_since(WorldVersion(1008), &mut |_, _| {});
+            log.read_since(Ring::Changes, WorldVersion(1008), &mut |_, _| {});
         })
         .count_total;
         assert_eq!(allocations, 0);
@@ -921,7 +1383,7 @@ mod tests {
             log.append(10, &vec![record(); older], None);
             log.append(11, &[record()], None);
             taken_reads(&log);
-            let (seen, read) = read_all(&log, 10);
+            let (seen, read) = read_ring(&log, Ring::Changes, 10);
             let versions: Vec<u64> = seen.iter().map(|&(version, _)| version).collect();
             assert_eq!(versions, [11], "older {older}");
             // The record given, the last record, the search among those before it: exactly.
@@ -951,7 +1413,7 @@ mod tests {
         assert_eq!(
             log.require_window(reader, past, FEWEST_STEPS, u64::MAX),
             Err(EcsError::WindowOutOfRange {
-                setting: "ecs.log.retained_ticks",
+                setting: EcsLogSettings::RETAINED_TICKS_NAME,
                 value: BoundValue(f64::from(past)),
                 // The range admitted: 0 withdraws a request, 1 is taken.
                 min: BoundValue(f64::from(u32::MIN)),
@@ -1002,6 +1464,204 @@ mod tests {
         })
         .count_total;
         assert_eq!(allocations, 0);
+        Ok(())
+    }
+
+    /// `count` records told apart by the index of their entity, from `from`, one destruction
+    /// in every `every`, the others creations.
+    fn mixed(count: usize, from: usize, every: usize) -> Vec<StructureRecord> {
+        (from..from + count)
+            .map(|position| {
+                let entity = EntityHandle::first_of(t3dd_base::noise::saturated_u32(position));
+                let kind = if position % every == 0 {
+                    StructureKind::Destroy
+                } else {
+                    StructureKind::Create
+                };
+                StructureRecord::new(entity, None, kind, 0)
+            })
+            .collect()
+    }
+
+    /// The removals among the records `read_since` gives after `since`.
+    fn removals_read(log: &StructureLog, since: u64) -> Vec<(u64, StructureRecord)> {
+        let mut found = read_ring(log, Ring::Changes, since).0;
+        found.retain(|(_, record)| is_removal(record));
+        found
+    }
+
+    /// The ring of the removals holds the removals of the records of `log`, segment by segment,
+    /// and gives after each of `sinces` what a walk of every record gives, with the same gap.
+    fn check_removals(log: &StructureLog, sinces: &[u64]) {
+        let counted: usize = log.segments.iter().map(|segment| segment.removals).sum();
+        assert_eq!(counted, log.removals.len(), "the removals of the segments");
+        for &since in sinces {
+            let (seen, read) = read_ring(log, Ring::Removals, since);
+            assert_eq!(seen, removals_read(log, since), "since {since}");
+            assert_eq!(read.records, u64::try_from(seen.len()).unwrap_or(u64::MAX));
+            assert_eq!(
+                read.gap,
+                read_ring(log, Ring::Changes, since).1.gap,
+                "since {since}"
+            );
+        }
+    }
+
+    /// The ring of the removals holds the removals of the records, segment by segment, the
+    /// same gap said: in steps, at the boundaries, when the oldest segments go and when the
+    /// bound cuts records out of a step.
+    #[test]
+    fn the_removals_follow_the_records() -> Outcome {
+        let mut log = log("test.ecs.log.removals")?;
+        let sinces = [0, 2, 3, 10, 12, 25, 40, 59, 60, 69, 70, 80, 1000];
+        log.append(3, &mixed(6, 0, 3), Some(u64::MAX));
+        log.open_step(10, 2, u64::MAX);
+        for node in 0..20_usize {
+            let version = 10 + 2 * u64::try_from(node)?;
+            log.append(version, &mixed(5, 10 * node, 2 + node % 3), None);
+        }
+        // A step of creations alone: its segment holds no removal.
+        log.open_step(60, 2, u64::MAX);
+        log.append(61, &mixed(4, 400, usize::MAX), None);
+        log.append(70, &mixed(4, 500, 1), Some(u64::MAX));
+        check_removals(&log, &sinces);
+        // The oldest segments go.
+        log.open_step(80, 2, u64::MAX);
+        log.open_step(90, 2, u64::MAX);
+        check_removals(&log, &sinces);
+        // Out of a step, a bound of a few records: the oldest records go with their removals,
+        // and a batch past it keeps only its end, its removals counted twice.
+        let bound = bytes_of(6, RECORD_BYTES) + bytes_of(2, size_of::<Segment>());
+        log.append(95, &mixed(3, 700, 2), Some(bound));
+        check_removals(&log, &sinces);
+        assert!(log.bound_bytes() <= bound);
+        log.append(96, &mixed(9, 800, 2), Some(bound));
+        check_removals(&log, &[0, 94, 95, 96]);
+        assert!(log.bound_bytes() <= bound);
+        let (seen, read) = read_ring(&log, Ring::Removals, 95);
+        assert!(!seen.is_empty());
+        assert_eq!(read.gap, Some(step_versions(96, 1)));
+        Ok(())
+    }
+
+    /// Out of a step, a burst of creations fills the first ring to the bound, then destructions
+    /// come: the room of the two rings together never passes `ecs.log.max_bytes`, the first
+    /// ring giving back what the second needs. The room of the table of the segments, made for
+    /// the window when the log is made, comes on top, as it did before the second ring.
+    #[test]
+    fn the_two_rings_hold_no_more_than_the_bound_out_of_a_step() -> Outcome {
+        let max_bytes = bytes_of(4096, RECORD_BYTES);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.two_rings")?,
+            FEWEST_STEPS,
+            max_bytes,
+        )?;
+        // The bound, and the room of the table of the segments.
+        let most = |log: &StructureLog| {
+            max_bytes.saturating_add(bytes_of(log.segments.capacity(), size_of::<Segment>()))
+        };
+        for batch in 0..64 {
+            log.append(1, &mixed(128, 128 * batch, usize::MAX), Some(max_bytes));
+        }
+        assert!(log.held() <= most(&log), "{} bytes", log.held());
+        for batch in 0..64 {
+            log.append(2, &mixed(128, 10_000 + 128 * batch, 1), Some(max_bytes));
+            assert!(log.held() <= most(&log), "{} bytes", log.held());
+        }
+        // The rings still say what they keep.
+        check_removals(&log, &[0, 1, 2]);
+        Ok(())
+    }
+
+    /// The moves of the rings, out of a step at the bound, while `run` appends each its
+    /// records at the same version of the boundary: the allocations counted, each move of a
+    /// ring one of them; the room held checked after each.
+    fn moves_of(
+        log: &mut StructureLog,
+        run: usize,
+        records: &[StructureRecord],
+        max_bytes: u64,
+    ) -> u64 {
+        let table = bytes_of(log.segments.capacity(), size_of::<Segment>());
+        let mut held_most = 0_u64;
+        let moves = allocation_counter::measure(|| {
+            for _ in 0..run {
+                log.append(1, records, Some(max_bytes));
+                held_most = held_most.max(log.held());
+            }
+        })
+        .count_total;
+        assert!(held_most <= max_bytes + table, "{held_most} bytes");
+        moves
+    }
+
+    /// Out of a step at the bound, a long run of destructions of one record each, then a long
+    /// run of creations alone, moves the rings a logarithmic count of times, never once per
+    /// change: a ring that grows doubles, the other gives its room back only once per doubling,
+    /// and a ring that takes nothing keeps its room.
+    #[test]
+    fn a_long_run_at_the_bound_moves_the_rings_a_logarithmic_count_of_times() -> Outcome {
+        const RUN: usize = 100_000;
+        const MOST: usize = 4096;
+        let max_bytes = bytes_of(MOST, RECORD_BYTES);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.moves")?,
+            FEWEST_STEPS,
+            max_bytes,
+        )?;
+        // Each ring moves once per doubling up to the bound, log2 of it, and gives its room back
+        // at most once per doubling of the other: twice that for each of the two rings.
+        let logarithmic = 4 * u64::from(MOST.ilog2());
+        let destroyed = mixed(1, 0, 1);
+        let moves = moves_of(&mut log, RUN, &destroyed, max_bytes);
+        assert!(moves <= logarithmic, "{moves} moves for the destructions");
+        let born = mixed(1, 1, usize::MAX);
+        let moves = moves_of(&mut log, RUN, &born, max_bytes);
+        assert!(moves <= logarithmic, "{moves} moves for the creations");
+        // The destructions cut, the creations hold about the whole bound: the ring of every
+        // record took the room of the other by whole doublings.
+        let records = log.kept();
+        assert!(
+            records >= MOST - MOST / 8,
+            "{records} records kept of {MOST}"
+        );
+        // The rings still say what they keep.
+        check_removals(&log, &[0, 1]);
+        Ok(())
+    }
+
+    /// A loader promises half the bound to a batch of removals, then creations come out of a
+    /// step, three quarters of the bound: what comes wins over the promise, and the room of
+    /// the rings never passes the bound.
+    #[test]
+    fn what_comes_wins_over_a_promise_at_the_bound() -> Outcome {
+        const MOST: usize = 4096;
+        let max_bytes = bytes_of(MOST, RECORD_BYTES);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.promise")?,
+            FEWEST_STEPS,
+            max_bytes,
+        )?;
+        log.reserve_with_removals(MOST / 2, max_bytes)?;
+        let born = mixed(1, 1, usize::MAX);
+        let moves = moves_of(&mut log, MOST * 3 / 4, &born, max_bytes);
+        assert!(moves <= 4 * u64::from(MOST.ilog2()), "{moves} moves");
+        assert!(
+            log.promised + log.kept() <= MOST,
+            "the promise past the bound"
+        );
+        Ok(())
+    }
+
+    /// A batch of creations writes nothing in the ring of the removals, and says it held none.
+    #[test]
+    fn a_creation_writes_nothing_more() -> Outcome {
+        let mut log = log("test.ecs.log.births")?;
+        log.open_step(10, 2, u64::MAX);
+        assert!(!log.append(11, &[record(); 1000], None));
+        assert_eq!((log.removals.len(), log.removals.capacity()), (0, 0));
+        assert!(log.append(12, &mixed(2, 0, 2), None));
+        assert_eq!(log.removals.len(), 1);
         Ok(())
     }
 

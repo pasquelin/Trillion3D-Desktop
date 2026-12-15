@@ -4,6 +4,7 @@
 //! document or block by block; and the cutting of a file into blocks (Q-SC2).
 
 use crate::checksum::{Checksum, KeyClass};
+use crate::fields;
 use memchr::memmem;
 use std::borrow::Cow;
 use toml_parser::decoder::{IntegerRadix, ScalarKind};
@@ -377,8 +378,8 @@ pub enum Cut {
 impl Cut {
     pub fn name(self) -> &'static str {
         match self {
-            Cut::Lines => "lines",
-            Cut::Memmem => "memmem",
+            Cut::Lines => fields::LINES,
+            Cut::Memmem => fields::MEMMEM,
         }
     }
 }

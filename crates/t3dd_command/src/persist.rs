@@ -19,7 +19,7 @@ use t3dd_collections::ContentHash;
 
 use crate::codes;
 use crate::error::{CommandError, built};
-use crate::settings::PersistSync;
+use crate::settings::{PersistSync, names};
 
 /// The roots of the logical paths.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -170,7 +170,7 @@ pub(crate) fn lock_attempts_checked(path: &StoragePath, attempts: u32) -> Result
     Err(StorageError::failed(
         path,
         crate::settings::out_of_range_text(
-            "persist.lock_attempts",
+            names::PERSIST_LOCK_ATTEMPTS,
             attempts,
             PERSIST_LOCK_ATTEMPTS_LEAST,
             PERSIST_LOCK_ATTEMPTS_MOST,
@@ -189,7 +189,9 @@ impl StorageError {
         }
     }
 
-    fn into_command(self) -> CommandError {
+    /// The error a command answers for this one: `command.io_failed`, the path and the cause
+    /// said; the stop of a handler while the storage answers later.
+    pub fn into_command(self) -> CommandError {
         if self.waiting {
             return storage_waiting();
         }
@@ -2930,9 +2932,9 @@ pub use native::NativeFiles;
 mod tests {
     use super::*;
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::{Outcome, TestFolder};
 
-    fn path(relative: &str) -> Result<StoragePath, Box<dyn std::error::Error>> {
+    fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
     }
 
@@ -2955,7 +2957,7 @@ mod tests {
         storage: &dyn StorageBackend,
         sync: PersistSync,
         cut: CutPoint,
-    ) -> Result<(StoragePath, StoragePath), Box<dyn std::error::Error>> {
+    ) -> Outcome<(StoragePath, StoragePath)> {
         let (a, b) = (path("scenes/a.toml")?, path("scenes/b.toml")?);
         replace_files(
             &mut StorageCalls::immediate(storage),
@@ -2988,31 +2990,23 @@ mod tests {
         Ok((a, b))
     }
 
-    fn backends() -> Vec<(Box<dyn StorageBackend>, Option<std::path::PathBuf>)> {
-        let mut backends: Vec<(Box<dyn StorageBackend>, Option<std::path::PathBuf>)> =
+    /// The storages of the tests: one in memory, one on the disk in a folder of its own, which
+    /// goes with the test, failed or not.
+    fn backends() -> Vec<(Box<dyn StorageBackend>, Option<TestFolder>)> {
+        let mut backends: Vec<(Box<dyn StorageBackend>, Option<TestFolder>)> =
             vec![(Box::new(MemoryStorage::new()), None)];
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-persist-{}-{}",
-            std::process::id(),
-            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
-        ));
+        let folder = TestFolder::new("t3dd-persist");
         let native = NativeFiles::new(vec![
-            (StorageRoot::Project, folder.join("project")),
-            (StorageRoot::Backup, folder.join("backup")),
+            (StorageRoot::Project, folder.path().join("project")),
+            (StorageRoot::Backup, folder.path().join("backup")),
         ]);
         backends.push((Box::new(native), Some(folder)));
         backends
     }
 
-    fn clean(folder: Option<std::path::PathBuf>) {
-        if let Some(folder) = folder {
-            let _ = std::fs::remove_dir_all(folder);
-        }
-    }
-
     #[test]
     fn persist_keeps_backup() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let a = path("a.toml")?;
             for version in [&b"one"[..], b"two", b"three"] {
                 replace_files(
@@ -3028,14 +3022,13 @@ mod tests {
             let copies = copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?;
             assert_eq!(copies.len(), 2);
             assert_eq!(read_now(storage.as_ref(), &copies[1])?, b"two");
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn remove_keeps_the_last_version() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = (path("a.toml")?, path("b.toml")?);
             let mut kept = options(PersistSync::Full, None);
             kept.backups_kept = 1;
@@ -3066,14 +3059,13 @@ mod tests {
             assert_eq!(copies.len(), 1);
             assert_eq!(removed.files[0].backup.as_ref(), copies.last());
             assert_eq!(read_now(storage.as_ref(), &copies[0])?, b"two");
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_cut_before_first_rename_keeps_old() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = cut_second_write(
                 storage.as_ref(),
                 PersistSync::Full,
@@ -3102,14 +3094,13 @@ mod tests {
                 .map_err(io)?;
             names.sort();
             assert_eq!(names, ["a.toml", "b.toml"]);
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_cut_after_record_completes_when_synced() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, _) =
                 cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
@@ -3122,14 +3113,13 @@ mod tests {
             assert_eq!(outcomes[0].kind, ResumeKind::Completed);
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
             assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_cut_between_renames_completes() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = cut_second_write(
                 storage.as_ref(),
                 PersistSync::Full,
@@ -3149,7 +3139,6 @@ mod tests {
             assert_eq!(written.resumed[0].kind, ResumeKind::Completed);
             assert_eq!(read_now(storage.as_ref(), &b)?, b"b3");
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
-            clean(folder);
         }
         Ok(())
     }
@@ -3189,7 +3178,7 @@ mod tests {
         later: bool,
         sync: PersistSync,
         cut: CutPoint,
-    ) -> Result<(MemoryStorage, StoragePath), Box<dyn std::error::Error>> {
+    ) -> Outcome<(MemoryStorage, StoragePath)> {
         let storage = MemoryStorage::new();
         storage.answer_later(later);
         storage.apply_at_release(later);
@@ -3368,7 +3357,7 @@ mod tests {
 
     #[test]
     fn persist_cut_between_renames_unsynced_rolls_back() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = cut_second_write(
                 storage.as_ref(),
                 PersistSync::None,
@@ -3383,14 +3372,13 @@ mod tests {
             assert_eq!(outcomes[0].kind, ResumeKind::RolledBack);
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a1");
             assert_eq!(read_now(storage.as_ref(), &b)?, b"b1");
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_cut_after_last_rename_closes_record() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = cut_second_write(
                 storage.as_ref(),
                 PersistSync::Full,
@@ -3406,14 +3394,13 @@ mod tests {
             assert_eq!(read_now(storage.as_ref(), &a)?, b"a2");
             assert_eq!(read_now(storage.as_ref(), &b)?, b"b2");
             assert!(pending_list(&mut StorageCalls::immediate(storage.as_ref()))?.is_empty());
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_cut_between_record_and_folders_rolls_back() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, _) =
                 cut_second_write(storage.as_ref(), PersistSync::Full, CutPoint::AfterRecord)?;
             // A temporary and a kept copy lost by the crash: nothing renamed.
@@ -3445,14 +3432,13 @@ mod tests {
                     .exists(&record.lines[1].temp)
                     .map_err(io)?
             );
-            clean(folder);
         }
         Ok(())
     }
 
     #[test]
     fn persist_renamed_without_copy_is_torn() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, _) = cut_second_write(
                 storage.as_ref(),
                 PersistSync::Full,
@@ -3503,7 +3489,6 @@ mod tests {
                 &options(PersistSync::Full, None),
             )?;
             assert_eq!(accepted[0].kind, ResumeKind::Accepted);
-            clean(folder);
         }
         Ok(())
     }
@@ -3561,7 +3546,7 @@ mod tests {
     #[test]
     fn memory_storage_matches_native() -> Outcome {
         let mut contents = Vec::new();
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let (a, b) = (path("x/a.toml")?, path("x/b.toml")?);
             replace_files(
                 &mut StorageCalls::immediate(storage.as_ref()),
@@ -3595,7 +3580,6 @@ mod tests {
                 read_now(storage.as_ref(), &b)?,
                 copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?.len(),
             ));
-            clean(folder);
         }
         assert_eq!(contents[0], contents[1]);
         Ok(())
@@ -3658,7 +3642,7 @@ mod tests {
 
     #[test]
     fn read_at_most_stops_past_the_limit() -> Outcome {
-        for (storage, folder) in backends() {
+        for (storage, _folder) in backends() {
             let big = path("big.toml")?;
             let small = path("small.toml")?;
             let bytes: Vec<u8> = (0..=255).collect();
@@ -3685,7 +3669,6 @@ mod tests {
             assert_eq!(calls.read_at_most(&small, usize::MAX).map_err(io)?, b"abc");
             let missing = calls.read_at_most(&path("none.toml")?, 4);
             assert!(missing.is_err_and(|error| error.not_found));
-            clean(folder);
         }
         Ok(())
     }
@@ -3945,15 +3928,11 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[test]
     fn temporary_of_another_process_with_its_record_is_never_an_orphan() -> Outcome {
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-persist-two-{}-{}",
-            std::process::id(),
-            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
-        ));
+        let folder = TestFolder::new("t3dd-persist-two");
         let roots = || {
             vec![
-                (StorageRoot::Project, folder.join("project")),
-                (StorageRoot::Backup, folder.join("backup")),
+                (StorageRoot::Project, folder.path().join("project")),
+                (StorageRoot::Backup, folder.path().join("backup")),
             ]
         };
         // This process lists `pending/` once, while it is empty.
@@ -3996,7 +3975,6 @@ mod tests {
         assert_eq!(temporaries(&this)?, 0);
         assert_eq!(read_now(&this, &a)?, b"a3");
         assert_eq!(read_now(&this, &path("scenes/b.toml")?)?, b"b2");
-        clean(Some(folder));
         Ok(())
     }
 
@@ -4004,15 +3982,11 @@ mod tests {
     #[test]
     fn write_of_another_process_still_going_is_never_resumed() -> Outcome {
         // Erased at the end of the test, failed or not.
-        let folder = crate::tests::TestFolder(std::env::temp_dir().join(format!(
-            "t3dd-persist-live-{}-{}",
-            std::process::id(),
-            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
-        )));
+        let folder = TestFolder::new("t3dd-persist-live");
         let roots = || {
             vec![
-                (StorageRoot::Project, folder.0.join("project")),
-                (StorageRoot::Backup, folder.0.join("backup")),
+                (StorageRoot::Project, folder.path().join("project")),
+                (StorageRoot::Backup, folder.path().join("backup")),
             ]
         };
         // Another process has written its record and its temporaries, and still holds the
@@ -4060,17 +4034,13 @@ mod tests {
     #[test]
     fn an_absent_root_is_told_absent() -> Outcome {
         // Erased at the end of the test, failed or not.
-        let folder = crate::tests::TestFolder(std::env::temp_dir().join(format!(
-            "t3dd-persist-root-{}-{}",
-            std::process::id(),
-            NEXT_BATCH.fetch_add(1, Ordering::Relaxed)
-        )));
-        std::fs::create_dir_all(folder.0.join("project"))?;
-        std::fs::write(folder.0.join("a-file"), b"not a folder")?;
+        let folder = TestFolder::new("t3dd-persist-root");
+        std::fs::create_dir_all(folder.path().join("project"))?;
+        std::fs::write(folder.path().join("a-file"), b"not a folder")?;
         let storage = NativeFiles::new(vec![
-            (StorageRoot::Project, folder.0.join("project")),
-            (StorageRoot::User, folder.0.join("absent")),
-            (StorageRoot::Local, folder.0.join("a-file")),
+            (StorageRoot::Project, folder.path().join("project")),
+            (StorageRoot::User, folder.path().join("absent")),
+            (StorageRoot::Local, folder.path().join("a-file")),
         ]);
         let mut calls = StorageCalls::immediate(&storage);
         assert!(

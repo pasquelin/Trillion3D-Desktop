@@ -17,6 +17,7 @@
 
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::{Reflect, ReflectError};
+use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{
     CombinationError, FactView, FieldIndex, KindMismatch, SettingSetDecl, SettingSetValue,
     SettingValue, Settings,
@@ -70,8 +71,9 @@ pub const JUDGED_ROOM_DEFAULT: u64 = 16;
 /// Setting bound (ecs.deferred.judged_room): the smallest room, one verdict.
 pub const JUDGED_ROOM_LEAST: u64 = 1;
 
-/// Setting bound (ecs.deferred.judged_room): the largest room. Each verdict kept is looked at
-/// for each description judged, and holds 16 bytes of the stack: 1 KiB at this bound.
+/// Setting bound (ecs.deferred.judged_room): the largest room. The identity of each verdict
+/// kept (16 bytes) is looked at for each description judged, and each verdict holds 24 bytes
+/// of the stack: 1.5 KiB at this bound.
 pub const JUDGED_ROOM_MOST: u64 = 64;
 
 /// The build setting `ecs.deferred.judged_room`, read once, at compile time: the walks of the
@@ -109,27 +111,6 @@ pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
-/// The levels of cores, from the fastest.
-const LEVELS: &str = "cpu.levels";
-/// The memory page of the machine.
-const PAGE: &str = "memory.page_bytes";
-/// The memory allowed to the process.
-const ALLOWED: &str = "memory.allowed_bytes";
-/// The share of the first-level cache a chunk aims at.
-const L1_FRACTION: &str = "ecs.chunk.l1_fraction";
-/// The first-level cache taken when it is not read.
-const UNREAD_L1D: &str = "ecs.chunk.unread_l1d_bytes";
-/// The share of the memory allowed that the structure log may hold.
-const MEMORY_FRACTION: &str = "ecs.log.memory_fraction";
-/// The floor of the rule of the bound of the log.
-const DERIVED_FLOOR: &str = "ecs.log.derived_floor_bytes";
-/// The cap of the rule of the bound of the log.
-const DERIVED_CAP: &str = "ecs.log.derived_cap_bytes";
-/// The fewest rows of a chunk.
-const MIN_ROWS: &str = "ecs.chunk.min_rows";
-/// The most rows of a chunk.
-const MAX_ROWS: &str = "ecs.chunk.max_rows";
-
 /// The value of the unsigned setting `name` the view reads.
 fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
     view.setting(name).and_then(SettingValue::as_unsigned)
@@ -145,7 +126,7 @@ fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
 /// are known the scheduler puts its frame workers on the fastest level in use alone,
 /// docs/design/ordonnanceur.md §3.3); `None` when the system does not say it.
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
-    view.levels(LEVELS)
+    view.levels(CPU_LEVELS)
         .iter()
         .find(|level| level.units_in_use() > 0)
         .and_then(|level| u32::try_from(level.l1d_bytes).ok())
@@ -154,15 +135,15 @@ fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
 
 /// `ecs.chunk.target_bytes`: the rule of §3.5 on the facts and the two settings it reads.
 fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let fraction =
-        setting_float(view, L1_FRACTION).unwrap_or(EcsChunkSettings::L1_FRACTION_DEFAULT);
-    let unread = setting_unsigned(view, UNREAD_L1D)
+    let fraction = setting_float(view, EcsChunkSettings::L1_FRACTION_NAME)
+        .unwrap_or(EcsChunkSettings::L1_FRACTION_DEFAULT);
+    let unread = setting_unsigned(view, EcsChunkSettings::UNREAD_L1D_BYTES_NAME)
         .and_then(|bytes| u32::try_from(bytes).ok())
         .unwrap_or(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT);
     // A page the system does not say: the smallest page of the systems aimed at, the lower
     // bound of the setting.
     let page = view
-        .unsigned(PAGE)
+        .unsigned(MEMORY_PAGE_BYTES)
         .and_then(|bytes| u32::try_from(bytes).ok())
         .unwrap_or(*EcsChunkSettings::TARGET_BYTES_RANGE.start());
     SettingValue::Unsigned(u64::from(chunk_target_bytes_rule(
@@ -176,14 +157,15 @@ fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `ecs.log.max_bytes`: a share of the memory allowed to the process, between a floor and a
 /// cap, each a setting.
 fn log_max_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let fraction =
-        setting_float(view, MEMORY_FRACTION).unwrap_or(EcsLogSettings::MEMORY_FRACTION_DEFAULT);
+    let fraction = setting_float(view, EcsLogSettings::MEMORY_FRACTION_NAME)
+        .unwrap_or(EcsLogSettings::MEMORY_FRACTION_DEFAULT);
     SettingValue::Unsigned(log_max_bytes_rule(
-        view.unsigned(ALLOWED).unwrap_or(0),
+        view.unsigned(MEMORY_ALLOWED_BYTES).unwrap_or(0),
         fraction,
-        setting_unsigned(view, DERIVED_FLOOR)
+        setting_unsigned(view, EcsLogSettings::DERIVED_FLOOR_BYTES_NAME)
             .unwrap_or(EcsLogSettings::DERIVED_FLOOR_BYTES_DEFAULT),
-        setting_unsigned(view, DERIVED_CAP).unwrap_or(EcsLogSettings::DERIVED_CAP_BYTES_DEFAULT),
+        setting_unsigned(view, EcsLogSettings::DERIVED_CAP_BYTES_NAME)
+            .unwrap_or(EcsLogSettings::DERIVED_CAP_BYTES_DEFAULT),
     ))
 }
 
@@ -212,7 +194,7 @@ pub struct EcsChunkSettings {
     /// it changes; the others keep their chunks.
     #[reflect(range(t3dd_alloc::FALLBACK_PAGE_BYTES..=1_048_576), unit = "bytes")]
     #[setting(default = derived(chunk_target_bytes_setting_rule,
-                                reads = ["cpu.levels", "memory.page_bytes", "ecs.chunk.l1_fraction", "ecs.chunk.unread_l1d_bytes"]),
+                                reads = [CPU_LEVELS, MEMORY_PAGE_BYTES, EcsChunkSettings::L1_FRACTION_NAME, EcsChunkSettings::UNREAD_L1D_BYTES_NAME]),
               origin = "fact: cpu.levels, memory.page_bytes",
               sources = "project, platform", writer = author)]
     pub target_bytes: u32,
@@ -273,7 +255,10 @@ fn chunk_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationErro
             EcsChunkSettings::MAX_ROWS.field,
         ),
         CombinationError {
-            settings: &[MAX_ROWS, MIN_ROWS],
+            settings: &[
+                EcsChunkSettings::MAX_ROWS_NAME,
+                EcsChunkSettings::MIN_ROWS_NAME,
+            ],
             reason: "the fewest rows of a chunk stay at or under the most",
         },
     )
@@ -343,7 +328,7 @@ pub struct EcsLogSettings {
     /// between a floor and a cap (16 MiB for 16 GiB allowed); the step under way is never cut.
     #[reflect(range(LOG_BYTES_LEAST..=LOG_BYTES_MOST), unit = "bytes")]
     #[setting(default = derived(log_max_bytes_setting_rule,
-                                reads = ["memory.allowed_bytes", "ecs.log.memory_fraction", "ecs.log.derived_floor_bytes", "ecs.log.derived_cap_bytes"]),
+                                reads = [MEMORY_ALLOWED_BYTES, EcsLogSettings::MEMORY_FRACTION_NAME, EcsLogSettings::DERIVED_FLOOR_BYTES_NAME, EcsLogSettings::DERIVED_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
               sources = "project, platform", writer = author)]
     pub max_bytes: u64,
@@ -398,7 +383,10 @@ fn log_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError>
             EcsLogSettings::DERIVED_CAP_BYTES.field,
         ),
         CombinationError {
-            settings: &[DERIVED_CAP, DERIVED_FLOOR],
+            settings: &[
+                EcsLogSettings::DERIVED_CAP_BYTES_NAME,
+                EcsLogSettings::DERIVED_FLOOR_BYTES_NAME,
+            ],
             reason: "the cap of the rule of the bound of the log stays at or above its floor",
         },
     )
@@ -696,11 +684,11 @@ mod tests {
     use t3dd_base::{GIB, HostKind, KIB, MIB, NameKey, TrackId};
     use t3dd_collections::ContentHash;
     use t3dd_settings::test_support::{
-        PROJECT_FILE_PATH, common_value as value, file_origin, file_with_values, registry_of_sets,
+        common_value as value, file_origin, file_with_values, registry_of_sets,
     };
     use t3dd_settings::{
-        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PublishTarget,
-        SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
+        CpuLevel, DefaultRule, FactSet, FactValue, FileLayer, FileOrigin, PROJECT_FILE,
+        PublishTarget, SettingRef, SettingsBatch, SettingsEntry, SettingsError, SettingsPublisher,
         SettingsRegistry, SourceSnapshot, TrackDelta, VersionOut, prepare_source,
     };
 
@@ -708,8 +696,8 @@ mod tests {
     use t3dd_tasks::NodeRank;
 
     use super::*;
+    use crate::change::VersionRange;
     use crate::change::step::next_test_time;
-    use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
@@ -718,10 +706,10 @@ mod tests {
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
-        ReflectedValues, TypeRegistry, World,
+        ReflectedValues, World,
     };
 
-    type Outcome = Result<(), Box<dyn std::error::Error>>;
+    use t3dd_base::test_support::Outcome;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     const KIB_32: u32 = {
@@ -756,16 +744,15 @@ mod tests {
         facts: FactSet,
         values: &[(&str, SettingValue)],
     ) -> Result<SettingsRegistry, SettingsError> {
-        let sets: Vec<_> = EcsSettings::SETS.iter().map(|set| ("ecs", *set)).collect();
+        let sets: Vec<_> = EcsSettings::SETS
+            .iter()
+            .map(|set| (crate::MODULE_NAME.0, *set))
+            .collect();
         registry_of_sets(HostKind::Tool, &sets, facts, Some(values))
     }
 
     /// A level of cores of `available` units and a first-level cache of `l1d_bytes`.
-    fn level(
-        name: &str,
-        available: u32,
-        l1d_bytes: u64,
-    ) -> Result<CpuLevel, Box<dyn std::error::Error>> {
+    fn level(name: &str, available: u32, l1d_bytes: u64) -> Outcome<CpuLevel> {
         Ok(CpuLevel {
             name: NameKey::new(name)?,
             available,
@@ -782,49 +769,61 @@ mod tests {
         let defaults = EcsSettings::default();
         let unsigned = [
             (
-                "ecs.chunk.target_bytes",
+                EcsChunkSettings::TARGET_BYTES_NAME,
                 u64::from(defaults.chunk.target_bytes),
             ),
-            ("ecs.chunk.min_rows", u64::from(defaults.chunk.min_rows)),
-            ("ecs.chunk.max_rows", u64::from(defaults.chunk.max_rows)),
             (
-                "ecs.chunk.spare_per_column",
+                EcsChunkSettings::MIN_ROWS_NAME,
+                u64::from(defaults.chunk.min_rows),
+            ),
+            (
+                EcsChunkSettings::MAX_ROWS_NAME,
+                u64::from(defaults.chunk.max_rows),
+            ),
+            (
+                EcsChunkSettings::SPARE_PER_COLUMN_NAME,
                 u64::from(defaults.chunk.spare_per_column),
             ),
             (
-                "ecs.chunk.unread_l1d_bytes",
+                EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
                 u64::from(defaults.chunk.unread_l1d_bytes),
             ),
-            ("ecs.entity.max", u64::from(defaults.entity.max)),
+            (EcsEntitySettings::MAX_NAME, u64::from(defaults.entity.max)),
             (
-                "ecs.entity.block_entries",
+                EcsEntitySettings::BLOCK_ENTRIES_NAME,
                 u64::from(defaults.entity.block_entries),
             ),
             (
-                "ecs.apply.world_batch_rows_per_step",
+                EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_NAME,
                 u64::from(defaults.apply.world_batch_rows_per_step),
             ),
             (
-                "ecs.apply.world_batch_bytes_per_step",
+                EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_NAME,
                 defaults.apply.world_batch_bytes_per_step,
             ),
-            ("ecs.log.max_bytes", defaults.log.max_bytes),
+            (EcsLogSettings::MAX_BYTES_NAME, defaults.log.max_bytes),
             (
-                "ecs.log.derived_floor_bytes",
+                EcsLogSettings::DERIVED_FLOOR_BYTES_NAME,
                 defaults.log.derived_floor_bytes,
             ),
-            ("ecs.log.derived_cap_bytes", defaults.log.derived_cap_bytes),
             (
-                "ecs.log.retained_backlog_factor",
+                EcsLogSettings::DERIVED_CAP_BYTES_NAME,
+                defaults.log.derived_cap_bytes,
+            ),
+            (
+                EcsLogSettings::RETAINED_BACKLOG_FACTOR_NAME,
                 u64::from(defaults.log.retained_backlog_factor),
             ),
             (
-                "ecs.events.retention_steps",
+                EcsEventsSettings::RETENTION_STEPS_NAME,
                 u64::from(defaults.events.retention_steps),
             ),
-            ("ecs.deferred.reference_depth", REFERENCE_DEPTH_DEFAULT),
-            ("ecs.deferred.judged_room", JUDGED_ROOM_DEFAULT),
-            ("ecs.deferred.cached_types", CACHED_TYPES_DEFAULT),
+            (
+                EcsDeferredSettings::REFERENCE_DEPTH_NAME,
+                REFERENCE_DEPTH_DEFAULT,
+            ),
+            (EcsDeferredSettings::JUDGED_ROOM_NAME, JUDGED_ROOM_DEFAULT),
+            (EcsDeferredSettings::CACHED_TYPES_NAME, CACHED_TYPES_DEFAULT),
         ];
         for (name, default) in unsigned {
             assert_eq!(
@@ -834,14 +833,20 @@ mod tests {
             );
         }
         let reals = [
-            ("ecs.chunk.l1_fraction", defaults.chunk.l1_fraction),
             (
-                "ecs.apply.batch_budget_fraction",
+                EcsChunkSettings::L1_FRACTION_NAME,
+                defaults.chunk.l1_fraction,
+            ),
+            (
+                EcsApplySettings::BATCH_BUDGET_FRACTION_NAME,
                 defaults.apply.batch_budget_fraction,
             ),
-            ("ecs.log.memory_fraction", defaults.log.memory_fraction),
             (
-                "ecs.archetype.warn_tail_fraction",
+                EcsLogSettings::MEMORY_FRACTION_NAME,
+                defaults.log.memory_fraction,
+            ),
+            (
+                EcsArchetypeSettings::WARN_TAIL_FRACTION_NAME,
                 defaults.archetype.warn_tail_fraction,
             ),
         ];
@@ -852,9 +857,9 @@ mod tests {
                 "{name}"
             );
         }
-        assert!(value(&registry, "ecs.authority.check").is_some());
+        assert!(value(&registry, EcsAuthoritySettings::CHECK_NAME).is_some());
         assert!(matches!(
-            value(&registry, "ecs.log.retained_ticks"),
+            value(&registry, EcsLogSettings::RETAINED_TICKS_NAME),
             Some(SettingValue::Empty)
         ));
         // On a machine that tells nothing: the least page, the cache unread, the floor of the
@@ -864,7 +869,7 @@ mod tests {
         assert_eq!(defaults.log.retained_ticks, None);
         assert_eq!(defaults.authority.check, AuthorityCheck::Off);
         assert_eq!(defaults.change.default_tracking, Tracking::Chunks);
-        assert!(value(&registry, "ecs.change.default_tracking").is_some());
+        assert!(value(&registry, EcsChangeSettings::DEFAULT_TRACKING_NAME).is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
             EcsDeferredSettings::REFERENCE_DEPTH
@@ -891,47 +896,47 @@ mod tests {
     fn the_rules_of_the_machine_follow_the_facts() -> Outcome {
         let facts = FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([
                     level("performance", 8, 128 * KIB)?,
                     level("efficiency", 4, 64 * KIB)?,
                 ])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB))
-            .with("memory.allowed_bytes", FactValue::Unsigned(16 * GIB));
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB))
+            .with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(16 * GIB));
         let machine = registry(facts)?;
         // One half of the cache of the fastest level; 1/1 024 of 16 GiB.
         assert_eq!(
-            value(&machine, "ecs.chunk.target_bytes"),
+            value(&machine, EcsChunkSettings::TARGET_BYTES_NAME),
             Some(SettingValue::Unsigned(64 * KIB))
         );
         assert_eq!(
-            value(&machine, "ecs.log.max_bytes"),
+            value(&machine, EcsLogSettings::MAX_BYTES_NAME),
             Some(SettingValue::Unsigned(16 * MIB))
         );
         // The fastest level has no unit in use: the frame workers are on the next one.
         let facts = FactSet::new().with(
-            "cpu.levels",
+            CPU_LEVELS,
             FactValue::Levels(Box::new([
                 level("performance", 0, 128 * KIB)?,
                 level("efficiency", 4, 64 * KIB)?,
             ])),
         );
         assert_eq!(
-            value(&registry(facts)?, "ecs.chunk.target_bytes"),
+            value(&registry(facts)?, EcsChunkSettings::TARGET_BYTES_NAME),
             Some(SettingValue::Unsigned(32 * KIB))
         );
         Ok(())
     }
 
     /// The machine of `the_rules_of_the_machine_follow_the_facts`, of a cache of 128 KiB.
-    fn machine_facts() -> Result<FactSet, Box<dyn std::error::Error>> {
+    fn machine_facts() -> Outcome<FactSet> {
         Ok(FactSet::new()
             .with(
-                "cpu.levels",
+                CPU_LEVELS,
                 FactValue::Levels(Box::new([level("performance", 8, 128 * KIB)?])),
             )
-            .with("memory.page_bytes", FactValue::Unsigned(16 * KIB)))
+            .with(MEMORY_PAGE_BYTES, FactValue::Unsigned(16 * KIB)))
     }
 
     /// A set resolved where an author wrote `ecs.chunk.target_bytes` gives that value to the
@@ -939,20 +944,23 @@ mod tests {
     /// resolved (amendment 25 point 20).
     #[test]
     fn a_target_size_an_author_wrote_reaches_the_world() -> Outcome {
-        let resolved =
-            |registry: &SettingsRegistry| -> Result<EcsRules, Box<dyn std::error::Error>> {
-                let mut settings = EcsSettings::default();
-                let target = value(registry, "ecs.chunk.target_bytes").ok_or("the target size")?;
-                settings
-                    .chunk
-                    .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
-                Ok(EcsRules::from_settings(&settings, test_facts()))
-            };
+        let resolved = |registry: &SettingsRegistry| -> Outcome<EcsRules> {
+            let mut settings = EcsSettings::default();
+            let target =
+                value(registry, EcsChunkSettings::TARGET_BYTES_NAME).ok_or("the target size")?;
+            settings
+                .chunk
+                .write(EcsChunkSettings::TARGET_BYTES.field, &target)?;
+            Ok(EcsRules::from_settings(&settings, test_facts()))
+        };
         let by_rule = resolved(&registry(machine_facts()?)?)?;
         assert_eq!(by_rule.chunk_target(), 64 * KIB_32);
         let written = registry_with(
             machine_facts()?,
-            &[("ecs.chunk.target_bytes", SettingValue::Unsigned(8 * KIB))],
+            &[(
+                EcsChunkSettings::TARGET_BYTES_NAME,
+                SettingValue::Unsigned(8 * KIB),
+            )],
         )?;
         assert_eq!(resolved(&written)?.chunk_target(), 8 * KIB_32);
         Ok(())
@@ -965,12 +973,15 @@ mod tests {
         let derived = |facts: FactSet, line: (&str, SettingValue), name: &str| {
             registry_with(facts, &[line]).map(|registry| value(&registry, name))
         };
-        let target = "ecs.chunk.target_bytes";
+        let target = EcsChunkSettings::TARGET_BYTES_NAME;
         // A quarter of the cache of 128 KiB, instead of one half.
         assert_eq!(
             derived(
                 machine_facts()?,
-                (L1_FRACTION, SettingValue::Float(0.25)),
+                (
+                    EcsChunkSettings::L1_FRACTION_NAME,
+                    SettingValue::Float(0.25)
+                ),
                 target
             )?,
             Some(SettingValue::Unsigned(32 * KIB))
@@ -979,25 +990,43 @@ mod tests {
         assert_eq!(
             derived(
                 FactSet::new(),
-                (UNREAD_L1D, SettingValue::Unsigned(128 * KIB)),
+                (
+                    EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+                    SettingValue::Unsigned(128 * KIB)
+                ),
                 target
             )?,
             Some(SettingValue::Unsigned(64 * KIB))
         );
         // 16 GiB allowed: 16 MiB at the defaults; each factor set moves it.
-        let allowed = || FactSet::new().with(ALLOWED, FactValue::Unsigned(16 * GIB));
-        let log = "ecs.log.max_bytes";
+        let allowed = || FactSet::new().with(MEMORY_ALLOWED_BYTES, FactValue::Unsigned(16 * GIB));
+        let log = EcsLogSettings::MAX_BYTES_NAME;
         assert_eq!(
             value(&registry(allowed())?, log),
             Some(SettingValue::Unsigned(16 * MIB))
         );
         for (line, bytes) in [
             (
-                (MEMORY_FRACTION, SettingValue::Float(0.001953125)),
+                (
+                    EcsLogSettings::MEMORY_FRACTION_NAME,
+                    SettingValue::Float(0.001953125),
+                ),
                 32 * MIB,
             ),
-            ((DERIVED_FLOOR, SettingValue::Unsigned(64 * MIB)), 64 * MIB),
-            ((DERIVED_CAP, SettingValue::Unsigned(8 * MIB)), 8 * MIB),
+            (
+                (
+                    EcsLogSettings::DERIVED_FLOOR_BYTES_NAME,
+                    SettingValue::Unsigned(64 * MIB),
+                ),
+                64 * MIB,
+            ),
+            (
+                (
+                    EcsLogSettings::DERIVED_CAP_BYTES_NAME,
+                    SettingValue::Unsigned(8 * MIB),
+                ),
+                8 * MIB,
+            ),
         ] {
             let set = line.0;
             assert_eq!(
@@ -1009,30 +1038,27 @@ mod tests {
         Ok(())
     }
 
-    /// The names the two rules read are those their declarations give, and each is in the list
-    /// the derived setting says it reads: a name written wrong in one of the two would bring
-    /// the rule back to its default without a sound.
+    /// Each name the two rules read is in the list the derived setting says it reads: a name
+    /// left out of the list would bring the rule back to its default without a sound.
     #[test]
     fn the_rules_read_what_their_declarations_list() {
-        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
         let reads = |setting: SettingRef| match setting.decl().map(|decl| &decl.default) {
             Some(DefaultRule::Derived { reads, .. }) => *reads,
             _ => &[],
         };
         let target = reads(EcsChunkSettings::TARGET_BYTES);
         let log = reads(EcsLogSettings::MAX_BYTES);
-        for (read, setting, list) in [
-            (L1_FRACTION, EcsChunkSettings::L1_FRACTION, target),
-            (UNREAD_L1D, EcsChunkSettings::UNREAD_L1D_BYTES, target),
-            (MEMORY_FRACTION, EcsLogSettings::MEMORY_FRACTION, log),
-            (DERIVED_FLOOR, EcsLogSettings::DERIVED_FLOOR_BYTES, log),
-            (DERIVED_CAP, EcsLogSettings::DERIVED_CAP_BYTES, log),
+        for (read, list) in [
+            (EcsChunkSettings::L1_FRACTION_NAME, target),
+            (EcsChunkSettings::UNREAD_L1D_BYTES_NAME, target),
+            (EcsLogSettings::MEMORY_FRACTION_NAME, log),
+            (EcsLogSettings::DERIVED_FLOOR_BYTES_NAME, log),
+            (EcsLogSettings::DERIVED_CAP_BYTES_NAME, log),
         ] {
-            assert_eq!(name(setting), Some(read));
             assert!(list.contains(&read), "{read}");
         }
-        assert!(target.contains(&LEVELS) && target.contains(&PAGE));
-        assert!(log.contains(&ALLOWED));
+        assert!(target.contains(&CPU_LEVELS) && target.contains(&MEMORY_PAGE_BYTES));
+        assert!(log.contains(&MEMORY_ALLOWED_BYTES));
         // Nothing listed that the rules do not read.
         assert_eq!((target.len(), log.len()), (4, 4));
     }
@@ -1049,22 +1075,31 @@ mod tests {
         chunk.min_rows = 4096;
         assert_eq!(
             chunk_settings_valid(&chunk).map_err(|error| error.settings),
-            Err(&[MAX_ROWS, MIN_ROWS][..])
+            Err(&[
+                EcsChunkSettings::MAX_ROWS_NAME,
+                EcsChunkSettings::MIN_ROWS_NAME
+            ][..])
         );
-        let name = |setting: SettingRef| setting.decl().map(|decl| decl.name);
-        assert_eq!(name(EcsChunkSettings::MAX_ROWS), Some(MAX_ROWS));
-        assert_eq!(name(EcsChunkSettings::MIN_ROWS), Some(MIN_ROWS));
         // The rows the registry keeps when the two lines are written.
         let rows = |most: u64, fewest: u64| -> Result<(Option<u64>, Option<u64>), SettingsError> {
             let registry = registry_with(
                 FactSet::new(),
                 &[
-                    (MAX_ROWS, SettingValue::Unsigned(most)),
-                    (MIN_ROWS, SettingValue::Unsigned(fewest)),
+                    (
+                        EcsChunkSettings::MAX_ROWS_NAME,
+                        SettingValue::Unsigned(most),
+                    ),
+                    (
+                        EcsChunkSettings::MIN_ROWS_NAME,
+                        SettingValue::Unsigned(fewest),
+                    ),
                 ],
             )?;
             let read = |name| value(&registry, name).and_then(|value| value.as_unsigned());
-            Ok((read(MAX_ROWS), read(MIN_ROWS)))
+            Ok((
+                read(EcsChunkSettings::MAX_ROWS_NAME),
+                read(EcsChunkSettings::MIN_ROWS_NAME),
+            ))
         };
         // The registry takes back a line that breaks it: the two values never hold together.
         let (most, fewest) = rows(1024, 4096)?;
@@ -1086,7 +1121,10 @@ mod tests {
         log.derived_cap_bytes = 32 * MIB;
         assert_eq!(
             log_settings_valid(&log).map_err(|error| error.settings),
-            Err(&[DERIVED_CAP, DERIVED_FLOOR][..])
+            Err(&[
+                EcsLogSettings::DERIVED_CAP_BYTES_NAME,
+                EcsLogSettings::DERIVED_FLOOR_BYTES_NAME
+            ][..])
         );
     }
 
@@ -1123,7 +1161,7 @@ mod tests {
     #[test]
     fn the_depth_of_the_walk_is_the_build_setting() {
         let setting = REFERENCE_DEPTH_SETTING;
-        assert_eq!(setting.key(), "ecs.deferred.reference_depth");
+        assert_eq!(setting.key(), EcsDeferredSettings::REFERENCE_DEPTH_NAME);
         assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_REFERENCE_DEPTH");
         assert_eq!(setting.default(), REFERENCE_DEPTH_DEFAULT);
         assert_eq!(
@@ -1148,7 +1186,7 @@ mod tests {
     #[test]
     fn the_judged_room_is_the_build_setting() {
         let setting = JUDGED_ROOM_SETTING;
-        assert_eq!(setting.key(), "ecs.deferred.judged_room");
+        assert_eq!(setting.key(), EcsDeferredSettings::JUDGED_ROOM_NAME);
         assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_JUDGED_ROOM");
         assert_eq!(setting.default(), JUDGED_ROOM_DEFAULT);
         assert_eq!(setting.bounds(), (JUDGED_ROOM_LEAST, JUDGED_ROOM_MOST));
@@ -1173,7 +1211,7 @@ mod tests {
     #[test]
     fn the_cache_size_is_the_build_setting() {
         let setting = CACHED_TYPES_SETTING;
-        assert_eq!(setting.key(), "ecs.deferred.cached_types");
+        assert_eq!(setting.key(), EcsDeferredSettings::CACHED_TYPES_NAME);
         assert_eq!(setting.variable(), "T3DD_ECS_DEFERRED_CACHED_TYPES");
         assert_eq!(setting.default(), CACHED_TYPES_DEFAULT);
         assert_eq!(setting.bounds(), (CACHED_TYPES_LEAST, CACHED_TYPES_MOST));
@@ -1195,10 +1233,8 @@ mod tests {
 
     /// A world of the module `glow`, made of `settings`.
     fn world_of(settings: &EcsSettings) -> Result<World, EcsError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&GLOW_TYPES);
         World::new(
-            &types.freeze()?,
+            &crate::test_support::types_of(&[&GLOW_TYPES])?,
             &EcsRules::from_settings(settings, test_facts()),
         )
     }
@@ -1255,9 +1291,10 @@ mod tests {
             page_bytes: 16 * KIB_32,
             ..test_facts()
         };
-        let mut types = TypeRegistry::new();
-        types.declare(&GLOW_TYPES);
-        let world = World::new(&types.freeze()?, &EcsRules::from_settings(&settings, facts))?;
+        let world = World::new(
+            &crate::test_support::types_of(&[&GLOW_TYPES])?,
+            &EcsRules::from_settings(&settings, facts),
+        )?;
         assert_eq!(
             world.status()?.chunk_target_bytes,
             settings.chunk.target_bytes
@@ -1295,9 +1332,7 @@ mod tests {
 
     /// A world of the sparks and the rings made with `rules`.
     fn ring_world_of(rules: &EcsRules) -> Result<World, EcsError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&RING_TYPES);
-        World::new(&types.freeze()?, rules)
+        World::new(&crate::test_support::types_of(&[&RING_TYPES])?, rules)
     }
 
     /// The rows per chunk of the archetype of a spark and a ring of `world`, made with one
@@ -1313,14 +1348,7 @@ mod tests {
 
     /// Closes a step of `world`: where the rows left empty are compared.
     fn close_a_step(world: &mut World) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
-        world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
-            next_test_time(world),
-        )?;
+        open_a_step(world)?;
         world.abandon_step();
         Ok(())
     }
@@ -1356,7 +1384,7 @@ mod tests {
     /// The warnings of a world of sparks, at the close of steps: one spark, three steps more,
     /// its chunk filled, then a second chunk of one row; at the share `fraction` and the floor
     /// `least`.
-    fn warnings_of(fraction: f64, least: u64) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+    fn warnings_of(fraction: f64, least: u64) -> Outcome<Vec<u64>> {
         let mut settings = EcsSettings::default();
         settings.archetype.warn_tail_fraction = fraction;
         settings.archetype.warn_tail_min_bytes = least;
@@ -1731,7 +1759,7 @@ mod tests {
         assert!(matches!(
             world.apply_rules(&wrong),
             Err(EcsError::RulesOutOfRange {
-                setting: "ecs.chunk.min_rows",
+                setting: EcsChunkSettings::MIN_ROWS_NAME,
                 ..
             })
         ));
@@ -1896,12 +1924,8 @@ mod tests {
 
     /// Opens a step of `world`.
     fn open_a_step(world: &mut World) -> Result<(), EcsError> {
-        let start = world.version().0.saturating_add(1);
         world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
+            VersionRange::after(world.version(), 1),
             next_test_time(world),
         )
     }
@@ -1985,14 +2009,7 @@ mod tests {
         let mut running = made.clone();
         running.log.retained_ticks = Some(window.saturating_mul(2));
         let rules = EcsRules::from_settings(&running, test_facts());
-        let start = world.version().0.saturating_add(1);
-        world.open_step(
-            VersionRange {
-                start: WorldVersion(start),
-                end: WorldVersion(start.saturating_add(1)),
-            },
-            next_test_time(&world),
-        )?;
+        open_a_step(&mut world)?;
         assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::StepOpen));
         let backlog = before.facts.max_backlog_ticks.saturating_mul(2);
         let step = NanoDuration(before.facts.step_nanos);
@@ -2080,10 +2097,10 @@ mod tests {
         held: &mut SourceSnapshot,
         track: TrackId,
         values: &[(&str, SettingValue)],
-    ) -> Result<TrackDelta, Box<dyn std::error::Error>> {
+    ) -> Outcome<TrackDelta> {
         let origin = FileOrigin {
             content: ContentHash::of(format!("{values:?}").as_bytes()),
-            ..file_origin(FileLayer::Project, PROJECT_FILE_PATH)
+            ..file_origin(FileLayer::Project, PROJECT_FILE)
         };
         let parsed = file_with_values(registry.decl_index(), origin, values);
         let prepared = prepare_source(held, parsed);
@@ -2106,13 +2123,13 @@ mod tests {
     #[test]
     fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
         let mut registry = registry(FactSet::new())?;
-        let track = TrackId::from_raw(0);
+        let track = TrackId::MAIN;
         let mut world = world_of(&EcsSettings::default())?;
         world.install_settings(registry.track_born(track, None, None))?;
         let mut held = SourceSnapshot::default();
         let spare = |count: u32| {
             [(
-                "ecs.chunk.spare_per_column",
+                EcsChunkSettings::SPARE_PER_COLUMN_NAME,
                 SettingValue::Unsigned(u64::from(count)),
             )]
         };

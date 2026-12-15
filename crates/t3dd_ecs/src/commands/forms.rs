@@ -1,0 +1,648 @@
+//! The arguments and the results of the commands of the world (docs/design/ecs.md §9). A
+//! version, a count of bytes or a cursor of 64 bits travels as a decimal text where its range
+//! passes 2⁵³ (the reflection writes it so). Every text of a result says where it comes from:
+//! the names of types, of modules and of kinds come from the code (`trusted`); a name an author
+//! gave an entity comes from data (`untrusted`).
+
+use t3dd_base::{NAME_MAX_BYTES, RAW_HANDLE_TEXT_BYTES, STABLE_ID_TEXT_BYTES};
+use t3dd_command::settings::bounds::LIST_LIMIT_MAX_MOST;
+
+/// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES` and `STABLE_ID_TEXT_BYTES`: the longest text of
+/// an entity in an argument, its handle or its stable identity; the assertion makes the cast
+/// exact, at compile time.
+pub(crate) const ENTITY_TEXT_MAX: u32 = {
+    let most = if RAW_HANDLE_TEXT_BYTES > STABLE_ID_TEXT_BYTES {
+        RAW_HANDLE_TEXT_BYTES
+    } else {
+        STABLE_ID_TEXT_BYTES
+    };
+    assert!(most <= u32::MAX as usize);
+    most as u32
+};
+
+/// Read from `t3dd_base::NAME_MAX_BYTES`: the longest stable name of a type or of a module in
+/// an argument.
+pub(crate) const TYPE_TEXT_MAX: u32 = {
+    assert!(NAME_MAX_BYTES <= u32::MAX as usize);
+    NAME_MAX_BYTES as u32
+};
+
+/// Read from `t3dd_command::settings::bounds::LIST_LIMIT_MAX_MOST`: the longest page a list of
+/// the world gives, the bound of the pages of every command.
+pub(crate) const PAGE_MAX: u32 = LIST_LIMIT_MAX_MOST;
+
+/// Fixed (format): the most types a filter names, as many as a query of the world filters
+/// (`ecs.query_refused` beyond).
+pub(crate) const FILTER_TYPES_MAX: u32 = 16;
+
+/// Fixed (format): the most entities one call names, a page of a list.
+pub(crate) const ENTITIES_MAX: u32 = PAGE_MAX;
+
+/// Fixed (format): the digits of a seed of 128 bits written in hexadecimal.
+pub(crate) const SEED_TEXT_CHARS: u32 = 32;
+
+// ----- entities ------------------------------------------------------------------------------
+
+/// The arguments of `entity.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityListArgs {
+    /// The types every entity listed has, by stable name; every entity when empty.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub with: Vec<String>,
+    /// The types no entity listed has.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub without: Vec<String>,
+    /// Only the entities a row of a type of `with` of which changed after this version of the
+    /// world.
+    pub changed_since: Option<u64>,
+    /// Only the entities whose switch of this type is on.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub enabled: Option<String>,
+    /// The entities of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(entities)")]
+    pub limit: u32,
+    /// Where the page starts: the `next` of the page before; the first page when absent.
+    pub cursor: Option<u64>,
+}
+
+/// A page of entities.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityListResult {
+    /// The entities of the page, by their handles, archetype after archetype.
+    #[reflect(trusted)]
+    pub entities: Vec<String>,
+    /// The entities the filter keeps, every page together.
+    pub total: u64,
+    /// The cursor of the next page; none on the last.
+    pub next: Option<u64>,
+}
+
+/// The arguments of `entity.search`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.search_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntitySearchArgs {
+    /// The stable identity, `<16 hex>-<16 hex>`.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub stable_id: Option<String>,
+    /// The readable name, as an author gave it.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub name: Option<String>,
+    /// The entities found at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(entities)")]
+    pub limit: u32,
+}
+
+/// The entities found.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.search_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntitySearchResult {
+    /// The entities, by their handles.
+    #[reflect(trusted)]
+    pub entities: Vec<String>,
+    /// Whether more entities matched than `limit`.
+    pub more: bool,
+}
+
+/// The arguments of `entity.destroy`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.destroy_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityDestroyArgs {
+    /// The entities, by their handles or their stable identities.
+    #[reflect(length(1..=ENTITIES_MAX))]
+    pub entities: Vec<String>,
+    /// Whether their children are destroyed with them, down the whole tree; otherwise they
+    /// are detached and stay where they are in the world.
+    pub recursive: bool,
+}
+
+/// What `entity.destroy` did.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.destroy_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityDestroyResult {
+    /// The entities destroyed, those of the trees included.
+    pub destroyed_count: u64,
+    /// The first of them, a page of `command.list_limit` at most, leaves before their parents.
+    #[reflect(trusted)]
+    pub destroyed: Vec<String>,
+    /// The children detached, kept alive.
+    pub detached_count: u64,
+    /// The first of them, a page of `command.list_limit` at most.
+    #[reflect(trusted)]
+    pub detached: Vec<String>,
+    /// Whether a list holds fewer entities than its count.
+    pub more: bool,
+}
+
+/// The arguments of `entity.set_parent`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.set_parent_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetParentArgs {
+    /// The child.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The new parent; none detaches the child.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub parent: Option<String>,
+    /// Its rank among the children of the parent: 0 the first; the last when absent or past
+    /// the last.
+    #[reflect(range(0..=u32::MAX), unit = "count(children)")]
+    pub position: Option<u32>,
+    /// Whether the child keeps its place in the world: its placement local to the new parent
+    /// is computed again; otherwise it keeps its local placement and moves with its parent.
+    pub keep_global: bool,
+}
+
+/// What `entity.set_parent` did, and what it replaced: calling it again with `parent_before`
+/// and `position_before` puts the child back.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.set_parent_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetParentResult {
+    /// The parent now; none when detached.
+    #[reflect(trusted)]
+    pub parent: Option<String>,
+    /// The rank among the children of the parent now.
+    pub position: u32,
+    /// The parent before; none when it had none.
+    #[reflect(trusted)]
+    pub parent_before: Option<String>,
+    /// The rank among the children of the parent before.
+    pub position_before: u32,
+    /// Whether anything changed: a child set at its own place changes nothing.
+    pub changed: bool,
+    /// Whether, with `keep_global`, the child keeps its place in the world only near: its new
+    /// parent shears it, which a local placement cannot say; the nearest rotation and scale
+    /// are taken.
+    pub sheared: bool,
+}
+
+/// The arguments of `entity.relation.add` and `entity.relation.remove`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.relation_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationArgs {
+    /// The type of link, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The source of the link.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub source: String,
+    /// The target of the link.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub target: String,
+}
+
+/// What a command of links did, and what it replaced.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.relation_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationResult {
+    /// Whether a pair was made or undone.
+    pub changed: bool,
+    /// For a type of one target, the target the source had before, whose pair was replaced:
+    /// `entity.relation.add` with it puts the pair back.
+    #[reflect(trusted)]
+    pub replaced_target: Option<String>,
+}
+
+/// The arguments of `entity.relation.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.relation_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationListArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// Which side of the pairs the entity is: `source` (its targets) or `target` (its
+    /// sources).
+    #[reflect(pattern = "^(source|target)$")]
+    pub side: String,
+    /// Only this type of link; every type when absent.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: Option<String>,
+    /// The pairs of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(pairs)")]
+    pub limit: u32,
+    /// Where the page starts: the `next` of the page before.
+    pub cursor: Option<u64>,
+}
+
+/// One pair of a link.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.relation_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationRow {
+    /// The type of link; the hierarchy reads as `spatial.parent`.
+    #[reflect(trusted)]
+    pub r#type: String,
+    /// The entity on the other side.
+    #[reflect(trusted)]
+    pub other: String,
+}
+
+/// A page of pairs.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.relation_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationListResult {
+    /// The pairs, type by type in the order of their stable names, then in the order of the
+    /// links.
+    pub pairs: Vec<RelationRow>,
+    /// The cursor of the next page; none on the last.
+    pub next: Option<u64>,
+}
+
+// ----- components ----------------------------------------------------------------------------
+
+/// The arguments of `component.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentListArgs {
+    /// Only the types of this module; every type when absent.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub module: Option<String>,
+}
+
+/// One declared type of component.
+#[t3dd_command::command_result]
+#[reflect(name = "component.row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentRow {
+    /// Its stable name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// Where its values live: `dense` (in the archetypes) or `keyed` (by entity).
+    #[reflect(trusted)]
+    pub storage: String,
+    /// How its changes are marked: `rows` or `chunks`.
+    #[reflect(trusted)]
+    pub tracking: String,
+    /// Its role: `runtime`, `authored` or `derived`.
+    #[reflect(trusted)]
+    pub role: String,
+    /// Whether it has a switch per row.
+    pub toggle: bool,
+    /// Whether it is replicated.
+    pub replicated: bool,
+    /// Whether a client predicts it.
+    pub predicted: bool,
+    /// Whether it is a link between entities.
+    pub relation: bool,
+    /// Its version, set by its author.
+    pub version: u32,
+}
+
+/// The declared types.
+#[t3dd_command::command_result]
+#[reflect(name = "component.list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentListResult {
+    /// The types, in the order of their stable names.
+    pub types: Vec<ComponentRow>,
+}
+
+/// The arguments of `component.describe`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.describe_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentDescribeArgs {
+    /// The type, by stable name or a former name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+}
+
+/// One field of a described type.
+#[t3dd_command::command_result]
+#[reflect(name = "component.field_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FieldRow {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its former names.
+    #[reflect(trusted)]
+    pub aliases: Vec<String>,
+    /// What its value is: a kind of the reflection.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// The stable name of its type.
+    #[reflect(trusted)]
+    pub r#type: String,
+    /// Its range, `least..=most`; empty when it has none.
+    #[reflect(trusted)]
+    pub range: String,
+    /// The length of a text or a list, `least..=most`; empty when it has none.
+    #[reflect(trusted)]
+    pub length: String,
+    /// Its unit; empty when it has none.
+    #[reflect(trusted)]
+    pub unit: String,
+    /// Whether a command may not write it.
+    pub read_only: bool,
+}
+
+/// The description of a type, as its reflection gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "component.describe_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentDescribeResult {
+    /// What `component.list` says of it.
+    pub row: ComponentRow,
+    /// Its former stable names.
+    #[reflect(trusted)]
+    pub aliases: Vec<String>,
+    /// Its shape: `struct`, `enum`, `tuple` or `opaque`.
+    #[reflect(trusted)]
+    pub shape: String,
+    /// What a value of the type is, standing alone.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// The fingerprint of its shape.
+    pub shape_hash: u64,
+    /// Its fields, in their order.
+    pub fields: Vec<FieldRow>,
+    /// The variants of an enumeration, in their order.
+    #[reflect(trusted)]
+    pub variants: Vec<String>,
+}
+
+/// The arguments of `component.enable` and `component.disable`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.switch_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SwitchArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The type, a switch (`toggle`).
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+}
+
+/// What a switch did.
+#[t3dd_command::command_result]
+#[reflect(name = "component.switch_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SwitchResult {
+    /// The rows whose switch changed: 0 when it already was as asked, 1 otherwise.
+    pub switched: u32,
+}
+
+// ----- the world -----------------------------------------------------------------------------
+
+/// The arguments of `world.archetype.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.archetype_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArchetypeListArgs {
+    /// The archetypes of the page at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(archetypes)")]
+    pub limit: u32,
+    /// Where the page starts: the `next` of the page before.
+    pub cursor: Option<u64>,
+}
+
+/// One archetype.
+#[t3dd_command::command_result]
+#[reflect(name = "world.archetype_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArchetypeRow {
+    /// Its number in this world.
+    pub archetype: u32,
+    /// Its types, in the order of their stable names.
+    #[reflect(trusted)]
+    pub types: Vec<String>,
+    /// Its rows.
+    pub rows: u32,
+    /// Its chunks, used or kept in reserve.
+    pub chunks: u64,
+    /// The rows a chunk holds.
+    pub rows_per_chunk: u32,
+    /// The bytes of the columns of its chunks that hold rows.
+    pub used_bytes: u64,
+    /// The bytes of the rows left empty in the last chunk of each group.
+    pub empty_bytes: u64,
+    /// The type whose value groups its rows; empty when it groups none.
+    #[reflect(trusted)]
+    pub group_key: String,
+}
+
+/// A page of archetypes.
+#[t3dd_command::command_result]
+#[reflect(name = "world.archetype_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArchetypeListResult {
+    /// The archetypes, in the order of their numbers.
+    pub archetypes: Vec<ArchetypeRow>,
+    /// The cursor of the next page; none on the last.
+    pub next: Option<u64>,
+}
+
+/// The arguments of `world.resource.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.resource_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceListArgs {
+    /// Only the resources of this module; every one when absent.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub module: Option<String>,
+}
+
+/// One declared resource.
+#[t3dd_command::command_result]
+#[reflect(name = "world.resource_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceRow {
+    /// Its stable name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The version of the world at which it last changed.
+    pub version: u64,
+    /// Whether a client predicts it.
+    pub predicted: bool,
+    /// Whether it changes at each step.
+    pub changes_every_step: bool,
+}
+
+/// The declared resources.
+#[t3dd_command::command_result]
+#[reflect(name = "world.resource_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceListResult {
+    /// The resources, in the order of their declarations.
+    pub resources: Vec<ResourceRow>,
+}
+
+/// The arguments of `world.change.list`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.change_list_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChangeListArgs {
+    /// The records made after this version of the world.
+    pub after: u64,
+    /// Only the records of these kinds (`create`, `destroy`, `add`, `remove`, `relate`,
+    /// `unrelate`, `link_target`, `replace`); every kind when empty.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub kinds: Vec<String>,
+    /// Only the records of these types; every type, and the records of no type, when empty.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub types: Vec<String>,
+    /// The records at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`. A pair of a link (`relate` or `unrelate`, then its
+    /// `link_target`) is never cut: a page may end one record past it.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(records)")]
+    pub limit: u32,
+    /// Where the page starts: the `next` of the page before, which `after` then no longer
+    /// bounds; the first record after `after` when absent.
+    pub cursor: Option<ChangeCursor>,
+}
+
+/// A place in the structure log: the record of rank `rank` among those of `version`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.change_cursor", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChangeCursor {
+    /// The version of the world.
+    pub version: u64,
+    /// The rank among the records of that version.
+    pub rank: u32,
+}
+
+/// One record of the structure log.
+#[t3dd_command::command_result]
+#[reflect(name = "world.change_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChangeRow {
+    /// The version of the world it was made at.
+    pub version: u64,
+    /// What was done.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// The entity changed.
+    #[reflect(trusted)]
+    pub entity: String,
+    /// The type added, removed, replaced or of the link; empty for a creation or a
+    /// destruction.
+    #[reflect(trusted)]
+    pub r#type: String,
+}
+
+/// The records of the structure log.
+#[t3dd_command::command_result]
+#[reflect(name = "world.change_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChangeListResult {
+    /// The records, in the order they were made.
+    pub records: Vec<ChangeRow>,
+    /// Where the next page starts, in the log: the cursor of the next call; none on the last. A
+    /// version cut between two pages loses no record and gives none twice.
+    pub next: Option<ChangeCursor>,
+    /// The first version lost to the log, when versions after `after` are no longer kept: the
+    /// whole world is then to be read again.
+    pub gap_start: Option<u64>,
+    /// The version after the last lost.
+    pub gap_end: Option<u64>,
+}
+
+/// The arguments of `world.get_fingerprint`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.get_fingerprint_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FingerprintArgs {
+    /// `layout` (every entity, in the order of its index, with its generation and its
+    /// archetype) or `content` (the entities that have a stable identity, by it).
+    #[reflect(pattern = "^(layout|content)$")]
+    pub form: String,
+    /// Whether to give the fingerprint of each type too.
+    pub by_component: bool,
+    /// The types of the fingerprints by component; every type when empty.
+    #[reflect(length(0..=PAGE_MAX))]
+    pub components: Vec<String>,
+    /// What orders the rows of the fingerprints by component: `layout` (the handles) or
+    /// `identity` (the stable identities, the same on every machine).
+    #[reflect(pattern = "^(layout|identity)$")]
+    pub keys: Option<String>,
+}
+
+/// The fingerprint of one type.
+#[t3dd_command::command_result]
+#[reflect(name = "world.fingerprint_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FingerprintRow {
+    /// The stable name of the type.
+    #[reflect(trusted)]
+    pub r#type: String,
+    /// Its fingerprint, in hexadecimal.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+}
+
+/// The fingerprint of the world.
+#[t3dd_command::command_result]
+#[reflect(name = "world.get_fingerprint_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FingerprintResult {
+    /// The fingerprint, in hexadecimal.
+    #[reflect(trusted)]
+    pub fingerprint: String,
+    /// The fingerprints by type, in the order of their stable names.
+    pub components: Vec<FingerprintRow>,
+}
+
+/// The arguments of `world.random.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.random_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RandomSetArgs {
+    /// The seed of the world, 128 bits in hexadecimal.
+    #[reflect(length(1..=SEED_TEXT_CHARS), pattern = "^[0-9a-f]+$")]
+    pub seed: String,
+}
+
+/// The seed set, and the seed it replaced: `world.random.set` with `seed_before` puts it back.
+#[t3dd_command::command_result]
+#[reflect(name = "world.random_set_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RandomSetResult {
+    /// The seed now, in hexadecimal.
+    #[reflect(trusted)]
+    pub seed: String,
+    /// The seed before, in hexadecimal: zero for a world whose seed was never set.
+    #[reflect(trusted)]
+    pub seed_before: String,
+}
+
+/// What `world.types.reload` did.
+#[t3dd_command::command_result]
+#[reflect(name = "world.types_reload_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TypesReloadResult {
+    /// Whether the types took new keys: false when the freeze is the one the world has.
+    pub rekeyed: bool,
+    /// The types of the world, kept at their new keys.
+    pub types: u32,
+    /// The archetypes kept.
+    pub archetypes: u32,
+    /// The records of the structure log written again at the new keys.
+    pub log_records: u64,
+}

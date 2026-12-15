@@ -17,11 +17,12 @@ use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::stage::BlockRun;
 
 /// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
 /// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
 /// `RowAccess`, §9). Its refusal carries it (`EcsError::QueryTooManyData`).
-pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
+pub(crate) const DATA_TYPES_MAX: usize = t3dd_collections::WORD_BITS;
 
 /// Fixed (structure): the most types the filter of an author tests that the query does not
 /// read: the stores borrowed beside those of the data, held in a fixed array of borrows on the
@@ -65,11 +66,13 @@ pub(crate) struct TestGroup {
     pub(crate) changes_only: bool,
 }
 
-/// An archetype that matches, and whether its rows are grouped by a key.
+/// An archetype that matches, whether its rows are grouped by a key, and the rows a chunk of it
+/// holds at most, fixed at its creation.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Matched {
     pub(crate) archetype: ArchetypeId,
     pub(crate) grouped: bool,
+    pub(crate) rows_per_chunk: u32,
 }
 
 /// A query between its runs: its types, and the archetypes that match in its world.
@@ -89,6 +92,13 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// The tests of the filter, group after group.
     pub(crate) tests: Vec<Test>,
     pub(crate) groups: Vec<TestGroup>,
+    /// The groups a first run reads (`since` 0): those that test more than changes, a group of
+    /// tests of changes keeping every row then. Chosen once per walk (`groups_read`), so that an
+    /// ordinary walk reads `groups` as it is, with no test per group.
+    first_pass_groups: Vec<TestGroup>,
+    /// Whether a group of `first_pass_groups` reads a store of the filter: a first run whose
+    /// groups on those stores test changes only borrows none of their chunks.
+    first_pass_reads_own: bool,
     /// The types of the tests that the query does not read.
     pub(crate) own: Vec<ComponentKey>,
     /// The world the archetypes below are of.
@@ -263,6 +273,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             });
             start = end;
         }
+        let first_pass_groups: Vec<TestGroup> = groups
+            .iter()
+            .filter(|group| !group.changes_only)
+            .cloned()
+            .collect();
+        let first_pass_reads_own = first_pass_groups.iter().any(|group| !group.data_only);
         let keyed_name = data
             .iter()
             .find(|wanted| wanted.keyed)
@@ -279,6 +295,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             excluded: filter.excluded,
             tests,
             groups,
+            first_pass_groups,
+            first_pass_reads_own,
             own,
             world: None,
             matched: Vec::new(),
@@ -303,16 +321,30 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         self.tests.get(group.tests.clone()).unwrap_or_default()
     }
 
-    /// Whether a row may pass the tests of changes: each group of tests of changes has a test
-    /// `moved` says changed, and, when the walk keeps changed rows only (`data_since`), a type
-    /// read (by its rank) that `data_moved` says changed after it.
+    /// The groups of tests a walk whose last run is `since` reads, and whether one of them reads
+    /// a store of the filter: one comparison per walk. A first run (`since` 0) reads its groups
+    /// that test more than changes, a group of tests of changes keeping every row then; any
+    /// other run reads every group.
+    pub(crate) fn groups_read(&self, since: u64) -> (&[TestGroup], bool) {
+        if since == 0 {
+            (&self.first_pass_groups, self.first_pass_reads_own)
+        } else {
+            (&self.groups, !self.own.is_empty())
+        }
+    }
+
+    /// Whether a row may pass the tests of changes of `groups` (those the walk reads,
+    /// `groups_read`): each group of tests of changes has a test `moved` says changed, and,
+    /// when the walk keeps changed rows only (`data_since`), a type read (by its rank) that
+    /// `data_moved` says changed after it.
     pub(crate) fn changes_may_pass(
         &self,
+        groups: &[TestGroup],
         data_since: Option<u64>,
         moved: impl Fn(&Test) -> bool,
         data_moved: impl Fn(usize, u64) -> bool,
     ) -> bool {
-        self.groups
+        groups
             .iter()
             .filter(|group| group.changes_only)
             .all(|group| self.tests_of(group).iter().any(&moved))
@@ -411,6 +443,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 self.matched.push(Matched {
                     archetype: id,
                     grouped: archetype.group_key().is_some(),
+                    rows_per_chunk: archetype.rows_per_chunk(),
                 });
             }
         }
@@ -435,16 +468,25 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// (archetypes in their order of creation, then their chunks), and the rows they hold. The
     /// scheduler cuts this range of chunks, and gives each task its own (`QueryRun::blocks`).
     pub fn plan(&mut self, share: &StorageShare) -> Result<WorkPlan, EcsError> {
-        self.plan_cells(&share.cells)
+        self.plan_filling(&share.cells, None)
     }
 
     /// The plan of the query on `world`, as `plan`: for an exclusive node, a tool or a test.
     pub fn plan_world(&mut self, world: &World) -> Result<WorkPlan, EcsError> {
-        self.plan_cells(&world.cells)
+        self.plan_filling(&world.cells, None)
     }
 
-    /// The plan on the world of `cells`.
-    fn plan_cells(&mut self, cells: &WorldCells) -> Result<WorkPlan, EcsError> {
+    /// The plan on the world of `cells`; `runs`, when given, holds after it the blocks of each
+    /// archetype matched, in the order of the query, with the rows of a block of each
+    /// (`NeedPlan::block_runs`): written only when the sums are made again (`ends` with them),
+    /// left as it is when the sums of the last plan are given again, so that a query planned
+    /// again over the same archetypes and layouts writes nothing. Its room grows only when the
+    /// query matches more archetypes.
+    pub(crate) fn plan_filling(
+        &mut self,
+        cells: &WorldCells,
+        runs: Option<&mut Vec<BlockRun>>,
+    ) -> Result<WorkPlan, EcsError> {
         // Taken first: a plan that fails leaves nothing kept.
         let kept = self.planned.take();
         let matched_changed = self.update(cells)?;
@@ -462,10 +504,21 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         let mut blocks = 0_u32;
         let mut rows = 0_u32;
         self.ends.clear();
+        let mut runs = runs;
+        if let Some(runs) = runs.as_deref_mut() {
+            runs.clear();
+        }
         for matched in &self.matched {
+            let start = blocks;
             blocks = blocks.saturating_add(layouts.used_chunks(matched.archetype)?);
             rows = rows.saturating_add(layouts.rows(matched.archetype)?);
             self.ends.push(blocks);
+            if let Some(runs) = runs.as_deref_mut() {
+                runs.push(BlockRun {
+                    blocks: start..blocks,
+                    rows_per_block: matched.rows_per_chunk,
+                });
+            }
         }
         let work = WorkPlan {
             blocks,
@@ -714,6 +767,45 @@ mod tests {
                 rows: Some(2),
             }
         );
+        Ok(())
+    }
+
+    /// The rows per block of each archetype are written when the plan sums its archetypes
+    /// again, and only then: a plan that gives the sums of the last one leaves them as they are.
+    #[test]
+    fn the_rows_per_block_are_written_only_when_the_sums_are_made_again() -> Result<(), EcsError> {
+        let types = types()?;
+        let mut world = World::new(&types, &crate::test_support::test_rules())?;
+        let (first, second) = (
+            <Gauge0 as crate::Component>::DECL,
+            <Gauge1 as crate::Component>::DECL,
+        );
+        world.create_now(&mut crate::ReflectedValues(&[(first, &Gauge0(1))]))?;
+        let mut state = QueryState::<&Gauge0>::new(&types)?;
+        let mut runs = Vec::new();
+        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(
+            runs.first().map(|run| run.blocks.clone()),
+            Some(0..plan.blocks)
+        );
+        // Runs no plan of this world gives, kept as those of the last plan.
+        let planted = vec![BlockRun {
+            blocks: 7..9,
+            rows_per_block: 3,
+        }];
+        runs.clone_from(&planted);
+        state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs, planted);
+        // A row in a second archetype: the sums made again, the runs with them.
+        world.create_now(&mut crate::ReflectedValues(&[
+            (first, &Gauge0(2)),
+            (second, &Gauge1(0)),
+        ]))?;
+        let plan = state.plan_filling(&world.cells, Some(&mut runs))?;
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs.last().map(|run| run.blocks.end), Some(plan.blocks));
+        assert!(runs.iter().all(|run| run.rows_per_block.is_power_of_two()));
         Ok(())
     }
 

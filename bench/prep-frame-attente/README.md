@@ -11,7 +11,7 @@ comparées vivent dans le banc, comme prototypes de mesure.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-W1 à Q-W7 de `frame.md` (`[à mesurer : prep-frame-attente, …]`, §3.5, §3.9, §3.10, §6) ; Q-W5 vérifie le seuil de C-5 proposé au §3.10 |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » ; les remesures de la troisième passe : « Remesures » |
 | **Sortie** | `bench/resultats/P1/prep-frame-attente.json` avec les réglages par défaut ; une variante prend un autre nom (« Remesures ») ; sorties brutes (log du build, un JSON par lancement et ses échantillons, le relevé de `top` de chaque période de la partie C) dans `bench/resultats/brut/prep-frame-attente/<date>/`, ignoré par git |
 | **Durée** | mesurée : 10 525 s (175 min) avec les réglages par défaut ; partie A seule, environ 2 h 40 dans une classe, 5 h 20 dans les deux, 3 h 40 en grille réduite dans les deux (« Remesures ») ; partie D seule, quelques minutes (voir « Durée ») |
 
@@ -691,7 +691,7 @@ constantes »).
 
 | Constante | Valeur | Écrite dans | Pourquoi cette valeur |
 |-----------|--------|-------------|-----------------------|
-| `ROUNDS_PER_LOOK` (`timed/src/load.rs`) | 4 096 pas | `result.a[].result.load_rounds_per_look`, `result.b.result.load_rounds_per_look` | quelques microsecondes de calcul entre deux regards sur le drapeau d'arrêt ou l'horloge : un arrêt se voit aussitôt, et l'horloge n'est pas lue assez souvent pour peser |
+| `ROUNDS_PER_LOOK` (`bench/shared/`, lu par `timed/src/load.rs` au travers de `busy_rounds`) | 4 096 pas | `result.a[].result.load_rounds_per_look`, `result.b.result.load_rounds_per_look` | quelques microsecondes de calcul entre deux regards sur le drapeau d'arrêt ou l'horloge : un arrêt se voit aussitôt, et l'horloge n'est pas lue assez souvent pour peser |
 | `POSITION_HALF_RANGE_M` (`timed/src/memory.rs`) | ±10 km | `result.d.result.constants.position_half_range_m` | un monde de 20 km, où un `f32` seul perd le millimètre : la découpe en partie haute et basse de D2 y a un sens |
 | `SCALE_RANGE` | [0,5 ; 2] | `result.d.result.constants.scale_range` | des objets réduits et grandis, aucun aplati |
 | `INTERPOLATION_T` | 0,375 | `result.d.result.constants.interpolation_t` | ni l'un ni l'autre bout (aucun raccourci sur un des deux états), et une fraction exacte en binaire, la même à chaque passe |
@@ -704,8 +704,8 @@ Figées par le commit, comme celles de la charge.
 |-----------|--------|-------------|-----------------------|
 | `DRIFT_PARTS` (`timed/src/waits.rs`) | 10 : la dérive compare le premier et le dernier dixième des échéances d'une grille | nommée par les champs de `drift` (`first_tenth_median_ns`, `last_tenth_median_ns`…) | défaut de l'auteur du banc (la demande n'en fixe pas) : 6 s à chaque bout d'une grille de 60 s, assez d'échéances pour une médiane et son écart interquartile, et les deux bouts loin l'un de l'autre ; une grille de moins de 10 échéances n'a pas de verdict de dérive |
 | `C5_PERIOD_NS` (`src/rules.rs`) | 1 s | `result.questions` (Q-W5 : `process_cpu_ns_per_second_at_one_wake_per_second`) | un réveil par seconde, le plus que C-5 permet à tout le processus (`frame.md` §3.10) : la période où Q-W5 lit le seuil en temps ; celle de la demande, comme les seuils |
-| `NS_PER_SECOND`, `NS_PER_MS` (`src/settings.rs`) ; `NS_PER_SECOND`, `NS_PER_US` (`timed/src/main.rs`) | 10⁹ ; 10⁶ ; 10⁹ ; 10³ | — | les conversions d'unités, une constante par conversion dans chacun des deux projets (ils ne partagent pas de code hors de `bench/shared/`) |
-| `WHOLE_PERCENT` (`src/settings.rs` ; `timed/src/stats.rs`) | 100 ; 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une constante dans chacun des deux projets (comme les `NS_PER_*`) |
+| `NANOS_PER_SECOND`, `NANOS_PER_MILLI`, `NANOS_PER_MICRO` (`bench/shared/`) | 10⁹ ; 10⁶ ; 10³ | — | les conversions d'unités, une constante par conversion pour tous les bancs, la commande et le programme chronométré compris |
+| `WHOLE_PERCENT` (`bench/shared/`) | 100 | — | le tout, en pour cent : la borne haute de `T3DD_PREP_FRAME_B_KEPT_PERCENT`, vérifiée par la commande et par le programme mesuré, une seule constante pour les deux (comme les `NANOS_PER_*`) |
 
 La commande **tourne sous macOS seulement** : elle compile ailleurs, mais ses relevés
 (`top -c e`, `sysctl hw.perflevel0.logicalcpu`, `pmset`, `notifyutil`) n'y existent pas. Le
@@ -718,7 +718,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+  cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
 ```
 
 Le résultat dit alors `"machine_at_rest": false` et pourquoi, avec la charge avant, après et
@@ -747,7 +747,7 @@ réglage du système n'est à changer.
    ```
    T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
    T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=25,50,100,200,500 \
-     cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+     cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
    ```
 
    Résultat : `bench/resultats/P1/prep-frame-attente-a-unset-critical.json`. Durée : environ
@@ -764,7 +764,7 @@ réglage du système n'est à changer.
 
    ```
    T3DD_PREP_FRAME_PARTS=D \
-     cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
+     cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --
    ```
 
    Résultat : `bench/resultats/P1/prep-frame-attente-d.json`. Durée : quelques minutes de
@@ -1089,17 +1089,17 @@ T3DD_PREP_FRAME_PARTS=A T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
 T3DD_PREP_FRAME_A_FORMS=W1,W3 T3DD_PREP_FRAME_A_MARGINS_US=50 \
 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333 T3DD_PREP_FRAME_A_WAITS=40 \
 T3DD_PREP_FRAME_A_GRID_HZ=120 T3DD_PREP_FRAME_A_GRID_SECONDS=1 T3DD_PREP_FRAME_A_SETTLE_MS=200 \
-cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 
 T3DD_PREP_FRAME_PARTS=D T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical \
-cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 
 T3DD_BENCH_COOLDOWN_SECONDS=0 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
 T3DD_PREP_FRAME_PARTS=D T3DD_PREP_FRAME_D_SIZES=1000,1000000 T3DD_PREP_FRAME_D_THREADS=1,4 \
 T3DD_PREP_FRAME_D_SAMPLES=3 T3DD_PREP_FRAME_D_RUNS=1 \
-cargo run --manifest-path bench/prep-frame-attente/Cargo.toml \
+cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml \
   --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>
 ```
 
@@ -1124,7 +1124,7 @@ T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES=unset,critical T3DD_PREP_FRAME_A_FORMS=W1,W3
 T3DD_PREP_FRAME_A_MARGINS_US=50 T3DD_PREP_FRAME_A_DEADLINES_NS=1000000,8333333
 T3DD_PREP_FRAME_A_WAITS=60 T3DD_PREP_FRAME_A_GRID_HZ=120,240 T3DD_PREP_FRAME_A_GRID_SECONDS=1
 T3DD_PREP_FRAME_A_SETTLE_MS=200 T3DD_PREP_FRAME_A_LOADS=A-repos T3DD_PREP_FRAME_B_WAKES=200
-T3DD_PREP_FRAME_B_ROUND_WAKES=100 cargo run --manifest-path bench/prep-frame-attente/Cargo.toml
+T3DD_PREP_FRAME_B_ROUND_WAKES=100 cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml
 --target-dir target/bench/prep-frame-attente -- --trial --output <fichier hors de l'arbre>`.
 26 s en tout, dont 13 s de lancement. Il a montré que, sur les grilles, la classe qui passe la
 première change d'une forme à la suivante à une cadence ; que chaque paire de grilles publie la

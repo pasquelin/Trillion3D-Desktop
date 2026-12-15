@@ -15,17 +15,21 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "rmcp")]
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
+use t3dd_base::test_support::Outcome;
 
 use common::{
-    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, MODULES, Outcome, PLANT_NAME, PlanBThread,
-    RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting, asleep_at_rest,
-    bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of, least_unsigned, lines_of,
-    list_page, meta_latest, plan_b_exchange, registry, request, session, session_unwaited, steps,
-    unsigned_bounds, until, written_bytes, written_then_closed,
+    ChannelOutput, FACT_WAIT, LONG_WAIT_MS, PlanBThread, RegistryHost, Served, Step, answer_of,
+    answer_to, approve_every_waiting, asleep_at_rest, bytes_then_closed, cancel, catalogue_of,
+    done, every_tool, input_of, least_unsigned, lines_of, list_page, meta_latest, plan_b_exchange,
+    request, session, session_unwaited, steps, unsigned_bounds, until, written_bytes,
+    written_then_closed,
 };
 #[cfg(feature = "rmcp")]
 use common::{PIPE, line_of, on_rmcp};
 use serde_json::{Value, json};
+use t3dd_command::test_support::surface_modules::{
+    MODULES, PLANT_NAME, compositions, every, registry,
+};
 use t3dd_command::{AuthorKind, CallOrigin, CallSource, envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, GateHost, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
@@ -42,16 +46,13 @@ const BOTH: [Served; 1] = [Served::PlanB];
 
 /// A server over a registry of the foundation and of `present`, under `settings`; and the
 /// handle on its host.
-fn mcp_over(
-    present: &[&str],
-    settings: McpSettings,
-) -> Result<(McpServer, RegistryHost), Box<dyn std::error::Error>> {
+fn mcp_over(present: &[&str], settings: McpSettings) -> Outcome<(McpServer, RegistryHost)> {
     let host = RegistryHost::new(registry(present, None)?, &settings);
     Ok((McpServer::new(Box::new(host.clone()), settings), host))
 }
 
 /// Settings that list every tool, `size` a page.
-fn all_by(size: u32) -> Result<McpSettings, Box<dyn std::error::Error>> {
+fn all_by(size: u32) -> Outcome<McpSettings> {
     Ok(McpSettings::default()
         .with_exposure(Exposure::All)
         .with_list_page_size(size)?)
@@ -99,7 +100,7 @@ fn code_of(answer: &Value) -> &Value {
 }
 
 /// The tools of the answer of a list.
-fn tools_of(answer: &Value) -> Result<&Vec<Value>, Box<dyn std::error::Error>> {
+fn tools_of(answer: &Value) -> Outcome<&Vec<Value>> {
     Ok(answer["result"]["tools"].as_array().ok_or("tools")?)
 }
 
@@ -259,6 +260,38 @@ fn mcp_default_is_read_only() -> Outcome {
             Some(3),
             "{served:?}: {waiting}"
         );
+    }
+    Ok(())
+}
+
+/// An agent of the default grants (`observe` alone) subscribes to a topic by `tools/call`, as to
+/// any command, without a person: the subscription is its connection's, and the topic keeps its
+/// events for it (docs/design/commandes.md §3.7.3, amendments 36 point 1 and 79). Fault posed:
+/// `event.subscribe` of the class `control` → the call waits for a person, and the topic keeps
+/// nothing.
+#[test]
+fn an_agent_of_observe_subscribes_by_tools_call() -> Outcome {
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], McpSettings::default())?;
+        let lines = session(
+            served,
+            server,
+            &[
+                call_latest(1, "event.subscribe", json!({"topics": ["job.finished"]})),
+                call_latest(2, "event.list_topics", json!({})),
+            ],
+        )?;
+        let subscribed = answer_of(&lines[0])?;
+        assert_eq!(
+            subscribed["result"]["structuredContent"]["status"], "done",
+            "{served:?}: {subscribed}"
+        );
+        let topics = &answer_of(&lines[1])?["result"]["structuredContent"]["result"]["topics"];
+        let finished = topics
+            .as_array()
+            .and_then(|topics| topics.iter().find(|topic| topic["name"] == "job.finished"))
+            .ok_or("the topic job.finished")?;
+        assert_eq!(finished["subscribers"], 1, "{served:?}: {finished}");
     }
     Ok(())
 }
@@ -527,9 +560,8 @@ fn mcp_search_mode_under_8k() -> Outcome {
     ];
     for served in BOTH {
         for exchange in &exchanges {
-            let large = |settings: &McpSettings| -> Result<McpServer, Box<dyn std::error::Error>> {
-                let inner =
-                    RegistryHost::new(registry(&["garden", "weather", "archive"], None)?, settings);
+            let large = |settings: &McpSettings| -> Outcome<McpServer> {
+                let inner = RegistryHost::new(registry(every(), None)?, settings);
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
@@ -757,7 +789,7 @@ fn call_in_thread(call: HttpCall) -> std::sync::mpsc::Receiver<HttpCalled> {
 fn called_within(
     called: &std::sync::mpsc::Receiver<HttpCalled>,
     bound: Duration,
-) -> Result<HttpCalled, Box<dyn std::error::Error>> {
+) -> Outcome<HttpCalled> {
     Ok(called
         .recv_timeout(bound)
         .map_err(|_| "the call did not end in time")?)
@@ -805,16 +837,8 @@ fn http_of_the_plan_b() -> Outcome {
     Ok(())
 }
 
-/// The modules of the third composition: each module drawn by a seed written here, the same
-/// set at each run.
-fn drawn_modules() -> Vec<&'static str> {
-    const COMPOSITION_SEED: u64 = 0x7d3d_0004;
-    (0_u64..)
-        .zip(MODULES)
-        .filter(|(rank, _)| t3dd_math::draw::word(COMPOSITION_SEED, 0, *rank) & 1 == 1)
-        .map(|(_, (module, _))| module)
-        .collect()
-}
+/// The seed that draws the third composition of modules of the parity, the same set at each run.
+const COMPOSITION_SEED: u64 = 0x7d3d_0004;
 
 /// The page size of the parity: small, so that the walk crosses several cursors.
 const PARITY_PAGE: u32 = 7;
@@ -822,13 +846,7 @@ const PARITY_PAGE: u32 = 7;
 #[test]
 #[ignore = "run by the command-parity step"]
 fn parity_mcp_schemas() -> Outcome {
-    let drawn = drawn_modules();
-    assert!(
-        !drawn.is_empty() && drawn.len() < MODULES.len(),
-        "the seed draws a part of the modules: {drawn:?}"
-    );
-    let compositions: [&[&str]; 3] = [&["garden", "weather", "archive"], &[], &drawn];
-    for present in compositions {
+    for present in &compositions(COMPOSITION_SEED)? {
         let registry = registry(present, None)?;
         let catalogue: Value = serde_json::from_slice(&registry.catalog().full)?;
         let commands = catalogue["commands"].as_array().ok_or("commands")?;
@@ -864,7 +882,23 @@ fn parity_mcp_schemas() -> Outcome {
                 ] {
                     assert!(hints[hint].is_boolean(), "{name}: {hint}");
                 }
-                assert_eq!(hints["readOnlyHint"], effect == "observe", "{name}");
+                // Read only is an observation (one that keeps no state of its connection, which
+                // the catalogue's own hints say: `commandes.md` amendment 79 point 1); an
+                // observation is never destructive (amendment 43, points 62 and 69 (b)).
+                if hints["readOnlyHint"] == true {
+                    assert_eq!(effect, "observe", "{name}");
+                    assert_eq!(hints["idempotentHint"], true, "{name}");
+                }
+                // An observation that is not read only keeps a state of its connection, and the
+                // catalogue says so, without a list of names.
+                assert_eq!(
+                    effect == "observe" && hints["readOnlyHint"] == false,
+                    command["connection_state"] == true,
+                    "{name}"
+                );
+                if effect == "observe" {
+                    assert_eq!(hints["destructiveHint"], false, "{name}");
+                }
                 assert_eq!(hints["openWorldHint"], effect == "external", "{name}");
                 if effect == "destroy" {
                     assert_eq!(hints["destructiveHint"], true, "{name}");
@@ -1067,10 +1101,6 @@ const ABSENCE_WAIT: Duration = Duration::from_millis(300);
 #[derive(Clone, Default)]
 struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
-/// How long a held call of the tests waits for its release before it answers anyway: wide,
-/// it only counts when a test fails.
-const HELD_WAIT: Duration = Duration::from_secs(30);
-
 impl Jobs {
     fn seen(&self) -> MutexGuard<'_, JobsSeen> {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1093,7 +1123,7 @@ impl Jobs {
 
     /// Waits (bounded) until `done` holds of what the host saw; an error when it never does.
     fn until(&self, done: impl Fn(&JobsSeen) -> bool) -> Result<MutexGuard<'_, JobsSeen>, String> {
-        match self.until_within(HELD_WAIT, done) {
+        match self.until_within(FACT_WAIT, done) {
             (seen, true) => Ok(seen),
             (_, false) => Err("what the test waited for never came".to_owned()),
         }
@@ -1177,7 +1207,7 @@ impl McpHost for Jobs {
             "release.now" => {
                 // It waits (bounded) for a call to be held, then releases it: a server that
                 // served the calls one after the other would see none.
-                let (mut seen, saw_a_wait) = self.until_within(HELD_WAIT, |seen| seen.holding > 0);
+                let (mut seen, saw_a_wait) = self.until_within(FACT_WAIT, |seen| seen.holding > 0);
                 self.release(&mut seen);
                 done(json!({"saw_a_wait": saw_a_wait}))
             }
@@ -1185,10 +1215,12 @@ impl McpHost for Jobs {
                 done(json!({"released": self.seen().released, "waited": false}))
             }
             held @ ("job.wait" | "bake.hold") => {
+                // Held at most `FACT_WAIT`, never past it: a release never come lets the call
+                // answer no later than the wait of the test for its fact.
                 let bound = if held == "job.wait" {
-                    Duration::from_millis(wait_of(call.args)).min(HELD_WAIT)
+                    Duration::from_millis(wait_of(call.args)).min(FACT_WAIT)
                 } else {
-                    HELD_WAIT
+                    FACT_WAIT
                 };
                 self.seen().holding += 1;
                 self.0.1.notify_all();
@@ -1317,7 +1349,7 @@ fn another_request_served_during_a_job_wait() -> Outcome {
                 call_latest(2, "release.now", json!({})),
             ],
         )?;
-        let result = |id| -> Result<Value, Box<dyn std::error::Error>> {
+        let result = |id| -> Outcome<Value> {
             Ok(answer_to(&answers, &json!(id))?["result"]["structuredContent"]["result"].clone())
         };
         assert_eq!(result(2)?["saw_a_wait"], true, "{served:?}: {answers:?}");
@@ -1612,7 +1644,7 @@ fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
     );
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&calling, HELD_WAIT)?;
+    let called = called_within(&calling, FACT_WAIT)?;
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     // No answer to a cancelled call; the job it launched is cancelled.
     assert_eq!(
@@ -1649,7 +1681,7 @@ fn http_holds_the_bound_of_concurrent_calls() -> Outcome {
     assert!(!reached, "a second call ran past mcp.concurrent_calls");
     host.release(&mut host.seen());
     for calling in [first, second] {
-        let called = called_within(&calling, HELD_WAIT)?;
+        let called = called_within(&calling, FACT_WAIT)?;
         let reply = answered_http(finish_http(&mut server, called), &mut server);
         assert_eq!(reply.status, 200);
     }
@@ -1855,12 +1887,12 @@ fn http_a_call_cancelled_while_it_waits_for_its_place_leaves_at_once() -> Outcom
     );
     assert_eq!(reply.status, 202);
     // Its thread comes back while the place is still held, the host never called.
-    let called = called_within(&second, HELD_WAIT)?;
+    let called = called_within(&second, FACT_WAIT)?;
     assert_eq!(host.seen().holding, 1);
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = called_within(&first, HELD_WAIT)?;
+    let called = called_within(&first, FACT_WAIT)?;
     assert_eq!(
         answered_http(finish_http(&mut server, called), &mut server).status,
         200
@@ -1887,7 +1919,7 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
     let HttpStep::Call(waiting) = answer_http(&mut server, &post(wait.as_bytes())) else {
         return Err("a call to serve without the server".into());
     };
-    let called = called_within(&call_in_thread(waiting), HELD_WAIT)?;
+    let called = called_within(&call_in_thread(waiting), FACT_WAIT)?;
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(
@@ -1896,7 +1928,7 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
         "{answer}"
     );
     host.release(&mut host.seen());
-    let called = called_within(&first, HELD_WAIT)?;
+    let called = called_within(&first, FACT_WAIT)?;
     assert_eq!(
         answered_http(finish_http(&mut server, called), &mut server).status,
         200
@@ -2115,7 +2147,7 @@ fn mcp_list_ttl_ms_taken_while_the_session_stays_open() -> Outcome {
 }
 
 /// The text block of the result an answer of HTTP carries.
-fn text_block(reply: &HttpReply) -> Result<String, Box<dyn std::error::Error>> {
+fn text_block(reply: &HttpReply) -> Outcome<String> {
     let answer: Value = serde_json::from_slice(&reply.body)?;
     Ok(answer["result"]["content"][0]["text"]
         .as_str()
@@ -2331,7 +2363,7 @@ impl HeldCatalogue {
             let (_readings, waited) = host
                 .0
                 .1
-                .wait_timeout_while(readings, HELD_WAIT, |readings| !done(readings))
+                .wait_timeout_while(readings, FACT_WAIT, |readings| !done(readings))
                 .unwrap_or_else(PoisonError::into_inner);
             if waited.timed_out() {
                 return Err(format!("{what}: never seen"));
@@ -2372,7 +2404,7 @@ impl McpHost for HeldCatalogue {
         let _let_go = self
             .0
             .1
-            .wait_timeout_while(readings, HELD_WAIT, |readings| readings.held)
+            .wait_timeout_while(readings, FACT_WAIT, |readings| readings.held)
             .unwrap_or_else(PoisonError::into_inner);
         catalogue_of(&["session.info"])
     }
@@ -2523,10 +2555,7 @@ struct EventHost {
 impl EventHost {
     /// A server under `settings` over a registry of the foundation and of `present`, and its
     /// host.
-    fn over(
-        present: &[&str],
-        settings: &McpSettings,
-    ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    fn over(present: &[&str], settings: &McpSettings) -> Outcome<(McpServer, Self)> {
         Self::answering(present, settings, Waits::Held)
     }
 
@@ -2536,7 +2565,7 @@ impl EventHost {
         present: &[&str],
         settings: &McpSettings,
         waits: Waits,
-    ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    ) -> Outcome<(McpServer, Self)> {
         let host = Self::new(present, settings, waits)?;
         Ok((
             McpServer::new(Box::new(host.clone()), settings.clone()),
@@ -2546,11 +2575,7 @@ impl EventHost {
 
     /// A host over a registry of the foundation and of `present`, under `settings`, which
     /// answers a read that asks to wait as `waits` says.
-    fn new(
-        present: &[&str],
-        settings: &McpSettings,
-        waits: Waits,
-    ) -> Result<Self, Box<dyn std::error::Error>> {
+    fn new(present: &[&str], settings: &McpSettings, waits: Waits) -> Outcome<Self> {
         let host = Self {
             inner: RegistryHost::new(registry(present, None)?, settings),
             published: Arc::default(),
@@ -2558,6 +2583,58 @@ impl EventHost {
         };
         host.keep_topics()?;
         Ok(host)
+    }
+
+    /// A server under `settings` over a registry of the foundation whose topics nothing else in
+    /// the engine reads, and its host: a topic keeps its events for the subscriptions of the
+    /// engine this server holds, or keeps nothing.
+    fn unread(settings: &McpSettings) -> Outcome<(McpServer, Self)> {
+        let host = Self {
+            inner: RegistryHost::new(registry(&[], None)?, settings),
+            published: Arc::default(),
+            waits: Waits::Held,
+        };
+        *lock(&host.published.sorter) = host.inner.held().registry.event_sorter();
+        Ok((
+            McpServer::new(Box::new(host.clone()), settings.clone()),
+            host,
+        ))
+    }
+
+    /// How many subscriptions of the engine read `topic`.
+    fn engine_subscribers(&self, topic: &str) -> Result<u32, String> {
+        let held = self.inner.held();
+        let id = held.registry.topic(topic).ok_or("a topic")?;
+        Ok(held.registry.subscribers(id))
+    }
+
+    /// A step that waits until `count` subscriptions of the engine read `topic`: a fact, waited
+    /// for at most `FACT_WAIT` (a subscription is given back out of the loop of the server).
+    fn step_engine_holds(&self, topic: &'static str, count: u32) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            until(
+                &format!("{count} subscriptions of {topic} in the engine"),
+                || host.engine_subscribers(topic) == Ok(count),
+            )
+        }))
+    }
+
+    /// Fills every place of `topic` in the engine with subscriptions of another reader, until
+    /// the engine refuses one more (`event.max_subscriptions`): how many it took.
+    fn fill(&self, topic: &str) -> Result<u32, String> {
+        let held = self.inner.held();
+        let id = held.registry.topic(topic).ok_or("a topic")?;
+        for taken in 0..=u32::from(u16::MAX) {
+            if held
+                .registry
+                .subscribe(t3dd_command::SourceId::live(OTHER_READER), &[id])
+                .is_none()
+            {
+                return Ok(taken);
+            }
+        }
+        Err(format!("{topic} has no bound of its subscriptions"))
     }
 
     /// Makes the topics of the tests that its registry has keep their events (another reader
@@ -2596,7 +2673,7 @@ impl EventHost {
             for word in 0..count {
                 held.registry.emit(
                     topic,
-                    t3dd_command::MAIN_TRACK,
+                    t3dd_base::TrackId::MAIN,
                     t3dd_base::TickIndex(word),
                     t3dd_command::InvocationId::NONE,
                     [word; t3dd_command::EVENT_PAYLOAD_WORDS],
@@ -2823,7 +2900,7 @@ impl McpHost for EventHost {
 }
 
 /// Settings whose read that watches waits the least its declaration admits.
-fn watching_settings() -> Result<McpSettings, Box<dyn std::error::Error>> {
+fn watching_settings() -> Outcome<McpSettings> {
     Ok(McpSettings::default().with_event_watch_ms(least_u32(McpSettings::EVENT_WATCH_MS)?)?)
 }
 
@@ -2879,13 +2956,13 @@ fn stream_of(line: &Value) -> &Value {
 const CACHE_HINTS: [&str; 3] = ["resultType", "ttlMs", "cacheScope"];
 
 /// The page of `event.read` the result `result` of `resources/read` carries as its text.
-fn page_of(result: &Value) -> Result<Value, Box<dyn std::error::Error>> {
+fn page_of(result: &Value) -> Outcome<Value> {
     let text = result["contents"][0]["text"].as_str().ok_or("a text")?;
     Ok(serde_json::from_str(text)?)
 }
 
 /// The least value `setting`, a setting of `mcp.*` of 32 bits without a sign, admits.
-fn least_u32(setting: SettingRef) -> Result<u32, Box<dyn std::error::Error>> {
+fn least_u32(setting: SettingRef) -> Outcome<u32> {
     Ok(u32::try_from(least_unsigned(setting)?)?)
 }
 
@@ -3678,6 +3755,442 @@ fn closed_subscription_keeps_nothing() -> Outcome {
     Ok(())
 }
 
+// The subscriptions the server holds in the engine for its own reading (docs/design/commandes.md,
+// amendment 36 point 2): one a topic followed, whatever the number of subscriptions that name
+// it, given back once none does, and at the end of the server.
+
+/// A topic a client subscribes to keeps its events, though nothing else in the engine reads it:
+/// the server holds one subscription of the engine for it (`event.subscribe`, on a connection of
+/// `observe`, the scopes of MCP by default), on both revisions and both servers. A resource
+/// only read takes none, and reads empty. Fault posed: no subscription of the engine → the topic
+/// keeps nothing, and its resource reads empty once subscribed to.
+#[test]
+fn a_subscribed_subject_keeps_its_events() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        for latest in [true, false] {
+            let (server, host) = EventHost::unread(&settings)?;
+            let mut script = Vec::new();
+            if !latest {
+                script.push(Step::Send(initialize()));
+            }
+            script.extend([
+                host.step_publish(FINISHED, 1),
+                // Read alone: nothing kept, nothing taken in the engine.
+                Step::Send(read_resource(2, &uri(FINISHED), latest)),
+                host.step_engine_holds(FINISHED, 0),
+            ]);
+            if latest {
+                script.extend([
+                    Step::Post(listen(json!(3), &[uri(FINISHED)], json!({}))),
+                    Step::Await(1),
+                ]);
+            } else {
+                script.push(Step::Send(on_resource(
+                    3,
+                    "resources/subscribe",
+                    &uri(FINISHED),
+                )));
+            }
+            script.extend([
+                host.step_engine_holds(FINISHED, 1),
+                host.step_publish(FINISHED, 2),
+                Step::Send(read_resource(4, &uri(FINISHED), latest)),
+            ]);
+            let first = usize::from(!latest) + 1;
+            let lines = steps(served, server, script)?;
+            let alone = page_of(&answer_of(&lines[first])?["result"])?;
+            assert_eq!(alone["events"], json!([]), "{served:?}: {alone}");
+            let read = lines.len().checked_sub(2).ok_or("the last read")?;
+            let kept = page_of(&answer_of(&lines[read])?["result"])?;
+            assert_eq!(
+                kept["events"].as_array().map(Vec::len),
+                Some(2),
+                "{served:?}: {latest}: {kept}"
+            );
+            // The server ended: its subscription of the engine is given back.
+            assert_eq!(
+                host.engine_subscribers(FINISHED)?,
+                0,
+                "{served:?}: {latest}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One subscription of the engine a topic, whatever the number of subscriptions of the clients
+/// that name it: given back when the last one ends, by its cancellation or by
+/// `resources/unsubscribe`, once; a subscription ended twice gives nothing back twice; what is
+/// still held is given back at the end of the server. Fault posed: no subscription given back →
+/// the topic keeps its events in the engine for no one, until the connection ends.
+#[test]
+fn the_last_unsubscribe_returns_the_engine_subscription() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        // 2026-07-28: two streams name one topic.
+        let (server, host) = EventHost::unread(&settings)?;
+        steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                Step::Post(listen(json!(2), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                host.step_engine_holds(FINISHED, 1),
+                host.step_engine_holds(PROGRESS, 1),
+                Step::Post(cancel(1)),
+                Step::Send(request(3, "ping", json!({}))),
+                host.step_engine_holds(FINISHED, 1),
+                Step::Post(cancel(2)),
+                Step::Send(request(4, "ping", json!({}))),
+                host.step_engine_holds(FINISHED, 0),
+                host.step_engine_holds(PROGRESS, 0),
+                // Cancelled again: nothing more to give back, and a new stream takes it again.
+                Step::Post(cancel(2)),
+                Step::Post(listen(json!(5), &[uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                host.step_engine_holds(PROGRESS, 1),
+                host.step_engine_holds(FINISHED, 0),
+            ],
+        )?;
+        // A stream still open at the end of the input: given back with it.
+        assert_eq!(host.engine_subscribers(PROGRESS)?, 0, "{served:?}");
+        // 2025-11-25: a resource subscribed to twice, unsubscribed twice.
+        let (server, host) = EventHost::unread(&settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(initialize()),
+                Step::Send(on_resource(2, "resources/subscribe", &uri(FINISHED))),
+                Step::Send(on_resource(3, "resources/subscribe", &uri(FINISHED))),
+                Step::Send(on_resource(4, "resources/subscribe", &uri(PROGRESS))),
+                host.step_engine_holds(FINISHED, 1),
+                host.step_engine_holds(PROGRESS, 1),
+                Step::Send(on_resource(5, "resources/unsubscribe", &uri(FINISHED))),
+                host.step_engine_holds(FINISHED, 0),
+                Step::Send(on_resource(6, "resources/unsubscribe", &uri(FINISHED))),
+                host.step_engine_holds(FINISHED, 0),
+                host.step_engine_holds(PROGRESS, 1),
+            ],
+        )?;
+        assert_eq!(answer_of(&lines[8])?["result"], json!({}), "{served:?}");
+        assert_eq!(host.engine_subscribers(PROGRESS)?, 0, "{served:?}");
+    }
+    Ok(())
+}
+
+/// Once every place of a topic in the engine is taken (`event.max_subscriptions`), a
+/// subscription of a client to it is refused `-32602`, `command.limit_exceeded`, naming the
+/// setting and its value, on both revisions and both servers; what the refused subscription
+/// took of another topic is given back. Fault posed: the refusal of the engine ignored → the
+/// subscription is accepted, and its topic keeps nothing for it.
+#[test]
+fn the_engine_bound_refuses_a_subscription() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        for latest in [true, false] {
+            let (server, host) = EventHost::unread(&settings)?;
+            let filled = host.fill(FINISHED)?;
+            let asked = if latest {
+                listen(json!(2), &[uri(PROGRESS), uri(FINISHED)], json!({}))
+            } else {
+                on_resource(2, "resources/subscribe", &uri(FINISHED))
+            };
+            let mut script = Vec::new();
+            if !latest {
+                script.push(Step::Send(initialize()));
+            }
+            script.extend([
+                Step::Send(asked),
+                host.step_engine_holds(PROGRESS, 0),
+                host.step_engine_holds(FINISHED, filled),
+            ]);
+            let lines = steps(served, server, script)?;
+            let refused = answer_of(&lines[usize::from(!latest)])?;
+            assert_eq!(refused["error"]["code"], -32602, "{served:?}: {refused}");
+            let data = &refused["error"]["data"];
+            assert_eq!(data["code"], "command.limit_exceeded", "{refused}");
+            assert_eq!(data["setting"], "event.max_subscriptions", "{refused}");
+            assert_eq!(data["limit"], filled, "{refused}");
+            assert_eq!(host.engine_subscribers(FINISHED)?, filled, "{served:?}");
+        }
+    }
+    Ok(())
+}
+
+/// A hot reload makes a new registry, without the subscriptions of the one before: the server
+/// takes the topics its clients still follow again, in the new one, and they keep their events
+/// again; the subscription of the registry gone is not given back to the new one (its number may
+/// be another's there). Fault posed: the subscriptions held across a new generation → the topic
+/// keeps nothing in the new registry.
+#[test]
+fn a_followed_subject_is_taken_again_after_a_hot_reload() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::unread(&settings)?;
+        let reloading = host.clone();
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                host.step_engine_holds(FINISHED, 1),
+                // A new registry, read by no one: the sorter of the new one taken.
+                Step::Do(Box::new(move || {
+                    reload_registry(&reloading.inner, &[])?;
+                    *lock(&reloading.published.sorter) =
+                        reloading.inner.held().registry.event_sorter();
+                    Ok(())
+                })),
+                Step::Send(request(2, "ping", json!({}))),
+                host.step_engine_holds(FINISHED, 1),
+                host.step_publish(FINISHED, 2),
+                Step::Send(read_resource(3, &uri(FINISHED), true)),
+            ],
+        )?;
+        let kept = page_of(&answer_of(&lines[7])?["result"])?;
+        assert_eq!(
+            kept["events"].as_array().map(Vec::len),
+            Some(2),
+            "{served:?}: {kept}"
+        );
+        assert_eq!(host.engine_subscribers(FINISHED)?, 0, "{served:?}");
+    }
+    Ok(())
+}
+
+/// An agent's own `event.unsubscribe` of the number of a subscription the server holds in the
+/// engine for its resources is answered as of a number unknown to the connection
+/// (`command.not_found`), directly or through `command.call`, and the topic keeps its
+/// subscription; the agent ends its own subscriptions as before. Fault posed: the number taken
+/// as the agent's → the subscription the resources rely on given back from under them.
+#[test]
+fn an_agent_cannot_end_a_subscription_of_the_server() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::unread(&settings)?;
+        // The first subscription of a new registry is numbered 1: the server's, here.
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                host.step_engine_holds(FINISHED, 1),
+                Step::Send(call_latest(
+                    2,
+                    "event.unsubscribe",
+                    json!({"subscription": 1}),
+                )),
+                Step::Send(call_latest(
+                    3,
+                    "command.call",
+                    json!({"name": "event.unsubscribe", "args": {"subscription": 1}}),
+                )),
+                host.step_engine_holds(FINISHED, 1),
+                Step::Send(call_latest(
+                    4,
+                    "event.subscribe",
+                    json!({"topics": [PROGRESS]}),
+                )),
+                Step::Send(call_latest(
+                    5,
+                    "event.unsubscribe",
+                    json!({"subscription": 2}),
+                )),
+                host.step_engine_holds(PROGRESS, 0),
+            ],
+        )?;
+        for step in [3, 4] {
+            let refused = &answer_of(&lines[step])?["result"]["structuredContent"];
+            assert_eq!(
+                refused["error"]["code"], "command.not_found",
+                "{served:?}: {refused}"
+            );
+        }
+        let own = &answer_of(&lines[7])?["result"]["structuredContent"];
+        assert_eq!(own["status"], "done", "{served:?}: {own}");
+    }
+    Ok(())
+}
+
+/// An output that fails once `broken` holds, and says when a write failed: the writer of the
+/// server on `rmcp` gone.
+#[cfg(feature = "rmcp")]
+struct ToldBreaking {
+    inner: Breaking,
+    failed: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "rmcp")]
+impl tokio::io::AsyncWrite for ToldBreaking {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        let written = std::pin::Pin::new(&mut this.inner).poll_write(context, bytes);
+        if let std::task::Poll::Ready(Err(_)) = &written {
+            this.failed.store(true, Ordering::Release);
+        }
+        written
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
+    }
+}
+
+/// On `rmcp`, a `resources/unsubscribe` whose answer finds the writer gone ends the service at
+/// once: the subscription of the engine it let go is given back all the same, by a thread
+/// started before anything the end of the connection stops. Fault posed: the giving back left
+/// to a task the end of the service stops before its first turn → held until the connection to
+/// the engine ends.
+#[cfg(feature = "rmcp")]
+#[test]
+fn an_unsubscription_as_the_connection_breaks_gives_back() -> Outcome {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let settings = watching_settings()?;
+    let (server, host) = EventHost::unread(&settings)?;
+    on_rmcp(settings.blocking_threads(), async move {
+        let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+        let (server_out, from_server) = tokio::io::duplex(PIPE);
+        let broken = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(false));
+        let output = ToldBreaking {
+            inner: Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            },
+            failed: Arc::clone(&failed),
+        };
+        let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+            server,
+            Box::new(server_in),
+            Box::new(output),
+        ));
+        let mut from_server = tokio::io::BufReader::new(from_server).lines();
+        for message in [
+            initialize(),
+            on_resource(2, "resources/subscribe", &uri(FINISHED)),
+        ] {
+            to_server.write_all(&line_of(&message)).await?;
+            tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("an answer")?;
+        }
+        let held = host.clone();
+        tokio::task::spawn_blocking(move || {
+            until("the subscription of the engine", || {
+                held.engine_subscribers(FINISHED) == Ok(1)
+            })
+        })
+        .await??;
+        // The writer fails on the answer of a `ping`, and is gone.
+        broken.store(true, Ordering::Release);
+        to_server
+            .write_all(&line_of(&request(3, "ping", json!({}))))
+            .await?;
+        let written_off = Arc::clone(&failed);
+        tokio::task::spawn_blocking(move || {
+            until("the writer failed", || written_off.load(Ordering::Acquire))
+        })
+        .await??;
+        let unsubscribe = line_of(&on_resource(4, "resources/unsubscribe", &uri(FINISHED)));
+        let served = ended_once_broken(&mut serving, &mut to_server, &unsubscribe).await?;
+        assert!(served.is_err(), "{served:?}");
+        tokio::task::spawn_blocking(move || {
+            until("the subscription of the engine given back", || {
+                host.engine_subscribers(FINISHED) == Ok(0)
+            })
+        })
+        .await??;
+        Ok(())
+    })
+}
+
+/// A connection that breaks leaves no subscription in the engine: its output fails with a
+/// stream open, and the server, ending on that error, gives back what it held. Fault posed: the
+/// subscriptions given back at the own end of the input alone → one held for no one.
+#[test]
+fn no_engine_subscription_outlives_a_broken_connection() -> Outcome {
+    let settings = watching_settings()?;
+    let (server, host) = EventHost::unread(&settings)?;
+    let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+    let broken = Arc::new(AtomicBool::new(false));
+    let serving = PlanBThread::start(server, BreakingLines::to(lines, &broken));
+    serving.send(&listen(json!(1), &[uri(FINISHED)], json!({})))?;
+    written.recv_timeout(FACT_WAIT)?;
+    until("the subscription of the engine", || {
+        host.engine_subscribers(FINISHED) == Ok(1)
+    })?;
+    broken.store(true, Ordering::Release);
+    serving.send(&request(2, "tools/list", json!({})))?;
+    let served = serving.end()?;
+    assert!(served.is_err(), "{served:?}");
+    assert_eq!(host.engine_subscribers(FINISHED)?, 0);
+    #[cfg(feature = "rmcp")]
+    {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (server, host) = EventHost::unread(&settings)?;
+        on_rmcp(settings.blocking_threads(), async move {
+            let (mut to_server, server_in) = tokio::io::duplex(PIPE);
+            let (server_out, from_server) = tokio::io::duplex(PIPE);
+            let broken = Arc::new(AtomicBool::new(false));
+            let output = Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            };
+            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                server,
+                Box::new(server_in),
+                Box::new(output),
+            ));
+            let mut from_server = tokio::io::BufReader::new(from_server).lines();
+            to_server
+                .write_all(&line_of(&listen(json!(1), &[uri(FINISHED)], json!({}))))
+                .await?;
+            tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("the acknowledgment")?;
+            let held = host.clone();
+            tokio::task::spawn_blocking(move || {
+                until("the subscription of the engine", || {
+                    held.engine_subscribers(FINISHED) == Ok(1)
+                })
+            })
+            .await??;
+            broken.store(true, Ordering::Release);
+            let list = line_of(&request(2, "tools/list", json!({})));
+            let served = ended_once_broken(&mut serving, &mut to_server, &list).await?;
+            assert!(served.is_err(), "{served:?}");
+            tokio::task::spawn_blocking(move || {
+                until("the subscription of the engine given back", || {
+                    host.engine_subscribers(FINISHED) == Ok(0)
+                })
+            })
+            .await??;
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 #[test]
 fn watches_go_on_after_a_hot_reload() -> Outcome {
     let settings = watching_settings()?;
@@ -4178,7 +4691,7 @@ async fn ended_once_broken(
     serving: &mut tokio::task::JoinHandle<std::io::Result<()>>,
     to_server: &mut tokio::io::DuplexStream,
     line: &[u8],
-) -> Result<std::io::Result<()>, Box<dyn std::error::Error>> {
+) -> Outcome<std::io::Result<()>> {
     use tokio::io::AsyncWriteExt;
     Ok(tokio::time::timeout(FACT_WAIT, async {
         loop {
@@ -4264,7 +4777,7 @@ fn listed_before_and_after(
     served: Served,
     older: &McpSettings,
     newer: McpSettings,
-) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
+) -> Outcome<Vec<Vec<Value>>> {
     let (server, _host) = mcp_over(&["garden", "weather"], older.clone())?;
     let inbox = server.settings_inbox();
     // At 2025-11-25, where a changed list is told on the connection.
@@ -4292,7 +4805,7 @@ fn listed_before_and_after(
 }
 
 /// The names of the tools of a page of `tools/list` among `lines`.
-fn names_listed(lines: &[Value]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn names_listed(lines: &[Value]) -> Outcome<Vec<String>> {
     Ok(tools_of(answer_of(lines)?)?
         .iter()
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
@@ -4514,7 +5027,7 @@ struct CountedGate {
 impl CountedGate {
     /// A server under `settings` over a gate whose source has the scopes of `settings`; and the
     /// gate.
-    fn over(settings: &McpSettings) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
+    fn over(settings: &McpSettings) -> Outcome<(McpServer, Self)> {
         let source = CallSource::new(
             7,
             CallOrigin::Link,
@@ -4749,9 +5262,7 @@ const NARROW_PIPE: usize = 16;
 
 /// Two lists asked, then the input fails: what `served` returns, and every line it wrote, read
 /// once it returned.
-fn queued_then_unreadable(
-    served: Served,
-) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+fn queued_then_unreadable(served: Served) -> Outcome<(std::io::Result<()>, Vec<Value>)> {
     let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
     let lists = [
         request(1, "tools/list", json!({})),
@@ -4810,9 +5321,7 @@ fn the_lines_queued_when_the_input_fails_are_written_whole() -> Outcome {
 
 /// A list answered, then the output fails, and more lists come: what `served` returns once it
 /// stopped, and the lines the client read.
-fn answered_then_broken(
-    served: Served,
-) -> Result<(std::io::Result<()>, Vec<Value>), Box<dyn std::error::Error>> {
+fn answered_then_broken(served: Served) -> Outcome<(std::io::Result<()>, Vec<Value>)> {
     let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
     let broken = Arc::new(AtomicBool::new(false));
     match served {
@@ -4898,9 +5407,7 @@ struct CancelledThenBroken {
 /// read once the service ended, so that a late second cancellation would be seen. The loss of
 /// the connection tells the host of the second call; the test waits for that before it lets
 /// the calls go, so that the first ends past the loss.
-fn cancelled_then_broken(
-    served: Served,
-) -> Result<CancelledThenBroken, Box<dyn std::error::Error>> {
+fn cancelled_then_broken(served: Served) -> Outcome<CancelledThenBroken> {
     let host = Jobs::default();
     let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
     let broken = Arc::new(AtomicBool::new(false));
@@ -4908,7 +5415,7 @@ fn cancelled_then_broken(
     let witness = call_latest(
         2,
         "job.wait",
-        json!({"id": "1v1", "wait_ms": HELD_WAIT.as_millis()}),
+        json!({"id": "1v1", "wait_ms": FACT_WAIT.as_millis()}),
     );
     match served {
         Served::PlanB => {

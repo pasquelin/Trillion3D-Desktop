@@ -1213,13 +1213,24 @@ mod measure_tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_base::NanoDuration;
+    use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 
     use super::{LENGTH_ASKED, LENGTH_SETTLED, lock};
     use crate::fixed::TaskTraits;
-    use crate::participant::worker::tests::until;
+    use crate::participant::test_waits::until;
     use crate::participant::{Count, Scheduler, SchedulerConfig, TaskError, ThrottleConfig};
     use crate::queue::Band;
     use crate::threads::{NativeThreads, NoThreads, ThreadProvider};
+
+    /// Fixed (test): the length of a measure of the tests that has one.
+    const MEASURE_LENGTH: NanoDuration = NanoDuration(5_000_000);
+
+    /// Fixed (test): a sleep past the end of a measure of [`MEASURE_LENGTH`]: twice its length.
+    const PAST_THE_MEASURE: Duration = Duration::from_nanos(MEASURE_LENGTH.0 * 2);
+
+    /// Fixed (test): the window in which a worker that turns without work would move the count of
+    /// the empty searches: a fifth of a second.
+    const QUIET_WINDOW: Duration = Duration::from_millis(200);
 
     /// A scheduler without threads on two levels, whose measures last `window`. The window is
     /// given to the measure itself, after the start: a window of no length, or longer than
@@ -1232,9 +1243,6 @@ mod measure_tests {
         lock(&scheduler.shared.throttle.settings).level_calibration = window;
         Ok(scheduler)
     }
-
-    /// The looks at the count of the empty searches, a fifth of a second each: a minute.
-    const LOOKS: u32 = 300;
 
     /// A measure of no length, asked of real workers, ends at once and leaves none of them
     /// turning without work: once they settle, none searches in vain for a whole window. No
@@ -1252,12 +1260,12 @@ mod measure_tests {
         let report = lock(&throttle.level.report).clone();
         assert_eq!(report.launched, before + 1);
         assert!(report.ended.is_some(), "{report:?}");
-        // A worker that turned without work would never let the count rest; at most a minute
-        // of looks, each of a fifth of a second.
+        // A worker that turned without work would never let the count rest; looks of
+        // `QUIET_WINDOW` each, at most the bound of a wait of the tests.
         let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
-        let settled = (0..LOOKS).any(|_| {
+        let settled = until(|| {
             let seen = empty();
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(QUIET_WINDOW);
             empty() == seen
         });
         assert!(settled, "a worker turns without work");
@@ -1267,7 +1275,7 @@ mod measure_tests {
     /// A measure with no place to take, or of no length, is closed as it is launched.
     #[test]
     fn a_measure_with_nobody_or_no_time_closes_at_once() -> Result<(), TaskError> {
-        for (window, wanted) in [(NanoDuration(5_000_000), 0), (NanoDuration(0), 2)] {
+        for (window, wanted) in [(MEASURE_LENGTH, 0), (NanoDuration(0), 2)] {
             let scheduler = two_levels(window)?;
             let shared = &scheduler.shared;
             let throttle = &shared.throttle;
@@ -1285,13 +1293,13 @@ mod measure_tests {
     /// its deadline past, with an empty reading; past it, nobody keeps from sleeping for it.
     #[test]
     fn a_measure_nobody_joins_is_closed_past_its_deadline() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         assert!(throttle.launch_measure(shared, 2));
         assert!(throttle.measure_epoch().is_some());
         assert!(throttle.place_for(shared, 0).is_some());
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(PAST_THE_MEASURE);
         assert_eq!(throttle.place_for(shared, 0), None);
         throttle.close_if_due(shared);
         assert_eq!(throttle.measure_epoch(), None);
@@ -1319,14 +1327,14 @@ mod measure_tests {
         let throttle = &shared.throttle;
         let level = &throttle.level;
         // (a) Every wait is bounded and nothing fails inside the scope: it always ends.
-        level.hold_launch.store(true, Ordering::Release);
+        let hold_launch_raised = Lift::holding(&level.hold_launch);
         let (launched, held, read_half) = std::thread::scope(|scope| {
             let launcher = scope.spawn(|| throttle.launch_measure(shared, 2));
             let held = until(|| level.held_launch.load(Ordering::Acquire));
             throttle.close_if_due(shared);
             // No measure was read yet: a reading now is the half-launched one, closed.
             let read_half = lock(&level.report).last.is_some();
-            level.hold_launch.store(false, Ordering::Release);
+            drop(hold_launch_raised);
             (launcher.join().unwrap_or(false), held, read_half)
         });
         assert!(held, "the launch never came to its point");
@@ -1340,13 +1348,13 @@ mod measure_tests {
         };
         // (b) The old measure is due; a closer finds it so, and is held before it closes.
         level.deadline.store(0, Ordering::Release);
-        level.hold_close.store(true, Ordering::Release);
+        let hold_close_raised = Lift::holding(&level.hold_close);
         let (relaunched, held, closer_ended) = std::thread::scope(|scope| {
             let closer = scope.spawn(|| throttle.close_if_due(shared));
             let held = until(|| level.held_close.load(Ordering::Acquire));
             throttle.close(shared, old);
             let relaunched = throttle.launch_measure(shared, 2);
-            level.hold_close.store(false, Ordering::Release);
+            drop(hold_close_raised);
             let closer_ended = closer.join().is_ok();
             (relaunched, held, closer_ended)
         });
@@ -1380,7 +1388,7 @@ mod measure_tests {
                 let info = allocation_counter::measure(|| throttle.close(shared, epoch));
                 let _ = sender.send(info.count_total);
             });
-            let closed = receiver.recv_timeout(Duration::from_secs(5)).ok();
+            let closed = receiver.recv_timeout(TEST_WAIT_LIMIT).ok();
             drop(held);
             closed
         });
@@ -1404,12 +1412,12 @@ mod measure_tests {
     /// point 1).
     #[test]
     fn while_the_start_reads_no_worker_closes_the_measure() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
         assert!(throttle.launch_measure(shared, 2));
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(PAST_THE_MEASURE);
         throttle.close_if_due(shared);
         assert!(
             throttle.measure_epoch().is_some(),
@@ -1425,7 +1433,7 @@ mod measure_tests {
     /// start one window past the deadline at most: the start closes the measure without it.
     #[test]
     fn a_participant_kept_off_the_cores_does_not_hold_the_start() -> Result<(), TaskError> {
-        let scheduler = two_levels(NanoDuration(5_000_000))?;
+        let scheduler = two_levels(MEASURE_LENGTH)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         throttle.start_reads(true);
@@ -1441,7 +1449,7 @@ mod measure_tests {
                 throttle.wait_measure(shared);
                 let _ = sender.send(());
             });
-            let ended = receiver.recv_timeout(Duration::from_secs(10)).is_ok();
+            let ended = receiver.recv_timeout(TEST_WAIT_LIMIT).is_ok();
             if !ended {
                 // Let the waiter go, so that the test ends and says what it saw.
                 throttle.close(shared, epoch);
@@ -1547,9 +1555,9 @@ mod measure_tests {
                 name,
                 stack_bytes,
                 Box::new(move || {
-                    // Past the bound, the body runs anyway: a worker held for good would hold
-                    // the stop that ends the test.
-                    let _ = until(|| go.load(Ordering::Acquire));
+                    // Let go by a guard of the test; past the bound of a whole test, the body
+                    // runs anyway: a worker held for good would hold the stop that ends the test.
+                    held_until(&go);
                     body();
                 }),
             )
@@ -1581,8 +1589,13 @@ mod measure_tests {
     fn a_scheduler_started_inside_a_task_returns_and_measures_later() -> Result<(), TaskError> {
         let topology = CpuTopology::given_levels(&[("Performance", 2), ("Efficiency", 2)])?;
         let first = Scheduler::start(&two_of_frame(), &topology)?;
-        let go = Arc::new(AtomicBool::new(false));
         let started = Arc::new(Mutex::new(None));
+        let go = Arc::new(AtomicBool::new(false));
+        // The held threads let go as the guard falls, whatever way the test ends: posed before
+        // the start, after the first scheduler and the place of the second, so that it falls
+        // before them, and a start that waited for its workers is let go too. Let go on purpose
+        // once the measure was read, before the second scheduler is dropped.
+        let go_released = Lift::releasing(&go);
         let (held, noted) = (Arc::clone(&go), Arc::clone(&started));
         let inner = topology.clone();
         first.spawn_boxed(
@@ -1608,7 +1621,7 @@ mod measure_tests {
         };
         let second = second?;
         let report = crate::diagnostics::topology_of(&second).level_measure;
-        go.store(true, Ordering::Release);
+        drop(go_released);
         assert!(report.remeasure_pending, "{report:?}");
         assert!(
             until(|| crate::diagnostics::topology_of(&second)
@@ -1634,16 +1647,18 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         assert!(throttle.remeasure_pending(), "the start asked no measure");
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_launch(shared);
         let launched_held = lock(&level.report).launched;
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(held, "the pinger never came to its point");
         assert_eq!(launched_held, 0, "the measure ran with the calibration");
         assert!(
@@ -1668,16 +1683,18 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         let calibrated_at_start = throttle.reference().is_some();
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
         let calibrated_held = throttle.reference().is_some();
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(
             !calibrated_at_start,
             "the start calibrated the loop with the spinning"
@@ -1707,10 +1724,12 @@ mod measure_tests {
             caller_may_block: false,
         };
         let scheduler = Scheduler::start_with(&two_of_frame(), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         shared.runs_open.fetch_add(1, Ordering::AcqRel);
-        go.store(true, Ordering::Release);
+        drop(go_released);
         let spun = until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
         throttle.maybe_probe(shared, 0);
         let calibrated_in_flight = throttle.reference().is_some();
@@ -1791,18 +1810,20 @@ mod measure_tests {
         };
         let scheduler =
             Scheduler::start_with(&probe_off(two_of_frame()), &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let level = &throttle.level;
         throttle.configure(shared, probe_on(throttle));
         let calibrated_at_return = throttle.reference().is_some();
         let asked = loop_is(throttle, LENGTH_ASKED);
-        level.hold_calibration.store(true, Ordering::Release);
-        go.store(true, Ordering::Release);
+        let hold_calibration_raised = Lift::holding(&level.hold_calibration);
+        drop(go_released);
         let held = until(|| level.held_calibration.load(Ordering::Acquire));
         throttle.maybe_probe(shared, 0);
         let calibrated_held = throttle.reference().is_some();
-        level.hold_calibration.store(false, Ordering::Release);
+        drop(hold_calibration_raised);
         assert!(
             !calibrated_at_return,
             "the settings calibrated the loop with the spinning still to do"
@@ -1841,13 +1862,15 @@ mod measure_tests {
             ..two_of_frame()
         };
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(provider))?;
+        // The held threads let go as the guard falls, whatever way the test ends.
+        let go_released = Lift::releasing(&go);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let asked_at_start = loop_is(throttle, LENGTH_ASKED);
         throttle.configure(shared, throttle.settings());
         let calibrated_at_return = throttle.reference().is_some();
         let asked_at_return = loop_is(throttle, LENGTH_ASKED);
-        go.store(true, Ordering::Release);
+        drop(go_released);
         assert!(asked_at_start, "the start left the loop to no worker");
         assert!(
             !calibrated_at_return,

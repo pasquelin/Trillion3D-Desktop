@@ -28,14 +28,15 @@ use crate::sample_data::{
 };
 use crate::session::WindowKind;
 use crate::theme;
+use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
     self, AboutCard, AboutWords, Button, ButtonKind, ButtonState, Cells, Column, Cursor,
     EmptyState, Event, FieldFace, FieldKind, FileNameField, FolderColumns, FolderTree, Intent, Key,
-    Look, NavList, Order, RadioList, Rect, Round, ScrollBar, Table, TableIntent, TextField,
-    TileIntent, TileLay, TileSpec, Tiles, Toggle, WindowHead,
+    Look, NavList, Order, RadioList, Round, ScrollBar, Table, TableIntent, TextField, TileIntent,
+    TileLay, TileSpec, Tiles, Toggle, WindowHead,
 };
 
 /// Fixed (structure): the first room of the words of a search and of a name, in bytes: it grows
@@ -344,6 +345,7 @@ impl FolderTree for Places {
 }
 
 /// A part of a window the self-test presses.
+#[cfg(feature = "self-test")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Part {
     /// The switch of the module of this place.
@@ -845,7 +847,7 @@ const LICENCE_COLUMNS: usize = 3;
 fn foot_states() -> [ButtonState; FOOT_BUTTONS] {
     let waiting = || {
         let mut state = ButtonState::default();
-        state.disabled = true;
+        state.set_disabled(true);
         state
     };
     [waiting(), ButtonState::default(), waiting()]
@@ -863,7 +865,7 @@ fn waiting_at(
         .zip(rects.iter().zip(states))
         .find(|(index, (rect, state))| {
             let drawn = kind < NEW_KIND_COUNT || *index != NEW_FOLDER;
-            drawn && state.disabled && rect.contains(point)
+            drawn && state.disabled() && rect.contains(point)
         })
         .map(|(_, (rect, _))| *rect)
 }
@@ -1097,16 +1099,12 @@ impl EditorWindow {
     /// The places of its parts in its window, worked out.
     fn layout(&self, text: &Text, look: &Look) -> Layout {
         let language = self.language;
+        // The content of its window, from its top left corner.
         let bounds = self.pane.bounds();
-        let head = Rect::new(0, 0, bounds.w, WindowHead::WINDOW.height(look));
+        let (head, rest) = bounds.split_top(WindowHead::WINDOW.height(look));
         // The same margin on every side of what it holds, under the bar of its title.
         let pad = look.dialog_padding;
-        let body = Rect::new(
-            pad,
-            head.bottom() + pad,
-            (bounds.w - crate::numbers::TWICE * pad).max(0),
-            (bounds.h - head.h - crate::numbers::TWICE * pad).max(0),
-        );
+        let body = rest.inset(pad);
         let mut layout = Layout {
             head,
             body,
@@ -1119,9 +1117,10 @@ impl EditorWindow {
                     y +=
                         widgets::legend_height(text, look, body.w, words.text(language)) + look.gap;
                 }
-                layout.field = Rect::new(body.x, y, body.w, look.control);
-                let top = layout.field.bottom() + look.gap;
-                layout.list = Rect::new(body.x, top, body.w, (body.bottom() - top).max(0));
+                let (_, under) = body.split_top(y - body.y);
+                let (field, under) = under.split_top(look.control);
+                layout.field = field;
+                layout.list = under.split_top(look.gap).1;
             }
             WindowKind::NewDocument => {
                 let px = |points| theme::px(points, look.scale);
@@ -1434,6 +1433,7 @@ impl EditorWindow {
     }
 
     /// Scrolls the list so that `part` is in view, as the wheel would.
+    #[cfg(feature = "self-test")]
     pub(crate) fn reveal(&mut self, (text, look): (&Text, &Look), part: Part) {
         let Part::Switch(place) = part else {
             return;
@@ -1459,6 +1459,7 @@ impl EditorWindow {
     }
 
     /// The middle of `part`, in the pixels of its window: where the self-test presses it.
+    #[cfg(feature = "self-test")]
     pub(crate) fn middle_of(&self, (text, look): (&Text, &Look), part: Part) -> Option<(f32, f32)> {
         let (layout, heights) = self.laid(text, look);
         let rect = match (part, &self.content) {
@@ -1581,6 +1582,7 @@ impl EditorWindow {
     }
 
     /// The kind of document chosen, if the window is a new document's.
+    #[cfg(feature = "self-test")]
     pub(crate) fn kind_chosen(&self) -> Option<usize> {
         match &self.content {
             Content::NewDocument { kind, .. } => Some(*kind),
@@ -1590,6 +1592,7 @@ impl EditorWindow {
 
     /// The folder chosen in the first column of the place, if the window is a new document's
     /// and one is.
+    #[cfg(feature = "self-test")]
     pub(crate) fn folder_chosen(&self) -> Option<usize> {
         match &self.content {
             Content::NewDocument { places, .. } => places.walk.first().copied(),
@@ -2083,7 +2086,7 @@ mod tests {
         // The page that asks it is the sequence's.
         assert_eq!(NEW_KINDS[NEW_SEQUENCE].name, Label::DocumentSequence);
         for rank in 0..15 {
-            let Some(language) = Language::of_rank(rank) else {
+            let Some(language) = Language::from_rank(rank) else {
                 panic!("15 languages");
             };
             let linked = linked_words(language);
@@ -2129,15 +2132,9 @@ mod tests {
         Places::reading(&project, home, reader)
     }
 
-    /// Fixed (time): how long a test waits for a reading of folders, at most.
-    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
-
     /// Waits for the reading under way of `places` to come, as the loop takes it when woken.
     fn settle(places: &mut Places) {
-        assert!(
-            until(PATIENCE, || places.take_read()),
-            "the folders read never came"
-        );
+        assert!(until(|| places.take_read()), "the folders read never came");
     }
 
     #[test]
@@ -2192,7 +2189,7 @@ mod tests {
     /// Waits until [`LOGGED`] holds `count` entries.
     fn logged_up_to(count: usize) {
         assert!(
-            until(PATIENCE, || reads().len() >= count),
+            until(|| reads().len() >= count),
             "the folders read never came"
         );
     }
@@ -2305,7 +2302,7 @@ mod tests {
         };
         let places = Places::reading(&project, "Held", reader);
         assert!(
-            until(PATIENCE, || HELD_STARTED.load(Ordering::SeqCst)),
+            until(|| HELD_STARTED.load(Ordering::SeqCst)),
             "the held reading never came"
         );
         let (closed, closing) = std::sync::mpsc::channel();
@@ -2319,7 +2316,7 @@ mod tests {
         assert!(closer.join().is_ok());
         assert!(given_back.is_ok(), "the closing waited for the folder");
         assert!(
-            until(PATIENCE, || HELD_THREAD_ENDED.load(Ordering::SeqCst)),
+            until(|| HELD_THREAD_ENDED.load(Ordering::SeqCst)),
             "the end of the thread that read the held folder never came"
         );
     }

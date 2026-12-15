@@ -247,8 +247,22 @@ pub enum RekeyRefusal {
 }
 
 impl RekeyRefusal {
+    /// Why, in messages, the one text of it: after the count of the shares for `SharesAlive`,
+    /// after the type for the refusals of a type.
+    pub(crate) const fn cause(self) -> &'static str {
+        match self {
+            Self::SharesAlive { .. } => "shares of its storage live",
+            Self::DeferredPending => {
+                "deferred changes or commands wait, or an application is begun"
+            }
+            Self::LayoutChanged => "has another shape, version or type of value in the new types",
+            Self::DeclarationChanged => "is declared otherwise in the new types",
+            Self::TypeGone => "is absent from the new types and the world still holds it",
+        }
+    }
+
     /// What to do, in messages.
-    const fn remedy(self) -> &'static str {
+    pub(crate) const fn remedy(self) -> &'static str {
         match self {
             Self::SharesAlive { .. } => {
                 "let go of the graphs bound to the world and of their nodes first"
@@ -345,11 +359,31 @@ pub enum EcsError {
         /// The module of the second declaration.
         second_module: &'static str,
     },
+    /// `ecs.declaration_refused`: a declaration whose description carries the identity of
+    /// another type, with the stable name of that description and the module that declares
+    /// it.
+    DescriptionOfAnotherType {
+        /// The stable name the borrowed description gives: that of the other type, not of the
+        /// type declared.
+        name: &'static str,
+        /// The module that makes the declaration.
+        module: &'static str,
+    },
     /// `ecs.declaration_refused`: the type and why.
     DeclarationRefused {
         /// The stable name of the type.
         ty: &'static str,
         /// Why, in a sentence.
+        reason: &'static str,
+    },
+    /// A refusal of another crate, said through the world by what that crate builds or plans
+    /// there (a parameter of a system, a node): the code of the crate that refuses, which the
+    /// error gives as its own, and why, in a sentence that says what to change
+    /// (docs/design/ecs.md amendment 71).
+    Refused {
+        /// The code of the crate that refuses.
+        code: ErrorCode,
+        /// Why, in a sentence, with its remedy.
         reason: &'static str,
     },
     /// `ecs.too_many_types`: the module whose types pass the count.
@@ -599,7 +633,10 @@ impl HasErrorCode for EcsError {
             Self::Full => codes::FULL,
             Self::Busy => codes::BUSY,
             Self::DuplicateType { .. } | Self::TypeUnderTwoNames { .. } => codes::DUPLICATE_TYPE,
-            Self::DeclarationRefused { .. } => codes::DECLARATION_REFUSED,
+            Self::DeclarationRefused { .. } | Self::DescriptionOfAnotherType { .. } => {
+                codes::DECLARATION_REFUSED
+            }
+            Self::Refused { code, .. } => *code,
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
@@ -677,8 +714,10 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str(
-                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            Self::Full => write!(
+                f,
+                "the world is full: as many entities as `{setting}`, or no more room, the memory refused or a count at its bound",
+                setting = crate::settings::EcsEntitySettings::MAX_NAME
             ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
@@ -703,6 +742,11 @@ impl fmt::Display for EcsError {
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
             }
+            Self::Refused { code, reason } => write!(f, "{reason} ({})", code.as_str()),
+            Self::DescriptionOfAnotherType { name, module } => write!(
+                f,
+                "a declaration of the module `{module}` is given the description of `{name}`, which belongs to another type: give it the description of its own type"
+            ),
             Self::TooManyTypes { module } => write!(
                 f,
                 "the module `{module}` passes the count of types a key of 16 bits numbers"
@@ -848,26 +892,11 @@ impl fmt::Display for EcsError {
             ),
             Self::RekeyRefused { ty, reason } => {
                 f.write_str("the types of the world keep their keys, nothing changed: ")?;
-                let ty = ty.unwrap_or_default();
-                match reason {
-                    RekeyRefusal::SharesAlive { shares } => {
-                        write!(f, "{shares} shares of its storage live")?;
-                    }
-                    RekeyRefusal::DeferredPending => f.write_str(
-                        "deferred changes or commands wait, or an application is begun",
-                    )?,
-                    RekeyRefusal::LayoutChanged => write!(
-                        f,
-                        "the type `{ty}` has another shape, version or type of value in the new types"
-                    )?,
-                    RekeyRefusal::DeclarationChanged => write!(
-                        f,
-                        "the type `{ty}` is declared otherwise in the new types"
-                    )?,
-                    RekeyRefusal::TypeGone => write!(
-                        f,
-                        "the type `{ty}` is absent from the new types and the world still holds it"
-                    )?,
+                let cause = reason.cause();
+                match (reason, ty) {
+                    (RekeyRefusal::SharesAlive { shares }, _) => write!(f, "{shares} {cause}")?,
+                    (RekeyRefusal::DeferredPending, _) | (_, None) => f.write_str(cause)?,
+                    (_, Some(ty)) => write!(f, "the type `{ty}` {cause}")?,
                 }
                 write!(f, "; {}", reason.remedy())
             }
@@ -905,6 +934,23 @@ mod tests {
         assert_eq!(EcsError::RowSaidBySystem.code(), codes::NO_SUCH_ROW);
         let message = EcsError::RowSaidBySystem.to_string();
         assert!(message.contains("forbidden in a system"), "{message}");
+    }
+
+    /// A refusal of another crate keeps that crate's code as its own, and says why with it
+    /// (docs/design/ecs.md amendment 71).
+    #[test]
+    fn a_refusal_of_another_crate_keeps_its_code() {
+        let code = t3dd_tasks::graph_codes::GRAPH_TOO_LARGE;
+        let refused = EcsError::Refused {
+            code,
+            reason: "the graph holds too many nodes: split it",
+        };
+        assert_eq!(refused.code(), code);
+        let message = refused.to_string();
+        assert!(
+            message.contains("split it") && message.contains(code.as_str()),
+            "{message}"
+        );
     }
 
     #[test]
@@ -982,7 +1028,7 @@ mod tests {
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
-                setting: "ecs.chunk.min_rows",
+                setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
                 value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
@@ -1044,6 +1090,14 @@ mod tests {
                 codes::DUPLICATE_TYPE,
                 "already declared as `a.b` by the module `a`",
             ),
+            (
+                EcsError::DescriptionOfAnotherType {
+                    name: "a.b",
+                    module: "a",
+                },
+                codes::DECLARATION_REFUSED,
+                "a declaration of the module `a` is given the description of `a.b`, which belongs to another type",
+            ),
         ] {
             assert_eq!(error.code(), code);
             assert!(error.to_string().contains(said), "{error}");
@@ -1064,26 +1118,31 @@ mod tests {
         // A window a reader asks past the bound: under the code of the rules, and said as the
         // range of a request, not of the setting.
         let window = EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             value: BoundValue(65_537.0),
             min: BoundValue(0.0),
             max: BoundValue(65_536.0),
         };
         assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
         let said = window.to_string();
-        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+        for part in [
+            crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
+            "65537",
+            "request",
+            "65536",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
-            setting: "ecs.chunk.min_rows",
+            setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             value: BoundValue(65.0),
             min: BoundValue(1.0),
             max: BoundValue(64.0),
         }
         .to_string();
         for part in [
-            "ecs.chunk.min_rows",
+            crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             "65",
             "1",
             "64",

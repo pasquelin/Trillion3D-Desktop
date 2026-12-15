@@ -8,10 +8,10 @@ mod cell_key;
 mod reflect_impls;
 pub(crate) mod stable_index;
 
+use t3dd_base::Fnv;
 use t3dd_base::StableId;
 use t3dd_collections::NameId;
 use t3dd_math::draw;
-use t3dd_reflect::shape::Fnv;
 
 pub use cell_key::{CellKey, CellKey64, CellKey128, CellKeyText};
 pub use t3dd_base::AssetId;
@@ -97,7 +97,7 @@ pub struct RuleId(pub u32);
 
 impl RuleId {
     /// The identity of the rule of stable name `name`: its FNV-1a fingerprint on 64 bits
-    /// (`t3dd_reflect::shape::Fnv`, the one of the engine), folded on 32 by exclusive or of
+    /// (`t3dd_base::Fnv`, the one of the engine), folded on 32 by exclusive or of
     /// its halves. The same on every machine and in every build.
     pub const fn of_name(name: &str) -> Self {
         let hash = Fnv::start().bytes(name.as_bytes()).value();

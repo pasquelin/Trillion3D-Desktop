@@ -1,6 +1,7 @@
 //! The component types of the tests, the steps of their module, a sink that keeps what a
 //! reading gives, and the reading itself.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_base::{AssetId, FieldPath, RawHandle, StableId};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentKey, ComponentSet, EcsError, FrozenTypes, Role};
@@ -13,6 +14,11 @@ use t3dd_scene::format::{
 use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, ObjectValue,
 };
+
+// Taken by its path, as `compose.rs` takes it: one declaration of the component.
+#[path = "placement.rs"]
+mod placement;
+pub use placement::Placement;
 
 /// A kind of body.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -51,15 +57,6 @@ pub struct Numbers {
     pub double: f64,
     pub big: u64,
     pub small: i64,
-}
-
-/// Where an object lies.
-#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "test.placement")]
-pub struct Placement {
-    pub position: [f64; 3],
-    pub rotation: [f32; 4],
-    pub scale: [f32; 3],
 }
 
 /// A speed that may be unknown, wrapped.
@@ -142,7 +139,6 @@ macro_rules! authored {
 authored!(
     Crate,
     Numbers,
-    Placement,
     Path,
     Raw,
     Lamp,
@@ -320,10 +316,7 @@ impl RecordSink for Records {
 }
 
 /// Reads `text` with the test types and the steps of `migrations`, no entity.
-pub fn read_with(
-    text: &str,
-    migrations: &MigrationRegistry,
-) -> Result<(Records, ReadReport), Box<dyn std::error::Error>> {
+pub fn read_with(text: &str, migrations: &MigrationRegistry) -> Outcome<(Records, ReadReport)> {
     let types = types()?;
     let mut entities = NoEntities;
     let mut context = ReadContext {
@@ -338,7 +331,7 @@ pub fn read_with(
 }
 
 /// Reads `text` with the test types and their steps, no entity.
-pub fn read(text: &str) -> Result<(Records, ReadReport), Box<dyn std::error::Error>> {
+pub fn read(text: &str) -> Outcome<(Records, ReadReport)> {
     read_with(text, &migrations()?)
 }
 

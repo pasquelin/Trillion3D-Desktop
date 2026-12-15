@@ -1,0 +1,161 @@
+//! The reading of the launches, and the rule that decides on the figures (README.md of the bench,
+//! « La règle qui décide »): the frame of two builds of `bench_runner::pair` — at p50 the median
+//! of every lot kept, at p99 the median of the 99th percentiles of the launches, each with the
+//! interquartile range of the quantity compared, the noise rule of bench/shared (DEC-103), the
+//! control « A against A » and the issues 1 to 3. What is this bench's own: the step of a path,
+//! the step of the clock times the readings of the clock one value sums (the calls of the parts of
+//! an image for an encoding, the calls of `link_update` of a turn and the interval of its
+//! acquisition and its present for a turn of the surface, the most one turn made); the words of its
+//! issues; the fields a launch writes; the text of its rule; the figures per command of the
+//! encoding paths.
+
+use crate::fields;
+use bench_runner::pair::reading::SUMMARY;
+use bench_runner::pair::{Launch, TickRule, Words, read_path};
+use serde_json::{Value, json};
+
+/// What each launch writes of each of its paths, in this order, the summary of its values where
+/// [`SUMMARY`] stands.
+pub const LAUNCH_FIELDS: &[&str] = &[
+    fields::UNITS_PER_LOT,
+    "resolution_ns",
+    fields::READINGS_PER_UNIT,
+    fields::COMMANDS_PER_UNIT,
+    SUMMARY,
+    fields::REFUSED,
+    fields::TABLE,
+];
+
+/// How the step of a path is read: a value sums `readings_per_unit` readings of the clock, so
+/// its step is the resolution of the path times them.
+pub const RULE: TickRule = TickRule::TimesReadings;
+
+/// The words of this bench's issues: those of a bench that cites no point of its design
+/// (`Words::plain`).
+pub fn words() -> Words {
+    Words::plain()
+}
+
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the resolution of one value: the largest step of the clock the launches \
+     wrote, times the readings of the clock that value sums (the calls of the parts of an image \
+     for an encoding path; for a turn of the surface, its calls of `link_update` until the update, \
+     the sleep between them never timed, and the interval of its acquisition and its present, the \
+     most one turn of the launch made); an encoding path is read in ns per image, its figure per \
+     command given beside it, never decided on";
+
+/// The rule as the result writes it: the common text, then what is this bench's own.
+pub fn noise_rule() -> String {
+    bench_runner::pair::noise_rule(OWN_RULE)
+}
+
+/// The figures per command of each encoding path among `paths`: the median of each build, in ns
+/// per image, divided by the commands of an image, `commands`; what the design names (« ns par
+/// commande », docs/design/gpu.md amendment 34, line 1 (f)). Read again from the launches by the
+/// rule of the bench; a path that cannot be read says so. The decision reads the values per
+/// image: the division by a count fixed by the settings changes no issue.
+pub fn per_command(launches: &[Launch], paths: &[&str], commands: u64) -> Value {
+    let figures: Vec<Value> = paths
+        .iter()
+        .map(|path| {
+            let read = read_path(launches, path, RULE);
+            let each = |side: &str| {
+                read[side]["p50_ns"]
+                    .as_f64()
+                    .filter(|_| commands > 0)
+                    .map(|ns| ns / commands as f64)
+            };
+            json!({
+                fields::PATH: path,
+                "commands_per_image": commands,
+                "head_p50_ns_per_command": each("head"),
+                "reference_p50_ns_per_command": each("reference"),
+            })
+        })
+        .collect();
+    json!(figures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::copies::FRAME;
+    use bench_runner::pair::test_support::{PathShape, passed, run_of, spread_lots};
+    use bench_runner::pair::{self, Control, NOT_SLOWER, SLOWER, UNDECIDED};
+
+    /// Fixed (test): the middle of the lots, in ns per image.
+    const MIDDLE: f64 = 50_000.0;
+    /// Fixed (test): the step between the ten levels of the middle of the lots.
+    const LEVEL: f64 = 5.0;
+    /// Fixed (test): the commands of an image.
+    const COMMANDS: u64 = 512;
+    /// Fixed (test): the path of the tests.
+    const PATH: &str = "buffer-encode";
+
+    /// The path of the tests: 16 images a lot, one reading of the clock a value, `COMMANDS`
+    /// commands an image.
+    fn path() -> PathShape {
+        PathShape {
+            path: PATH,
+            units: 16,
+            readings: json!(1),
+            commands: json!(COMMANDS),
+        }
+    }
+
+    /// The launches of both builds, the same lots on both sides.
+    fn same() -> Vec<Launch> {
+        let lots = |e| spread_lots(MIDDLE, LEVEL, e);
+        run_of(&path(), lots, lots)
+    }
+
+    /// The same crates on both sides are a control, which decides nothing and names every crate
+    /// the frame puts back.
+    #[test]
+    fn a_control_names_every_crate_put_back() {
+        let launches = same();
+        let paths = vec![read_path(&launches, PATH, RULE)];
+        let decision = pair::decide(&FRAME, &paths, &launches, &Control::ThisRun, &words());
+        assert_eq!(decision["issue"], json!(UNDECIDED));
+        let words = decision["words"].as_str().unwrap_or_default();
+        for name in ["t3dd_gpu", "t3dd_gpu_metal", "t3dd_metal_bridge"] {
+            assert!(words.contains(name), "{words}");
+        }
+    }
+
+    /// The figure per command is the median per image divided by the commands of an image.
+    #[test]
+    fn the_figure_per_command_divides_the_median_per_image() {
+        let launches = same();
+        let figures = per_command(&launches, &[PATH], COMMANDS);
+        let read = read_path(&launches, PATH, RULE);
+        let median = read["head"]["p50_ns"].as_f64().unwrap_or(f64::NAN);
+        let each = figures[0]["head_p50_ns_per_command"]
+            .as_f64()
+            .unwrap_or(f64::NAN);
+        assert!((each - median / COMMANDS as f64).abs() < 1e-9, "{figures}");
+        let none = per_command(&launches, &["rows-encode"], COMMANDS);
+        assert!(none[0]["head_p50_ns_per_command"].is_null(), "{none}");
+    }
+
+    /// By the rule of this bench (`TimesReadings`), a head faster beyond the noise is issue 1 and
+    /// names the path; a head slower, issue 2.
+    #[test]
+    fn the_rule_of_the_bench_reads_a_gain_and_a_loss() {
+        let shape = path();
+        let decided = |head: f64| {
+            let launches = run_of(
+                &shape,
+                |e| spread_lots(head, LEVEL, e),
+                |e| spread_lots(MIDDLE, LEVEL, e),
+            );
+            let paths = vec![read_path(&launches, PATH, RULE)];
+            pair::decide(&FRAME, &paths, &launches, &passed(), &words())
+        };
+        let faster = decided(MIDDLE - 10_000.0);
+        assert_eq!(faster["issue"], json!(NOT_SLOWER), "{faster}");
+        assert_eq!(faster["head_faster_on"], json!([PATH]));
+        let slower = decided(MIDDLE + 10_000.0);
+        assert_eq!(slower["issue"], json!(SLOWER), "{slower}");
+    }
+}

@@ -16,6 +16,8 @@ design = "docs/design/workspace.md"
 instrumentation = ["t3dd_profiling/instrumentation"]
 
 [dependencies]
+# The exit statuses of the programs of the engine, written once there.
+t3dd_base = { path = "../../crates/t3dd_base" }
 t3dd_profiling = { path = "../../crates/t3dd_profiling" }
 
 [lints]

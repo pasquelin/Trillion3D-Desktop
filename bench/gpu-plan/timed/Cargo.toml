@@ -1,0 +1,89 @@
+# The measured program of the bench `gpu-plan` (README.md of the bench): the plan of an image of
+# the crate `t3dd_gpu`, the calls of its parts and its submission (the latter with the execution of
+# the reference backend), timed in the graph of an image run on the
+# reference backend, for two shapes of image (bands recorded, bands kept). Built twice by the
+# bench's command (`bench/gpu-plan/`), once against the crate `t3dd_gpu` of the head and once
+# against the crate of the reference, each in a temporary copy of the repository where only
+# `crates/t3dd_gpu` differs; launched alone, it is not a measure. Its usage is at the head of
+# src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "gpu-plan-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The crate measured, with its reference backend: on the processor, on every machine; a shipped
+# game never takes it, the plan of an image being the same code above every backend.
+t3dd_gpu = { path = "../../../crates/t3dd_gpu", features = ["reference-backend"] }
+# The crates it pulls itself that this program names: the scheduler the graph of an image runs
+# on (`t3dd_tasks`), the topology of the machine it starts from (`t3dd_topology`), the line and
+# the page that topology is read with and the account of the buffer (`t3dd_alloc`), a duration
+# (`t3dd_base`), the name of the buffer (`t3dd_collections`).
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+t3dd_topology = { path = "../../../crates/t3dd_topology" }
+t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_collections = { path = "../../../crates/t3dd_collections" }
+serde_json = "=1.0.154"
+# The step of the clock, read in the measured process (`clock_step_ns`); the reading of the
+# settings a launch is given (`ParamsReader`) and the description of the build
+# (`build_description`), shared by the measured programs. The common side only: what this
+# program times keeps the features its crates declare, never one the driver side would add.
+bench-runner = { path = "../../shared", default-features = false }
+# The graph of an image with its two nodes wrapped and timed, the scheduler, the topology and the
+# options of a device of P parts, written once for the measured programs of `t3dd_gpu`
+# (`bench/timed-gpu`); it builds against the `t3dd_gpu` of each copy.
+timed-gpu = { path = "../../timed-gpu" }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of the
+# root do not apply to a project outside the workspace; `game-release` below inherits it. Built without instrumentation (DEC-094):
+# no profiler client is turned on.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+# The profile of a shipped game (root Cargo.toml, DEC-204): release, but a panic that unwinds.
+# The program is built with it, so that the plan and the parts it times are the code a game
+# ships, cleanup pads included.
+[profile.game-release]
+inherits = "release"
+panic = "unwind"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

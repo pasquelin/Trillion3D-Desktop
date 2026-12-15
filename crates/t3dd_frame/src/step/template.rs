@@ -36,10 +36,11 @@ use super::reads::{BoundaryReadsNode, ReadsKeys};
 use super::state::{BoundaryCommands, BoundarySettingsReader};
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
+use crate::conductor::OutputBoard;
 use crate::conductor::TrackHook;
 use crate::family::{Families, FamilyNode, FamilyNodes, FamilyReads, FamilySteps, unknown_family};
 use crate::idle::{AwakeSystems, SleepRule};
-use crate::publish::Publication;
+use crate::publish::{ChannelHost, Publication};
 use crate::track::FrameError;
 
 /// Fixed (structure): the graph of the steps among the graphs a world prepares
@@ -47,8 +48,9 @@ use crate::track::FrameError;
 /// the low-level declarations' own.
 pub const STEP_GRAPH: t3dd_ecs::GraphSlot = t3dd_ecs::GraphSlot(1);
 
-/// Fixed (format): the module of the template's own nodes, of the step and of the service.
-pub(crate) const FRAME_MODULE: ModuleName = ModuleName("frame");
+/// Fixed (format): the module `frame`: the module of the template's own nodes, of the step and
+/// of the service, and the one its sets of settings are declared for. Written once.
+pub const FRAME_MODULE: ModuleName = ModuleName("frame");
 
 /// Fixed (format): the name of the graph of a step, as `task.graph.list` shows it.
 const STEP_GRAPH_NAME: &str = "frame.step";
@@ -63,6 +65,12 @@ const CLOSING_NODE: &str = "frame.step.close";
 /// Fixed (format): why a system declared in passes is refused when the graph is compiled
 /// without the settings of the build.
 const PASSES_WITHOUT_SETTINGS: &str = "the graph of the step is compiled without the settings of the build, where the count of passes is read: give them to its target (`StepTarget::with_settings`)";
+
+/// Fixed (structure): the passes of a system every world brings itself, declared in passes,
+/// in a graph compiled without its setting among the settings of the build (a test, a tool):
+/// one node, which does its whole work, instead of a refusal (docs/design/ecs.md amendment 46
+/// point 2).
+const FOUNDATION_PASSES_WITHOUT_SETTINGS: u32 = 1;
 
 /// Fixed (format): why a system declared in passes is refused when its count cannot be read.
 const PASSES_UNREAD: &str =
@@ -152,6 +160,43 @@ impl OwnedStepSettings {
             .find(|(read, _)| *read == key)
             .map(|&(_, count)| count)
     }
+
+    /// The room `counts` needs to hold a count for every system declared in passes among the
+    /// systems every world brings itself (`t3dd_ecs::foundation_systems`) and `systems`: what
+    /// `read_counts` fills without allocating.
+    pub fn passes_room(systems: &mut dyn Iterator<Item = &'static SystemDecl>) -> usize {
+        foundation_systems()
+            .iter()
+            .copied()
+            .chain(systems)
+            .filter(|decl| decl.passes.is_some())
+            .count()
+    }
+
+    /// Reads again the counts of passes: for each setting of passes that a system every world
+    /// brings itself or one of `systems` names, found in the index by its name or a former one,
+    /// its count as `count` reads it, once per setting (docs/design/ecs.md amendment 46 point
+    /// 2). The setting is judged by the compilation of the graph, which says why it refuses one;
+    /// a setting the index does not hold, or whose count is not read, gives none. Without
+    /// allocating within the room of `passes_room`, and without making a value of a set.
+    pub fn read_counts(
+        &mut self,
+        systems: &mut dyn Iterator<Item = &'static SystemDecl>,
+        count: &dyn Fn(SettingKey) -> Option<u32>,
+    ) {
+        self.counts.clear();
+        for decl in foundation_systems().iter().copied().chain(systems) {
+            let Some(key) = decl.passes_key(&self.index) else {
+                continue;
+            };
+            if self.counts.iter().any(|(held, _)| *held == key) {
+                continue;
+            }
+            if let Some(read) = count(key) {
+                self.counts.push((key, read));
+            }
+        }
+    }
 }
 
 /// A system of the step, and the flag of presence of its module: a node of a module absent
@@ -167,12 +212,14 @@ pub struct StepSystem {
 
 /// The template of the step, with the variant it is compiled in, the families its systems
 /// may be members of, when it plays the commands of its tracks, the registry of the
-/// commands and the reader of the settings of the boundary, and the cases of its publication.
+/// commands and the reader of the settings of the boundary, the cases of its publication, and the
+/// board of the outputs whose registry the channels its systems write are declared in.
 pub struct StepTemplate {
     variant: StepVariant,
     families: Families,
     commands: Option<BoundaryCommands>,
     publish_cases: NonZeroU32,
+    channels: Option<OutputBoard>,
 }
 
 impl StepTemplate {
@@ -183,6 +230,19 @@ impl StepTemplate {
             families: Families::new(),
             commands: None,
             publish_cases: NonZeroU32::MIN,
+            channels: None,
+        }
+    }
+
+    /// The same template, whose systems write the channels of their modules (`ChannelOut`,
+    /// `PublishSince`, `frame.md` amendment 57 point 3), declared in the registry of `board`, and
+    /// handed over by node 10 to the slots the consumers of `board` take. A template not given it
+    /// builds those parameters at rest: their systems never run (`frame.channel_out_idle`).
+    #[must_use]
+    pub fn with_channels(self, board: OutputBoard) -> Self {
+        Self {
+            channels: Some(board),
+            ..self
         }
     }
 
@@ -220,8 +280,8 @@ impl StepTemplate {
         Self::new(StepVariant::default())
     }
 
-    /// Assembles the graph of a step of `target` with `systems`, after the systems the world
-    /// brings itself for its types (`t3dd_ecs::foundation_systems`): node 1, node 2 for a template
+    /// Assembles the graph of a step of `target` with `systems`, after the systems every world
+    /// brings itself (`t3dd_ecs::foundation_systems`): node 1, node 2 for a template
     /// that plays the commands of its tracks, the systems of each phase at their rank (a system
     /// declared in passes once per pass, its count read in the settings of the target), the
     /// points of application after `simulate` and after `react`, the
@@ -247,9 +307,9 @@ impl StepTemplate {
         target: &StepTarget<'_>,
         systems: &[StepSystem],
     ) -> Result<StepGraph, FrameError> {
-        // The systems the world brings itself for its types come first, with no flag of
-        // presence, then those of the modules.
-        let systems: Vec<StepSystem> = foundation_systems(target.types)
+        // The systems every world brings itself come first, with no flag of presence, then
+        // those of the modules.
+        let systems: Vec<StepSystem> = foundation_systems()
             .iter()
             .map(|&decl| StepSystem {
                 decl,
@@ -268,6 +328,7 @@ impl StepTemplate {
         let families = self.families;
         let commands = self.commands;
         let publish_cases = self.publish_cases;
+        let channels = self.channels;
         let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
@@ -284,10 +345,13 @@ impl StepTemplate {
                 return Err(unknown_family(system.decl.name, family));
             }
         }
-        // The passes of each system, judged and read once.
+        // The passes of each system, judged and read once; those every world brings itself
+        // come first.
+        let foundation = foundation_systems().len();
         let passes = systems
             .iter()
-            .map(|system| passes_of(system, &families, target))
+            .enumerate()
+            .map(|(place, system)| passes_of(system, place < foundation, &families, target))
             .collect::<Result<Vec<u32>, FrameError>>()?;
         check_passes_in_one_phase(systems, &families, &passes)?;
         let index = OrderIndex::new(systems);
@@ -304,6 +368,9 @@ impl StepTemplate {
         let mut written_ranks: Vec<u32> = Vec::new();
         let mut publication = Publication::of(target.types, id, publish, publish_cases)
             .map_err(|error| errors::of_code(error.code(), "the publication"))?;
+        // Lent to the building of each system: the writers of the channels join the feed of the
+        // publication, sealed into it after the last system.
+        let host = ChannelHost::new(publication.as_ref().map(Publication::feed), channels);
         let mut spec = GraphSpec::new(STEP_GRAPH_NAME, Vec::new());
         let mut gathered = GraphSystems::new(id, target.types);
         let mut awake = AwakeSystems::default();
@@ -352,6 +419,7 @@ impl StepTemplate {
                 last_node: &mut last_node,
                 foreign: &foreign,
                 after_reads: reads_node.filter(|_| phase == PhaseName::Simulate),
+                host: &host,
             };
             for unit in &units {
                 placing.unit(unit)?;
@@ -379,6 +447,9 @@ impl StepTemplate {
         gathered
             .check()
             .map_err(|error| errors::of_code(error.code(), "the rules of the classes"))?;
+        // Every system built: the writers of the channels are sealed into the feed, in the order
+        // of the ranks of their nodes, then of the places of their parameters.
+        host.seal();
         // Node 10 takes the last rank: the graph's only sink, exclusive, so its final node.
         let count = rank_of(spec.nodes.len().saturating_add(1))?;
         // The nodes whose writes say whether the step wrote, made once: the systems placed,
@@ -466,9 +537,13 @@ fn has_members(layout: &[FamilyNodes]) -> bool {
 /// The passes `system` is placed for: the bound of its family of sub-steps; for a system
 /// declared in passes, the value of its setting, judged in the index of the settings of
 /// `target` and read there, without a part of the step, a budget nor a
-/// quota; one otherwise.
+/// quota; one otherwise. A system every world brings itself (`foundation`) whose setting the
+/// settings of `target` do not hold — none given, or an index without it — is placed in one
+/// pass, said in the journal once each time the graph is compiled; any other system so is
+/// refused (docs/design/ecs.md amendment 46 point 2).
 fn passes_of(
     system: &StepSystem,
+    foundation: bool,
     families: &Families,
     target: &StepTarget<'_>,
 ) -> Result<u32, FrameError> {
@@ -489,9 +564,22 @@ fn passes_of(
             decl.name,
         )
     };
-    let settings = target
-        .settings
-        .ok_or_else(|| refused(PASSES_WITHOUT_SETTINGS))?;
+    // The settings of the target, unless they do not hold the setting of a system every world
+    // brings itself: an index without it is a build without its set, never a wrong key.
+    let settings = match target.settings {
+        Some(settings) if !foundation || decl.passes_key(settings.index).is_some() => settings,
+        _ if foundation => {
+            t3dd_journal::journal!(
+                info,
+                "frame",
+                "frame.passes_without_settings: the system `{}`, which every world brings, is compiled in one pass: the graph of the step is compiled without `{}` among the settings of the build",
+                decl.name,
+                setting
+            );
+            return Ok(FOUNDATION_PASSES_WITHOUT_SETTINGS);
+        }
+        _ => return Err(refused(PASSES_WITHOUT_SETTINGS)),
+    };
     let key = decl
         .passes_setting(settings.index)
         .map_err(|error| errors::of_system(error, decl.name))?
@@ -770,6 +858,8 @@ struct Placing<'p, 't> {
     /// The place of node 2, which every system of the phase follows: the systems of `simulate`
     /// see the state its reads saw, and nothing writes while they run.
     after_reads: Option<usize>,
+    /// What the building of each system is lent: where the writers of the channels join.
+    host: &'p ChannelHost,
 }
 
 impl Placing<'_, '_> {
@@ -786,7 +876,7 @@ impl Placing<'_, '_> {
         for pass in 0..unit.passes {
             this.clear();
             for &place in &unit.members {
-                if let Some(at) = self.system(place, pass, &before)? {
+                if let Some(at) = self.system(place, pass, unit.passes, &before)? {
                     this.push(at);
                 }
             }
@@ -796,34 +886,48 @@ impl Placing<'_, '_> {
         Ok(())
     }
 
-    /// Builds the system at `place` for its pass `pass` at the next rank of the graph and
+    /// Builds the system at `place` for its pass `pass` of `passes` at the next rank of the graph and
     /// places its node, after the nodes at `after`; the place of its node, `None` when the graph
     /// leaves it out.
     fn system(
         &mut self,
         place: usize,
         pass: u32,
+        passes: u32,
         after: &[usize],
     ) -> Result<Option<usize>, FrameError> {
         let index = self.index;
         let system = &index.systems[place];
         let at = self.spec.nodes.len();
         let rank = NodeRank(rank_of(at)?);
+        let host: &(dyn core::any::Any + Send + Sync) = self.host;
         let setup = SystemSetup::new(self.target.world, self.target.types, rank)
             .with_pass(pass)
-            .with_authority(self.target.authority);
+            .with_passes(passes)
+            .with_authority(self.target.authority)
+            .with_host(host);
+        let mark = self.host.mark();
         let built = system
             .decl
             .build_for(&setup)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
+        let exclusive = built.is_exclusive();
+        // The systems of publication read the world as the step left it: none of the phase
+        // `publish` changes its structure during it. An exclusive system writes it at once; a
+        // change deferred by a system of the phase waits for a point of application, none of
+        // which comes in or after `publish` within the step (`frame.md` amendment 58 point 22).
+        if exclusive && PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish) {
+            return Err(errors::structure_in_publish(system.decl.name));
+        }
         self.gathered
             .add(rank, system.decl, &built)
             .map_err(|error| errors::of_system(error, system.decl.name))?;
         self.awake.note(&built, system.presence.as_ref());
         if built.left_out() {
+            // No node, so no rank: the writers of its parameters never run.
+            self.host.take_back(mark);
             return Ok(None);
         }
-        let exclusive = built.is_exclusive();
         let mut node = built.into_node_spec();
         if exclusive {
             on_world(&mut node);
@@ -1290,14 +1394,17 @@ fn place_commands(world: &mut World, commands: Option<BoundaryCommands>) {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU32;
+    use t3dd_base::test_support::Outcome;
 
-    use t3dd_base::NameKey;
+    use t3dd_base::ModuleName;
+    use t3dd_base::test_support::name_key;
     use t3dd_ecs::{AuthorityCheck, DeferredWriter, system};
     use t3dd_tasks::OrderConstraint;
 
     use super::{StepSystem, StepTarget, StepTemplate};
-    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
-    use crate::step::tests::{Outcome, scheduler, world};
+    use crate::family::{Families, FamilyCadence, StepQuota};
+    use crate::step::tests::{scheduler, world};
+    use crate::test_support::declare_test_family;
 
     /// A member of the family of several passes of the test.
     #[system(module = "frame_test", family = "frame_test_passes")]
@@ -1334,20 +1441,6 @@ mod tests {
         quota.served(quota.units());
     }
 
-    /// The family `name` of `cadence`, declared in `families`.
-    fn declare(families: &mut Families, name: &str, cadence: FamilyCadence) -> Outcome {
-        families.declare(SystemFamily {
-            name: NameKey::new(name)?,
-            cadence,
-            default_budget: t3dd_settings::key_default!(
-                t3dd_base::ModuleName("frame_test"),
-                crate::family::FAMILY_BUDGET_DEFAULT_PERMILLE
-            ),
-            passes: None,
-        })?;
-        Ok(())
-    }
-
     /// Each node of a family takes the rank of the members of its pass placed before it: from
     /// 0 at each pass of a family of several passes, a member left out taking none, and the
     /// members of a family of one pass placed as units of their own, a system apart between
@@ -1357,12 +1450,20 @@ mod tests {
         let mut families = Families::new();
         // Four passes: the lists of a pass, exchanged, serve again from the third pass on.
         let passes = NonZeroU32::new(4).ok_or("four passes")?;
-        declare(
+        declare_test_family(
             &mut families,
-            "frame_test_passes",
+            ModuleName("frame_test"),
+            name_key("frame_test_passes"),
             FamilyCadence::SubSteps(passes),
+            None,
         )?;
-        declare(&mut families, "frame_test_once", FamilyCadence::EveryStep)?;
+        declare_test_family(
+            &mut families,
+            ModuleName("frame_test"),
+            name_key("frame_test_once"),
+            FamilyCadence::EveryStep,
+            None,
+        )?;
         let systems = [
             &PASSES_A,
             &PASSES_KEPT_OUT,
@@ -1450,6 +1551,110 @@ mod tests {
         assert!(
             before <= read && read <= after,
             "the graph holds another clock"
+        );
+        Ok(())
+    }
+
+    /// The places of the nodes of the propagation of the placement in `graph`.
+    fn propagation_nodes(graph: &super::StepGraph) -> Vec<usize> {
+        graph
+            .spec()
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name == t3dd_ecs::spatial::PROPAGATE.name)
+            .map(|(at, _)| at)
+            .collect()
+    }
+
+    /// The propagation, which every world brings, is compiled in the passes of
+    /// `ecs.spatial.depth_passes` read in the settings of the build: one node per pass, each
+    /// after the one before. Compiled without its setting — no settings, or settings without the
+    /// set of the placement —, it is compiled in one pass instead of refused (docs/design/ecs.md
+    /// amendment 46 point 2).
+    #[test]
+    fn the_propagation_is_compiled_in_the_passes_of_its_setting() -> Outcome {
+        let existing = world(0)?;
+        let alone = StepTemplate::ordinary().assemble(&StepTarget::of(&existing), &[])?;
+        assert_eq!(propagation_nodes(&alone).len(), 1);
+        // Settings without the set of the placement: one pass too.
+        let without = t3dd_settings::test_support::registry_of_sets(
+            t3dd_base::HostKind::Game,
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsChunkSettings::DECL,
+            )],
+            t3dd_settings::FactSet::new(),
+            None,
+        )?;
+        let count = |key| without.common_count(key);
+        let settings = super::StepSettings {
+            index: without.decl_index(),
+            count: &count,
+        };
+        let target = StepTarget::of(&existing).with_settings(settings);
+        let bare = StepTemplate::ordinary().assemble(&target, &[])?;
+        assert_eq!(propagation_nodes(&bare).len(), 1);
+        // With the set of the placement and a count of its own: as many nodes, in order.
+        let passes = 5_u32;
+        let with = t3dd_settings::test_support::registry_of_sets(
+            t3dd_base::HostKind::Game,
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsSpatialSettings::DECL,
+            )],
+            t3dd_settings::FactSet::new(),
+            Some(&[(
+                t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME,
+                t3dd_settings::SettingValue::Unsigned(u64::from(passes)),
+            )]),
+        )?;
+        let count = |key| with.common_count(key);
+        let settings = super::StepSettings {
+            index: with.decl_index(),
+            count: &count,
+        };
+        let target = StepTarget::of(&existing).with_settings(settings);
+        let graph = StepTemplate::ordinary().assemble(&target, &[])?;
+        let places = propagation_nodes(&graph);
+        assert_eq!(places.len(), usize::try_from(passes)?);
+        for pair in places.windows(2) {
+            assert_eq!(pair[1], pair[0] + 1);
+            assert!(
+                graph.spec().nodes[pair[1]]
+                    .order
+                    .contains(&OrderConstraint::After(pair[0]))
+            );
+        }
+        Ok(())
+    }
+
+    /// The counts of passes a recipe reads hold the one of the propagation, which every world
+    /// brings, beside those of the systems of the modules, within the room `passes_room` gives.
+    #[test]
+    fn the_counts_read_hold_the_propagation() -> Outcome {
+        let registry = t3dd_settings::test_support::registry_of_sets(
+            t3dd_base::HostKind::Game,
+            &[(
+                t3dd_ecs::MODULE_NAME.0,
+                t3dd_ecs::settings::EcsSpatialSettings::DECL,
+            )],
+            t3dd_settings::FactSet::new(),
+            None,
+        )?;
+        let mut settings = super::OwnedStepSettings {
+            index: std::sync::Arc::new(registry.decl_index().clone()),
+            counts: Vec::new(),
+        };
+        let room = super::OwnedStepSettings::passes_room(&mut core::iter::empty());
+        assert_eq!(room, 1);
+        settings.counts.reserve(room);
+        settings.read_counts(&mut core::iter::empty(), &|key| registry.common_count(key));
+        let declared = t3dd_ecs::settings::EcsSpatialSettings::default().depth_passes;
+        assert_eq!(settings.counts.len(), 1);
+        assert_eq!(
+            settings.counts.first().map(|&(_, count)| count),
+            Some(declared)
         );
         Ok(())
     }

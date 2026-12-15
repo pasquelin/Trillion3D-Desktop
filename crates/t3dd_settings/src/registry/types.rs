@@ -15,11 +15,11 @@ use crate::registry::kind::SettingKind;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::shape::CompiledShape;
 use crate::source::{
-    EntryValue, FileError, FilePosition, PreparedSource, SourceSnapshot, ValueOrigin,
+    EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceSnapshot, ValueOrigin,
 };
 use crate::value::SettingValue;
 
-/// The position that gives a value: one of the twelve of a resolution, or the value imposed
+/// The position that gives a value: one of the fourteen of a resolution, or the value imposed
 /// on a world by the world that decides.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Position {
@@ -252,7 +252,7 @@ pub enum Refusal {
     /// the line written among them.
     Judged {
         /// The lines refused, each with the path of its file (empty for a line of no file).
-        refused: Vec<(Box<str>, FileError)>,
+        refused: Vec<(Box<str>, FileLayer, FileError)>,
     },
     /// `setting.text_too_long`.
     TextTooLong {
@@ -385,10 +385,11 @@ pub struct WriteOutcome {
     pub version: Option<u64>,
     /// A dry run: nothing was written, and no version is taken.
     pub dry_run: bool,
-    /// The lines of other sources that the judgment of the change refused, each with the
-    /// path of its file (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the
-    /// common case, and then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    /// The lines of other sources refused at the cap of every list or by the judgment of the
+    /// change, each with the path of its file and the layer it feeds
+    /// (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14). Empty in
+    /// the common case, and then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What a clear did.
@@ -396,10 +397,10 @@ pub struct WriteOutcome {
 pub struct ClearOutcome {
     /// The entries removed.
     pub removed: u32,
-    /// The lines the judgment of the change refused, each with the path of its file
-    /// (`docs/design/reglages.md`, amendment 19, point 47 (c)). Empty in the common case, and
-    /// then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    /// The lines refused at the cap of every list or by the judgment of the change, each with the
+    /// path of its file and the layer it feeds (`docs/design/reglages.md`, amendment 19, point
+    /// 47 (c); amendment 49, point 14). Empty in the common case, and then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What a swap of a source did.
@@ -414,10 +415,11 @@ pub struct SwapOutcome {
     pub errors: Vec<FileError>,
     /// How many of `errors`, at their head, come from the reading of the file.
     pub read_errors: usize,
-    /// The lines the judgment of the swap refused, each with the path of its file, which may
-    /// be another file than the one swapped in (`docs/design/reglages.md`, amendment 19,
-    /// point 47 (c)). Empty in the common case, and then nothing is allocated.
-    pub refused: Vec<(Box<str>, FileError)>,
+    /// The lines refused at the cap of every list or by the judgment of the swap, each with the
+    /// path of its file, which may be another file than the one swapped in, and the layer it
+    /// feeds (`docs/design/reglages.md`, amendment 19, point 47 (c); amendment 49, point 14).
+    /// Empty in the common case, and then nothing is allocated.
+    pub refused: Vec<(Box<str>, FileLayer, FileError)>,
 }
 
 /// What new facts did.
@@ -467,6 +469,20 @@ pub struct ProvenanceRow {
     pub derived_reads: &'static [&'static str],
     /// Whether the module of the setting is on.
     pub module_on: bool,
+    /// The other settings of its set that outweigh it, or that it outweighs.
+    pub outweighing: Outweighing,
+}
+
+/// What another setting of the same set does to the value of a setting (REG-14,
+/// `docs/design/reglages.md`, amendment 45): the one whose value outweighs it — a floor that
+/// lifts it, a ceiling that lowers it —, and those whose value it outweighs, each with its value
+/// in the set. Empty for a set that declares no rule, and then nothing is allocated.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Outweighing {
+    /// The setting whose value acts in place of this one, and that value.
+    pub by: Option<(SettingKey, SettingValue)>,
+    /// The settings whose value this one acts in place of, each with its value.
+    pub over: Vec<(SettingKey, SettingValue)>,
 }
 
 /// The provenance of a setting: one row for a global setting, one per live world, output or
@@ -524,6 +540,15 @@ pub enum Cause {
     /// A value imposed by the world that decides, or released.
     Imposed,
 }
+
+t3dd_base::define_choice_table!(pub(crate) Cause {
+    Write,
+    Clear,
+    File,
+    Fact,
+    Reload,
+    Imposed
+} read byte);
 
 /// The event `setting.changed`, made only when a client follows it.
 #[derive(Clone, Debug, PartialEq)]

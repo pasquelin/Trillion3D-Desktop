@@ -42,9 +42,18 @@
 
 use objc2::MainThreadMarker;
 use raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+#[cfg(target_os = "macos")]
+use t3dd_math::PAIR_PARTS;
+use t3dd_math::Rect;
+#[cfg(target_os = "macos")]
+use t3dd_window_buttons_plan::{
+    BAR_PARTS, BarWindowReading, CLOSE, CONTENT_PART, DetachedBarReading, DetachedBarValues,
+    GiveBackReading, HeadDecision, HeadReadBack, HeadReading, HeldBarReading, MINIMIZE,
+    WINDOW_PART, ZOOM,
+};
+use t3dd_window_buttons_plan::{BUTTONS, ContentPlace, GiveBackPlan, HeadPlan};
 
 use crate::BridgeError;
-use crate::window_buttons::{BUTTONS, PAIR_PARTS, RectPt};
 
 #[cfg(target_os = "macos")]
 use objc2::Message;
@@ -61,8 +70,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use crate::surface::{appkit_view, view_of};
 #[cfg(target_os = "macos")]
 use crate::window_buttons::{
-    CLOSE, HALF, MINIMIZE, Rect, ZOOM, standard_buttons, still_gives, three_buttons, top_left_of,
-    window_rect_of,
+    standard_buttons, still_gives, three_buttons, top_left_of, window_rect_of,
 };
 
 /// What the band of the menu bar is made of, read; nothing is written. Points, except
@@ -119,12 +127,12 @@ pub enum UnheldWhy {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HeadAnswer {
     /// The three buttons are held on the row: `buttons_pt` are the frames of close, minimize and
-    /// zoom (`[left, top, width, height]`, points from the window's top-left corner), read (read
+    /// zoom (points from the window's top-left corner), read (read
     /// back if the call wrote; their group is the caller's to compute); `bar` says what became of
     /// the detached bar; `wrote` whether the call wrote anything.
     Held {
         /// The frames of the three buttons, read.
-        buttons_pt: [RectPt; BUTTONS],
+        buttons_pt: [Rect; BUTTONS],
         /// What became of the detached title bar.
         bar: BarState,
         /// Whether the call wrote anything.
@@ -145,182 +153,6 @@ pub enum HeadAnswer {
     },
 }
 
-/// The two values of a detached bar a call writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BarValues {
-    /// The content view is hidden.
-    pub hidden: bool,
-    /// The window ignores the mouse.
-    pub ignores_mouse: bool,
-}
-
-/// The detached bar, as the guard found it (presentation.md 16.3 (a)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BarRead {
-    /// Our window in full screen, the window of our close button not ours, its content view
-    /// holding close: a bar to hide, its two values as read.
-    Guarded(BarValues),
-    /// The guard does not hold: nothing is ever written on the bar.
-    NotFound,
-    /// Our close button is in our own window.
-    InWindow,
-}
-
-/// The bar the head holds, compared part by part, by their references, to the bar found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldBarRead {
-    /// The head holds no bar.
-    None,
-    /// The head holds a bar (alive or not).
-    Held {
-        /// Its window is the window of the bar found.
-        same_window: bool,
-        /// Its content view is the content view of the bar found.
-        same_content: bool,
-        /// Its values from before the head hid it.
-        kept: BarValues,
-    },
-}
-
-/// What the bridge read of the head, before any write; nothing in it is decided. Rectangles are
-/// `[left, top, width, height]`, points from the window's top-left corner, except those of the
-/// window's own buttons.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadRead {
-    /// The width and the height of the window.
-    pub window_pt: [f64; PAIR_PARTS],
-    /// The frames of the window's own close, minimize and zoom, in their common parent, as AppKit
-    /// gives them (the top is the origin's height in that parent).
-    pub system_buttons_pt: [RectPt; BUTTONS],
-    /// The frames of the head's buttons, or of those just made by the factory, in no view yet.
-    pub buttons_pt: [RectPt; BUTTONS],
-    /// The buttons were just made by the factory, for this call.
-    pub made: bool,
-    /// Minimize is enabled: read on buttons just made; for the buttons a head holds, greyed by the
-    /// call that made them, not read, `false`.
-    pub minimise_enabled: bool,
-    /// A held button not hit at the centre of its frame read (always `false` for buttons just
-    /// made, in no view).
-    pub covered: [bool; BUTTONS],
-    /// The detached bar found.
-    pub bar: BarRead,
-    /// The bar the head holds, compared to the one found.
-    pub held_bar: HeldBarRead,
-}
-
-/// What the plan gives to write, in this order: the buttons just made put above everything
-/// (always, for buttons just made), minimize greyed, the origins given, the buttons held put above
-/// again, the bar found hidden; once the call holds, the parts of the bar held given back, and the
-/// bar found kept.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadWrite {
-    /// The origin (left, top) to write for each button; `None`: not written.
-    pub origins_pt: [Option<[f64; PAIR_PARTS]>; BUTTONS],
-    /// Each button the head holds to put above the other views again (no effect on buttons just
-    /// made: they are put above when they are put into the view).
-    pub raise: [bool; BUTTONS],
-    /// Grey minimize.
-    pub grey_minimise: bool,
-    /// Hide the bar found (no effect where the guard found none).
-    pub hide_bar: bool,
-    /// The values from before the head keeps for the bar found, once the call holds; `None`: the
-    /// head keeps the bar it holds.
-    pub keep_bar: Option<BarValues>,
-    /// The parts of the bar held to give their values back, once the call holds: its content view,
-    /// then its window.
-    pub give_back_held: [bool; PAIR_PARTS],
-}
-
-/// What the plan decides on the first reading of a call.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum HeadStep {
-    /// Refused (`gpu.surface.button_row_invalid`), nothing written.
-    Refused,
-    /// Not held ([`HeadAnswer::Unheld`]), nothing written.
-    Unheld(UnheldWhy),
-    /// Nothing to write: [`HeadAnswer::Held`], `wrote: false`. Refused on buttons just made, which
-    /// are in no view (`gpu.surface.button_row_invalid`).
-    Keep,
-    /// Write this.
-    Write(HeadWrite),
-}
-
-/// What the bridge read back once it wrote.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HeadBack {
-    /// The frames of the head's buttons, read back.
-    pub buttons_pt: [RectPt; BUTTONS],
-    /// A button not hit at the centre of its frame read back.
-    pub covered: [bool; BUTTONS],
-}
-
-/// The plan of the caller for the head, driven by the bridge during one call, on the main thread:
-/// the bridge passes what it read, and writes only what a step gives back. It is expected pure and
-/// total; whatever it gives or does, a call that does not hold leaves nothing written.
-pub trait HeadPlan {
-    /// Before anything is read: whether the row and the tolerance hold, judged alone.
-    fn judge_alone(&mut self) -> bool;
-    /// The first reading.
-    fn first(&mut self, read: &HeadRead) -> HeadStep;
-    /// Whether the write, read back, holds.
-    fn holds(&mut self, back: &HeadBack) -> bool;
-}
-
-/// The window of the bar a head holds, as [`release_full_screen_head`] read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BarWindowSeen {
-    /// The window still exists (the head's weak reference still gives it).
-    pub exists: bool,
-    /// It is our window (compared by address).
-    pub ours: bool,
-    /// It is on the screen.
-    pub on_screen: bool,
-}
-
-/// Where the content view of the bar a head holds is, as [`release_full_screen_head`] read it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ContentIn {
-    /// In no window, or freed (or the head holds no bar).
-    Gone,
-    /// In our window.
-    OurWindow,
-    /// In the window of the bar.
-    BarWindow,
-    /// In another window, which nothing touches.
-    Another {
-        /// That window is on the screen.
-        on_screen: bool,
-    },
-}
-
-/// What [`release_full_screen_head`] read, before any write; nothing in it is decided.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GiveBackRead {
-    /// Our window (the one of the head's close button) still exists.
-    pub our_window: bool,
-    /// Our window carries the style of the full screen.
-    pub full_screen: bool,
-    /// The window of the bar the head holds.
-    pub bar_window: BarWindowSeen,
-    /// Where the content view of that bar is now.
-    pub content_in: ContentIn,
-}
-
-/// What the plan of the caller orders at the giving back: the one write it may add. The values of
-/// the bar are always given back, and the buttons always removed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GiveBackOrder {
-    /// Take the window of the bar the head holds off the screen, before anything else is written.
-    pub put_away_bar_window: bool,
-}
-
-/// The plan of the caller for the giving back of a head, driven by the bridge during one call, on
-/// the main thread: one step, from what is read to the order (presentation.md 16.17 (d)).
-pub trait GiveBackPlan {
-    /// The order, on what the giving back read.
-    fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder;
-}
-
 /// What [`release_full_screen_head`] gave back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeadGivenBack {
@@ -334,7 +166,7 @@ pub struct HeadGivenBack {
     /// that window, read by the same call, was ours or no longer existed.
     pub order_refused: bool,
     /// Where the content view of the bar was, as read before any write.
-    pub content_in: ContentIn,
+    pub content_in: ContentPlace,
 }
 
 /// The head of a window held in full screen: the three buttons made by AppKit (strong references,
@@ -380,7 +212,7 @@ struct HiddenBar<C: BarPart, W: BarPart> {
     content: C::Kept,
     window: W::Kept,
     /// Their values before the head hid them, given back at the exit.
-    before: BarValues,
+    before: DetachedBarValues,
 }
 
 /// The detached bar as AppKit has it, hidden by a call: weak references to its content view and to
@@ -505,14 +337,14 @@ impl<T: AppKitPart> BarPart for Retained<T> {
 /// The bar the guard found, with its two values, each read on its own part: `hidden` on its content
 /// view, then `ignores_mouse` on its window; nothing is read where the guard found no bar.
 #[cfg(target_os = "macos")]
-fn read_bar<C: BarPart, W: BarPart>(guard: &BarGuard<FoundBar<C, W>>) -> BarRead {
+fn read_bar<C: BarPart, W: BarPart>(guard: &BarGuard<FoundBar<C, W>>) -> DetachedBarReading {
     match guard {
-        BarGuard::Found(found) => BarRead::Guarded(BarValues {
+        BarGuard::Found(found) => DetachedBarReading::Guarded(DetachedBarValues {
             hidden: found.content.read(),
             ignores_mouse: found.window.read(),
         }),
-        BarGuard::NotFound => BarRead::NotFound,
-        BarGuard::InWindow => BarRead::InWindow,
+        BarGuard::NotFound => DetachedBarReading::NotFound,
+        BarGuard::InWindow => DetachedBarReading::InWindow,
     }
 }
 
@@ -522,9 +354,9 @@ fn read_bar<C: BarPart, W: BarPart>(guard: &BarGuard<FoundBar<C, W>>) -> BarRead
 fn bar_held<C: BarPart, W: BarPart>(
     held: Option<&HiddenBar<C, W>>,
     found: Option<&FoundBar<C, W>>,
-) -> HeldBarRead {
+) -> HeldBarReading {
     let Some(held) = held else {
-        return HeldBarRead::None;
+        return HeldBarReading::None;
     };
     let (same_window, same_content) = found.map_or((false, false), |found| {
         (
@@ -532,7 +364,7 @@ fn bar_held<C: BarPart, W: BarPart>(
             found.content.kept_as(&held.content),
         )
     });
-    HeldBarRead::Held {
+    HeldBarReading::Held {
         same_window,
         same_content,
         kept: held.before,
@@ -541,7 +373,7 @@ fn bar_held<C: BarPart, W: BarPart>(
 
 /// Gives the bar found `values`: `hidden` to its content view, then `ignores_mouse` to its window.
 #[cfg(target_os = "macos")]
-fn write_bar<C: BarPart, W: BarPart>(found: &FoundBar<C, W>, values: BarValues) {
+fn write_bar<C: BarPart, W: BarPart>(found: &FoundBar<C, W>, values: DetachedBarValues) {
     found.content.write(values.hidden);
     found.window.write(values.ignores_mouse);
 }
@@ -549,7 +381,10 @@ fn write_bar<C: BarPart, W: BarPart>(found: &FoundBar<C, W>, values: BarValues) 
 /// The bar found, as the head keeps it: a reference to each part, with `before`, its values from
 /// before the head hid it.
 #[cfg(target_os = "macos")]
-fn keep_bar<C: BarPart, W: BarPart>(found: &FoundBar<C, W>, before: BarValues) -> HiddenBar<C, W> {
+fn keep_bar<C: BarPart, W: BarPart>(
+    found: &FoundBar<C, W>,
+    before: DetachedBarValues,
+) -> HiddenBar<C, W> {
     HiddenBar {
         content: found.content.keep(),
         window: found.window.keep(),
@@ -561,7 +396,7 @@ fn keep_bar<C: BarPart, W: BarPart>(found: &FoundBar<C, W>, before: BarValues) -
 /// values from before, through the references kept, as far as they still give a part; whether a
 /// part flagged still existed.
 #[cfg(target_os = "macos")]
-fn give_bar_back<C: BarPart, W: BarPart>(bar: &HiddenBar<C, W>, parts: [bool; PAIR_PARTS]) -> bool {
+fn give_bar_back<C: BarPart, W: BarPart>(bar: &HiddenBar<C, W>, parts: [bool; BAR_PARTS]) -> bool {
     let content = parts[CONTENT_PART] && C::write_kept(&bar.content, bar.before.hidden);
     let window = parts[WINDOW_PART] && W::write_kept(&bar.window, bar.before.ignores_mouse);
     content || window
@@ -826,7 +661,7 @@ fn band_of(tops: &Tops, reported: f64, safe_top_pt: f64, scale: f64) -> MenuBand
 #[cfg(target_os = "macos")]
 trait GiveBackSide {
     /// Every read of the giving back, before any write.
-    fn read(&mut self) -> GiveBackRead;
+    fn read(&mut self) -> GiveBackReading;
     /// Takes the window of the bar read by [`GiveBackSide::read`] off the screen.
     fn put_away_bar_window(&mut self);
     /// The buttons out of their view, then the values from before given to the bar; whether the
@@ -869,7 +704,7 @@ impl GiveBackSide for AppKitGiveBack {
     /// bar held, by its weak reference (ours, compared by address; on the screen); the window the
     /// content view of the bar held is in now. Only reads; the window of the bar is kept for the
     /// order, within this one call.
-    fn read(&mut self) -> GiveBackRead {
+    fn read(&mut self) -> GiveBackReading {
         let ours = self.head.held.buttons[CLOSE].window();
         let bar = self.head.bar.as_ref();
         let bar_window = bar.and_then(|bar| bar.window.load());
@@ -881,19 +716,19 @@ impl GiveBackSide for AppKitGiveBack {
             .and_then(|bar| bar.content.load())
             .and_then(|content| content.window());
         let content_in = match content_window {
-            None => ContentIn::Gone,
-            Some(window) if is(ours.as_deref(), &window) => ContentIn::OurWindow,
-            Some(window) if is(bar_window.as_deref(), &window) => ContentIn::BarWindow,
-            Some(window) => ContentIn::Another {
+            None => ContentPlace::Gone,
+            Some(window) if is(ours.as_deref(), &window) => ContentPlace::OurWindow,
+            Some(window) if is(bar_window.as_deref(), &window) => ContentPlace::BarWindow,
+            Some(window) => ContentPlace::Another {
                 on_screen: window.isVisible(),
             },
         };
-        let read = GiveBackRead {
+        let read = GiveBackReading {
             our_window: ours.is_some(),
             full_screen: ours
                 .as_ref()
                 .is_some_and(|our| our.styleMask().contains(NSWindowStyleMask::FullScreen)),
-            bar_window: BarWindowSeen {
+            bar_window: BarWindowReading {
                 exists: bar_window.is_some(),
                 ours: bar_window
                     .as_deref()
@@ -938,27 +773,9 @@ impl Drop for FullScreenHead {
     }
 }
 
-/// Fixed (format): the rank of the content view among the two parts of a bar in
-/// [`HeadWrite::give_back_held`].
-#[cfg(target_os = "macos")]
-const CONTENT_PART: usize = 0;
-
-/// Fixed (format): the rank of the window among the two parts of a bar in
-/// [`HeadWrite::give_back_held`].
-#[cfg(target_os = "macos")]
-const WINDOW_PART: usize = 1;
-
 /// Fixed (format): both parts of a bar, its content view and its window.
 #[cfg(target_os = "macos")]
-const BOTH_PARTS: [bool; PAIR_PARTS] = [true; PAIR_PARTS];
-
-/// Fixed (structure): the two values of a bar the head hides: its content view hidden, its window
-/// ignoring the mouse.
-#[cfg(target_os = "macos")]
-const HIDDEN: BarValues = BarValues {
-    hidden: true,
-    ignores_mouse: true,
-};
+const BOTH_PARTS: [bool; BAR_PARTS] = [true; BAR_PARTS];
 
 /// Our window in full screen, found, before its own buttons are read, as AppKit has it or as the
 /// double of the tests does: where those buttons are read from, then the side of the call.
@@ -1006,18 +823,18 @@ trait HeadSide {
     /// The width and the height of the window.
     fn window_pt(&self) -> [f64; PAIR_PARTS];
     /// The frames of close, minimize and zoom of the window, in their common parent.
-    fn originals(&self) -> [RectPt; BUTTONS];
+    fn originals(&self) -> [Rect; BUTTONS];
     /// What the guard found of the detached bar, as it found it (its parts, or why there are
     /// none; their values are read by [`read_bar`]), and the bar the head holds, lent to the call.
     fn bars(&mut self) -> (&GuardOf<Self>, &mut Option<HiddenOf<Self>>);
     /// Three buttons made by the factory, in no view yet; `None` if it refused one.
     fn make_buttons(&mut self) -> Option<[Self::Button; BUTTONS]>;
     /// The frame of a button.
-    fn frame(&self, button: &Self::Button) -> RectPt;
+    fn frame(&self, button: &Self::Button) -> Rect;
     /// Whether a button is enabled.
     fn enabled(&self, button: &Self::Button) -> bool;
     /// Whether the hit test of the content view at the centre of `frame` gives the button.
-    fn hits(&self, button: &Self::Button, frame: &RectPt) -> bool;
+    fn hits(&self, button: &Self::Button, frame: &Rect) -> bool;
     /// The rank, in the content view, of each of `buttons` flagged in `which`, with the view just
     /// below it (none if it is the first): one copy of the list of children; `None` if one of them
     /// is not among them.
@@ -1033,7 +850,7 @@ trait HeadSide {
     /// Enables or greys a button.
     fn set_enabled(&mut self, button: &Self::Button, enabled: bool);
     /// Writes the origin of a button so that it lies at `frame`, whose size is the one read.
-    fn set_origin(&mut self, button: &Self::Button, frame: &RectPt);
+    fn set_origin(&mut self, button: &Self::Button, frame: &Rect);
     /// Takes a button out of its view.
     fn remove(&mut self, button: &Self::Button);
 }
@@ -1056,24 +873,12 @@ struct Rank<V> {
 
 /// What the bridge says of the bar found, in an answer that holds.
 #[cfg(target_os = "macos")]
-fn state_of(bar: BarRead) -> BarState {
+fn state_of(bar: DetachedBarReading) -> BarState {
     match bar {
-        BarRead::Guarded(_) => BarState::Hidden,
-        BarRead::NotFound => BarState::NotFound,
-        BarRead::InWindow => BarState::InWindow,
+        DetachedBarReading::Guarded(_) => BarState::Hidden,
+        DetachedBarReading::NotFound => BarState::NotFound,
+        DetachedBarReading::InWindow => BarState::InWindow,
     }
-}
-
-/// Whether every value a write gives is finite: the guard of a call to the system, before any
-/// write.
-#[cfg(target_os = "macos")]
-fn finite(write: &HeadWrite) -> bool {
-    write
-        .origins_pt
-        .iter()
-        .flatten()
-        .flatten()
-        .all(|value| value.is_finite())
 }
 
 /// What a head of the side `S` holds: its buttons and its references to the window's own.
@@ -1145,11 +950,11 @@ fn hold_on<S: HeadSide>(
     plan: &mut dyn HeadPlan,
     buttons: &[S::Button; BUTTONS],
     made: bool,
-    bar: BarRead,
+    bar: DetachedBarReading,
 ) -> Result<HeadAnswer, BridgeError> {
     // Every other read; buttons just made are in no view, never hit tested.
     let (frames, covered) = buttons_read(&*side, buttons, !made);
-    let read = HeadRead {
+    let read = HeadReading {
         window_pt: side.window_pt(),
         system_buttons_pt: side.originals(),
         buttons_pt: frames,
@@ -1164,19 +969,23 @@ fn hold_on<S: HeadSide>(
     };
     // The first step of the plan, then the guard of the values to write.
     let write = match plan.first(&read) {
-        HeadStep::Refused => return Err(BridgeError::ButtonRowInvalid),
-        HeadStep::Unheld(why) => return Ok(HeadAnswer::Unheld { why }),
-        HeadStep::Keep if made => return Err(BridgeError::ButtonRowInvalid),
-        HeadStep::Keep => {
+        HeadDecision::Refused => return Err(BridgeError::ButtonRowInvalid),
+        HeadDecision::NoSystemGap => {
+            return Ok(HeadAnswer::Unheld {
+                why: UnheldWhy::NoSystemGap,
+            });
+        }
+        HeadDecision::Keep if made => return Err(BridgeError::ButtonRowInvalid),
+        HeadDecision::Keep => {
             return Ok(HeadAnswer::Held {
                 buttons_pt: frames,
                 bar: state_of(bar),
                 wrote: false,
             });
         }
-        HeadStep::Write(write) => write,
+        HeadDecision::Write(write) => write,
     };
-    if !finite(&write) {
+    if !write.is_finite() {
         return Err(BridgeError::ButtonRowInvalid);
     }
     // Before the first write: the rank of each held button to put above again, and, on the one
@@ -1215,9 +1024,14 @@ fn hold_on<S: HeadSide>(
     }
     for (index, origin) in write.origins_pt.iter().enumerate() {
         if let Some([left, top]) = *origin {
-            let [_, _, width, height] = frames[index];
-            undo.side
-                .set_origin(&buttons[index], &[left, top, width, height]);
+            undo.side.set_origin(
+                &buttons[index],
+                &Rect {
+                    left,
+                    top,
+                    ..frames[index]
+                },
+            );
             undo.moved[index] = true;
         }
     }
@@ -1226,16 +1040,16 @@ fn hold_on<S: HeadSide>(
             undo.side.put_above(button);
         }
     }
-    if let (true, BarRead::Guarded(values), (BarGuard::Found(found), _)) =
+    if let (true, DetachedBarReading::Guarded(values), (BarGuard::Found(found), _)) =
         (write.hide_bar, bar, undo.side.bars())
     {
-        write_bar(found, HIDDEN);
+        write_bar(found, DetachedBarValues::HIDDEN);
         undo.bar_read = Some(values);
     }
 
     // The read back, judged by the plan.
     let (back_frames, back_covered) = buttons_read(&*undo.side, buttons, true);
-    let back = HeadBack {
+    let back = HeadReadBack {
         buttons_pt: back_frames,
         covered: back_covered,
     };
@@ -1266,7 +1080,7 @@ fn buttons_read<S: HeadSide>(
     side: &S,
     buttons: &[S::Button; BUTTONS],
     hit_tested: bool,
-) -> ([RectPt; BUTTONS], [bool; BUTTONS]) {
+) -> ([Rect; BUTTONS], [bool; BUTTONS]) {
     let frames = buttons.each_ref().map(|button| side.frame(button));
     let covered =
         core::array::from_fn(|index| hit_tested && !side.hits(&buttons[index], &frames[index]));
@@ -1283,7 +1097,7 @@ struct HeadUndo<'a, S: HeadSide> {
     buttons: &'a [S::Button; BUTTONS],
     made: bool,
     /// The frames read before the first write.
-    frames: [RectPt; BUTTONS],
+    frames: [Rect; BUTTONS],
     /// The buttons whose origin was written.
     moved: [bool; BUTTONS],
     /// The rank read of each held button put above again.
@@ -1291,7 +1105,7 @@ struct HeadUndo<'a, S: HeadSide> {
     /// Whether a held minimize was enabled, if the call greyed it.
     enabled_before: Option<bool>,
     /// The values read of the bar found, if the call hid it.
-    bar_read: Option<BarValues>,
+    bar_read: Option<DetachedBarValues>,
     armed: bool,
 }
 
@@ -1450,13 +1264,13 @@ impl<'h> HeadWindow for AppKitWindow<'h> {
 
 /// A rectangle of AppKit as it is read, in its own coordinates, its top as its origin's height.
 #[cfg(target_os = "macos")]
-fn as_read(rect: NSRect) -> RectPt {
-    [
-        rect.origin.x,
-        rect.origin.y,
-        rect.size.width,
-        rect.size.height,
-    ]
+fn as_read(rect: NSRect) -> Rect {
+    Rect {
+        left: rect.origin.x,
+        top: rect.origin.y,
+        width: rect.size.width,
+        height: rect.size.height,
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1480,7 +1294,7 @@ impl HeadSide for AppKitHead<'_> {
 
     /// Their frames in their common parent: the differences along the row and the heights are
     /// what is read of them, the parent's height never.
-    fn originals(&self) -> [RectPt; BUTTONS] {
+    fn originals(&self) -> [Rect; BUTTONS] {
         self.originals
             .each_ref()
             .map(|button| as_read(button.frame()))
@@ -1496,12 +1310,11 @@ impl HeadSide for AppKitHead<'_> {
         })
     }
 
-    fn frame(&self, button: &Retained<NSButton>) -> RectPt {
+    fn frame(&self, button: &Retained<NSButton>) -> Rect {
         top_left_of(
             self.window_size.height,
             self.content.convertRect_toView(button.frame(), None),
         )
-        .parts()
     }
 
     fn enabled(&self, button: &Retained<NSButton>) -> bool {
@@ -1512,12 +1325,9 @@ impl HeadSide for AppKitHead<'_> {
     /// parent of the content view, the frame of the window, which covers it from its origin
     /// (presentation.md 16.4 step 8, to be checked by 16.12 (k)). A view is a descendant of
     /// itself: the button hit, or a view within it, both answer yes.
-    fn hits(&self, button: &Retained<NSButton>, frame: &RectPt) -> bool {
-        let [left, top, width, height] = *frame;
-        let centre = NSPoint::new(
-            left + width * HALF,
-            self.window_size.height - (top + height * HALF),
-        );
+    fn hits(&self, button: &Retained<NSButton>, frame: &Rect) -> bool {
+        let [across, down] = frame.centre();
+        let centre = NSPoint::new(across, self.window_size.height - down);
         self.content
             .hitTest(centre)
             .is_some_and(|hit| hit.isDescendantOf(button))
@@ -1573,8 +1383,8 @@ impl HeadSide for AppKitHead<'_> {
         button.setEnabled(enabled);
     }
 
-    fn set_origin(&mut self, button: &Retained<NSButton>, frame: &RectPt) {
-        let in_window = window_rect_of(self.window_size.height, &Rect::of(*frame));
+    fn set_origin(&mut self, button: &Retained<NSButton>, frame: &Rect) {
+        let in_window = window_rect_of(self.window_size.height, frame);
         let in_content = self.content.convertRect_fromView(in_window, None);
         button.setFrameOrigin(in_content.origin);
     }
@@ -1592,6 +1402,7 @@ mod tests {
 
     use objc2::runtime::NSObject;
     use raw_window_handle::{UiKitWindowHandle, WebWindowHandle};
+    use t3dd_window_buttons_plan::{GiveBackOrder, HeadWriting};
 
     use super::*;
 
@@ -1599,17 +1410,17 @@ mod tests {
     const WINDOW: [f64; PAIR_PARTS] = [1512.0, 982.0];
 
     /// The window's own buttons in their parent, as the system lays them out.
-    const SYSTEM: [RectPt; BUTTONS] = [
-        [7.0, 6.0, 14.0, 16.0],
-        [27.0, 6.0, 14.0, 16.0],
-        [47.0, 6.0, 14.0, 16.0],
+    const SYSTEM: [Rect; BUTTONS] = [
+        Rect::of([7.0, 6.0, 14.0, 16.0]),
+        Rect::of([27.0, 6.0, 14.0, 16.0]),
+        Rect::of([47.0, 6.0, 14.0, 16.0]),
     ];
 
     /// The origins the plans of the tests write.
     const PLACE: [[f64; PAIR_PARTS]; BUTTONS] = [[6.0, 18.0], [26.0, 18.0], [46.0, 18.0]];
 
     /// A bar shown, taking the mouse.
-    const SHOWN: BarValues = BarValues {
+    const SHOWN: DetachedBarValues = DetachedBarValues {
         hidden: false,
         ignores_mouse: false,
     };
@@ -1631,7 +1442,7 @@ mod tests {
     #[derive(Debug)]
     struct State {
         /// The frames of the buttons made, by their number.
-        frames: Vec<RectPt>,
+        frames: Vec<Rect>,
         enabled: Vec<bool>,
         /// The children of the content view, from the lowest.
         views: Vec<usize>,
@@ -1649,12 +1460,12 @@ mod tests {
     /// before.
     #[derive(Debug, PartialEq)]
     struct Seen {
-        frames: Vec<RectPt>,
+        frames: Vec<Rect>,
         enabled: Vec<bool>,
         views: Vec<usize>,
         windows: [bool; 2],
         contents: [bool; 2],
-        held: Option<(usize, usize, BarValues)>,
+        held: Option<(usize, usize, DetachedBarValues)>,
     }
 
     /// A part of a bar of the double, by its index (`FIRST`, `SECOND`) among the parts of its kind:
@@ -1717,7 +1528,7 @@ mod tests {
         /// What the guard found of the bar for the call: its parts, or why there are none.
         guard: BarGuard<FoundBar<DoublePart, DoublePart>>,
         /// Why the guard finds no bar where `found` is `None`: `NotFound` or `InWindow`.
-        elsewhere: BarRead,
+        elsewhere: DetachedBarReading,
         factory_refuses: bool,
         buttons_stay: bool,
         /// AppKit let the window's own buttons go: the references a head keeps give nothing.
@@ -1749,7 +1560,7 @@ mod tests {
                 },
                 found: Some((FIRST, FIRST)),
                 guard: BarGuard::NotFound,
-                elsewhere: BarRead::NotFound,
+                elsewhere: DetachedBarReading::NotFound,
                 factory_refuses: false,
                 buttons_stay: false,
                 originals_gone: false,
@@ -1837,7 +1648,7 @@ mod tests {
             if self.search_misses {
                 return None;
             }
-            if self.found.is_none() && self.elsewhere == BarRead::InWindow {
+            if self.found.is_none() && self.elsewhere == DetachedBarReading::InWindow {
                 return Some(ORIGINALS);
             }
             Some(core::array::from_fn(|kind| {
@@ -1858,7 +1669,8 @@ mod tests {
         /// The guard on the close read: a close of the head is in our window.
         fn adopt(self, originals: [usize; BUTTONS]) -> Result<Self, HeadAnswer> {
             self.adopted = originals;
-            let in_window = self.made(originals[CLOSE]) || self.elsewhere == BarRead::InWindow;
+            let in_window =
+                self.made(originals[CLOSE]) || self.elsewhere == DetachedBarReading::InWindow;
             self.guard = match self.found_bar() {
                 Some((window, content)) => BarGuard::Found(FoundBar {
                     content: self.part(&self.state.contents, content),
@@ -1888,7 +1700,7 @@ mod tests {
             WINDOW
         }
 
-        fn originals(&self) -> [RectPt; BUTTONS] {
+        fn originals(&self) -> [Rect; BUTTONS] {
             self.read();
             core::array::from_fn(|kind| {
                 let button = self.adopted[kind];
@@ -1910,13 +1722,13 @@ mod tests {
             }
             let first = self.state.frames.len();
             for _ in 0..BUTTONS {
-                self.state.frames.push([0.0, 0.0, 14.0, 16.0]);
+                self.state.frames.push(Rect::of([0.0, 0.0, 14.0, 16.0]));
                 self.state.enabled.push(true);
             }
             Some([first, first + 1, first + 2])
         }
 
-        fn frame(&self, button: &usize) -> RectPt {
+        fn frame(&self, button: &usize) -> Rect {
             self.read();
             self.state.frames[*button]
         }
@@ -1927,7 +1739,7 @@ mod tests {
         }
 
         /// Hit if it is in the content view and the surface is not above it.
-        fn hits(&self, button: &usize, _frame: &RectPt) -> bool {
+        fn hits(&self, button: &usize, _frame: &Rect) -> bool {
             self.read();
             self.at(*button)
                 .is_some_and(|at| !self.state.views[at..].contains(&SURFACE))
@@ -1970,11 +1782,11 @@ mod tests {
             self.state.enabled[*button] = enabled;
         }
 
-        fn set_origin(&mut self, button: &usize, frame: &RectPt) {
+        fn set_origin(&mut self, button: &usize, frame: &Rect) {
             self.wrote();
             if !self.buttons_stay {
-                self.state.frames[*button][0] = frame[0];
-                self.state.frames[*button][1] = frame[1];
+                self.state.frames[*button].left = frame.left;
+                self.state.frames[*button].top = frame.top;
             }
         }
 
@@ -1987,10 +1799,10 @@ mod tests {
     /// A plan of the tests: each step answers as set; it may panic at `holds`.
     struct TestPlan {
         alone: bool,
-        first: HeadStep,
+        first: HeadDecision,
         holds: bool,
         panics_at_holds: bool,
-        read: Option<HeadRead>,
+        read: Option<HeadReading>,
     }
 
     impl TestPlan {
@@ -1999,13 +1811,13 @@ mod tests {
         fn writing() -> Self {
             TestPlan {
                 alone: true,
-                first: HeadStep::Write(HeadWrite {
+                first: HeadDecision::Write(HeadWriting {
                     origins_pt: PLACE.map(Some),
                     raise: [false; BUTTONS],
                     grey_minimise: true,
                     hide_bar: true,
                     keep_bar: Some(SHOWN),
-                    give_back_held: [false; PAIR_PARTS],
+                    give_back_held: [false; BAR_PARTS],
                 }),
                 holds: true,
                 panics_at_holds: false,
@@ -2014,7 +1826,7 @@ mod tests {
         }
 
         /// A plan whose first step is `first`, and which holds.
-        fn answering(first: HeadStep) -> Self {
+        fn answering(first: HeadDecision) -> Self {
             TestPlan {
                 first,
                 ..TestPlan::writing()
@@ -2027,12 +1839,12 @@ mod tests {
             self.alone
         }
 
-        fn first(&mut self, read: &HeadRead) -> HeadStep {
+        fn first(&mut self, read: &HeadReading) -> HeadDecision {
             self.read = Some(*read);
             self.first
         }
 
-        fn holds(&mut self, _back: &HeadBack) -> bool {
+        fn holds(&mut self, _back: &HeadReadBack) -> bool {
             assert!(!self.panics_at_holds, "the plan of the test stops at holds");
             self.holds
         }
@@ -2062,7 +1874,7 @@ mod tests {
     fn moving(holds: bool) -> TestPlan {
         TestPlan {
             holds,
-            ..TestPlan::answering(HeadStep::Write(HeadWrite {
+            ..TestPlan::answering(HeadDecision::Write(HeadWriting {
                 origins_pt: PLACE.map(|[left, top]| Some([left, top + 10.0])),
                 raise: [true, true, false],
                 grey_minimise: false,
@@ -2093,13 +1905,13 @@ mod tests {
         assert_eq!(answer, Err(BridgeError::ButtonRowInvalid));
         assert_eq!(
             BridgeError::ButtonRowInvalid.code(),
-            "gpu.surface.button_row_invalid"
+            t3dd_gpu_words::codes::SURFACE_BUTTON_ROW_INVALID.as_str()
         );
         assert!(made.is_none());
         assert!(!searched, "the window searched before the plan was judged");
         assert_eq!(double.reads.get(), 0, "read before the plan was judged");
 
-        for first in [HeadStep::Refused, HeadStep::Keep] {
+        for first in [HeadDecision::Refused, HeadDecision::Keep] {
             let mut double = Double::new();
             let before = double.state.views.clone();
             let (answer, made) = call(&mut double, &mut TestPlan::answering(first), None);
@@ -2118,7 +1930,7 @@ mod tests {
     #[test]
     fn no_system_gap_writes_nothing() {
         let mut double = Double::new();
-        let mut plan = TestPlan::answering(HeadStep::Unheld(UnheldWhy::NoSystemGap));
+        let mut plan = TestPlan::answering(HeadDecision::NoSystemGap);
         let (answer, made) = call(&mut double, &mut plan, None);
         let why = UnheldWhy::NoSystemGap;
         assert_eq!(answer, Ok(HeadAnswer::Unheld { why }));
@@ -2131,10 +1943,10 @@ mod tests {
     /// held. Red if the guard of the values comes after the first write.
     #[test]
     fn non_finite_write_refused_before_any_write() {
-        let mut write = HeadWrite {
+        let mut write = HeadWriting {
             raise: [true; BUTTONS],
             ..match TestPlan::writing().first {
-                HeadStep::Write(write) => write,
+                HeadDecision::Write(write) => write,
                 other => panic!("{other:?}"),
             }
         };
@@ -2142,7 +1954,7 @@ mod tests {
         let mut double = Double::new();
         let (answer, made) = call(
             &mut double,
-            &mut TestPlan::answering(HeadStep::Write(write)),
+            &mut TestPlan::answering(HeadDecision::Write(write)),
             None,
         );
         assert_eq!(answer, Err(BridgeError::ButtonRowInvalid));
@@ -2151,7 +1963,7 @@ mod tests {
 
         let mut double = Double::held_then_replaced(&[A, 0, 1, 2]);
         let before = double.seen();
-        let plan = &mut TestPlan::answering(HeadStep::Write(write));
+        let plan = &mut TestPlan::answering(HeadDecision::Write(write));
         let (answer, _) = call(&mut double, plan, Some(&HELD));
         assert_eq!(answer, Err(BridgeError::ButtonRowInvalid));
         assert_eq!((double.writes.get(), &double.seen()), (0, &before));
@@ -2275,7 +2087,7 @@ mod tests {
                 (FIRST, SECOND),
                 [true, false],
                 (true, false),
-                BarValues {
+                DetachedBarValues {
                     hidden: false,
                     ignores_mouse: true,
                 },
@@ -2285,7 +2097,7 @@ mod tests {
                 (SECOND, FIRST),
                 [false, true],
                 (false, true),
-                BarValues {
+                DetachedBarValues {
                     hidden: true,
                     ignores_mouse: false,
                 },
@@ -2308,7 +2120,7 @@ mod tests {
             let held = made.unwrap_or_else(|| panic!("{case}: no buttons held"));
 
             double.found = Some(found);
-            let mut plan = TestPlan::answering(HeadStep::Write(HeadWrite {
+            let mut plan = TestPlan::answering(HeadDecision::Write(HeadWriting {
                 origins_pt: [None; BUTTONS],
                 raise: [false; BUTTONS],
                 grey_minimise: false,
@@ -2333,10 +2145,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{case}: the plan was not asked"));
             assert_eq!(
                 read.bar,
-                BarRead::Guarded(values),
+                DetachedBarReading::Guarded(values),
                 "{case}: the values of the bar found"
             );
-            let compared = HeldBarRead::Held {
+            let compared = HeldBarReading::Held {
                 same_window,
                 same_content,
                 kept: SHOWN,
@@ -2408,12 +2220,12 @@ mod tests {
 
     /// A giving back of the tests: what it reads is set; each gesture written, in order, in `done`.
     struct DoubleGiveBack<'d> {
-        read: GiveBackRead,
+        read: GiveBackReading,
         done: &'d mut Vec<&'static str>,
     }
 
     impl GiveBackSide for DoubleGiveBack<'_> {
-        fn read(&mut self) -> GiveBackRead {
+        fn read(&mut self) -> GiveBackReading {
             self.done.push("read");
             self.read
         }
@@ -2431,11 +2243,11 @@ mod tests {
     /// A plan of the tests that gives the same order whatever it reads, and keeps what it read.
     struct OrderPlan {
         put_away: bool,
-        read: Option<GiveBackRead>,
+        read: Option<GiveBackReading>,
     }
 
     impl GiveBackPlan for OrderPlan {
-        fn order(&mut self, read: &GiveBackRead) -> GiveBackOrder {
+        fn order(&mut self, read: &GiveBackReading) -> GiveBackOrder {
             self.read = Some(*read);
             GiveBackOrder {
                 put_away_bar_window: self.put_away,
@@ -2444,19 +2256,19 @@ mod tests {
     }
 
     /// The reading of a finished exit that leaves the window of the bar on the screen.
-    const LEFT_ON_SCREEN: GiveBackRead = GiveBackRead {
+    const LEFT_ON_SCREEN: GiveBackReading = GiveBackReading {
         our_window: true,
         full_screen: false,
-        bar_window: BarWindowSeen {
+        bar_window: BarWindowReading {
             exists: true,
             ours: false,
             on_screen: true,
         },
-        content_in: ContentIn::BarWindow,
+        content_in: ContentPlace::BarWindow,
     };
 
     /// The giving back on `read`, the plan ordering `put_away`: its answer and its gestures.
-    fn given_back(read: GiveBackRead, put_away: bool) -> (HeadGivenBack, Vec<&'static str>) {
+    fn given_back(read: GiveBackReading, put_away: bool) -> (HeadGivenBack, Vec<&'static str>) {
         let mut done = Vec::new();
         let mut plan = OrderPlan {
             put_away,
@@ -2488,7 +2300,7 @@ mod tests {
         assert_eq!(done, ["read", "put away", "given back"]);
         assert!(answer.bar_window_put_away && !answer.order_refused);
         assert!(answer.buttons_removed && answer.bar_given_back);
-        assert_eq!(answer.content_in, ContentIn::BarWindow);
+        assert_eq!(answer.content_in, ContentPlace::BarWindow);
 
         let (answer, done) = given_back(LEFT_ON_SCREEN, false);
         assert_eq!(done, ["read", "given back"], "put away without the order");
@@ -2497,14 +2309,14 @@ mod tests {
         let refused = [
             (
                 "our window",
-                BarWindowSeen {
+                BarWindowReading {
                     ours: true,
                     ..LEFT_ON_SCREEN.bar_window
                 },
             ),
             (
                 "a window gone",
-                BarWindowSeen {
+                BarWindowReading {
                     exists: false,
                     on_screen: false,
                     ..LEFT_ON_SCREEN.bar_window
@@ -2512,9 +2324,9 @@ mod tests {
             ),
         ];
         for (case, bar_window) in refused {
-            let read = GiveBackRead {
+            let read = GiveBackReading {
                 bar_window,
-                content_in: ContentIn::OurWindow,
+                content_in: ContentPlace::OurWindow,
                 ..LEFT_ON_SCREEN
             };
             let (answer, done) = given_back(read, true);
@@ -2523,7 +2335,7 @@ mod tests {
                 answer.order_refused && !answer.bar_window_put_away,
                 "{case}"
             );
-            assert_eq!(answer.content_in, ContentIn::OurWindow);
+            assert_eq!(answer.content_in, ContentPlace::OurWindow);
         }
     }
 
@@ -2546,7 +2358,7 @@ mod tests {
             let answer = leave_by_kind(other, appkit_part);
             assert_eq!(
                 answer.map_err(BridgeError::code),
-                Err("gpu.surface.window_kind_unsupported"),
+                Err(t3dd_gpu_words::codes::SURFACE_WINDOW_KIND_UNSUPPORTED.as_str()),
                 "{other:?} not refused"
             );
             assert!(!ran.get(), "a message sent for {other:?}");
@@ -2585,7 +2397,7 @@ mod tests {
             .read
             .unwrap_or_else(|| panic!("the plan was not asked"));
         assert!(read.made && read.minimise_enabled && read.covered == [false; BUTTONS]);
-        assert_eq!(read.bar, BarRead::Guarded(SHOWN));
+        assert_eq!(read.bar, DetachedBarReading::Guarded(SHOWN));
         assert!(matches!(
             answer,
             Ok(HeadAnswer::Held {
@@ -2600,7 +2412,7 @@ mod tests {
             "minimize not greyed"
         );
         double.writes.set(0);
-        let mut keep = TestPlan::answering(HeadStep::Keep);
+        let mut keep = TestPlan::answering(HeadDecision::Keep);
         let (answer, again) = call(&mut double, &mut keep, Some(&held));
         let buttons_pt = held.buttons.map(|button| double.state.frames[button]);
         assert_eq!(
@@ -2616,7 +2428,7 @@ mod tests {
         let read = keep
             .read
             .unwrap_or_else(|| panic!("the plan was not asked"));
-        let same = HeldBarRead::Held {
+        let same = HeldBarReading::Held {
             same_window: true,
             same_content: true,
             kept: SHOWN,
@@ -2655,7 +2467,7 @@ mod tests {
 
         double.searches.set(0);
         double.writes.set(0);
-        let mut keep = TestPlan::answering(HeadStep::Keep);
+        let mut keep = TestPlan::answering(HeadDecision::Keep);
         let (answer, _) = call(&mut double, &mut keep, Some(&held));
         let read = keep
             .read
@@ -2664,8 +2476,11 @@ mod tests {
             read.system_buttons_pt, SYSTEM,
             "the plan got the frames of other buttons than the window's own"
         );
-        assert_eq!(read.bar, BarRead::Guarded(HIDDEN));
-        let same = HeldBarRead::Held {
+        assert_eq!(
+            read.bar,
+            DetachedBarReading::Guarded(DetachedBarValues::HIDDEN)
+        );
+        let same = HeldBarReading::Held {
             same_window: true,
             same_content: true,
             kept: SHOWN,
@@ -2740,7 +2555,7 @@ mod tests {
     fn originals_kept_through_the_animated_entry() {
         let mut double = Double::new();
         double.found = None;
-        double.elsewhere = BarRead::InWindow;
+        double.elsewhere = DetachedBarReading::InWindow;
         let (answer, made) = call(&mut double, &mut TestPlan::writing(), None);
         assert!(
             matches!(
@@ -2792,8 +2607,8 @@ mod tests {
     #[test]
     fn bar_not_found_is_never_written() {
         for (elsewhere, state) in [
-            (BarRead::NotFound, BarState::NotFound),
-            (BarRead::InWindow, BarState::InWindow),
+            (DetachedBarReading::NotFound, BarState::NotFound),
+            (DetachedBarReading::InWindow, BarState::InWindow),
         ] {
             let mut double = Double::new();
             double.found = None;
@@ -2821,14 +2636,14 @@ mod tests {
         let (_, head) = call(&mut double, &mut TestPlan::writing(), None);
         let head = head.unwrap_or_else(|| panic!("no buttons held by the first call"));
         let plans = [
-            TestPlan::answering(HeadStep::Refused),
-            TestPlan::answering(HeadStep::Unheld(UnheldWhy::NoSystemGap)),
+            TestPlan::answering(HeadDecision::Refused),
+            TestPlan::answering(HeadDecision::NoSystemGap),
             TestPlan {
                 holds: false,
                 ..TestPlan::writing()
             },
             TestPlan::writing(),
-            TestPlan::answering(HeadStep::Keep),
+            TestPlan::answering(HeadDecision::Keep),
         ];
         for mut plan in plans {
             let (_, made) = call(&mut double, &mut plan, Some(&head));

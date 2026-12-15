@@ -17,6 +17,7 @@ use crate::settings::FrameLockstepSettings;
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.clock_mode_choice")]
+#[setting_choice(table, read, crate)]
 pub enum ClockMode {
     /// Each step is due at the start of its interval in real time, at the track's speed.
     Realtime,
@@ -36,6 +37,7 @@ pub enum ClockMode {
     Clone, Copy, PartialEq, Eq, Hash, Debug, t3dd_settings::SettingChoice, t3dd_reflect::Reflect,
 )]
 #[reflect(name = "frame.step_mode_choice")]
+#[setting_choice(table, read, crate)]
 pub enum StepMode {
     /// Every step lasts the nominal step of the rate; a replay records only commands and
     /// inputs.
@@ -629,13 +631,9 @@ pub fn lockstep_rate(output: Rate, substeps: NonZeroU32) -> Option<Rate> {
     let mut den = output.den();
     // Reduced first, so that a fraction whose product passes 32 bits but whose result
     // does not is kept.
-    let mut a = factor;
-    let mut b = den;
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    factor /= a;
-    den /= a;
+    let divisor = t3dd_base::greatest_common_divisor_u32(factor, den);
+    factor /= divisor;
+    den /= divisor;
     let num = u32::try_from(u64::from(output.num()) * u64::from(factor)).ok()?;
     Rate::new(num, den).ok()
 }
@@ -657,7 +655,7 @@ mod tests {
             mode,
             lockstep_substeps: LOCKSTEP_SUBSTEPS,
             ..FrameSettings::default()
-                .track_clock()
+                .track_clock
                 .clock_settings(mode, rate, None)
         }
     }

@@ -13,11 +13,6 @@ use crate::{
     ExtractSelection, FrozenTypes, ReflectedValues, SystemId, TypeRegistry, World,
 };
 
-/// The handle of index `index`.
-fn handle(index: u32) -> EntityHandle {
-    EntityHandle::from_raw(t3dd_base::RawHandle::new(index, core::num::NonZeroU32::MIN))
-}
-
 /// A part several types share, without a reference.
 #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
 #[reflect(name = "table.common")]
@@ -329,13 +324,15 @@ fn past_its_bound_a_judged_walk_answers_each_description_once() -> Result<(), Ec
         };
     }
     let mut hollows = Hollows {
-        target: handle(1),
+        target: EntityHandle::first_of(1),
         many: vec![hollow; 40],
     };
     super::values::REACHED_EXACTLY.take();
-    map_entity_references(&mut hollows, &mut |held| handle(held.raw().index() + 1))?;
+    map_entity_references(&mut hollows, &mut |held| {
+        EntityHandle::first_of(held.raw().index() + 1)
+    })?;
     let reached = super::values::REACHED_EXACTLY.take();
-    assert_eq!(hollows.target, handle(2));
+    assert_eq!(hollows.target, EntityHandle::first_of(2));
     assert!((1..=36).contains(&reached), "{reached} exact answers");
     Ok(())
 }
@@ -374,13 +371,18 @@ fn the_judged_walk_refuses_what_the_table_refuses() -> Result<(), EcsError> {
         };
     }
     let mut rooted = Rooted {
-        target: handle(1),
+        target: EntityHandle::first_of(1),
         hollow,
     };
     let mut judged = rooted.clone();
     through_table(&types, &mut rooted, 1)?;
-    map_entity_references(&mut judged, &mut |held| handle(held.raw().index() + 1))?;
-    assert_eq!((rooted.target, judged.target), (handle(2), handle(2)));
+    map_entity_references(&mut judged, &mut |held| {
+        EntityHandle::first_of(held.raw().index() + 1)
+    })?;
+    assert_eq!(
+        (rooted.target, judged.target),
+        (EntityHandle::first_of(2), EntityHandle::first_of(2))
+    );
     let too_deep = Err(EcsError::Reflect(ReflectError::PathTooLong));
     let mut judged = barbed.clone();
     assert_eq!(through_table(&types, &mut barbed, 1).map(|_| ()), too_deep);
@@ -431,7 +433,9 @@ fn through_table<T: Component + Reflected>(
     TABLE_WALKED.take();
     types
         .reference_table()
-        .map_references(key, value, &mut |held| handle(held.raw().index() + shift))?;
+        .map_references(key, value, &mut |held| {
+            EntityHandle::first_of(held.raw().index() + shift)
+        })?;
     Ok(TABLE_WALKED.take())
 }
 
@@ -443,30 +447,30 @@ fn the_table_enters_only_the_parts_that_hold_a_reference() -> Result<(), EcsErro
     let types = table_types()?;
     let mut listed = Listed {
         values: vec![0.5; 1_000],
-        target: handle(1),
+        target: EntityHandle::first_of(1),
     };
     assert_eq!(through_table(&types, &mut listed, 1)?, 1);
-    assert_eq!(listed.target, handle(2));
+    assert_eq!(listed.target, EntityHandle::first_of(2));
     let mut wide = Wide {
         a: 1.0,
         b: 2.0,
         c: 3.0,
         d: 4.0,
         e: 5.0,
-        target: handle(3),
+        target: EntityHandle::first_of(3),
         f: 6,
         g: 7,
         h: 8,
         i: 9,
     };
     assert_eq!(through_table(&types, &mut wide, 1)?, 1);
-    assert_eq!(wide.target, handle(4));
+    assert_eq!(wide.target, EntityHandle::first_of(4));
     let mut pointed = Pointed {
         common: Common::default(),
-        target: handle(5),
+        target: EntityHandle::first_of(5),
     };
     assert_eq!(through_table(&types, &mut pointed, 1)?, 1);
-    assert_eq!(pointed.target, handle(6));
+    assert_eq!(pointed.target, EntityHandle::first_of(6));
     Ok(())
 }
 
@@ -474,11 +478,14 @@ fn the_table_enters_only_the_parts_that_hold_a_reference() -> Result<(), EcsErro
 fn mixed(first: u32, long: usize) -> Mixed {
     Mixed {
         weights: vec![0.5; long],
-        maybe: Some(handle(first)),
-        many: vec![handle(first + 1), handle(first + 2)],
-        aim: Aim::At(handle(first + 3)),
+        maybe: Some(EntityHandle::first_of(first)),
+        many: vec![
+            EntityHandle::first_of(first + 1),
+            EntityHandle::first_of(first + 2),
+        ],
+        aim: Aim::At(EntityHandle::first_of(first + 3)),
         aims: vec![
-            Some(Aim::At(handle(first + 4))),
+            Some(Aim::At(EntityHandle::first_of(first + 4))),
             None,
             Some(Aim::Common(Common::default())),
         ],
@@ -495,7 +502,9 @@ fn the_table_replaces_every_reference_as_the_judged_walk_does() -> Result<(), Ec
     let mut by_table = mixed(1, 1_000);
     let walked = through_table(&types, &mut by_table, 10)?;
     let mut judged = mixed(1, 1_000);
-    map_entity_references(&mut judged, &mut |held| handle(held.raw().index() + 10))?;
+    map_entity_references(&mut judged, &mut |held| {
+        EntityHandle::first_of(held.raw().index() + 10)
+    })?;
     assert_eq!(by_table, judged);
     assert_eq!(by_table, mixed(11, 1_000));
     // The value; `maybe`; `many`; `aim`; `aims`, its three optional values (the empty one
@@ -515,7 +524,9 @@ fn the_table_walk_allocates_nothing() -> Result<(), EcsError> {
     let allocations = allocation_counter::measure(|| {
         outcome = types
             .reference_table()
-            .map_references(key, &mut value, &mut |held| handle(held.raw().index() + 1));
+            .map_references(key, &mut value, &mut |held| {
+                EntityHandle::first_of(held.raw().index() + 1)
+            });
     })
     .count_total;
     outcome?;
@@ -797,7 +808,10 @@ fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
     let (mut world, writer) = table_world()?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         deferred.create_n(
-            &mut ReflectedValues(&[(Knot::DECL, &knot(15, knot_targets(0, handle(1))))]),
+            &mut ReflectedValues(&[(
+                Knot::DECL,
+                &knot(15, knot_targets(0, EntityHandle::first_of(1))),
+            )]),
             5,
         );
     })?;
@@ -808,8 +822,8 @@ fn a_creation_of_many_refused_counts_once() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// The descriptions the types of a freeze reach, by address, each once, the references left
-/// out: what `Reached::of` walks.
+/// The descriptions the types of a freeze reach, by the identity of their types, each once,
+/// the references left out: what `Reached::of` walks.
 fn distinct_descriptions(types: &FrozenTypes) -> u64 {
     let mut seen = std::collections::HashSet::new();
     let mut ahead: Vec<&'static t3dd_reflect::TypeDesc> = types
@@ -817,7 +831,7 @@ fn distinct_descriptions(types: &FrozenTypes) -> u64 {
         .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
         .collect();
     while let Some(desc) = ahead.pop() {
-        if super::values::is_reference(desc) || !seen.insert(core::ptr::from_ref(desc).addr()) {
+        if super::values::is_reference(desc) || !seen.insert(desc.identity) {
             continue;
         }
         ahead.extend(super::values::fields_of(desc).map(t3dd_reflect::FieldDesc::type_desc));
@@ -841,6 +855,51 @@ fn a_shared_description_is_walked_once() -> Result<(), EcsError> {
     // The common part reached by both types is counted once among the distinct ones.
     assert_eq!(walked, distinct_descriptions(&types));
     Ok(())
+}
+
+/// A second description of `Common`, at an address of its own: what the compiler may give a
+/// constant in another place. A former name more, so that no build folds it into the first;
+/// the same type, so the same identity.
+static COMMON_COPY: t3dd_reflect::TypeDesc =
+    <Common as Reflected>::TYPE_DESC.with_aliases(&["table.former_common"]);
+
+/// `COMMON_COPY`.
+fn common_copy() -> &'static t3dd_reflect::TypeDesc {
+    &COMMON_COPY
+}
+
+/// The type `Twice` names: two fields of `Common`, the second named by `COMMON_COPY`.
+struct Twice;
+
+/// The fields of `Twice`.
+static TWICE_FIELDS: [t3dd_reflect::FieldDesc; 2] = [
+    t3dd_reflect::FieldDesc::of::<Common>("first"),
+    t3dd_reflect::FieldDesc {
+        kind: common_copy,
+        ..t3dd_reflect::FieldDesc::of::<Common>("second")
+    },
+];
+
+/// A structure whose two fields name one type by two descriptions at two addresses.
+static TWICE: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::structure(
+    core::any::TypeId::of::<Twice>(),
+    "table.twice",
+    1,
+    &TWICE_FIELDS,
+    None,
+);
+
+/// A description is walked once for its type, whatever the addresses the compiler gives it:
+/// `Twice`, `Common` and the `u32` of its fields, never `Common` twice.
+#[test]
+fn a_type_named_at_two_addresses_is_walked_once() {
+    assert!(!core::ptr::eq(
+        <Common as Reflected>::TYPE_DESC,
+        &COMMON_COPY
+    ));
+    DESCRIPTIONS_WALKED.take();
+    assert!(!super::reference_table::reaches_a_reference(&TWICE));
+    assert_eq!(DESCRIPTIONS_WALKED.take(), 3);
 }
 
 /// The check of the records that refuses every record.
@@ -943,11 +1002,11 @@ fn an_extraction_refuses_a_value_deeper_than_a_path() -> Result<(), EcsError> {
         let (mut world, _) = table_world()?;
         let fits = world.create_now(&mut ReflectedValues(&[(
             Knot::DECL,
-            &knot(1, knot_targets(0, handle(1))),
+            &knot(1, knot_targets(0, EntityHandle::first_of(1))),
         )]))?;
         let deep = world.create_now(&mut ReflectedValues(&[(
             Knot::DECL,
-            &knot(15, knot_targets(0, handle(1))),
+            &knot(15, knot_targets(0, EntityHandle::first_of(1))),
         )]))?;
         let mut out = CreationBatch::new(&world.types().clone());
         let refused = world.extract(
@@ -979,11 +1038,11 @@ fn a_deep_tree_of_numbers_is_not_walked() -> Result<(), EcsError> {
         };
     }
     let mut planted = Planted {
-        target: handle(1),
+        target: EntityHandle::first_of(1),
         grove,
     };
     assert_eq!(through_table(&types, &mut planted, 1)?, 1);
-    assert_eq!(planted.target, handle(2));
+    assert_eq!(planted.target, EntityHandle::first_of(2));
     Ok(())
 }
 
@@ -1045,7 +1104,7 @@ fn the_deepest_walk_holds_in_the_stack_of_a_worker() -> Result<(), EcsError> {
         .join()
         .map_err(|_| EcsError::Busy)??;
     // In the build of the tests, at the highest bound of the build setting (1 023 values): about
-    // 0.31 MiB for the table and 0.38 MiB for the judged walk, of a stack of 1 MiB.
+    // 0.28 MiB for the table and 0.41 MiB for the judged walk, of a stack of 1 MiB.
     assert!(table > 0 && judged > 0);
     for used in [table, judged] {
         assert!(used.saturating_mul(2) < stack, "{used} bytes of {stack}");

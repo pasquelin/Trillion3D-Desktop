@@ -2,6 +2,7 @@
 //! contract of the reflection), down to the descriptors of its fields; and a value goes from
 //! one twin to the other by the walk and the reader alone.
 
+use core::any::TypeId;
 use core::num::NonZeroU32;
 
 use t3dd_base::{
@@ -34,19 +35,24 @@ fn same<T: PartialEq + core::fmt::Debug>(at: &str, a: &T, b: &T) -> Result<(), D
     }
 }
 
-/// Compares two descriptors, down to the descriptors of their fields; a type met again (a
-/// recursive one) is compared once.
-fn same_desc(
+/// The identities of the two types a comparison has met, the derived one first.
+type Pair = (TypeId, TypeId);
+
+/// Compares two descriptors, down to the descriptors of their fields; a pair of types met
+/// again (a recursive one) is compared once. Kept by identity, never by name: every list is
+/// `std.list`, and a second list must be compared too.
+pub(crate) fn same_desc(
     derived: &'static TypeDesc,
     by_hand: &'static TypeDesc,
-    seen: &mut Vec<&'static str>,
+    seen: &mut Vec<Pair>,
 ) -> Result<(), Difference> {
     let at = derived.stable_name;
     same(at, &derived.stable_name, &by_hand.stable_name)?;
-    if seen.contains(&at) {
+    let pair = (derived.identity, by_hand.identity);
+    if seen.contains(&pair) {
         return Ok(());
     }
-    seen.push(at);
+    seen.push(pair);
     same(&format!("{at} version"), &derived.version, &by_hand.version)?;
     same(&format!("{at} aliases"), &derived.aliases, &by_hand.aliases)?;
     same(&format!("{at} kind"), &derived.kind, &by_hand.kind)?;
@@ -83,7 +89,7 @@ fn same_variant(
     owner: &str,
     derived: &VariantDesc,
     by_hand: &VariantDesc,
-    seen: &mut Vec<&'static str>,
+    seen: &mut Vec<Pair>,
 ) -> Result<(), Difference> {
     let at = format!("{owner}::{}", derived.name);
     same(&at, &derived.name, &by_hand.name)?;
@@ -98,7 +104,7 @@ fn same_fields(
     owner: &str,
     derived: &[FieldDesc],
     by_hand: &[FieldDesc],
-    seen: &mut Vec<&'static str>,
+    seen: &mut Vec<Pair>,
 ) -> Result<(), Difference> {
     same(&format!("{owner} fields"), &derived.len(), &by_hand.len())?;
     for (derived, by_hand) in derived.iter().zip(by_hand) {
@@ -112,7 +118,7 @@ fn same_field(
     owner: &str,
     derived: &FieldDesc,
     by_hand: &FieldDesc,
-    seen: &mut Vec<&'static str>,
+    seen: &mut Vec<Pair>,
 ) -> Result<(), Difference> {
     let at = format!("{owner}.{}", derived.name);
     same(&at, &derived.name, &by_hand.name)?;
@@ -195,6 +201,49 @@ fn twins() -> [(&'static TypeDesc, &'static TypeDesc); 17] {
     ]
 }
 
+// An item that passes for `test.item` (the same name, version and shape) and differs only
+// in a bound, which the fingerprint does not mix: only a comparison that reaches the item
+// of the list tells it from the true one. Plain comments: a documentation would be a text.
+#[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "test.item", version = 1)]
+struct FalseItem {
+    #[reflect(range(0..=9))]
+    count: u16,
+}
+
+/// The rank of `items` among the fields of the spawner written by hand.
+const ITEMS_RANK: usize = 11;
+
+/// The fields of the spawner written by hand, its list of items holding `FalseItem`.
+const FALSE_SPAWN_FIELDS: [FieldDesc; 13] = {
+    let mut fields = match handwritten::SPAWN_FIELDS.first_chunk::<13>() {
+        Some(fields) => *fields,
+        None => panic!("the spawner written by hand has thirteen fields"),
+    };
+    fields[ITEMS_RANK] = FieldDesc::of::<Vec<FalseItem>>("items");
+    fields
+};
+
+/// A false twin of the spawner: its first list (`tags`) is the true one, its second
+/// (`items`) holds `FalseItem`.
+static FALSE_SPAWN: TypeDesc = TypeDesc {
+    fields: &FALSE_SPAWN_FIELDS,
+    ..*handwritten::Spawn::TYPE_DESC
+};
+
+#[test]
+fn a_false_twin_in_a_second_list_is_caught() {
+    assert_eq!(handwritten::SPAWN_FIELDS[ITEMS_RANK].name, "items");
+    // Both lists are `std.list`: the second is compared all the same, down to its item.
+    let found = same_desc(derived::Spawn::TYPE_DESC, &FALSE_SPAWN, &mut Vec::new());
+    assert!(
+        found
+            .as_ref()
+            .is_err_and(|at| at.contains("test.item.count range")),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn derived_desc_equals_handwritten() -> Outcome {
     for (derived, by_hand) in twins() {
@@ -209,7 +258,19 @@ fn derived_desc_equals_handwritten() -> Outcome {
                 derived.variants
             )
         );
-        assert!(derived.same_type(by_hand), "{}", derived.stable_name);
+        // The same contract (name, version, shape), two types: never the same type. A
+        // description is its own type, at the same address; a copy of it, at another address,
+        // still describes the same type.
+        let copy = *by_hand;
+        assert!(
+            by_hand.same_type(by_hand)
+                && !derived.same_type(by_hand)
+                && !derived.same_type(&copy)
+                && by_hand.same_type(&copy)
+                && copy.same_type(by_hand),
+            "{}",
+            derived.stable_name
+        );
     }
     // The one difference by design: a reference to an entity is not edited across objects.
     let target = &derived::Kinds::TYPE_DESC.fields[0];
@@ -225,7 +286,7 @@ fn derived_desc_equals_handwritten() -> Outcome {
 }
 
 /// The value of every kind of the tests of the reflection, by hand.
-fn kinds_by_hand() -> Result<handwritten::Kinds, Box<dyn std::error::Error>> {
+fn kinds_by_hand() -> Outcome<handwritten::Kinds> {
     Ok(handwritten::Kinds {
         target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
@@ -375,8 +436,8 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
 }
 
 /// Checks every name of `desc` against the grammar the derivation checks, down to the types
-/// of its fields, each type once (by `TypeDesc::same_type`: name, version, shape, so that a
-/// list of texts seen does not hide a list of items): its stable name and former names
+/// of its fields, each type once (by `TypeDesc::same_type`: the identity of the type, so that
+/// a list of texts seen does not hide a list of items): its stable name and former names
 /// (`module.name`), the names and former names of its named fields and of its variants
 /// (`[a-z][a-z0-9_]*`), the settings that quantize a field (`domain.name`).
 fn names_follow_the_grammar(desc: &'static TypeDesc, seen: &mut Vec<&'static TypeDesc>) -> Outcome {

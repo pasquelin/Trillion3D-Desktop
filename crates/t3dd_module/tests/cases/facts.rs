@@ -4,12 +4,13 @@
 //! its threads under its name.
 
 use std::sync::{Mutex, PoisonError};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    DIRECTORY, Inert, Outcome, TRACK, closed, commands, install_launch, prepared_host, present,
-    scheduler, switch_and_serve, values, world,
+    DIRECTORY, Inert, closed, commands, install_launch, prepared_host, present, scheduler,
+    switch_and_serve, values, world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, TrackId};
 use t3dd_module::{
     FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,
@@ -17,10 +18,10 @@ use t3dd_module::{
 use t3dd_settings::{FactSet, FactValue};
 
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
-pub(super) const GIVEN: &str = "os";
+pub(super) const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A fact of the same provider the witness does not declare.
-const NOT_DECLARED: &str = "arch";
+const NOT_DECLARED: &str = t3dd_settings::fact_names::ARCH;
 
 /// The module a preparation was handed the opener of, and what its two publications answered.
 type Seen = (ModuleName, Result<(), EngineError>, Result<(), EngineError>);
@@ -35,11 +36,11 @@ struct Giver {
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        for fact in self.gives {
-            declared.fact(fact);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            for fact in self.gives {
+                declared.fact(fact);
+            }
+        })
     }
 
     fn prepare(
@@ -94,9 +95,9 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -156,9 +157,9 @@ struct Silent;
 
 impl ModuleDefinition for Silent {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -182,8 +183,9 @@ fn nothing_published_costs_one_load() -> Outcome {
     let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
@@ -270,9 +272,9 @@ pub(super) struct OutboxKeeper {
 
 impl ModuleDefinition for OutboxKeeper {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(GIVEN);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(GIVEN);
+        })
     }
 
     fn prepare(
@@ -302,8 +304,9 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     let board = host.board();
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let first = KEPT_BY_LIFE

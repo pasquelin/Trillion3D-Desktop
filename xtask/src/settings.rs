@@ -13,25 +13,23 @@
 //! no value of the session: its sources say so.
 
 use std::fs;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::Path;
+use std::time::Duration;
 
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_collections::ContentHash;
-use t3dd_command::{CommandError, codes};
+use t3dd_command::{CommandError, codes, command_args};
 use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_settings::fact_names::CPU_LEVELS;
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
-    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, Position,
-    RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue, SettingType,
-    SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Address, CommandLineSetting, EntryValue, FactView, FileError, FileLayer, FileOrigin, Lookup,
+    PROJECT_FILE, Position, RegistrySettings, SettingList, SettingRef, SettingSetDecl,
+    SettingSetValue, SettingType, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
 };
 
 use crate::commands::build_time::ColorChoice;
-
-/// The project file of the repository, relative to its root: the project of the tool
-/// (docs/design/reglages.md §9).
-pub const PROJECT_FILE: &str = "settings/project.toml";
 
 /// The module that declares the settings of the tooling, by its domain.
 const MODULE: ModuleName = ModuleName("dev");
@@ -76,22 +74,52 @@ pub struct HardcodedSettings {
 
     /// The paths of the code the check reads, relative to the root of the repository, `*`
     /// standing for any text within one part: by default the code of the crates of the engine,
-    /// of the tooling (`xtask`, every program of `tools/`) and of the machine side of the
-    /// benches; the tests have their own data. The example of `examples/` and the sources of
-    /// the benches themselves are not read by default.
+    /// of the tooling (`xtask`, every program of `tools/`), of the examples, which the authors
+    /// copy, and of the benches, their machine side `bench/shared` with them, each program of
+    /// a bench and of its own folders read with no change; the tests have their own data.
     #[reflect(length(1..=256), path)]
     #[setting(default = SettingList::of(&[
                   String::from("crates/*/src"),
                   String::from("xtask/src"),
                   String::from("tools/*/src"),
-                  String::from("bench/shared/src"),
+                  String::from("examples/*/src"),
+                  String::from("bench/*/src"),
+                  String::from("bench/*/*/src"),
               ]), machine = none,
-              origin = "reasoning: rule n°4 holds for the engine, the tooling and the machine side of the benches, a program added under tools/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4)",
+              origin = "reasoning: rule n°4 holds for the engine, the tooling, the examples, which are models, and every bench written from 2026-11-29, a program added under tools/, examples/ or bench/ read with no change; the tests have their own data (docs/design/reglages.md §9, docs/design/workspace.md §15.4, amendments 24 and 26)",
               sources = "project, session", writer = author)]
     pub paths: SettingList<String>,
 
+    /// The folders or files the check leaves out of its paths, relative to the root of the
+    /// repository, each named whole, never with `*`, never the root itself: by default the
+    /// sixteen preparatory benches present in `bench/` on 2026-11-29, which stay as they were
+    /// measured. A folder or file named that no longer exists is refused, so that the list keeps
+    /// nothing dead; a test of the tool keeps it closed.
+    #[reflect(length(0..=256), path)]
+    #[setting(default = SettingList::of(&[
+                  String::from("bench/prep-commandes-common"),
+                  String::from("bench/prep-commandes-compilation"),
+                  String::from("bench/prep-commandes-mcp-liste"),
+                  String::from("bench/prep-commandes-recherche"),
+                  String::from("bench/prep-commandes-reveil"),
+                  String::from("bench/prep-commandes-socket"),
+                  String::from("bench/prep-ecs"),
+                  String::from("bench/prep-frame-attente"),
+                  String::from("bench/prep-maths"),
+                  String::from("bench/prep-memoire"),
+                  String::from("bench/prep-ordonnanceur"),
+                  String::from("bench/prep-pistes"),
+                  String::from("bench/prep-reglages-formats"),
+                  String::from("bench/prep-reglages-lecture"),
+                  String::from("bench/prep-scene-formats"),
+                  String::from("bench/prep-temps-rationnel"),
+              ]), machine = none,
+              origin = "reasoning: the decision of the maintainer, the sixteen preparatory benches present in bench/ on 2026-11-29 stay as they are, every newer bench is read (DEC-254, docs/design/workspace.md, amendment 26)",
+              sources = "project, session", writer = author)]
+    pub excluded_paths: SettingList<String>,
+
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than files.
+    /// holds the machine. Never more threads than the cores read, nor than files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = 0, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine, as for the conformity check (docs/design/workspace.md, amendment 19, point 1)",
@@ -119,6 +147,94 @@ pub struct SettingsCoverageSettings {
               origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/design/workspace.md, amendment 19, point 2)",
               sources = "project, session", writer = author)]
     pub write_report: bool,
+
+    /// The longest wait, in milliseconds, for a game the check launched to answer the tool
+    /// `t3dd`: past it, the point of the games fails, the game stopped and its folders removed.
+    /// Never 0, which would give a game up before it starts.
+    #[reflect(range(GAME_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: a game built for development announces itself within a second on the machine of measure; a minute outlasts a machine loaded by the other steps of the checks, and is only reached by a game that will never answer",
+              sources = "project, session", writer = author)]
+    pub game_wait_ms: u32,
+
+    /// The pause, in milliseconds, between two calls of the tool to a game the check launched
+    /// that does not answer yet: how late its first answer is read. Never 0, which would call
+    /// without a pause.
+    #[reflect(range(GAME_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a call of the tool to a game not announced yet costs a start of the tool, a fraction of a second; a tenth of a second between two calls keeps the machine for the start of the game",
+              sources = "project, session", writer = author)]
+    pub game_look_ms: u32,
+}
+
+/// Setting bound (dev.settings_coverage.game_wait_ms): the shortest wait for a game launched by
+/// the check, a millisecond: a wait of nothing would give the game up before it starts.
+pub const GAME_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.settings_coverage.game_look_ms): the shortest pause between two calls to a
+/// game that does not answer yet, a millisecond: a pause of nothing would call without a pause.
+pub const GAME_LOOK_LEAST: u32 = 1;
+
+impl SettingsCoverageSettings {
+    /// The longest wait for a game launched by the check to answer the tool.
+    pub fn game_wait(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_wait_ms))
+    }
+
+    /// The pause between two calls to a game that does not answer yet.
+    pub fn game_look(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_look_ms))
+    }
+}
+
+/// The settings of `dev.shipped_build.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.shipped_build_settings", version = 1, default)]
+#[settings(domain = "dev.shipped_build", group = none)]
+pub struct ShippedBuildSettings {
+    /// The build directory of the analysis of the shipped programs, relative to the target
+    /// directory of the workspace and under it: apart from the build of the step `release`,
+    /// which it never touches. Folder names only, never `..`, never absolute: a file a build
+    /// script made there is told by the target directory.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("shipped-check"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/design/workspace.md, amendment 46, points 5 and 12)",
+              sources = "project", writer = author)]
+    pub target_dir: String,
+}
+
+/// The settings of `dev.test_shaders.generate` (docs/design/workspace.md, amendment 49, point 2).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.test_shaders_settings", version = 1, default)]
+#[settings(domain = "dev.test_shaders", group = none)]
+pub struct TestShadersSettings {
+    /// The sources of the test shaders, relative to the root of the repository: each a folder,
+    /// whose `.slang` files are read, or one `.slang` file. A path where nothing lies yet gives
+    /// no source.
+    #[reflect(length(1..=16), path)]
+    #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
+              machine = none,
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/design/gpu.md, amendment 62, line 8 (c); docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub sources: SettingList<String>,
+
+    /// The folder of the sealed package, relative to the target directory Cargo gives and under
+    /// it: folder names only, never `..`, never absolute. `cargo clean` removes it with the
+    /// builds.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("t3dd-test-shaders"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which follows CARGO_TARGET_DIR, --target-dir and build.target-dir and goes with cargo clean (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub target_dir: String,
+
+    /// The compiler of the shaders, `slangc`, by its path; empty: the variable `T3DD_SLANGC`;
+    /// either read from the root of the repository when it is relative; neither: the first
+    /// `slangc` of the `PATH`. A path named that is not a file fails the seal.
+    #[reflect(length(0..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub slangc: String,
 }
 
 /// The settings of `dev.crate_graph.check`.
@@ -147,7 +263,31 @@ impl BuildTimeSettings {
 
     /// The lines of its log the error of a failed build shows, as a count.
     pub fn shown_log_lines(&self) -> usize {
-        usize::try_from(self.failed_log_lines).unwrap_or(usize::MAX)
+        count_of(self.failed_log_lines)
+    }
+
+    /// How many times the stop of a timed build tries each reading of the processes, never none.
+    pub fn stop_tries(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_reads).ok_or_else(|| out_of_bounds(Self::STOP_READS))
+    }
+
+    /// How many rounds the stop of a timed build makes at most on Windows, never none.
+    pub fn stop_round_count(&self) -> crate::error::Result<NonZeroU32> {
+        NonZeroU32::new(self.stop_rounds).ok_or_else(|| out_of_bounds(Self::STOP_ROUNDS))
+    }
+
+    /// The pause between two looks at a timed build answered for as frozen, never none; read
+    /// under Unix, where the tool waits so.
+    #[cfg(any(unix, test))]
+    pub fn frozen_poll(&self) -> crate::error::Result<Duration> {
+        NonZeroU32::new(self.frozen_poll_ms)
+            .map(|ms| Duration::from_millis(u64::from(ms.get())))
+            .ok_or_else(|| out_of_bounds(Self::FROZEN_POLL_MS))
+    }
+
+    /// The pause between two tries of a reading of the processes by the stop of a timed build.
+    pub fn stop_read_pause(&self) -> Duration {
+        Duration::from_millis(u64::from(self.stop_read_pause_ms))
     }
 
     /// The pieces in which the end of a log is read, never empty.
@@ -218,6 +358,49 @@ pub struct BuildTimeSettings {
               origin = "reasoning: a few pages of memory read once for the lines a failed build shows",
               sources = "project", writer = author)]
     pub log_read_chunk_bytes: u32,
+
+    /// How many times the stop of a timed build past its longest time
+    /// (`dev.build_time.trial_timeout_seconds`) tries each reading of the list of the processes
+    /// before it gives that reading up, a pause of `dev.build_time.stop_read_pause_ms` between two
+    /// tries: a reading that fails is tried again; when every try fails, the processes the freeze
+    /// reached are ended as they are, their numbers held. On Windows, it also bounds the launches
+    /// of `taskkill` that could not be made, with the same pause. Never 0, which would read
+    /// nothing. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_READS_LEAST..=u32::MAX), unit = "count(readings)")]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: a reading of the processes fails when the system refuses for a moment to start a program or to make a file (EAGAIN, a table of processes or of files full); bash tries a fork refused so again, after a pause; three tries, two pauses, outlast such a moment without holding a stop long",
+              sources = "project", writer = author)]
+    pub stop_reads: u32,
+
+    /// The pause, in milliseconds, between two tries of a reading of the processes by the stop of
+    /// a timed build (`dev.build_time.stop_reads`): the time for a refusal of the system to pass.
+    /// 0: tried again at once. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: bash pauses a second before it tries again a fork the system refused for a moment (EAGAIN), the time for programs to end and give back their places; a stop that already passed its limit waits that once more at most twice",
+              sources = "project", writer = author)]
+    pub stop_read_pause_ms: u32,
+
+    /// How many rounds the stop of a timed build makes at most on Windows, which cannot freeze a
+    /// process: each round reads the processes and ends what descends from the build that was
+    /// not ended yet, until a reading shows nothing new. Never 0, which would end nothing. Read
+    /// by the tool alone, never by a bench nor a series.
+    #[reflect(range(STOP_ROUNDS_LEAST..=u32::MAX), unit = "count(rounds)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: a build starts at most four generations of processes below Cargo (a build script or the compiler, the driver of the linker, the linker); a round ends at least the generation started since the reading before, so four rounds end the deepest tree, and a fifth sees nothing new",
+              sources = "project", writer = author)]
+    pub stop_rounds: u32,
+
+    /// The pause, in milliseconds, between two looks at a timed build the system answers for as
+    /// frozen rather than ended, while the tool waits for its end without taking it back (macOS
+    /// answers so for a build the stop of a build past its limit froze): how late the end of that
+    /// build is seen. Never 0, which would look without a pause. Read by the tool alone, never by
+    /// a bench nor a series.
+    #[reflect(range(FROZEN_POLL_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 50, machine = none,
+              origin = "reasoning: the wait of CPython for a child with a time limit (subprocess, Popen._wait) looks at it with a pause that doubles from half a millisecond up to 50 ms; 50 ms is a look that costs nothing, and a delay nobody sees beside a stop that already passed its limit",
+              sources = "project", writer = author)]
+    pub frozen_poll_ms: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -226,7 +409,7 @@ pub struct BuildTimeSettings {
 /// §15.12, §15.19). The rule of `bench_runner`, written once there.
 fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
     let cores: Vec<u64> = view
-        .levels("cpu.levels")
+        .levels(t3dd_settings::fact_names::CPU_LEVELS)
         .iter()
         .map(|level| u64::from(level.max))
         .collect();
@@ -385,6 +568,51 @@ pub fn machine_value(
     Ok(value)
 }
 
+/// The settings `settings` of the machine side as their variables would hold them, by the
+/// variable of each, from the settings resolved in `resolved` ([`machine_value`]).
+pub fn machine_values<'s>(
+    resolved: &Resolved,
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+) -> crate::error::Result<Vec<(&'static str, String)>> {
+    let bench: BenchSettings = resolved.set();
+    settings
+        .into_iter()
+        .map(|setting| {
+            machine_value(resolved, &bench, setting).map(|value| (setting.variable, value))
+        })
+        .collect()
+}
+
+/// Refuses (2) a variable of the machine side among `settings` set in the environment
+/// (`is_set` says whether one is): the command `command` gives the settings of the machine from
+/// its arguments and the project file, and the variable would be taken for one, or have no
+/// effect, said by no one. The message names the argument that replaces each.
+pub fn refuse_machine_variables<'s>(
+    settings: impl IntoIterator<Item = &'s bench_runner::SettingName>,
+    command: &str,
+    is_set: &dyn Fn(&str) -> bool,
+) -> crate::error::Result<()> {
+    let set: Vec<String> = settings
+        .into_iter()
+        .filter(|setting| is_set(setting.variable))
+        .map(|setting| format!("{} (give the argument {})", setting.variable, setting.key))
+        .collect();
+    if set.is_empty() {
+        return Ok(());
+    }
+    Err(crate::error::Error::Usage(format!(
+        "{command} reads the settings of the machine from its arguments and the project file, \
+         not from the environment; unset {}",
+        set.join(", ")
+    )))
+}
+
+/// Whether the variable `name` is set in the environment of the process: what a command and its
+/// dry run refuse alike ([`refuse_machine_variables`]).
+pub fn set_in_environment(name: &str) -> bool {
+    std::env::var_os(name).is_some()
+}
+
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
     SettingList::of(&listed_names(machine_text(setting)))
@@ -410,7 +638,7 @@ pub struct BenchSettings {
     /// the levels of cores read on the machine, 100 % for each logical core of every level but
     /// the fastest; `auto` asks for the rule.
     #[reflect(range(LOAD_LIMIT_LEAST..=u32::MAX), unit = "percent")]
-    #[setting(default = derived(bench_load_limit_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(bench_load_limit_rule, reads = [CPU_LEVELS]),
               origin = "fact: cpu.levels",
               sources = "project, session", writer = author)]
     pub load_limit_percent: u32,
@@ -430,14 +658,13 @@ pub struct BenchSettings {
     pub poll_seconds: u32,
 
     /// The pause for the chip to cool after the builds of a bench, before the wait. A bench
-    /// run by hand reads only its variable of the machine side, `T3DD_BENCH_COOLDOWN_SECONDS`:
-    /// no command of the tool runs a bench with the settings resolved yet, so the value the
-    /// project file gives here does not reach it. Never read by a series, which builds nothing
-    /// before its wait.
+    /// run by `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_COOLDOWN_SECONDS`; a bench run by hand reads only that variable. Never read
+    /// by a series, which builds nothing before its wait.
     #[reflect(range(0..=u32::MAX), unit = "s")]
     #[setting(default = COOLDOWN_DEFAULT, machine = none,
               origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub cooldown_seconds: u32,
 
     /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
@@ -496,27 +723,94 @@ pub struct BenchSettings {
     /// run: read by `prep-ecs`, by the measured programs of `prep-memoire`, `prep-pistes` and
     /// `prep-temps-rationnel`, by the probe of the benches of the commands, and as the default of
     /// their own count by `prep-frame-attente` and `prep-reglages-lecture`; the probe of
-    /// `prep-ordonnanceur` keeps its own count. A bench run by hand reads only its variable of the
-    /// machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`: no command of the tool runs a bench with the
-    /// settings resolved yet, so the value the project file gives here does not reach it. Never
-    /// read by a series, which reads no step.
+    /// `prep-ordonnanceur` keeps its own count. A bench run by `dev.bench.run` is given it by its
+    /// variable of the machine side, `T3DD_BENCH_CLOCK_STEP_CHANGES`; a bench run by hand reads
+    /// only that variable. Never read by a series, which reads no step.
     #[reflect(range(CLOCK_STEP_CHANGES_LEAST..=CLOCK_STEP_CHANGES_MOST), unit = "count(changes)")]
     #[setting(default = CLOCK_STEP_CHANGES_DEFAULT, machine = none,
               origin = "reasoning: enough changes to see both readings of a step that is not a whole number of nanoseconds many times over, read once, out of what is measured (bench/shared/src/clock.rs)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub clock_step_changes: u32,
 
     /// The factor of the noise rule of every verdict a bench gives, in thousandths of the
     /// larger interquartile range of the two values: a gap is read only past it. Read once by
-    /// each process of a bench, and written in the rule of each result. A bench run by hand
-    /// reads only its variable of the machine side, `T3DD_BENCH_NOISE_IQR_PERMILLE`: no command
-    /// of the tool runs a bench with the settings resolved yet, so the value the project file
-    /// gives here does not reach it. Never read by a series, which gives no verdict of the rule.
+    /// each process of a bench, and written in the rule of each result. A bench run by
+    /// `dev.bench.run` is given it by its variable of the machine side,
+    /// `T3DD_BENCH_NOISE_IQR_PERMILLE`; a bench run by hand reads only that variable. Never read
+    /// by a series, which gives no verdict of the rule.
     #[reflect(range(NOISE_IQR_LEAST..=NOISE_IQR_MOST), unit = "count(thousandths)")]
     #[setting(default = NOISE_IQR_DEFAULT, machine = none,
               origin = "reasoning: the common rule of the reports, two interquartile ranges, so that every report reads verdicts of one rule (DEC-103)",
-              sources = "project", writer = author)]
+              sources = "project, session", writer = author)]
     pub noise_iqr_permille: u32,
+
+    /// How long `dev.bench.run` still reads the error stream of a bench once everything the
+    /// bench wrote before its end was read, whatever this grace: what a program the bench left
+    /// running writes then, until it lets the stream go; such a program never holds the run
+    /// longer. 0: the run answers as soon as what the bench wrote is read. Read by the tool
+    /// alone, never by a bench nor a series.
+    #[reflect(range(0..=u32::MAX), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: what a bench writes before its end is always read, up to the mark the tool writes once it saw it ended; what comes later is a program it left running, which a second is enough to hear out and which the run does not wait for longer",
+              sources = "project", writer = author)]
+    pub read_after_end_ms: u32,
+
+    /// How often `dev.bench.run` looks whether the bench ended while its error stream says
+    /// nothing: how late the end of a bench whose stream a program it left running still holds
+    /// is seen, before the grace of `dev.bench.read_after_end_ms`. Never 0, which would look
+    /// without a pause. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a look is one call to the system, nothing beside a bench that runs for minutes, and a tenth of a second is soon enough for a person waiting for the answer",
+              sources = "project", writer = author)]
+    pub end_look_ms: u32,
+
+    /// The longest `dev.bench.run` waits, once the bench was seen ended, for the mark it then
+    /// writes on the error stream of the bench, behind everything the bench wrote: only the
+    /// bound of a defect, a system that did not keep the mark whole among the writes of a
+    /// program the bench left running. Past it, the run goes on to the grace of
+    /// `dev.bench.read_after_end_ms` and warns that the last lines of the bench may be missing.
+    /// Never 0, which would give up the mark before the thread that reads the stream can read
+    /// it. Read by the tool alone, never by a bench nor a series.
+    #[reflect(range(END_MARK_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: the mark comes as soon as the thread that reads the stream reads what is before it, a fraction of a second even on a loaded machine; a minute is only reached by a mark a system cut, and a run that waits a minute for it is still short beside a bench",
+              sources = "project", writer = author)]
+    pub end_mark_wait_ms: u32,
+}
+
+/// Setting bound (dev.bench.end_look_ms): the least step between two looks at a bench, a
+/// millisecond: a step of nothing would look without a pause.
+pub const END_LOOK_LEAST: u32 = 1;
+
+/// Setting bound (dev.bench.end_mark_wait_ms): the least wait for the mark of the end of a
+/// bench, a millisecond: a wait of nothing would give the mark up before it is read.
+pub const END_MARK_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.frozen_poll_ms): the shortest pause between two looks at a
+/// frozen build, a millisecond: a pause of nothing would look without a pause.
+pub const FROZEN_POLL_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.stop_rounds): the fewest rounds of the stop of a timed build on
+/// Windows, one: no round would end nothing, the build included.
+pub const STOP_ROUNDS_LEAST: u32 = 1;
+
+/// Setting bound (dev.build_time.stop_reads): the fewest tries of a reading of the processes by the
+/// stop of a timed build, one: no try would read nothing.
+pub const STOP_READS_LEAST: u32 = 1;
+
+impl HardcodedSettings {
+    /// How many threads read the files, one per core of the machine when 0: the setting, as a
+    /// count of threads, a value past `usize` taken as the most.
+    pub fn thread_count(&self) -> usize {
+        count_of(self.threads)
+    }
+}
+
+/// The count a setting of `u32` gives, a value past `usize` taken as the most: the one
+/// conversion of a count of the settings of the tooling.
+pub(crate) fn count_of(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 /// The settings of `dev.conformity.check`.
@@ -525,7 +819,7 @@ pub struct BenchSettings {
 #[settings(domain = "dev.conformity", group = none)]
 pub struct ConformitySettings {
     /// How many threads read the files: one per core the machine has when 0; 1 while a bench
-    /// holds the machine. Never more threads than batches of files.
+    /// holds the machine. Never more threads than the cores read, nor than batches of files.
     #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
     #[setting(default = CONFORMITY_THREADS_DEFAULT, machine = none,
               origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
@@ -555,14 +849,13 @@ pub struct ConformitySettings {
 impl ConformitySettings {
     /// The settings of the conformity check these values give.
     pub fn check_settings(&self) -> crate::error::Result<conformity_check::Settings> {
-        let count = |value: u32| usize::try_from(value).unwrap_or(usize::MAX);
         Ok(conformity_check::Settings {
-            threads: count(self.threads),
+            threads: count_of(self.threads),
             // The range of the setting refuses 0 when it is resolved; the type of the check
             // holds the same bound, and a value of none that came by another way is said here.
-            files_per_batch: std::num::NonZeroUsize::new(count(self.files_per_batch))
+            files_per_batch: std::num::NonZeroUsize::new(count_of(self.files_per_batch))
                 .ok_or_else(|| out_of_bounds(Self::FILES_PER_BATCH))?,
-            header_stem_chars: count(self.header_stem_chars),
+            header_stem_chars: count_of(self.header_stem_chars),
         })
     }
 }
@@ -593,6 +886,8 @@ pub struct CheckSettings {
 pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
     SettingsCoverageSettings::DECL,
+    ShippedBuildSettings::DECL,
+    TestShadersSettings::DECL,
     CrateGraphSettings::DECL,
     BuildTimeSettings::DECL,
     BenchSettings::DECL,
@@ -632,6 +927,139 @@ impl Session {
                 argument: crate::commands::saturated(self.values.len()),
             });
         }
+    }
+}
+
+/// The arguments of the wait for a quiet machine, the settings `dev.bench.*` of the machine side
+/// a bench run and a series both read, each named by the key of its setting
+/// (`bench_runner::SETTINGS`); `None` where the call gives none. Flattened into the arguments of
+/// `dev.bench.run` and of `dev.build_time.run_series`: the one writing of these arguments and of
+/// their reading.
+#[command_args]
+#[reflect(name = "dev.bench_wait_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineWaitArgs {
+    /// The load the other programs may take, in percent of one core, or `auto`, the rule on
+    /// the levels of cores read on the machine (`dev.bench.load_limit_percent`: 100 % for each
+    /// logical core of every level but the fastest, 100 % on a machine of one level).
+    pub load_limit_percent: Option<String>,
+    /// The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`).
+    #[reflect(unit = "s")]
+    pub wait_limit_seconds: Option<u32>,
+    /// The pause between two looks at the load (`dev.bench.poll_seconds`).
+    #[reflect(unit = "s")]
+    pub poll_seconds: Option<u32>,
+}
+
+impl MachineWaitArgs {
+    /// Gives `session` the values of these arguments; refused (2) a load limit that is neither
+    /// `auto` nor a whole number.
+    pub fn give(&self, session: &mut Session) -> crate::error::Result<()> {
+        match self.load_limit_percent.as_deref() {
+            None => {}
+            Some(bench_runner::DERIVED) => session.rule(BenchSettings::LOAD_LIMIT_PERCENT),
+            Some(text) => session.give(
+                BenchSettings::LOAD_LIMIT_PERCENT,
+                Some(text.parse::<u32>().map_err(|_| {
+                    crate::error::Error::Usage(format!(
+                        "`{}` is `{}` or a whole number of percent that holds in 32 bits: `{text}` \
+                         is not (the setting {} then holds a number to its bounds)",
+                        bench_runner::LOAD_LIMIT.key,
+                        bench_runner::DERIVED,
+                        BenchSettings::LOAD_LIMIT_PERCENT
+                            .decl()
+                            .map_or(bench_runner::LOAD_LIMIT.key, |decl| decl.name)
+                    ))
+                })?),
+            ),
+        }
+        session.give(BenchSettings::WAIT_LIMIT_SECONDS, self.wait_limit_seconds);
+        session.give(BenchSettings::POLL_SECONDS, self.poll_seconds);
+        Ok(())
+    }
+}
+
+/// The arguments of what the machine side watches beside a measure, the settings `dev.bench.*`
+/// a bench run and a series both read, each named by the key of its setting; `None` where the
+/// call gives none. Flattened into the arguments of `dev.bench.run` and of
+/// `dev.build_time.run_series`.
+#[command_args]
+#[reflect(name = "dev.bench_watch_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineWatchArgs {
+    /// Whether a compiler may run beside the measure (`dev.bench.allow_compilers`).
+    pub allow_compilers: Option<bool>,
+    /// The programs that compile (`dev.bench.compilers`).
+    pub compilers: Option<Vec<String>>,
+    /// The programs that are another bench (`dev.bench.tools`).
+    pub tools: Option<Vec<String>>,
+    /// The busiest programs written in the conditions (`dev.bench.listed_processes`).
+    pub listed_processes: Option<u32>,
+    /// The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`).
+    pub thermal_pressure_limit: Option<u32>,
+    /// How close, in percent, a value read for a core must be to the greatest of a level to be
+    /// of it (`dev.bench.same_level_percent`).
+    #[reflect(unit = "percent")]
+    pub same_level_percent: Option<u32>,
+}
+
+impl MachineWatchArgs {
+    /// Gives `session` the values of these arguments.
+    pub fn give(&self, session: &mut Session) {
+        session.give(BenchSettings::ALLOW_COMPILERS, self.allow_compilers);
+        session.give(
+            BenchSettings::COMPILERS,
+            self.compilers.as_deref().map(SettingList::of),
+        );
+        session.give(
+            BenchSettings::TOOLS,
+            self.tools.as_deref().map(SettingList::of),
+        );
+        session.give(BenchSettings::LISTED_PROCESSES, self.listed_processes);
+        session.give(
+            BenchSettings::THERMAL_PRESSURE_LIMIT,
+            self.thermal_pressure_limit,
+        );
+        session.give(BenchSettings::SAME_LEVEL_PERCENT, self.same_level_percent);
+    }
+}
+
+/// The arguments of every setting of the machine side, `dev.bench.*`, that a bench run reads,
+/// each named by the key of its setting; `None` where the call gives none: the wait and the watch
+/// a series reads too, and the three only a bench reads, each in its place among them.
+#[command_args]
+#[reflect(name = "dev.bench_machine_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MachineArgs {
+    /// The wait for a quiet machine.
+    #[reflect(flatten)]
+    pub wait: MachineWaitArgs,
+    /// The pause for the chip to cool after the builds of the bench
+    /// (`dev.bench.cooldown_seconds`).
+    #[reflect(unit = "s")]
+    pub cooldown_seconds: Option<u32>,
+    /// What the machine side watches beside the measure.
+    #[reflect(flatten)]
+    pub watch: MachineWatchArgs,
+    /// The changes of the clock the bench reads for its step (`dev.bench.clock_step_changes`).
+    #[reflect(unit = "count(changes)")]
+    pub clock_step_changes: Option<u32>,
+    /// The factor of the noise rule, in thousandths of the larger interquartile range
+    /// (`dev.bench.noise_iqr_permille`).
+    #[reflect(unit = "count(thousandths)")]
+    pub noise_iqr_permille: Option<u32>,
+}
+
+impl MachineArgs {
+    /// Gives `session` the values of these arguments, in their order; refused (2) a load limit
+    /// that is neither `auto` nor a whole number.
+    pub fn give(&self, session: &mut Session) -> crate::error::Result<()> {
+        self.wait.give(session)?;
+        session.give(BenchSettings::COOLDOWN_SECONDS, self.cooldown_seconds);
+        self.watch.give(session);
+        session.give(BenchSettings::CLOCK_STEP_CHANGES, self.clock_step_changes);
+        session.give(BenchSettings::NOISE_IQR_PERMILLE, self.noise_iqr_permille);
+        Ok(())
     }
 }
 
@@ -676,10 +1104,15 @@ impl Resolved {
         }
     }
 
-    /// The registry, for the test of the coverage of the declarations.
-    #[cfg(test)]
+    /// The registry: what the commands `dev.setting.*` answer from, by the functions of the host.
     pub fn registry(&self) -> &SettingsRegistry {
         &self.registry
+    }
+
+    /// The registry, lent to judge values for a file of the author (`author_values_to_set`),
+    /// which gives it back as it was.
+    pub fn registry_mut(&mut self) -> &mut SettingsRegistry {
+        &mut self.registry
     }
 }
 
@@ -693,9 +1126,44 @@ fn declaration_of<S: SettingSetValue + Reflected + Default>() -> &'static Settin
 /// value of the session the setting refuses answers `invalid_arguments`; a project file that
 /// does not read, or an entry of it refused, [`PROJECT_FILE_INVALID`].
 pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError> {
+    let (resolved, refused) = resolve_with(root, session, false)?;
+    if let Some((path, _, error)) = refused.errors.first() {
+        return Err(project_error(format!(
+            "{path}, line {}: {} ({})",
+            error.at.line, error.message, error.code
+        )));
+    }
+    Ok(resolved)
+}
+
+/// What the project file holds that the settings refuse, when it is read back whole
+/// ([`read_back`]): each fault with its file and its layer, those of its reading first.
+#[derive(Default)]
+pub struct Refused {
+    /// How many of `errors`, at their start, are faults of the reading of the file.
+    pub read: usize,
+    /// The faults: those of the reading, then the entries the registry refused.
+    pub errors: Vec<(Box<str>, FileLayer, FileError)>,
+}
+
+/// The settings of the tooling for the repository at `root`, without a session, read back after
+/// a write: an entry refused does not refuse the file, it is said in [`Refused`], as the host
+/// says the entries of a file it reads back. A file that cannot be read at all, or that is not
+/// text, still answers [`PROJECT_FILE_INVALID`].
+pub fn read_back(root: &Path) -> Result<(Resolved, Refused), CommandError> {
+    resolve_with(root, &Session::new(), true)
+}
+
+/// The settings of the tooling for `root` and `session`, and what the project file holds that
+/// they refuse; a fault of the reading of the file refuses it unless `admitted`.
+fn resolve_with(
+    root: &Path,
+    session: &Session,
+    admitted: bool,
+) -> Result<(Resolved, Refused), CommandError> {
     let mut builder = tooling_builder()
         .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
-    if let Some(parsed) = project_file(root, &builder)? {
+    if let Some(parsed) = project_file(root, &builder, admitted)? {
         builder.add_source_file(parsed);
     }
     builder.add_command_line(&session.values);
@@ -703,7 +1171,7 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
         let named = match &error {
             t3dd_settings::SettingsError::CommandLine { argument, .. } => session
                 .values
-                .get(usize::try_from(*argument).unwrap_or(usize::MAX))
+                .get(count_of(*argument))
                 .map(|value| format!("`{}`: ", value.target)),
             _ => None,
         };
@@ -714,12 +1182,29 @@ pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError>
             Vec::new(),
         )
     })?;
-    if let Some((path, error)) = report.file_errors.first() {
-        return Err(project_error(format!(
-            "{path}, line {}: {} ({})",
-            error.at.line, error.message, error.code
-        )));
-    }
+    // The faults of the reading of the project file, the only file, counted by the freeze as a
+    // swap of the host counts them: its errors come first.
+    let read = report
+        .read_errors
+        .iter()
+        .find(|(path, _)| &**path == PROJECT_FILE)
+        .map_or(0, |(_, read)| *read);
+    Ok((
+        Resolved { registry },
+        Refused {
+            read,
+            errors: report.file_errors,
+        },
+    ))
+}
+
+/// The settings of the tooling at their declared defaults, without the project file nor a
+/// session: what the schema of the settings is made from, which no value given changes, so that
+/// a file that does not read never stops the writing of the schema that helps to correct it.
+pub fn declared() -> Result<Resolved, CommandError> {
+    let (registry, _) = tooling_builder()
+        .and_then(SettingsBuilder::freeze)
+        .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
     Ok(Resolved { registry })
 }
 
@@ -733,9 +1218,11 @@ fn tooling_builder() -> Result<SettingsBuilder, t3dd_settings::SettingsError> {
 }
 
 /// The project file of the repository at `root`, read for `builder`; `None` when there is none.
+/// A fault of its reading refuses it, unless `admitted`: it is then kept with the file.
 fn project_file(
     root: &Path,
     builder: &SettingsBuilder,
+    admitted: bool,
 ) -> Result<Option<t3dd_settings::ParsedSettingsFile>, CommandError> {
     let path = root.join(PROJECT_FILE);
     let text = match fs::read(&path) {
@@ -765,7 +1252,7 @@ fn project_file(
         builder.decl_index(),
         &RegistrySettings::default(),
     );
-    if let Some(error) = parsed.errors.first() {
+    if let Some(error) = parsed.errors.first().filter(|_| !admitted) {
         return Err(project_error(format!(
             "{PROJECT_FILE}, line {}: {} ({})",
             error.at.line, error.message, error.code
@@ -775,7 +1262,7 @@ fn project_file(
 }
 
 /// The error of a project file that does not read.
-fn project_error(text: String) -> CommandError {
+pub fn project_error(text: String) -> CommandError {
     CommandError::built(
         PROJECT_FILE_INVALID,
         &crate::commands::BUILT,
@@ -819,7 +1306,7 @@ mod tests {
     use crate::test_support::TemporaryDirectory;
 
     /// The root of a repository with no project file.
-    fn bare() -> crate::error::Result<TemporaryDirectory> {
+    fn bare() -> TemporaryDirectory {
         TemporaryDirectory::create("settings")
     }
 
@@ -830,11 +1317,20 @@ mod tests {
         let settings = super::BuildTimeSettings {
             trials: 0,
             log_read_chunk_bytes: 0,
+            stop_reads: 0,
+            stop_rounds: 0,
+            frozen_poll_ms: 0,
             ..super::BuildTimeSettings::default()
         };
         for refused in [
             settings.timed_builds().err().map(|error| error.to_string()),
             settings.log_chunk().err().map(|error| error.to_string()),
+            settings.stop_tries().err().map(|error| error.to_string()),
+            settings
+                .stop_round_count()
+                .err()
+                .map(|error| error.to_string()),
+            settings.frozen_poll().err().map(|error| error.to_string()),
         ] {
             assert!(
                 refused
@@ -844,7 +1340,13 @@ mod tests {
             );
         }
         let defaults = super::BuildTimeSettings::default();
-        assert!(defaults.timed_builds().is_ok() && defaults.log_chunk().is_ok());
+        assert!(
+            defaults.timed_builds().is_ok()
+                && defaults.log_chunk().is_ok()
+                && defaults.stop_tries().is_ok()
+                && defaults.stop_round_count().is_ok()
+                && defaults.frozen_poll().is_ok()
+        );
     }
 
     /// An empty list of the machine side gives no name, never one empty name.
@@ -857,7 +1359,7 @@ mod tests {
 
     #[test]
     fn the_defaults_are_the_declared_ones() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -870,7 +1372,9 @@ mod tests {
                 "crates/*/src",
                 "xtask/src",
                 "tools/*/src",
-                "bench/shared/src"
+                "examples/*/src",
+                "bench/*/src",
+                "bench/*/*/src"
             ]
         );
         let check: CheckSettings = resolved.set();
@@ -903,9 +1407,13 @@ mod tests {
                 build_time.trials,
                 build_time.failed_log_lines,
                 build_time.log_read_chunk_bytes,
-                build_time.trial_timeout_seconds
+                build_time.trial_timeout_seconds,
+                build_time.stop_reads,
+                build_time.stop_read_pause_ms,
+                build_time.stop_rounds,
+                build_time.frozen_poll_ms
             ),
-            (5, 20, 8_192, 0)
+            (5, 20, 8_192, 0, 3, 1_000, 5, 50)
         );
         let graph: CrateGraphSettings = resolved.set();
         assert_eq!(
@@ -923,11 +1431,11 @@ mod tests {
 
     #[test]
     fn the_project_then_the_session_give_their_values() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.hardcoded.allowed_literals\" = [0, 1, 2]\n\"dev.check.shell\" = \"bash\"\n\"dev.bench.load_limit_percent\" = 300\n",
-        )?;
+        );
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let hardcoded: HardcodedSettings = resolved.set();
         assert_eq!(
@@ -949,7 +1457,7 @@ mod tests {
 
     #[test]
     fn a_refused_value_is_said() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         // Out of its bounds, from the session: invalid arguments, the setting named.
         let mut session = Session::new();
         session.give(BenchSettings::THERMAL_PRESSURE_LIMIT, Some(9_u32));
@@ -973,7 +1481,7 @@ mod tests {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.conformity.header_stem_chars\" = 4\n",
             "this is not toml",
         ] {
-            root.write(PROJECT_FILE, text)?;
+            root.write(PROJECT_FILE, text);
             let refused = resolve(root.path(), &Session::new()).err();
             assert!(
                 refused
@@ -1012,7 +1520,7 @@ mod tests {
     #[test]
     fn the_table_of_the_manual_says_what_the_declarations_give() -> crate::error::Result<()> {
         use bench_runner::serde_json::{self, Value};
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let catalog = t3dd_settings::commands::SettingsCatalog::freeze(resolved.registry());
         let schema: Value =
@@ -1112,7 +1620,7 @@ mod tests {
     #[test]
     fn the_bounds_of_the_counts_of_the_machine_side_are_those_of_the_benches()
     -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let greatest = u64::from(u32::MAX);
         for (setting, key, least, most) in [
             (
@@ -1176,7 +1684,7 @@ mod tests {
                 root.write(
                     PROJECT_FILE,
                     &format!("format = \"t3dd.settings.v1\"\n\n[values]\n\"{name}\" = {value}\n"),
-                )?;
+                );
                 let tool_takes = resolve(root.path(), &Session::new()).is_ok();
                 assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
                 assert_eq!(
@@ -1195,7 +1703,7 @@ mod tests {
     /// synthetic machine.
     #[test]
     fn every_setting_of_the_tooling_is_covered() -> crate::error::Result<()> {
-        let root = bare()?;
+        let root = bare();
         let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
         let registry = resolved.registry();
         let index = registry.decl_index();

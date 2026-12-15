@@ -9,45 +9,43 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use t3dd_base::test_support::{TEST_RUN_LIMIT, TestFolder};
+use t3dd_engine::test_support::{launch_arguments, user_config_folder, user_folders};
 use t3dd_settings::Source;
 use t3dd_settings::commands::DEV_USER_FOLDER;
 use t3dd_settings::file::PLAYER_FILE_NAME;
 
-/// Numbers the folders of the tests apart.
-static FOLDERS: AtomicU64 = AtomicU64::new(0);
-
 /// The version of the protocol the client asks.
 const PROTOCOL: &str = "2025-06-18";
-
-/// How long a test waits for a message before it says the program is stuck: a bound that only
-/// stops a test that would never end, far past any answer, never a wait a test needs.
-const STUCK: Duration = Duration::from_secs(120);
 
 /// The name of the folder of the project, in the folder of a test.
 const PROJECT_FOLDER: &str = "project";
 
 /// A project of a test, removed at the end.
 struct Project {
-    root: PathBuf,
+    root: TestFolder,
 }
 
 impl Project {
     /// The folder of the project.
     fn folder(&self) -> PathBuf {
-        self.root.join(PROJECT_FOLDER)
+        self.root().join(PROJECT_FOLDER)
+    }
+
+    /// The folder of the test.
+    fn root(&self) -> &Path {
+        self.root.path()
     }
 
     /// The file of the player of the project, under the folder `folder` of the configuration
     /// folder of the user: one file per project, named by the folder of the project.
     fn player_file(&self, folder: &str) -> PathBuf {
-        self.root
-            .join("user")
+        user_config_folder(self.root())
             .join(folder)
             .join(PROJECT_FOLDER)
             .join(PLAYER_FILE_NAME)
@@ -56,24 +54,21 @@ impl Project {
     /// A project whose file of settings holds `project_toml`, when given.
     fn new(project_toml: Option<&str>) -> Self {
         let project = Self {
-            root: std::env::temp_dir().join(format!(
-                "t3dd-settings-host-{}-{}",
-                std::process::id(),
-                FOLDERS.fetch_add(1, Ordering::Relaxed)
-            )),
+            root: TestFolder::new("t3dd-settings-host"),
         };
-        let settings = project.folder().join("settings");
-        let made = ["user", "data", "cache"]
-            .map(|folder| project.root.join(folder))
+        let settings = project.folder().join(t3dd_settings::SETTINGS_FOLDER);
+        let made = user_folders(project.root())
+            .map(|(_, folder)| folder)
             .into_iter()
-            .chain([settings.clone()]);
+            .chain([settings]);
         for folder in made {
             if let Err(error) = std::fs::create_dir_all(folder) {
                 panic!("the folder of a test is made: {error}");
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(settings.join("project.toml"), text)
+            && let Err(error) =
+                std::fs::write(project.folder().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }
@@ -82,20 +77,10 @@ impl Project {
 
     /// The arguments of a launch on this project, then `more`.
     fn arguments(&self, more: &[&str]) -> Vec<String> {
-        let fact =
-            |name: &str, folder: &Path| format!("--fact={name}={:?}", folder.display().to_string());
-        let mut arguments = vec![
-            String::from("--project"),
-            self.folder().display().to_string(),
-            fact("os.user_config_dir", &self.root.join("user")),
-            fact("os.user_data_dir", &self.root.join("data")),
-            fact("os.user_cache_dir", &self.root.join("cache")),
-            // No reading of the pressure: no timer wakes the loop, only the calls deposited.
-            String::from("--set"),
-            String::from("memory.pressure.poll_interval_ms=0"),
-        ];
-        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
-        arguments
+        // No reading of the pressure: no timer wakes the loop, only the calls deposited.
+        let unwoken = ["--set", "memory.pressure.poll_interval_ms=0"];
+        let given: Vec<&str> = unwoken.iter().chain(more).copied().collect();
+        launch_arguments(self.root(), &self.folder(), &given)
     }
 
     /// The command of the program on this project with `more`.
@@ -119,7 +104,7 @@ impl Project {
 
     /// Writes `text` into the file `name` of the folder of the test.
     fn write(&self, name: &str, text: &str) {
-        if let Err(error) = std::fs::write(self.root.join(name), text) {
+        if let Err(error) = std::fs::write(self.root().join(name), text) {
             panic!("the file of the test is written: {error}");
         }
     }
@@ -166,13 +151,8 @@ impl Host {
             errors_in: Some(errors_in),
             next_id: 0,
             lines: Vec::new(),
+            held: Vec::new(),
         }
-    }
-}
-
-impl Drop for Project {
-    fn drop(&mut self) {
-        let _removed = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -187,6 +167,8 @@ struct Host {
     next_id: u64,
     /// Every line the program wrote on its standard output so far.
     lines: Vec<String>,
+    /// The answers read while another was awaited, kept for their own reading.
+    held: Vec<Value>,
 }
 
 impl Host {
@@ -202,7 +184,7 @@ impl Host {
 
     /// The next line of the standard output, as JSON; `None` at its end.
     fn read(&mut self) -> Option<Value> {
-        match self.lines_in.recv_timeout(STUCK) {
+        match self.lines_in.recv_timeout(TEST_RUN_LIMIT) {
             Ok(line) => {
                 self.lines.push(line.clone());
                 match serde_json::from_str(&line) {
@@ -217,15 +199,33 @@ impl Host {
 
     /// Sends the request `method` and returns its answer.
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.ask(method, params);
+        self.answer(id, method)
+    }
+
+    /// Sends the request `method` without waiting for its answer: its number.
+    fn ask(&mut self, method: &str, params: Value) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        id
+    }
+
+    /// The answer of the request `id`, of the method `method`: kept already, or read now; the
+    /// answers of other requests read meanwhile are kept for their own reading.
+    fn answer(&mut self, id: u64, method: &str) -> Value {
+        if let Some(rank) = self.held.iter().position(|held| held["id"] == json!(id)) {
+            return self.held.swap_remove(rank);
+        }
         while let Some(message) = self.read() {
             if message["id"] == json!(id) {
                 return message;
             }
+            if !message["id"].is_null() {
+                self.held.push(message);
+            }
         }
-        panic!("{method}: the output ended before its answer");
+        panic!("{method} (request {id}): the output ended before its answer");
     }
 
     /// Opens the session of MCP.
@@ -267,12 +267,13 @@ impl Host {
 }
 
 impl Drop for Host {
-    /// The input closed, the program is waited for until its output ends, within `STUCK`: a
-    /// stop that blocks is seen by every test. Past the bound, it is killed, never left.
+    /// The input closed, the program is waited for until its output ends, within the bound of a
+    /// test (`TEST_RUN_LIMIT`): a stop that blocks is seen by every test. Past the bound, it is
+    /// killed, never left.
     fn drop(&mut self) {
         drop(self.input.take());
         let ended = loop {
-            match self.lines_in.recv_timeout(STUCK) {
+            match self.lines_in.recv_timeout(TEST_RUN_LIMIT) {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Disconnected) => break true,
                 Err(RecvTimeoutError::Timeout) => break false,
@@ -459,7 +460,7 @@ fn project_file_checked_at_start() {
     assert!(!status.success(), "a file refused stops the start");
     assert!(lines.is_empty(), "nothing is served: {lines:?}");
     assert!(errors.contains("engine.file_refused"), "{errors}");
-    assert!(errors.contains("settings/project.toml"), "{errors}");
+    assert!(errors.contains(t3dd_settings::PROJECT_FILE), "{errors}");
     let read = Project::new(Some(
         "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n",
     ));
@@ -512,7 +513,7 @@ fn stdout_holds_only_mcp_messages() {
     let (status, errors, lines) = host.finish();
     assert!(status.success(), "{errors}");
     assert!(
-        errors.contains("settings/project.toml"),
+        errors.contains(t3dd_settings::PROJECT_FILE),
         "the warning goes to the standard error: {errors}"
     );
     assert!(!lines.is_empty());
@@ -578,7 +579,7 @@ fn a_session_file_of_the_working_folder_is_read() {
     project.write("relative.toml", &session_file(77));
     project.write("absolute.toml", &session_file(78));
     // The working folder as the program reads it: a link of the temporary folder followed.
-    let working = match std::fs::canonicalize(&project.root) {
+    let working = match std::fs::canonicalize(project.root()) {
         Ok(working) => working,
         Err(error) => panic!("the folder of the test is read: {error}"),
     };
@@ -674,7 +675,7 @@ fn the_folder_of_the_player_written_in_a_file_of_the_session_takes_effect() {
         "format = \"t3dd.settings.v1\"\n[values]\n\"setting.dev_user_dir\" = \"elsewhere\"\n",
     );
     let mut host = project.launch_in(
-        &project.root,
+        project.root(),
         &[
             "--settings-file",
             "./session.toml",
@@ -711,4 +712,86 @@ fn levels_given_that_the_topology_refuses_stop_the_start() {
     assert!(errors.contains("engine.fact_invalid"), "{errors}");
     assert!(errors.contains("cpu.levels"), "{errors}");
     assert!(lines.is_empty(), "nothing is served: {lines:?}");
+}
+
+/// How long a read of events of the tests waits for its event: far past the lot that numbers it,
+/// so that only a read never woken waits it whole.
+const EVENT_WAIT_MS: u64 = 10_000;
+
+/// The share of `EVENT_WAIT_MS` a read woken by its event is answered within: far before its
+/// deadline, far past a lot of the loop.
+const WOKEN_WITHIN_MS: u64 = EVENT_WAIT_MS / 2;
+
+/// The program subscribed to `setting.changed` for its own connection: the topic is read, so
+/// that its events are kept and numbered.
+fn subscribed_to_setting_changed(host: &mut Host) {
+    let subscribed = host.call("event.subscribe", json!({"topics": ["setting.changed"]}));
+    assert_eq!(subscribed["status"], json!("done"), "{subscribed}");
+}
+
+/// The events of `setting.changed` the envelope of an answer of `event.read` gives.
+fn events_read(envelope: &Value) -> Vec<Value> {
+    assert_eq!(envelope["status"], json!("done"), "{envelope}");
+    envelope["result"]["events"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|event| untrusted(&event["topic"]) == "setting.changed")
+        .collect()
+}
+
+/// A write of a setting, then a read of `setting.changed`: the loop of the host sorted its event,
+/// and the read gives it (`docs/design/core.md` amendment 64 point 5). Fault posed: no sorter in
+/// the loop → the read waits to its deadline and gives nothing.
+#[test]
+fn p1_settings_host_sees_setting_changed_through_event_read() {
+    let project = Project::new(None);
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    subscribed_to_setting_changed(&mut host);
+    let written = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    // Waiting, should the read come before the end of the lot of the write: never in vain.
+    let read = host.call(
+        "event.read",
+        json!({"topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS}),
+    );
+    assert_eq!(events_read(&read).len(), 1, "one event told: {read}");
+}
+
+/// Over MCP, end to end: a read of `setting.changed` that waits, then a write of a setting made
+/// after it: the read is answered with the event of the write far before its deadline. The wake
+/// of the endpoint after the sorting is proved, its fault posed, by the unit test of the loop
+/// `a_waiting_event_read_is_served_before_its_deadline` (`crates/t3dd_engine/src/service_only/
+/// tests.rs`): here, a round of the router that the answer of the write asks may come after the
+/// sorting and serve the read as well.
+#[test]
+fn a_waiting_event_read_over_mcp_answers_with_the_write_made_after_it() {
+    let project = Project::new(None);
+    let mut host = project.launch(&["--grant", "control"]);
+    host.initialize();
+    subscribed_to_setting_changed(&mut host);
+    let read = host.ask(
+        "tools/call",
+        json!({"name": "event.read", "arguments": {
+            "topics": ["setting.changed"], "after": 0, "wait_ms": EVENT_WAIT_MS,
+        }}),
+    );
+    let written_at = std::time::Instant::now();
+    let written = host.call(
+        "setting.set",
+        json!({"name": "name.max_bytes", "value": "200"}),
+    );
+    assert_eq!(written["status"], json!("done"), "{written}");
+    let answer = host.answer(read, "tools/call")["result"]["structuredContent"].clone();
+    let waited = written_at.elapsed();
+    assert_eq!(events_read(&answer).len(), 1, "one event told: {answer}");
+    assert!(
+        waited < Duration::from_millis(WOKEN_WITHIN_MS),
+        "the read was answered after {waited:?}, at its deadline"
+    );
 }

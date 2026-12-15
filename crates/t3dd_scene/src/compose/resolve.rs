@@ -31,21 +31,53 @@ use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
 use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
-use crate::settings::{SceneCompositionSettings, SceneDocumentSettings};
+use crate::settings::{SceneCompositionSettings, SceneDocumentSettings, SettingOutOfRange};
 
 /// The bounds of a resolution, from the settings of the scene: made by `from_settings` from
 /// the values the registry resolved and checked, or by `Default` from their declared defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ResolveLimits {
     /// The deepest nesting of instances (`scene.composition.max_depth`).
-    pub max_depth: u32,
+    max_depth: u32,
     /// How many texts of overrides no resolution uses any more the decoded values keep per
     /// text used before they are compacted (`scene.composition.decoded_keep_ratio`;
     /// amendment 16 point 2).
-    pub decoded_keep_ratio: u32,
+    decoded_keep_ratio: u32,
 }
 
 impl ResolveLimits {
+    /// The bounds `max_depth` and `decoded_keep_ratio`, given by hand.
+    ///
+    /// # Errors
+    ///
+    /// A value out of the range its setting declares (`setting.out_of_range`).
+    pub fn new(max_depth: u32, decoded_keep_ratio: u32) -> Result<Self, SettingOutOfRange> {
+        SettingOutOfRange::check(
+            SceneCompositionSettings::MAX_DEPTH,
+            max_depth,
+            &SceneCompositionSettings::MAX_DEPTH_RANGE,
+        )?;
+        SettingOutOfRange::check(
+            SceneCompositionSettings::DECODED_KEEP_RATIO,
+            decoded_keep_ratio,
+            &SceneCompositionSettings::DECODED_KEEP_RATIO_RANGE,
+        )?;
+        Ok(Self {
+            max_depth,
+            decoded_keep_ratio,
+        })
+    }
+
+    /// The deepest nesting of instances.
+    pub fn max_depth(&self) -> u32 {
+        self.max_depth
+    }
+
+    /// The texts of overrides kept unused per text used.
+    pub fn decoded_keep_ratio(&self) -> u32 {
+        self.decoded_keep_ratio
+    }
+
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
         Self::of(&settings.composition)
@@ -1772,6 +1804,7 @@ fn spot(object: Option<StableId>) -> SourceSpot {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::Outcome;
     use t3dd_ecs::TypeRegistry;
 
     use super::*;
@@ -1782,11 +1815,7 @@ mod tests {
     use crate::identity::derived_id;
     use crate::test_support::Shelf;
 
-    fn open(
-        text: &str,
-        types: &FrozenTypes,
-        migrations: &MigrationRegistry,
-    ) -> Result<Document, Box<dyn std::error::Error>> {
+    fn open(text: &str, types: &FrozenTypes, migrations: &MigrationRegistry) -> Outcome<Document> {
         let context = DocumentRead {
             types,
             migrations,
@@ -1804,7 +1833,7 @@ mod tests {
 
     /// The deepest nesting a resolution admits is the one of its setting.
     #[test]
-    fn the_depth_of_a_resolution_follows_its_setting() -> Result<(), Box<dyn std::error::Error>> {
+    fn the_depth_of_a_resolution_follows_its_setting() -> Outcome {
         let types = TypeRegistry::new().freeze()?;
         let migrations = MigrationRegistry::new();
         let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n";
@@ -1843,7 +1872,7 @@ mod tests {
     /// instance, and walks nothing else: not the other objects of the source, not those of
     /// the document resolved.
     #[test]
-    fn base_edit_reprojects_only_touched() -> Result<(), Box<dyn std::error::Error>> {
+    fn base_edit_reprojects_only_touched() -> Outcome {
         let types = TypeRegistry::new().freeze()?;
         let migrations = MigrationRegistry::new();
         let mut source = String::from(
@@ -1916,7 +1945,7 @@ mod tests {
     /// A type the freeze does not know, a key outside its table, is walked for references:
     /// nothing is missed; a type of numbers it knows is not (amendment 25 point 1).
     #[test]
-    fn a_type_the_freeze_does_not_know_is_walked() -> Result<(), Box<dyn std::error::Error>> {
+    fn a_type_the_freeze_does_not_know_is_walked() -> Outcome {
         let socle = TypeRegistry::new().freeze()?;
         let things = crate::document::things()?;
         let pointer = things.type_by_name("test.pointer")?;
@@ -1934,8 +1963,7 @@ mod tests {
     /// The text of an override written again walks its value for references only when its
     /// type can hold one: never for a type of numbers (amendment 23 point 3).
     #[test]
-    fn an_override_of_a_type_without_references_is_not_walked()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn an_override_of_a_type_without_references_is_not_walked() -> Outcome {
         let types = crate::document::things()?;
         let migrations = MigrationRegistry::new();
         let source = "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n\n[[object]]\nid = \"00000000000000aa-0000000000000010\"\norder = \"a0\"\n\n[object.\"test.thing@1\"]\nlevel = 1\n\n[object.\"test.pointer@1\"]\ntarget = \"00000000000000aa-0000000000000010\"\n";

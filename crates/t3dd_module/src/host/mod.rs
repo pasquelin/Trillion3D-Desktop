@@ -13,11 +13,15 @@
 //!   requires runs, and once the graphs in force carry its generation; then the sets of
 //!   settings that changed, the facts it reads that changed, and the service it asked. The flag
 //!   of presence of a module is set present when its installation succeeds, absent at the start
-//!   of its stop. The recipe of the graphs of a new set of modules is built there too.
+//!   of its stop. The recipe of the graphs of a new set of modules is built there too, and the
+//!   values that wait for the reload of a target of a module are told and said there
+//!   (`module_reload`).
 //! - **Trimmed at node S5** (`ModuleHost::trim`), a module whose flag says absent skipped.
 
 mod board;
+mod graph_reload;
 mod history;
+mod module_reload;
 mod prepare_job;
 mod reads;
 mod recipe;
@@ -26,36 +30,42 @@ mod switch_outcomes;
 mod switch_queue;
 mod switch_rules;
 mod waiting;
+mod worlds;
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use t3dd_base::{EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos};
-use t3dd_collections::{BoundedQueue, FastMap, SequencedRing};
+use t3dd_base::{
+    EngineError, KnownModule, ModuleName, MonotonicClock, NanoDuration, Nanos, TrackId,
+};
+use t3dd_collections::{BoundedQueue, FastMap, SequencedRing, WORD_BITS};
 use t3dd_command::{Capabilities, Registry};
 use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
-use t3dd_frame::step::{OwnedStepTarget, StepSystem};
+use t3dd_frame::step::StepSystem;
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
 
-pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub(crate) use board::{
-    SwitchFound, admin_refused, authority_name, blocked_refused, list_busy, required_refused,
+    BoardEntry, StateByte, SwitchFound, admin_refused, authority_name, blocked_refused, list_busy,
+    required_refused,
 };
+pub use board::{ModuleBoard, ModuleDemand, Switch, SwitchDeposit, SwitchSense};
 pub use history::{ChangeCause, ModuleChange, RecordedState};
-pub use recipe::GraphRecipe;
+pub use recipe::{GraphRecipe, RecipeId};
+pub(crate) use serve::drop_caught;
 pub use serve::{ServeLent, ServeReport};
 pub(crate) use switch_outcomes::{Direction, SwitchDecision};
 pub use switch_outcomes::{OutcomeRecord, SwitchOutcome};
 
 use crate::codes;
 use crate::contract::{PreparedModule, PresentModule, RunningModule};
-use crate::declarations::{ModuleDeclarations, declared_twice};
+use crate::declarations::{ModuleDeclarations, declared_twice, declared_twice_by};
+use crate::loading::{HostLoading, LoadingRelay};
 use crate::offer::OfferPlace;
 use crate::order::place;
 use crate::output::{LeftOver, StartOutput};
 use crate::prepare::{OfferList, OfferToTake, PrepareInputs};
-use board::{BoardEntry, DeclaredNames, SwitchBoard};
+use board::{BackgroundValues, DeclaredNames, SwitchBoard};
 use prepare_job::{ModuleShelf, Outcomes};
 use reads::FactReads;
 use recipe::RecipePart;
@@ -68,7 +78,7 @@ use waiting::Waiting;
 /// facade: `module.history_records`, `module.install_budget_fraction`,
 /// `engine.module_prepare_warn_ms`, `task.max_dedicated_threads`,
 /// `module.switch_requests_per_module`, `module.switch_outcomes_kept`,
-/// `module.blocked_reasons_kept`.
+/// `module.blocked_reasons_kept`, `module.background_per_module`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ModuleHostValues {
     /// The changes of state the history keeps.
@@ -89,6 +99,10 @@ pub struct ModuleHostValues {
     /// The distinct reasons of a block the table keeps for the life of the process. Read when
     /// the host is born.
     pub blocked_reasons_kept: usize,
+    /// The works of the background a module holds at once, posted and not taken back yet
+    /// (`module.background_per_module`, declared by the facade): the cases of the shelf of a
+    /// module. Read when the host is born.
+    pub background_per_module: NonZeroUsize,
 }
 
 /// Where the settings of the core of the engine are applied when the host has tracks: node S3
@@ -149,6 +163,9 @@ struct Hosted {
     offered: Vec<Option<Arc<OfferPlace>>>,
     /// Whether its living life was blocked: its next success is said unblocked.
     was_blocked: bool,
+    /// Whether it waits blocked for a fact it needs (`PresentModule::needs`): a change of the
+    /// facts that gives them all asks its preparation again.
+    blocked_on_need: bool,
     /// The module that makes each offer it takes, and the rank of that offer among those it
     /// declares, in the order of `ModuleDeclarations::taken`, resolved at the declaration:
     /// node S3 reads them without a search. `usize::MAX` for none, which the check of the
@@ -165,6 +182,19 @@ struct Hosted {
     due: Option<Nanos>,
     /// The life whose due given already passed was said in the journal: once per life.
     past_due_said: u32,
+    /// Whether the end of a life left a case of its works of the background that a list or a
+    /// cancel held: the ends of every life but the living one are tried again at the next pass
+    /// (`core.md` amendment 88 point 3).
+    works_left: bool,
+}
+
+/// What the host took of the request of one place of the reserve: the use of the place, the word
+/// of the request, and the word of the source of its invocation.
+#[derive(Clone, Copy, Default, Debug)]
+struct TakenPlace {
+    count: u64,
+    request: u64,
+    source: u64,
 }
 
 /// An offer a module takes: the place of the module that makes it, and the rank of the offer
@@ -201,21 +231,33 @@ pub struct ModuleHost {
     lives: u32,
     /// What each module brings to a recipe of graphs, made at the declaration.
     parts: Arc<[RecipePart]>,
-    /// The recipe node S3 fills next, when it is home; the target recipes are built for, given
-    /// at the launch; the generation of the last recipe built, its set and its mode; the set of
-    /// the graphs in force; whether a recipe is due while none is home; whether the types of
-    /// the main world changed; the generation of the recipe in flight — built, and neither in
-    /// force nor refused yet.
+    /// The recipe node S3 fills next, when it is home, for any world; the generation of the last
+    /// recipe of the main world built, its set and its mode; the set of the graphs in force; the
+    /// recipe of the main world in flight — built, and neither in force nor refused yet.
     spare: Option<GraphRecipe>,
-    base: Option<OwnedStepTarget>,
     built: u64,
     built_set: Vec<bool>,
     built_authority: Option<AuthorityCheck>,
     in_force_set: Vec<bool>,
-    recipe_due: bool,
-    in_flight: Option<u64>,
-    /// The generation whose refusal without a module was said, so that it is said once.
-    failed_said: u64,
+    /// The identity of the last recipe built, beside its generation, set and mode: only its
+    /// graphs make them those in force (`docs/design/core.md` amendment 51).
+    built_id: RecipeId,
+    in_flight: Option<RecipeId>,
+    /// A `Reloaded` was said at the last pass of node S3 (`graph_reload`): the ends of the waits
+    /// of the common values it made ask nothing.
+    reload_said: bool,
+    /// The track of the main world, as node S3 is lent it: a world other than the main one is
+    /// never held on it.
+    main_track: Option<TrackId>,
+    /// One more at each world held or let go (`worlds_version`).
+    worlds_version: u64,
+    /// The worlds whose graph of steps the host builds, the main one first once the recipe of
+    /// the launch is made, then the others in the order they were held (`worlds`).
+    worlds: Vec<worlds::HeldWorld>,
+    /// The recipes filled so far: the identity of the next is one more (`RecipeId`).
+    recipes_filled: u64,
+    /// The recipe whose refusal without a module was said, so that it is said once.
+    failed_said: Option<RecipeId>,
     /// The application of the settings of the core.
     sink: Option<Box<dyn CoreSettingsSink>>,
     /// The ranks of the sets a pass changed, copied before the registry is read: reserved for
@@ -238,7 +280,7 @@ pub struct ModuleHost {
     acts: Vec<Act>,
     /// The use and the word of the request each place of the reserve holds, as the host took
     /// it: one pair per place, made at birth.
-    taken: Vec<(u64, u64)>,
+    taken: Vec<TakenPlace>,
     /// The writing end of the ring of the outcomes.
     ring: OutcomeRing,
     /// The heads of the codes the host says, hashed once at birth.
@@ -258,6 +300,12 @@ pub struct ModuleHost {
     /// a stop of the host —: the next pass that has it switches every module not running off
     /// there.
     settings_owed: bool,
+    /// Whether a module present needs a fact to run: only then does a change of the facts look
+    /// at the modules blocked.
+    any_needs: bool,
+    /// The values the program of the host offered at its launch, each in its place, held as
+    /// long as the host: a lease taken by a module comes back here.
+    host_offers: Vec<(&'static str, Arc<OfferPlace>)>,
     /// The nearest of the dues of the modules running (`Hosted::due`), made again once per pass
     /// of node S3 that changed one, at its end, and at the end of the stop of the host.
     nearest_due: Option<Nanos>,
@@ -274,6 +322,10 @@ pub struct ModuleHost {
     min_gap: Option<NanoDuration>,
     /// `module.start_wait_look_us` in force; `None`: one nominal step of the main track.
     wait_look: Option<NanoDuration>,
+    /// What the host keeps of the window of loading: its relay, the first window armed, the last
+    /// window said open, the instant past which the window open is said late
+    /// (`docs/design/core.md` amendment 90).
+    loading: HostLoading,
 }
 
 impl core::fmt::Debug for ModuleHost {
@@ -307,9 +359,13 @@ impl ModuleHost {
     ///
     /// # Errors
     ///
-    /// A requirement unknown or in a loop (`module.requires_unknown`,
-    /// `module.requires_cycle`); a `declare` that failed (`module.step_failed`, the module and
-    /// its code named); a name declared by two modules (`module.declared_twice`, both named).
+    /// A module given twice in `present` (`module.declared_twice`); a requirement unknown or in a
+    /// loop (`module.requires_unknown`, `module.requires_cycle`); a `declare` that failed
+    /// (`module.step_failed`, the module and its code named); a name declared by two modules
+    /// (`module.declared_twice`, both named), or an error code or an offer declared twice by one
+    /// module (`module.declared_twice`); an offer taken twice (`module.offer_taken_twice`); two
+    /// takers of one depot of loading (`module.declared_twice`); depots of loading that close a
+    /// loop (`module.loading_depot_loop`, the modules of the loop named).
     pub fn declare(
         present: &[&'static PresentModule],
         directory: &'static [KnownModule],
@@ -357,13 +413,16 @@ impl ModuleHost {
                 instance: 0,
                 offered,
                 was_blocked: false,
+                blocked_on_need: false,
                 suppliers: Vec::new(),
                 offer_list: None,
                 due: None,
                 past_due_said: 0,
+                works_left: false,
             });
         }
         check_names(&modules)?;
+        check_depot_loops(&modules)?;
         check_offers(&modules)?;
         let suppliers: Vec<Vec<SupplierOffer>> = modules
             .iter()
@@ -444,6 +503,7 @@ impl ModuleHost {
                     links.clone(),
                     DeclaredNames::of(&hosted.declarations),
                     hosted.declarations.facts().to_vec(),
+                    module_reload::ReloadFlags::of(&hosted.declarations),
                 )
             })
             .collect();
@@ -455,7 +515,11 @@ impl ModuleHost {
             t3dd_journal::journal!(
                 info,
                 "module",
-                "the ring of the outcomes of the switches holds {} records, above module.switch_outcomes_kept ({}): two whole outcomes of {} modules",
+                t3dd_base::joined_text!(
+                    "the ring of the outcomes of the switches holds {} records, above ",
+                    crate::ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
+                    " ({}): two whole outcomes of {} modules"
+                ),
                 ring.capacity(),
                 values.switch_outcomes_kept.get(),
                 count
@@ -466,11 +530,15 @@ impl ModuleHost {
             outcomes: ring.reader(),
             reasons: ReasonTable::new(values.blocked_reasons_kept),
         };
+        let background = BackgroundValues {
+            per_module: values.background_per_module,
+            clock,
+        };
         let board = Arc::new(ModuleBoard::new(
             directory,
             entries,
             history.reader(),
-            switch,
+            (switch, background),
         ));
         // One place per module present: a module has one preparation at most in flight.
         let capacity = NonZeroUsize::new(modules.len()).unwrap_or(NonZeroUsize::MIN);
@@ -497,14 +565,18 @@ impl ModuleHost {
             lives: 0,
             parts,
             spare: None,
-            base: None,
             built: 0,
             built_set: vec![false; count],
             built_authority: None,
             in_force_set: vec![false; count],
-            recipe_due: false,
+            built_id: RecipeId::default(),
             in_flight: None,
-            failed_said: 0,
+            reload_said: false,
+            main_track: None,
+            worlds_version: 0,
+            worlds: Vec::new(),
+            recipes_filled: 0,
+            failed_said: None,
             sink: None,
             ranks: Vec::new(),
             set_owner: Vec::new(),
@@ -514,7 +586,7 @@ impl ModuleHost {
             rules,
             effects: Effects::with_room(reserve, count),
             acts: Vec::with_capacity(count),
-            taken: vec![(0, 0); reserve],
+            taken: vec![TakenPlace::default(); reserve],
             ring,
             heads,
             left_by_acts: LeftOver::default(),
@@ -523,12 +595,15 @@ impl ModuleHost {
             trim_cursor: 0,
             lent_once: false,
             settings_owed: false,
+            any_needs: present.iter().any(|module| !module.needs.is_empty()),
+            host_offers: Vec::new(),
             nearest_due: None,
             dues_changed: false,
             wait_due: None,
             main_step: None,
             min_gap: None,
             wait_look: None,
+            loading: HostLoading::for_modules(count),
         })
     }
 
@@ -537,10 +612,25 @@ impl ModuleHost {
     /// request; `None` for none. Node S3 writes it in the load of the main track at the end of
     /// each pass (`MainServiceLoad::modules_due`).
     pub fn service_due(&self) -> Option<Nanos> {
-        match (self.nearest_due, self.wait_due) {
-            (Some(due), Some(wait)) => Some(due.min(wait)),
-            (due, wait) => due.or(wait),
-        }
+        [self.nearest_due, self.wait_due, self.loading.late_due]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Gives the host the relay of the window of loading, `relay`, and arms the first window: it
+    /// opens, of the kind `LoadingScreen`, at the first service point after which every module
+    /// asked on runs or failed (`docs/design/core.md` amendment 90 point 2 (a)): a module asked on
+    /// that waits blocked — a device missing — keeps it shut until it runs or fails; past the
+    /// delay of the relay (`LoadingRelay::late_after`), the journal names each such module once
+    /// (`engine.loading_first_waits`). The service point is asked. By the facade at its start.
+    pub fn open_first_loading(&mut self, relay: Box<dyn LoadingRelay>) {
+        // Past the delay a window is said late after, the modules asked on that keep the first
+        // window shut are named once in the journal.
+        self.loading.late_due = Some(self.clock.now().saturating_add(relay.late_after()));
+        self.loading.relay = Some(relay);
+        self.loading.first_armed = true;
+        self.board.wake();
     }
 
     /// The nominal step of the main track, `step`: the default of the gap after the service of
@@ -599,6 +689,25 @@ impl ModuleHost {
         inputs.with_offers(list, to_take)
     }
 
+    /// Offers the value `value` under the name `name` to the modules that take it
+    /// (`ModuleDeclarations::takes_from_host`, `PrepareContext::take_host_offer`): what the
+    /// program of the host gives at its launch (`EngineBuilder::host_offer`), before the
+    /// preparations. A second value of one name replaces the first, which drops caught.
+    pub fn host_offer(&mut self, name: &'static str, value: Box<dyn core::any::Any + Send>) {
+        let place = OfferPlace::holding(value, Arc::downgrade(&self.board));
+        match self
+            .host_offers
+            .iter_mut()
+            .find(|(offered, _)| *offered == name)
+        {
+            Some((_, former)) => {
+                let former = core::mem::replace(former, place);
+                serve::drop_host_offer(&self.board.counts, former);
+            }
+            None => self.host_offers.push((name, place)),
+        }
+    }
+
     /// Plugs the application of the settings of the core: node S3 tells it first of the sets
     /// a pass changed, before the modules. Once, by the facade, before the first lot.
     pub fn set_core_settings(&mut self, sink: Box<dyn CoreSettingsSink>) {
@@ -615,17 +724,38 @@ impl ModuleHost {
     /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
     /// follows, by whoever rekeys the main world.
     pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
-        if let Some(base) = &mut self.base {
-            base.types = types;
+        if let Some(main) = self.main_world() {
+            main.base.types = types;
+            main.due = true;
         }
-        self.recipe_due = true;
         self.board.wake();
     }
 
     /// Attaches the frozen registry of the commands, once it is made with the board published
     /// (`RegistryBuilder::publish`): the preparations asked later read it, and each change of
-    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`).
+    /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`). The
+    /// registry is born with the flag of every module up: the flag of each module present that
+    /// is not installed is lowered here, before the first lot of service, so that the gate says
+    /// a module on only once its state is in the world.
     pub fn attach_commands(&mut self, commands: Arc<Registry>) {
+        for (module, entry) in self.modules.iter().zip(self.board.entries.iter()) {
+            let name = module.present.name.0;
+            if !matches!(module.phase, Phase::On(_)) {
+                commands.set_module_on(name, false);
+            }
+            // One starting or blocked already, at a launch: the gate says it so.
+            entry.tell_gate(&commands, entry.byte());
+            // What it gives once on, as it declares it: a command of it allowed while it is not
+            // on is never refused for it.
+            let gives = module
+                .declarations
+                .capabilities()
+                .iter()
+                .fold(Capabilities::NONE, |set, name| {
+                    set.with(capability_named(name))
+                });
+            commands.set_module_capabilities(name, gives);
+        }
         self.commands = Some(commands);
     }
 
@@ -699,19 +829,40 @@ impl ModuleHost {
     }
 
     /// Writes into `into` the capabilities the modules installed give: those each declares,
-    /// less those its installation withheld for this life. What the facade adds to the
-    /// capabilities of the kind of host, at an installation or a stop only.
+    /// less those its installation withheld for this life — what `publish_capabilities` adds to
+    /// those of the kind of host in the registry of the commands, at each installation and stop.
+    /// A reading for a host or a test, at any time.
     pub fn capabilities(&self, into: &mut Vec<&'static str>) {
-        for module in &self.modules {
-            if matches!(module.phase, Phase::On(_)) {
-                into.extend(
-                    module
-                        .declarations
-                        .capabilities()
-                        .iter()
-                        .filter(|given| !module.record.withheld().contains(given)),
-                );
-            }
+        into.extend(self.given_capabilities());
+    }
+
+    /// The capabilities the modules installed give, each module's in the order it declares
+    /// them, less those its installation withheld for this life.
+    fn given_capabilities(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.modules
+            .iter()
+            .filter(|module| matches!(module.phase, Phase::On(_)))
+            .flat_map(|module| {
+                module
+                    .declarations
+                    .capabilities()
+                    .iter()
+                    .copied()
+                    .filter(|given| !module.record.withheld().contains(given))
+            })
+    }
+
+    /// Writes in the registry of the commands, when it is attached, the capabilities in force:
+    /// those of the kind of host, plus those the modules installed give. At an installation or
+    /// a stop only: a walk of the modules present and one atomic store.
+    pub(super) fn publish_capabilities(&self) {
+        if let Some(commands) = &self.commands {
+            let given = self
+                .given_capabilities()
+                .fold(Capabilities::NONE, |set, name| {
+                    set.with(capability_named(name))
+                });
+            commands.set_capabilities(commands.host().capabilities.with(given));
         }
     }
 
@@ -775,16 +926,28 @@ fn reserve_too_large(modules: usize, bound: u32) -> EngineError {
     let least = least_switch_requests();
     let message = if u64::try_from(most).is_ok_and(|most| most >= least) {
         t3dd_base::message!(
-            "the host of the modules is not born: {modules} modules present with module.switch_requests_per_module = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}",
+            t3dd_base::joined_text!(
+                "the host of the modules is not born: {modules} modules present with ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " = {bound} make a reserve of switches past the {places} places a receipt can name; the largest value admitted for {modules} modules is {most}"
+            ),
             modules = modules,
             bound = bound,
             places = MOST_PLACES,
             most = most;
-            hint = "lower module.switch_requests_per_module to {most} or less"
+            hint = t3dd_base::joined_text!(
+                "lower ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                " to {most} or less"
+            )
         )
     } else {
         t3dd_base::message!(
-            "the host of the modules is not born: {modules} modules present make a reserve of switches past the {places} places a receipt can name whatever module.switch_requests_per_module, whose least value {least} admits {most_modules} modules at most",
+            t3dd_base::joined_text!(
+                "the host of the modules is not born: {modules} modules present make a reserve of switches past the {places} places a receipt can name whatever ",
+                crate::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME,
+                ", whose least value {least} admits {most_modules} modules at most"
+            ),
             modules = modules,
             places = MOST_PLACES,
             least = least,
@@ -820,12 +983,12 @@ fn modules_admitted(bound: u64) -> usize {
 
 /// The words of bits a place holds for the modules an outcome names: one bit per module.
 fn words_for(modules: usize) -> usize {
-    modules.div_ceil(u64::BITS as usize)
+    modules.div_ceil(WORD_BITS)
 }
 
 /// The heads of the codes the decider answers with, hashed once when a host is born.
 fn rule_codes() -> RuleCodes {
-    let head = |code: &t3dd_base::ErrorCode| crate::commands::name_head(code.as_str());
+    let head = |code: &t3dd_base::ErrorCode| t3dd_collections::name_head(code.as_str());
     RuleCodes {
         start_cancelled: head(&codes::START_CANCELLED),
         stop_cancelled: head(&codes::STOP_CANCELLED),
@@ -885,19 +1048,54 @@ pub(crate) fn step_failed(step: &str, module: ModuleName, error: &EngineError) -
 }
 
 /// Refuses a name declared by two modules: a command or a topic, a set of settings, a journal
-/// channel, a memory account, a family of systems, a set of keys, an error code; and a fact, a
-/// capability or a `stop_wait` that a module may not declare.
+/// channel, a memory account, a family of systems, a set of keys, an error code; an error code
+/// one module declares twice; and a fact, a capability or a `stop_wait` that a module may not
+/// declare.
 fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
-    // At the start of the program only: the names are copied into the table.
-    let mut seen: FastMap<(&'static str, String), ModuleName> = FastMap::default();
-    let mut note = |what: &'static str, name: &str, module: ModuleName| match seen
-        .insert((what, name.to_owned()), module)
-    {
-        Some(first) if first != module => Err(declared_twice(what, name, first, module)),
-        _ => Ok(()),
-    };
+    // At the start of the program only: the table borrows the names from the declarations, each
+    // checked and noted by one hashed search, without a copy.
+    // Made at its size, from the length of every list of every module: it never grows.
+    let names: usize = modules
+        .iter()
+        .map(|module| {
+            let declared = &module.declarations;
+            let commands: usize = declared
+                .command_sets()
+                .iter()
+                .map(|set| set.commands.len() + set.topics.len())
+                .sum();
+            let settings: usize = declared
+                .setting_sets()
+                .iter()
+                .map(|set| set.settings.len())
+                .sum();
+            commands
+                + settings
+                + declared.channels().len()
+                + declared.accounts().len()
+                + declared.families().len()
+                + declared.keyed_sets().len()
+                + declared.codes().len()
+                + declared.depots_taken().len()
+        })
+        .sum();
+    let mut seen: FastMap<(&'static str, &str), ModuleName> =
+        FastMap::with_capacity_and_hasher(names, Default::default());
+    // Whether `module` itself declared the name already. A name declared twice by one module is
+    // refused here for an error code only, which no registry after this one checks: a command,
+    // a topic, a setting, a channel or a family twice are refused by their own registries; a
+    // memory account is kept once at its declaration; a set of keys declared again the same
+    // changes nothing (`SettingsBuilder::declare_keys`).
+    let mut note =
+        |what: &'static str, name, module: ModuleName| match seen.insert((what, name), module) {
+            Some(first) if first != module => Err(declared_twice(what, name, first, module)),
+            again => Ok(again.is_some()),
+        };
     for module in modules {
         let name = module.present.name;
+        if name.0.is_empty() {
+            return Err(name_empty());
+        }
         let declared = &module.declarations;
         for set in declared.command_sets() {
             for command in set.commands {
@@ -925,7 +1123,19 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
             note("set of keys", keys.name, name)?;
         }
         for code in declared.codes() {
-            note("error code", code.as_str(), name)?;
+            if note("error code", code.as_str(), name)? {
+                return Err(declared_twice_by("error code", code.as_str(), name));
+            }
+        }
+        // One taker per depot of loading (`docs/design/core.md` amendment 90 point 3 (b)).
+        for depot in declared.depots_taken() {
+            if note("taker of a depot of loading", depot, name)? {
+                return Err(declared_twice_by(
+                    "taker of a depot of loading",
+                    depot,
+                    name,
+                ));
+            }
         }
         for &capability in declared.capabilities() {
             check_capability(capability, name)?;
@@ -942,13 +1152,96 @@ fn check_names(modules: &[Hosted]) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// Refuses an offer taken from a module not required (`module.offer_not_required`), never made
-/// by the module named (`module.offer_unknown`), or taken by two modules
-/// (`module.offer_taken_twice`, both named).
+/// Refuses depots of loading that close a loop (`module.loading_depot_loop`): a module that
+/// posts in a depot it takes from, or modules each posting in a depot the next one takes from,
+/// back to the first. A taker says the window done after each of its posters
+/// (`docs/design/core.md` amendment 90 point 2 (c)): in a loop, each would wait for the other, and
+/// the window would never close. The one order of a graph of the engine
+/// (`t3dd_collections::stable_order`) finds a module of the loop, the shortest way back to it
+/// names the others; at the launch only, after `check_names` (one taker per depot); nothing
+/// built when no module posts in a depot.
+fn check_depot_loops(modules: &[Hosted]) -> Result<(), EngineError> {
+    if modules
+        .iter()
+        .all(|module| module.declarations.depots_posted().is_empty())
+    {
+        return Ok(());
+    }
+    let mut taker_of: FastMap<&str, usize> = FastMap::default();
+    for (place, module) in modules.iter().enumerate() {
+        for &name in module.declarations.depots_taken() {
+            taker_of.insert(name, place);
+        }
+    }
+    // The modules each module feeds: the takers of the depots it posts in.
+    let feeds: Vec<Vec<usize>> = modules
+        .iter()
+        .map(|module| {
+            module
+                .declarations
+                .depots_posted()
+                .iter()
+                .filter_map(|name| taker_of.get(name).copied())
+                .collect()
+        })
+        .collect();
+    let Err(t3dd_collections::OnCycle { node }) = t3dd_collections::stable_order(&feeds) else {
+        return Ok(());
+    };
+    // The shortest way from `node` back to itself, breadth first: each module reached keeps the
+    // module it was reached from.
+    let mut reached_from: Vec<Option<usize>> = vec![None; modules.len()];
+    let mut file = std::collections::VecDeque::from([node]);
+    'walk: while let Some(at) = file.pop_front() {
+        for &next in &feeds[at] {
+            if reached_from[next].is_none() {
+                reached_from[next] = Some(at);
+                if next == node {
+                    break 'walk;
+                }
+                file.push_back(next);
+            }
+        }
+    }
+    let mut back = Vec::new();
+    let mut at = reached_from[node];
+    while let Some(place) = at.filter(|&place| place != node) {
+        back.push(modules[place].present.name.0);
+        at = reached_from[place];
+    }
+    back.push(modules[node].present.name.0);
+    back.reverse();
+    Err(depot_loop(&back.join(", ")))
+}
+
+/// The refusal of depots of loading that close a loop between `modules`.
+fn depot_loop(modules: &str) -> EngineError {
+    EngineError::new(
+        codes::LOADING_DEPOT_LOOP,
+        t3dd_base::message!(
+            "the depots of loading close a loop between the modules {modules}: each taker waits for its posters, and the window would never close",
+            modules = modules;
+            hint = "post in a depot a module does not take from, directly or through another"
+        ),
+    )
+}
+
+/// Refuses an offer declared twice by its module (`module.declared_twice`: it would hold two
+/// places, the second never filled, and be listed twice), taken from a module not required
+/// (`module.offer_not_required`), never made by the module named (`module.offer_unknown`), or
+/// taken twice, by two modules or by one (`module.offer_taken_twice`).
 fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
     let mut takers: Vec<(&str, &str, ModuleName)> = Vec::new();
     for module in modules {
         let taker = module.present.name;
+        // A module makes a handful of offers: each compared with those before it, without a
+        // table.
+        let offered = module.declarations.offered();
+        for (at, &name) in offered.iter().enumerate() {
+            if offered[..at].contains(&name) {
+                return Err(declared_twice_by("offer", name, taker));
+            }
+        }
         for &(from, name) in module.declarations.taken() {
             let fault = if !module.present.requires.contains(&from) {
                 Some((codes::OFFER_NOT_REQUIRED, "a module it does not require"))
@@ -971,25 +1264,65 @@ fn check_offers(modules: &[Hosted]) -> Result<(), EngineError> {
                     ),
                 ));
             }
-            if let Some(&(_, _, first)) = takers
-                .iter()
-                .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
-            {
-                return Err(EngineError::new(
-                    codes::OFFER_TAKEN_TWICE,
-                    t3dd_base::message!(
-                        "the offer {name} of {from} is taken by the module {first} and by the module {second}",
-                        name = name,
-                        from = from,
-                        first = first.0,
-                        second = taker.0
-                    ),
-                ));
-            }
-            takers.push((from, name, taker));
+            take_once(&mut takers, (from, name, taker))?;
+        }
+        // A value of the host has one taker too: a second would find it held at each switch-on.
+        for &name in module.declarations.taken_from_host() {
+            take_once(&mut takers, (crate::prepare::OFFERED_BY_HOST, name, taker))?;
         }
     }
     Ok(())
+}
+
+/// Notes `taker` as the taker of the offer `name` of `from` (`OFFERED_BY_HOST` for a value of the
+/// host): refused (`module.offer_taken_twice`) when a module took it already, both named, or
+/// when `taker` itself did, named once.
+fn take_once<'a>(
+    takers: &mut Vec<(&'a str, &'a str, ModuleName)>,
+    (from, name, taker): (&'a str, &'a str, ModuleName),
+) -> Result<(), EngineError> {
+    let Some(&(_, _, first)) = takers
+        .iter()
+        .find(|(held_from, held_name, _)| *held_from == from && *held_name == name)
+    else {
+        takers.push((from, name, taker));
+        return Ok(());
+    };
+    let by_host = from == crate::prepare::OFFERED_BY_HOST;
+    let message = if first == taker && by_host {
+        t3dd_base::message!(
+            "the value {name} the program of the host offers is taken twice by the module {taker}",
+            name = name,
+            taker = taker.0;
+            hint = "take each value once"
+        )
+    } else if first == taker {
+        t3dd_base::message!(
+            "the offer {name} of {from} is taken twice by the module {taker}",
+            name = name,
+            from = from,
+            taker = taker.0;
+            hint = "take each offer once"
+        )
+    } else if by_host {
+        t3dd_base::message!(
+            "the value {name} the program of the host offers is taken by the module {first} and by the module {second}",
+            name = name,
+            first = first.0,
+            second = taker.0;
+            hint = "let one module only take the value {name}"
+        )
+    } else {
+        t3dd_base::message!(
+            "the offer {name} of {from} is taken by the module {first} and by the module {second}",
+            name = name,
+            from = from,
+            first = first.0,
+            second = taker.0;
+            hint = "let one module only take the offer {name} of {from}"
+        )
+    };
+    Err(EngineError::new(codes::OFFER_TAKEN_TWICE, message))
 }
 
 /// For each module, in the order of `modules`, the list of the offers it declares, in the order
@@ -1018,10 +1351,30 @@ fn offer_lists_of(modules: &[Hosted]) -> Vec<Option<OfferList>> {
         .collect()
 }
 
+/// The refusal of a module present whose name is empty: the empty name means no module.
+fn name_empty() -> EngineError {
+    EngineError::new(
+        codes::NAME_EMPTY,
+        t3dd_base::message!(
+            "a module present has an empty name: the empty name means no module";
+            hint = "give the module its name in `[package.metadata.t3dd.module]` of its manifest"
+        ),
+    )
+}
+
+/// The capability named `name`, alone, read in `Capabilities::WORDS`; none for a name no host
+/// has, which the launch refuses (`check_capability`).
+fn capability_named(name: &str) -> Capabilities {
+    Capabilities::WORDS
+        .iter()
+        .find(|(_, word)| *word == name)
+        .map_or(Capabilities::NONE, |&(capability, _)| capability)
+}
+
 /// Refuses a capability `module` declares it gives that is none of the capabilities of a host
-/// (`Capabilities::NAMES`): a name mistyped is refused at the launch, never left unannounced.
+/// (`Capabilities::WORDS`): a name mistyped is refused at the launch, never left unannounced.
 fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineError> {
-    if Capabilities::NAMES.contains(&capability) {
+    if !capability_named(capability).is_empty() {
         return Ok(());
     }
     Err(EngineError::new(
@@ -1030,7 +1383,7 @@ fn check_capability(capability: &str, module: ModuleName) -> Result<(), EngineEr
             "the module {module} declares it gives the capability {capability}, which no host has; a host has: {names}",
             module = module.0,
             capability = capability,
-            names = Capabilities::NAMES.join(", ");
+            names = Capabilities::WORDS.map(|(_, word)| word).join(", ");
             hint = "name one of the capabilities a host has"
         ),
     ))
@@ -1116,10 +1469,11 @@ const SEVERAL_PROVIDERS: &str = "several modules";
 mod test_kit {
     use std::num::NonZeroUsize;
 
-    use t3dd_base::{EngineError, HostKind, HostSet, NanoDuration};
+    use t3dd_base::test_support::Outcome;
+    use t3dd_base::{EngineError, HostKind, HostSet, InitialState, ModuleName, NanoDuration};
 
     use super::ModuleHostValues;
-    use crate::contract::{InitialState, ModuleDefinition, PreparedModule, PresentModule};
+    use crate::contract::{ModuleDefinition, PreparedModule, PresentModule};
     use crate::declarations::ModuleDeclarations;
     use crate::prepare::PrepareContext;
 
@@ -1133,16 +1487,18 @@ mod test_kit {
             switch_requests_per_module: 4,
             switch_outcomes_kept: NonZeroUsize::MIN.saturating_add(63),
             blocked_reasons_kept: 16,
+            // The one copy of the default the facade declares, which its test keeps equal.
+            background_per_module: crate::test_support::host_values(1).background_per_module,
         }
     }
 
     /// A frozen registry of the commands, without a command.
-    pub(super) fn empty_commands() -> Result<t3dd_command::Registry, Box<dyn std::error::Error>> {
+    pub(super) fn empty_commands() -> Outcome<t3dd_command::Registry> {
         Ok(t3dd_command::test_support::test_registry(&[], Vec::new())?)
     }
 
     /// An empty world, on a machine given rather than read.
-    pub(super) fn test_world() -> Result<t3dd_ecs::World, Box<dyn std::error::Error>> {
+    pub(super) fn test_world() -> Outcome<t3dd_ecs::World> {
         Ok(t3dd_ecs::test_support::test_world(
             t3dd_ecs::TypeRegistry::new(),
         )?)
@@ -1174,7 +1530,7 @@ mod test_kit {
 
     /// A module present of the tests, named `name`, requiring `requires`, made of `module`,
     /// switched on at start when `switched_on`, in development as when shipped.
-    pub(super) const fn present_module(
+    pub(super) const fn present_switched(
         name: &'static str,
         requires: &'static [&'static str],
         module: &'static dyn ModuleDefinition,
@@ -1185,8 +1541,8 @@ mod test_kit {
                 development: switched_on,
                 shipped: switched_on,
             },
-            ..crate::test_support::present_module(
-                name,
+            ..PresentModule::new(
+                ModuleName(name),
                 requires,
                 HostSet::of(&[HostKind::Game]),
                 module,
@@ -1200,12 +1556,24 @@ mod tests {
     use std::sync::Arc;
 
     use t3dd_base::MonotonicClock;
+    use t3dd_base::test_support::Outcome;
     use t3dd_settings::FactSet;
 
-    use super::test_kit::{NeverPrepared, empty_commands, host_values, present_module};
+    use super::test_kit::{NeverPrepared, empty_commands, host_values, present_switched};
     use super::{ModuleHost, least_switch_requests, modules_admitted, reserve_too_large};
     use crate::contract::PresentModule;
     use crate::prepare::PrepareInputs;
+
+    /// Each capability alone is named by its word.
+    #[test]
+    fn each_capability_is_named_by_its_name() {
+        for (capability, word) in t3dd_command::Capabilities::WORDS {
+            let alone = super::capability_named(word);
+            assert_eq!(alone, capability);
+            assert_eq!(alone.words().collect::<Vec<_>>(), [word]);
+        }
+        assert!(super::capability_named("gpus").is_empty());
+    }
 
     /// Fixed (format): the first offer of the offerer of the tests, which the taker takes.
     const FIRST: &str = "first";
@@ -1223,11 +1591,12 @@ mod tests {
         declare: |declared| declared.takes("lend_offerer", FIRST),
     };
 
-    static P_OFFERER: PresentModule = present_module("lend_offerer", &[], &OFFERER, false);
-    static P_TAKER: PresentModule = present_module("lend_taker", &["lend_offerer"], &TAKER, false);
+    static P_OFFERER: PresentModule = present_switched("lend_offerer", &[], &OFFERER, false);
+    static P_TAKER: PresentModule =
+        present_switched("lend_taker", &["lend_offerer"], &TAKER, false);
 
     /// The inputs of a preparation, over a frozen registry of the commands without a command.
-    fn inputs(clock: MonotonicClock) -> Result<PrepareInputs, Box<dyn std::error::Error>> {
+    fn inputs(clock: MonotonicClock) -> Outcome<PrepareInputs> {
         Ok(PrepareInputs::new(
             Arc::new(empty_commands()?),
             FactSet::new(),
@@ -1240,7 +1609,7 @@ mod tests {
     /// off as it is —, and lent to a preparation without a copy: a clone of the pointer, no
     /// allocation.
     #[test]
-    fn lending_the_offers_allocates_nothing() -> Result<(), Box<dyn std::error::Error>> {
+    fn lending_the_offers_allocates_nothing() -> Outcome {
         let clock = MonotonicClock::start();
         let host = ModuleHost::declare(&[&P_OFFERER, &P_TAKER], &[], host_values(), clock)?;
         let place = host
@@ -1270,6 +1639,86 @@ mod tests {
         drop(lent);
         assert_eq!(Arc::strong_count(list), 1);
         Ok(())
+    }
+
+    static OFFERS_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.offers(FIRST);
+            declared.offers(SECOND);
+            declared.offers(FIRST);
+        },
+    };
+    static P_OFFERS_TWICE: PresentModule =
+        present_switched("twice_offerer", &[], &OFFERS_TWICE, false);
+
+    static TAKES_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes("lend_offerer", FIRST);
+            declared.takes("lend_offerer", FIRST);
+        },
+    };
+    static P_TAKES_TWICE: PresentModule =
+        present_switched("twice_taker", &["lend_offerer"], &TAKES_TWICE, false);
+    static TAKES_HOST_TWICE: NeverPrepared = NeverPrepared {
+        declare: |declared| {
+            declared.takes_from_host(FIRST);
+            declared.takes_from_host(FIRST);
+        },
+    };
+    static P_TAKES_HOST_TWICE: PresentModule =
+        present_switched("twice_host_taker", &[], &TAKES_HOST_TWICE, false);
+
+    /// An offer, or a value of the host, one module takes twice refuses the declaration, saying
+    /// it is taken twice by that module, named once.
+    #[test]
+    fn an_offer_taken_twice_by_one_module_names_it_once() {
+        for (present, said) in [
+            (
+                [&P_OFFERER, &P_TAKES_TWICE],
+                format!(
+                    "the offer {FIRST} of lend_offerer is taken twice by the module twice_taker"
+                ),
+            ),
+            (
+                [&P_OFFERER, &P_TAKES_HOST_TWICE],
+                format!(
+                    "the value {FIRST} the program of the host offers is taken twice by the module twice_host_taker"
+                ),
+            ),
+        ] {
+            let refused =
+                ModuleHost::declare(&present, &[], host_values(), MonotonicClock::start()).err();
+            let Some(refused) = refused else {
+                panic!("the module took its offer twice");
+            };
+            assert_eq!(refused.code, crate::codes::OFFER_TAKEN_TWICE);
+            let text = refused.to_string();
+            assert!(text.contains(&said), "{text}");
+        }
+    }
+
+    /// An offer its module declares twice refuses the declaration, the offer and the module
+    /// named: it would hold a second place, never filled, and be listed twice.
+    #[test]
+    fn an_offer_declared_twice_by_its_module_is_refused() {
+        let refused = ModuleHost::declare(
+            &[&P_OFFERS_TWICE],
+            &[],
+            host_values(),
+            MonotonicClock::start(),
+        )
+        .err();
+        let Some(refused) = refused else {
+            panic!("the module declared its offer twice");
+        };
+        assert_eq!(refused.code, crate::codes::DECLARED_TWICE);
+        let text = refused.to_string();
+        assert!(
+            text.contains(&format!(
+                "the offer {FIRST} is declared twice by the module twice_offerer"
+            )),
+            "{text}"
+        );
     }
 
     /// A reserve too large says the largest value admitted while one the setting admits

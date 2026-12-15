@@ -7,18 +7,26 @@
 
 pub(crate) mod codes;
 mod forms;
+mod loading;
+pub(crate) mod tracks;
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{InvocationId, Registry};
 use t3dd_frame::conductor::ConductorStop;
 
+use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
-pub(crate) use set::SET as FOUNDATION_SET;
+pub(crate) use set::{LOADING_DONE, LOADING_OPENED, SET as FOUNDATION_SET};
+
+/// The declaration of `engine.stop`: the command the registry gives a place of its own on its
+/// way to node S2 (`RegistryBuilder::stop_command`).
+pub(crate) const STOP_COMMAND: &t3dd_command::CommandDecl =
+    <set::EngineStopCommand as t3dd_command::TypedCommand>::DECL;
 
 /// What the commands of the foundation read of the host, fixed at its start.
 pub(crate) struct FoundationFacts {
@@ -74,8 +82,9 @@ const ON_PANIC: u8 = 1 << 1;
 /// once per run.
 const PANIC_SAID: u8 = 1 << 2;
 
-/// The request of the stop of a host, by `engine.stop` or on a panic, with its cause: a host
-/// without a track takes it after the lot that served the call; a host with a conductor is told
+/// The request of the stop of a host, by `engine.stop`, on a panic or on a stop signal of the
+/// system, with its cause: a host without a track takes it after the lot that served the call, or
+/// once its loop is woken (a signal comes between two lots); a host with a conductor is told
 /// through its conductor.
 ///
 /// The request, its cause and whether a panic was told live in one word, so that each is asked,
@@ -86,6 +95,8 @@ pub(crate) struct StopAsk {
     /// `ASKED`, `ON_PANIC`, `PANIC_SAID`.
     state: AtomicU8,
     conductor: OnceLock<ConductorStop>,
+    /// The waker of the loop of a host without a track, which takes the request at its next lot.
+    service_loop: OnceLock<Arc<LoopWaker>>,
     /// For the tests: what runs inside `end_of_run`, once the request of the run is taken.
     #[cfg(test)]
     during_end: OnceLock<fn(&StopAsk)>,
@@ -112,23 +123,41 @@ impl StopAsk {
         self.raise(bits) & ASKED == 0
     }
 
-    /// Raises `bits` in one step, then tells the conductor; the word before. The request
-    /// written, then the conductor read, a full fence between: with the fence of
-    /// `follow_conductor` between its conductor given and its request read, either this read
-    /// finds the conductor, or that read finds the request; a stop asked while the conductor is
-    /// given is never lost to both.
+    /// Raises `bits` in one step, then tells the conductor, or wakes the loop of a host without
+    /// a track; the word before. The request written, then the conductor read, a full fence
+    /// between: with the fence of `follow_conductor` between its conductor given and its request
+    /// read, either this read finds the conductor, or that read finds the request; a stop asked
+    /// while the conductor is given is never lost to both. The loop of a host without a track
+    /// looks at the request at its first run: a stop asked before its waker is given is taken
+    /// there.
     fn raise(&self, bits: u8) -> u8 {
         let before = self.state.fetch_or(bits, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
         if let Some(conductor) = self.conductor.get() {
             conductor.request();
         }
+        if let Some(waker) = self.service_loop.get() {
+            waker.wake();
+        }
         before
+    }
+
+    /// Gives the waker of the loop of a host without a track: a stop asked from another thread
+    /// than the loop's — a stop signal of the system — wakes it, and its next lot takes the
+    /// request.
+    pub(crate) fn follow_service_loop(&self, waker: Arc<LoopWaker>) {
+        let _given = self.service_loop.set(waker);
     }
 
     /// Asks the stop on a panic; whether it is the first panic that asks it.
     fn ask_on_panic(&self) -> bool {
         self.raise(ASKED | ON_PANIC | PANIC_SAID) & PANIC_SAID == 0
+    }
+
+    /// The last run ended on a panic it told: a panic read by the stop that follows asks the
+    /// stop on it, its cause already the panic, without telling it again.
+    pub(crate) fn panic_said_by_the_run(&self) {
+        let _before = self.state.fetch_or(PANIC_SAID, Ordering::SeqCst);
     }
 
     /// Takes the request: its cause, once after each stop asked.
@@ -137,17 +166,17 @@ impl StopAsk {
         (before & ASKED != 0).then(|| cause_of(before))
     }
 
-    /// The end of a run of the conductor: the cause of its stop, and the request forgotten, its
-    /// cause and the panic told with it, all in one step, so that the next run ends on its own
-    /// stop and tells a panic of its own; a request that comes after the step stays whole for
-    /// the next run.
-    pub(crate) fn end_of_run(&self) -> crate::ExitCause {
+    /// The end of a run of the conductor: the cause of its stop and whether a panic was told in
+    /// it, and the request forgotten, its cause and the panic told with it, all in one step, so
+    /// that the next run ends on its own stop and tells a panic of its own; a request that comes
+    /// after the step stays whole for the next run.
+    pub(crate) fn end_of_run(&self) -> (crate::ExitCause, bool) {
         let ended = self.state.swap(0, Ordering::SeqCst);
         #[cfg(test)]
         if let Some(during) = self.during_end.get() {
             during(self);
         }
-        cause_of(ended)
+        (cause_of(ended), ended & PANIC_SAID != 0)
     }
 
     /// Gives the request of the stop of the conductor: a stop asked from now on, or asked before,
@@ -181,7 +210,7 @@ pub(crate) const FROM_A_TEMPLATE_NODE: u64 = 0;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a system.
 pub(crate) const FROM_A_SYSTEM: u64 = 1;
 /// Fixed (format): the first word of `engine.stopped_on_panic` for a worker.
-const FROM_A_WORKER: u64 = 2;
+pub(crate) const FROM_A_WORKER: u64 = 2;
 
 /// Fixed (format): the words a source gives `engine.stopped_on_panic` after the first: what
 /// panicked, its place, the origin of the panic and the head of its message.
@@ -203,15 +232,54 @@ pub(crate) const PANIC_OF_THE_APPLICATION: u64 = 0;
 /// Fixed (format): the origin of a panic in the event, of the engine.
 pub(crate) const PANIC_OF_THE_ENGINE: u64 = 1;
 
-/// A panic stops the engine in order: `engine.stopped_on_panic` told once, with `source` and
-/// `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
+/// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
+#[cfg(test)]
+pub(crate) const PANICS_READ_AT_MOST: usize = 8;
+
+/// Waits, bounded, until `done`, looking again after a short pause; past `within`, the test
+/// fails, `what` naming what never came.
+#[cfg(test)]
+pub(crate) fn wait_until(mut done: impl FnMut() -> bool, what: &str, within: std::time::Duration) {
+    assert!(
+        t3dd_base::test_support::until_within(
+            within,
+            t3dd_base::test_support::TEST_PAUSE,
+            &mut done
+        ),
+        "{what} within {within:?}"
+    );
+}
+
+/// A worker of `scheduler` panics, a task posted that panics; returns once the panic is counted
+/// as one that stops the engine. Past `within`, the test fails.
+#[cfg(test)]
+pub(crate) fn a_worker_panics(scheduler: &t3dd_tasks::Scheduler, within: std::time::Duration) {
+    let before = scheduler.stopping_worker_panic_count();
+    let posted = scheduler.spawn_boxed(
+        t3dd_tasks::Band::Frame,
+        t3dd_tasks::TaskTraits::default(),
+        Box::new(|_context| panic!("the trial panic of a worker")),
+    );
+    assert!(posted.is_ok(), "the task that panics is posted");
+    wait_until(
+        || scheduler.stopping_worker_panic_count() > before,
+        "the worker panics",
+        within,
+    );
+}
+
+/// A panic stops the engine in order: the stop asked with the cause `StoppedOnPanic`; for the
+/// first panic of a run only, the journal told and `engine.stopped_on_panic` told, with `source`
+/// and `words` (`{what, place, origin, head of the message}`: for a node, the head of the hash of
 /// its name, no place, its origin, no message; for a worker, its family, its place, the origin
-/// and the head of the message), the journal told, then the stop asked with the cause
-/// `StoppedOnPanic`. After a panic only: it may allocate.
+/// and the head of the message). After a panic only: it may allocate.
 pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u64; PANIC_WORDS]) {
     let Some(ask) = t3dd_command::published::<StopAsk>(commands) else {
         return;
     };
+    if !ask.ask_on_panic() {
+        return;
+    }
     let (word, name) = source.word_and_name();
     t3dd_journal::journal!(
         error,
@@ -222,13 +290,10 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
         words[1],
         words[2]
     );
-    if !ask.ask_on_panic() {
-        return;
-    }
     if let Some(topic) = commands.topic(set::STOPPED_ON_PANIC.name) {
         let _told = commands.emit(
             topic,
-            t3dd_command::MAIN_TRACK,
+            TrackId::MAIN,
             TickIndex(0),
             InvocationId::NONE,
             [word, words[0], words[1], words[2], words[3], 0],
@@ -248,17 +313,21 @@ mod set {
     use t3dd_journal::{
         JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSink, SubjectFilter,
     };
+    use t3dd_settings::fact_names::{
+        CPU_CACHE_LINE_BYTES, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES, MEMORY_TOTAL_BYTES,
+    };
 
     use super::codes::CodeTable;
     use super::forms::{
-        EngineEventWords, EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry,
-        ErrorListArgs, ErrorListResult, JournalChannelEntry, JournalChannelList,
-        JournalClearResult, JournalLine, JournalReadArgs, JournalReadResult, MemoryFactEntry,
-        MemoryInfoResult, MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList,
-        MemoryTagListArgs, NameEntry, NameGetArgs, NameGetResult, NameStatusResult,
-        ProfilingStatusResult,
+        EngineInfoResult, EngineStopArgs, EngineStopResult, ErrorCodeEntry, ErrorListArgs,
+        ErrorListResult, JournalChannelEntry, JournalChannelList, JournalClearResult, JournalLine,
+        JournalReadArgs, JournalReadResult, MemoryFactEntry, MemoryInfoResult,
+        MemoryPressureResult, MemoryStatusResult, MemoryTagEntry, MemoryTagList, MemoryTagListArgs,
+        NameEntry, NameGetArgs, NameGetResult, NameStatusResult, ProfilingStatusResult,
     };
+    use super::loading::{LoadingOpenArgs, LoadingOpenResult, LoadingStatusResult};
     use super::{FoundationFacts, MULTIPLAYER_OPTIONS, StopAsk, composition, role_name};
+    use t3dd_module::commands::board_of;
 
     /// A state the start publishes, or the refusal that says it is missing.
     fn state<'a, T: 'static>(
@@ -587,22 +656,22 @@ mod set {
             untagged_bytes: status.untagged_bytes,
             facts: vec![
                 fact(
-                    "memory.page_bytes",
+                    MEMORY_PAGE_BYTES,
                     Some(u64::from(machine.page_bytes)),
                     machine.how_read.page,
                 ),
                 fact(
-                    "memory.cache_line_bytes",
+                    CPU_CACHE_LINE_BYTES,
                     machine.cache_line_bytes.map(u64::from),
                     machine.how_read.cache_line,
                 ),
                 fact(
-                    "memory.total_bytes",
+                    MEMORY_TOTAL_BYTES,
                     machine.total_bytes,
                     machine.how_read.total,
                 ),
                 fact(
-                    "memory.allowed_bytes",
+                    MEMORY_ALLOWED_BYTES,
                     Some(machine.allowed_bytes),
                     machine.how_read.allowed,
                 ),
@@ -630,9 +699,11 @@ mod set {
         let installed = facts.allocator.ok_or_else(|| {
             CommandError::new(
                 command_codes::UNAVAILABLE,
-                t3dd_base::message!(
-                    "the allocator memory.allocator chooses has no build on this target"
-                ),
+                t3dd_base::message!(t3dd_base::joined_text!(
+                    "the allocator ",
+                    crate::settings::memory::MemorySettings::ALLOCATOR_NAME,
+                    " chooses has no build on this target"
+                )),
             )
         })?;
         let info = t3dd_alloc::allocator_info(installed);
@@ -727,7 +798,7 @@ mod set {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             host: host.kind.as_str().to_owned(),
             profile: host.profile.as_str().to_owned(),
-            capabilities: host.capabilities.names().map(str::to_owned).collect(),
+            capabilities: registry.capabilities().words().map(str::to_owned).collect(),
             platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             instrumented: t3dd_profiling::INSTRUMENTED,
             allocator: facts
@@ -763,7 +834,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    fn engine_stop(
+    pub(super) fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
@@ -800,7 +871,96 @@ mod set {
     /// 1 service), its place, the origin of the panic and the head of the hash of its message;
     /// then 0. The journal says it in clear, at the level `error`.
     #[event_topic(name = "engine.stopped_on_panic")]
-    pub type StoppedOnPanic = EngineEventWords;
+    pub type StoppedOnPanic;
+
+    /// Say the window of loading, the modules that hold it and the depots of loading.
+    ///
+    /// The window: its number, open or closed, since when. A window closes once every module that
+    /// holds it said it done; it never closes on a timer.
+    /// `holds` names who holds it now, with the last window each said done and the count it says
+    /// it waits for; `depots` gives, for each depot, its posters, its taker, the values waiting
+    /// and the refusals counted.
+    #[command(
+        name = "engine.loading.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(t3dd_command::codes::UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn engine_loading_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<LoadingStatusResult, CommandError> {
+        let board = board_of(ctx.registry())?;
+        Ok(LoadingStatusResult::of(&board.loading_report()))
+    }
+
+    /// Open a window of loading, as a module opens one at the loading of a level.
+    ///
+    /// `reason` says why, in the journal; `kind` is `loading_screen` (the default: no track
+    /// plays) or `in_play` (a progressive loading while the game plays). The window closes once
+    /// every module that holds it said it done; `engine.loading_opened` says it open and
+    /// `engine.loading_done` says it closed. Refused while a window is open
+    /// (`engine.loading_already_open`).
+    #[command(
+        name = "engine.loading.open",
+        effect = control,
+        scope = global,
+        errors(
+            t3dd_command::codes::UNAVAILABLE,
+            t3dd_module::codes::loading::LOADING_ALREADY_OPEN,
+        ),
+        example(args = "{\"reason\":\"the level loads\",\"kind\":\"loading_screen\"}"),
+    )]
+    fn engine_loading_open(
+        args: &LoadingOpenArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<LoadingOpenResult, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let epoch = board.open_loading(&args.reason, args.kind.unwrap_or_default())?;
+        Ok(LoadingOpenResult { epoch })
+    }
+
+    /// What `engine.loading.open` would open.
+    #[plan]
+    fn engine_loading_open_plan(
+        args: &LoadingOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let summary = match board.loading_phase() {
+            // The refusal of the call itself, with its code.
+            t3dd_module::LoadingPhase::Open { epoch } => {
+                return Err(t3dd_module::loading::already_open(epoch).into());
+            }
+            t3dd_module::LoadingPhase::Closed { epoch } => format!(
+                "the window of loading {} opens, of the kind {}, for: {}",
+                epoch.saturating_add(1),
+                args.kind.unwrap_or_default().name(),
+                args.reason
+            ),
+        };
+        Ok(Plan {
+            summary,
+            ..Plan::default()
+        })
+    }
+
+    /// A window of loading opened, or is said late.
+    ///
+    /// Its number; 1 when it is said late — open past `engine.loading.warn_after_ms`, said once,
+    /// the journal naming the modules that hold it —, 0 when it opened; its kind (0 the screen of
+    /// loading, 1 in play); then 0.
+    #[event_topic(name = "engine.loading_opened")]
+    pub type LoadingOpened;
+
+    /// A window of loading closed: every module that held it said it done.
+    ///
+    /// Its number; the milliseconds it lasted; then 0.
+    #[event_topic(name = "engine.loading_done")]
+    pub type LoadingDone;
 }
 
 #[cfg(test)]
@@ -828,8 +988,8 @@ mod tests {
         assert!(ask.ask(ExitCause::Asked), "the first stop is asked");
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::Asked,
-            "the run ends on its own stop"
+            (ExitCause::Asked, false),
+            "the run ends on its own stop, no panic told in it"
         );
         assert!(
             ask.state.load(Ordering::Acquire) & ASKED != 0,
@@ -837,8 +997,8 @@ mod tests {
         );
         assert_eq!(
             ask.end_of_run(),
-            ExitCause::StoppedOnPanic,
-            "the next run ends on the panic, in failure"
+            (ExitCause::StoppedOnPanic, true),
+            "the next run ends on the panic, in failure, told in it"
         );
     }
 }

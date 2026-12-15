@@ -12,18 +12,6 @@ use crate::build_time::{
 /// Result of an operation of the tool.
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// Exit status of a command that ran and failed, or that found a violation. The statuses are
-/// the one set of the tooling, shared with the benches (`bench_runner`).
-pub const EXIT_FAILURE: u8 = bench_runner::EXIT_FAILED;
-
-/// Exit status of a command line the tool does not understand.
-pub const EXIT_USAGE: u8 = bench_runner::EXIT_USAGE;
-
-/// Exit status of a command that refuses to run: the machine is held, a compiler runs, the
-/// tree has changes, a result exists, a folder of results is one git sees, the load cannot be
-/// read. The message ends with the reason (`bench_runner::Reason`).
-pub const EXIT_REFUSED: u8 = bench_runner::EXIT_REFUSED;
-
 /// Everything that can make a command of the tool fail.
 #[derive(Debug)]
 pub enum Error {
@@ -327,14 +315,14 @@ impl Error {
         }
     }
 
-    /// The exit status of [`Error::answer`]: the one set of statuses of the tooling, as the
-    /// terminal of the commands gives it.
+    /// The exit status of [`Error::answer`]: the statuses of the programs of the engine, as the
+    /// terminal of the commands gives them.
     #[cfg(test)]
     pub fn exit_status(&self) -> u8 {
         match self.answer() {
-            Answer::Invalid => EXIT_USAGE,
-            Answer::Refused { .. } => EXIT_REFUSED,
-            Answer::Failed => EXIT_FAILURE,
+            Answer::Invalid => t3dd_base::exit_status::USAGE,
+            Answer::Refused { .. } => t3dd_base::exit_status::REFUSED,
+            Answer::Failed => t3dd_base::exit_status::FAILED,
         }
     }
 

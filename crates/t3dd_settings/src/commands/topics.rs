@@ -5,8 +5,7 @@
 //! its key in the registry, a file as the first bytes of the hash of its content; the client
 //! reads the rest by a command (`setting.get`, `setting.file.list`, `setting.fact.list`).
 
-use t3dd_command::{EVENT_PAYLOAD_WORDS, TopicDecl};
-use t3dd_reflect::Reflected;
+use t3dd_command::{EventPayload, TopicDecl};
 
 use t3dd_base::TrackId;
 use t3dd_collections::ContentHash;
@@ -19,48 +18,33 @@ use crate::registry::types::{Cause, SettingChanged};
 use crate::source::FileLayer;
 use crate::value::SettingValue;
 
-/// The words of an event of the domain, as the reader of events gives them; each topic says
-/// what they mean (`SettingChangedEvent::from_words` for `setting.changed`).
-#[t3dd_command::command_result]
-#[reflect(name = "setting.event_words", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct SettingEventWords {
-    /// The words.
-    pub words: Vec<u64>,
-}
-
-/// The payload of every topic of the domain.
-const PAYLOAD: &t3dd_reflect::TypeDesc = <SettingEventWords as Reflected>::TYPE_DESC;
-
 /// A setting changed its effective value: `{name, target?, source, cause, version,
 /// invocation, old?, new?}`, the former and the new value only for a scalar.
-pub static SETTING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.changed",
-    summary: "A setting changed its effective value: its key, source, cause and version.",
-    payload: PAYLOAD,
-};
+/// `SettingChangedEvent::from_words` reads its words back.
+pub static SETTING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.changed",
+    "A setting changed its effective value: its key, source, cause and version.",
+);
 
 /// A value began or ended to wait for the reload of its target: `{name, target, state}`, the
 /// target being the context that waits, and the moment it waits for.
-pub static PENDING_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.pending.changed",
-    summary: "A value began or ended to wait for its target to reload.",
-    payload: PAYLOAD,
-};
+/// `PendingChangedEvent::from_words` reads its words back.
+pub static PENDING_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.pending.changed",
+    "A value began or ended to wait for its target to reload.",
+);
 
 /// A file of settings was read again and swapped in: `{path, source, changed_count}`.
-pub static FILE_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.file.changed",
-    summary: "A file of settings was read again: its layer, its content and the settings changed.",
-    payload: PAYLOAD,
-};
+pub static FILE_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.file.changed",
+    "A file of settings was read again: its layer, its content and the settings changed.",
+);
 
 /// Facts of the machine changed: `{names}`, as the counts applied and waiting.
-pub static FACT_CHANGED: TopicDecl = TopicDecl {
-    name: "setting.fact.changed",
-    summary: "Facts of the machine changed: how many applied, how many wait to settle.",
-    payload: PAYLOAD,
-};
+pub static FACT_CHANGED: TopicDecl = TopicDecl::of_words(
+    "setting.fact.changed",
+    "Facts of the machine changed: how many applied, how many wait to settle.",
+);
 
 /// The topics of the domain, in the order the set of commands lists them.
 pub static TOPICS: &[&TopicDecl] = &[
@@ -69,9 +53,6 @@ pub static TOPICS: &[&TopicDecl] = &[
     &FILE_CHANGED,
     &FACT_CHANGED,
 ];
-
-/// The words of one event.
-pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// Fixed (format): where, in the first word of `setting.changed`, the cause lies, above the
 /// key of the setting (32 bits): a layout of the words, not a choice.
@@ -103,27 +84,31 @@ const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TargetKind {
     /// The common value: no target.
-    Common = 0,
+    Common,
     /// A world.
-    Track = 1,
+    Track,
     /// An output stage.
-    Output = 2,
+    Output,
     /// A user profile.
-    User = 3,
+    User,
 }
 
-impl TargetKind {
-    /// Every kind, by its rank.
-    const ALL: &[Self] = &[Self::Common, Self::Track, Self::Output, Self::User];
+t3dd_base::define_choice_table!(pub(crate) TargetKind {
+    Common,
+    Track,
+    Output,
+    User
+} read);
 
+impl TargetKind {
     /// The kind whose rank is `rank`, if any.
     fn of(rank: u64) -> Option<Self> {
-        Self::ALL.get(usize::try_from(rank).ok()?).copied()
+        Self::from_rank(usize::try_from(rank).ok()?)
     }
 
     /// The kind, above the bits of the target.
     const fn word(self) -> u64 {
-        (self as u64) << TARGET_SHIFT
+        (self.rank() as u64) << TARGET_SHIFT
     }
 }
 
@@ -210,45 +195,27 @@ impl SettingChangedEvent {
         Some(Self {
             key: SettingKey(u32::try_from(head & u64::from(u32::MAX)).ok()?),
             target: EventTarget::of_word(target),
-            cause: *CAUSES.get(usize::from(byte(CAUSE_SHIFT)))?,
-            source: *Source::ALL.get(usize::from(byte(SOURCE_SHIFT)))?,
+            cause: Cause::from_byte(byte(CAUSE_SHIFT))?,
+            source: Source::from_byte(byte(SOURCE_SHIFT))?,
             version,
             invocation,
             // A mark no table knows loses its value only: the event stays.
-            old: ScalarTag::of(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
-            new: ScalarTag::of(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
+            old: ScalarTag::from_byte(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
+            new: ScalarTag::from_byte(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
         })
     }
 }
 
-/// The causes, by the rank their word carries.
-const CAUSES: &[Cause] = &[
-    Cause::Write,
-    Cause::Clear,
-    Cause::File,
-    Cause::Fact,
-    Cause::Reload,
-    Cause::Imposed,
-];
-
 /// The words of `event`, with the word of its target (`EventTarget::word`), made once per
 /// target by the caller.
-pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Words {
-    let cause = CAUSES
-        .iter()
-        .position(|cause| *cause == event.cause)
-        .unwrap_or_default();
-    let source = Source::ALL
-        .iter()
-        .position(|source| *source == event.position.source())
-        .unwrap_or_default();
+pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> EventPayload {
     let (old_tag, old) = scalar_word(event.old.as_ref());
     let (new_tag, new) = scalar_word(event.new.as_ref());
     let head = u64::from(event.key.0)
-        | (u64::try_from(cause).unwrap_or_default() << CAUSE_SHIFT)
-        | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
-        | ((old_tag as u64) << OLD_SHIFT)
-        | ((new_tag as u64) << NEW_SHIFT);
+        | (u64::from(event.cause.byte()) << CAUSE_SHIFT)
+        | (u64::from(event.position.source().byte()) << SOURCE_SHIFT)
+        | (u64::from(old_tag.byte()) << OLD_SHIFT)
+        | (u64::from(new_tag.byte()) << NEW_SHIFT);
     [head, event.version, event.invocation, old, new, target]
 }
 
@@ -257,38 +224,30 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScalarTag {
     /// No value carried: none, or not one word (a rate, a vector, a text).
-    None = 0,
+    None,
     /// A boolean.
-    Bool = 1,
+    Bool,
     /// A signed integer.
-    Signed = 2,
+    Signed,
     /// An unsigned integer.
-    Unsigned = 3,
+    Unsigned,
     /// A float.
-    Float = 4,
+    Float,
     /// The rank of a choice.
-    Choice = 5,
+    Choice,
     /// An interned name.
-    Name = 6,
+    Name,
 }
 
-impl ScalarTag {
-    /// Every tag, by its rank.
-    const ALL: &[Self] = &[
-        Self::None,
-        Self::Bool,
-        Self::Signed,
-        Self::Unsigned,
-        Self::Float,
-        Self::Choice,
-        Self::Name,
-    ];
-
-    /// The tag whose rank is `byte`, if any.
-    fn of(byte: u8) -> Option<Self> {
-        Self::ALL.get(usize::from(byte)).copied()
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) ScalarTag {
+    None,
+    Bool,
+    Signed,
+    Unsigned,
+    Float,
+    Choice,
+    Name
+} read byte);
 
 /// The tag and the word of a scalar an event carries; `ScalarTag::None` when there is none,
 /// or when it is not one word (a rate, a vector, a text).
@@ -321,14 +280,16 @@ fn scalar_of(tag: ScalarTag, word: u64) -> Option<SettingValue> {
 }
 
 /// Fixed (format): what a value waiting for its reload did, the number `setting.pending.changed`
-/// carries.
+/// carries: its rank.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingState {
     /// It began to wait for its target.
-    Waiting = 0,
+    Waiting,
     /// The wait ended: its target reloaded, or a new value brought back the one that runs.
-    Ended = 1,
+    Ended,
 }
+
+t3dd_base::define_choice_table!(pub(crate) PendingState { Waiting, Ended });
 
 /// The words of `setting.pending.changed`: the setting, the state, the moment its value waits
 /// for, and the world, output or profile that waits (`EventTarget::word`, 0 for the common
@@ -337,11 +298,11 @@ pub(crate) fn pending_words(
     (key, place): (SettingKey, u64),
     state: PendingState,
     target: ReloadTarget,
-) -> Words {
+) -> EventPayload {
     [
         u64::from(key.0),
-        state as u64,
-        WaitMoment::of(target) as u64,
+        state.rank() as u64,
+        WaitMoment::of(target).rank() as u64,
         0,
         place,
         0,
@@ -353,19 +314,23 @@ pub(crate) fn pending_words(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WaitMoment {
     /// A resource is loaded again.
-    Resource = 0,
+    Resource,
     /// The scene is loaded again.
-    Scene = 1,
+    Scene,
     /// The module is loaded again.
-    Module = 2,
+    Module,
     /// The program restarts.
-    Program = 3,
+    Program,
 }
 
-impl WaitMoment {
-    /// Every moment, by the rank its word carries.
-    pub const ALL: &[Self] = &[Self::Resource, Self::Scene, Self::Module, Self::Program];
+t3dd_base::define_choice_table!(pub(crate) WaitMoment {
+    Resource,
+    Scene,
+    Module,
+    Program
+} read);
 
+impl WaitMoment {
     /// The moment of `target`.
     fn of(target: ReloadTarget) -> Self {
         match target {
@@ -403,7 +368,7 @@ impl PendingChangedEvent {
                 1 => true,
                 _ => return None,
             },
-            moment: *WaitMoment::ALL.get(usize::try_from(moment).ok()?)?,
+            moment: WaitMoment::from_rank(usize::try_from(moment).ok()?)?,
             target: EventTarget::of_word(place),
         })
     }
@@ -415,13 +380,9 @@ pub(crate) fn file_words(
     layer: FileLayer,
     content: Option<[u8; CONTENT_HEAD_BYTES]>,
     changed: u32,
-) -> Words {
-    let source = Source::ALL
-        .iter()
-        .position(|source| *source == source_of(layer))
-        .unwrap_or_default();
+) -> EventPayload {
     [
-        u64::try_from(source).unwrap_or_default(),
+        source_of(layer).rank() as u64,
         content.map_or(0, u64::from_le_bytes),
         u64::from(changed),
         0,
@@ -431,7 +392,7 @@ pub(crate) fn file_words(
 }
 
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.
-pub(crate) fn fact_words(applied: u32, waiting: u32) -> Words {
+pub(crate) fn fact_words(applied: u32, waiting: u32) -> EventPayload {
     [u64::from(applied), u64::from(waiting), 0, 0, 0, 0]
 }
 
@@ -441,15 +402,15 @@ mod tests {
 
     #[test]
     fn numbers_of_the_words_of_an_event_are_fixed() {
-        // A format: the numbers an event carries never move, and each table of decoding
-        // finds a variant at its number.
+        // A format: the numbers an event carries never move, and each is read back to its
+        // variant.
         let targets = [
             TargetKind::Common,
             TargetKind::Track,
             TargetKind::Output,
             TargetKind::User,
         ];
-        assert_eq!(targets.map(|kind| kind as u8), [0, 1, 2, 3]);
+        assert_eq!(targets.map(TargetKind::rank), [0, 1, 2, 3]);
         let tags = [
             ScalarTag::None,
             ScalarTag::Bool,
@@ -459,22 +420,58 @@ mod tests {
             ScalarTag::Choice,
             ScalarTag::Name,
         ];
-        assert_eq!(tags.map(|tag| tag as u8), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(tags.map(ScalarTag::rank), [0, 1, 2, 3, 4, 5, 6]);
         let moments = [
             WaitMoment::Resource,
             WaitMoment::Scene,
             WaitMoment::Module,
             WaitMoment::Program,
         ];
-        assert_eq!(moments.map(|moment| moment as u8), [0, 1, 2, 3]);
-        for (rank, kind) in TargetKind::ALL.iter().enumerate() {
-            assert_eq!(*kind as usize, rank);
+        assert_eq!(moments.map(WaitMoment::rank), [0, 1, 2, 3]);
+        assert_eq!(
+            [PendingState::Waiting, PendingState::Ended].map(PendingState::rank),
+            [0, 1]
+        );
+        for moment in moments {
+            assert_eq!(WaitMoment::from_rank(moment.rank()), Some(moment));
         }
-        for (rank, tag) in ScalarTag::ALL.iter().enumerate() {
-            assert_eq!(*tag as usize, rank);
+    }
+
+    /// Each of the seven sources goes and comes back through the words of `setting.changed`, and
+    /// the word of `setting.file.changed` names the source of each layer by its rank in
+    /// `Source::ALL` (`docs/design/reglages.md`, amendment 26, point 2). Fault seen failing: a
+    /// rank coded on the former table of six.
+    #[test]
+    fn events_carry_each_of_the_seven_sources() {
+        assert_eq!(Source::ALL.len(), 7);
+        for source in Source::ALL {
+            let position = match source {
+                Source::Declared => crate::registry::types::Position::Default { derived: false },
+                other => crate::registry::types::Position::direct(other, false),
+            };
+            let event = SettingChanged {
+                key: SettingKey(3),
+                target: None,
+                position,
+                cause: Cause::File,
+                version: 1,
+                invocation: 0,
+                old: None,
+                new: None,
+            };
+            let words = setting_changed_words(&event, 0);
+            let read = SettingChangedEvent::from_words(&words).map(|event| event.source);
+            assert_eq!(read, Some(source));
         }
-        for (rank, moment) in WaitMoment::ALL.iter().enumerate() {
-            assert_eq!(*moment as usize, rank);
+        for layer in [
+            FileLayer::AllProjects,
+            FileLayer::Project,
+            FileLayer::User,
+            FileLayer::Session,
+        ] {
+            let words = file_words(layer, None, 1);
+            let named = usize::try_from(words[0]).ok().and_then(Source::from_rank);
+            assert_eq!(named, Some(source_of(layer)));
         }
     }
 

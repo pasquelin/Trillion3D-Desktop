@@ -198,7 +198,8 @@ pub const DEFAULT_HEADER_STEM_CHARS: usize = 3;
 /// otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// How many threads read the files (`dev.conformity.threads`): one per core when 0.
+    /// How many threads read the files (`dev.conformity.threads`): one per core when 0, never
+    /// more than the cores.
     pub threads: usize,
     /// How many files a thread takes from the list at a time (`dev.conformity.files_per_batch`).
     pub files_per_batch: NonZeroUsize,

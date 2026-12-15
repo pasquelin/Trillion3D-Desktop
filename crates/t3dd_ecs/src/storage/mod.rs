@@ -35,7 +35,7 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::entity::EntityHandle;
 use crate::registry::archetype::ArchetypeGraph;
-use crate::registry::decl::{BundleValue, Tracking};
+use crate::registry::decl::{BundleValue, GroupOf, Tracking};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
@@ -231,8 +231,9 @@ pub(crate) struct Stores {
     pub(crate) column_holds: AtomicU64,
 }
 
-/// A slot or an offset of a row as an index.
-fn as_index(value: u32) -> usize {
+/// A `u32` — a slot, an offset of a row, a node number, a position — as an index: the one
+/// conversion of the crate (docs/design/ecs.md amendment 29 point 15 (g)).
+pub(crate) fn as_index(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
@@ -399,8 +400,7 @@ impl Stores {
     }
 
     /// The same, for `archetype` alone, from the counts its layout keeps, at the demand of a
-    /// reader of each archetype.
-    #[cfg(test)]
+    /// reader of each archetype (`world.archetype.list`).
     pub(crate) fn tail_of(&self, archetype: ArchetypeId) -> Result<Tail, EcsError> {
         self.layouts()?
             .get(archetype.index())
@@ -503,7 +503,10 @@ impl Stores {
         Ok(changed)
     }
 
-    /// The bytes the storage holds: the chunks of the columns and the entities of the rows.
+    /// The bytes the storage holds: the chunks of the columns, and every list of the layouts of
+    /// the archetypes by its room (`ArchetypeLayout::bytes`): the groups and their lists of
+    /// chunks, the two trees of partial sums, the states of the slots and the free ones, the
+    /// entities of the rows with their list of lists, the lists kept and those reserved.
     pub(crate) fn resident_bytes(&self) -> u64 {
         let columns = self
             .stores
@@ -805,7 +808,7 @@ impl Change<'_> {
     pub(crate) fn staged_group(
         &mut self,
         key: ComponentKey,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         self.store(key)?.staged_group(group_of)
     }
@@ -816,7 +819,7 @@ impl Change<'_> {
         key: ComponentKey,
         archetype: ArchetypeId,
         row: Row,
-        group_of: fn(&dyn Any) -> Option<u128>,
+        group_of: GroupOf,
     ) -> Result<u128, EcsError> {
         self.store(key)?.group_of_row(archetype, row, group_of)
     }

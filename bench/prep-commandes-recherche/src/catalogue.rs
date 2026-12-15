@@ -2,6 +2,7 @@
 //! the designs; the English summaries of its commands; the intentions; the synthetic catalogue
 //! of a seeded grammar that holds the real one.
 
+use crate::fields;
 use bench_runner::SplitMix64;
 use prep_commandes_recherche_ranking::{Document, Fingerprint, data_lines, words_of};
 use std::collections::{HashMap, HashSet};
@@ -414,7 +415,10 @@ const VERBS: [(&str, &str); 52] = [
         "List the {o} entries of the {d} module, page by page",
     ),
     ("search", "Search the {o} entries of the {d} module by text"),
-    ("describe", "Describe a {d} {o}: its metadata and schema"),
+    (
+        fields::DESCRIBE,
+        "Describe a {d} {o}: its metadata and schema",
+    ),
     ("read", "Read the content or the stream of a {d} {o}"),
     ("set", "Set a value of a {d} {o}"),
     ("create", "Create a new {d} {o}"),
@@ -425,7 +429,7 @@ const VERBS: [(&str, &str); 52] = [
     ("close", "Close an open {d} {o}"),
     ("save", "Save a {d} {o} to its file"),
     ("save_as", "Save a {d} {o} under another path"),
-    ("run", "Run a {d} {o}"),
+    (fields::RUN, "Run a {d} {o}"),
     ("stop", "Stop a running {d} {o}"),
     ("pause", "Pause a {d} {o}"),
     ("resume", "Resume a paused {d} {o}"),

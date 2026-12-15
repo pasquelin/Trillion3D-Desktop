@@ -1,3 +1,4 @@
+use crate::encode::tests::copy_tape;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::time::Instant;
@@ -10,11 +11,6 @@ use crate::memory::upload_ring::BackgroundRegion;
 use crate::retire::tests::{buffer_with, device, reference, texture_desc};
 use crate::settings::watch::{GpuReadbackSettings, WatchOptions};
 use crate::submit::tests::service_point;
-use crate::tape::format::{BufferTexels, TextureCopy};
-
-/// Fixed (structure): how long a read of the tests may wait; the reference reaches its values
-/// at the end of each submission.
-const TEST_WAIT: Duration = Duration::from_secs(5);
 
 /// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage`, holding `texels`,
 /// sent through a background region of `device` and copied off the image.
@@ -52,25 +48,10 @@ pub(crate) fn texture_sent(
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
     let header = PassHeader::main(1, leased.pass_region());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    let range = pass
-        .upload(texels.len(), &mut |bytes| {
-            assert!(bytes.write(0, texels).is_ok());
-        })
-        .unwrap_or_else(|error| panic!("an upload: {error}"));
-    pass.copy_texture(&TextureCopy::BufferToTexture {
-        from: BufferTexels {
-            range,
-            row_bytes: width * 4,
-        },
-        to: TextureRegion::corner(texture),
-        extent: [width, height],
+    let tape = copy_tape(device, &header, |pass| {
+        pass.upload_texels(texels, texture, [width, height], TextureFormat::Rgba8Unorm)
+            .unwrap_or_else(|error| panic!("an upload: {error}"));
     });
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
     let sent = device.submit_background(QueueRole::Main, &[&tape], &[], Some(leased));
     assert!(
         matches!(sent, Ok(BackgroundSubmit::Submitted(_))),
@@ -79,9 +60,11 @@ pub(crate) fn texture_sent(
     texture
 }
 
-/// The instant a read of the tests waits until.
+/// The instant a read of the tests waits until: the deadline of a step of the tests of the
+/// watcher, which the reference reaches at the end of each submission, and which stays under
+/// `gpu.wait.max_ms`.
 fn later() -> Instant {
-    Instant::now() + TEST_WAIT
+    Instant::now() + crate::watch::tests::BOUND
 }
 
 #[test]
@@ -153,6 +136,156 @@ fn a_texture_read_sizes_its_case_on_the_step_of_the_rows() {
     assert_eq!(read.len(), 3 * 2 * 4, "its rows read tight");
 }
 
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): under a profile
+/// whose rows of a copy step on 256 bytes (that of WebGPU, and of Direct3D 12 without
+/// unrestricted pitches), the packed rows are set apart on that step in the ring, and the texture
+/// holds them as given. Fault seen failing: the rows sent packed, the copy skipped off the pitch.
+#[test]
+fn texels_sent_follow_the_step_of_the_rows() {
+    use crate::retire::tests::{STEPPED_ROWS_TEXEL_STEPS, device_with_uploads_on_texel_steps};
+
+    let device =
+        device_with_uploads_on_texel_steps(STEPPED_ROWS_TEXEL_STEPS, &DeviceOptions::default());
+    // Rows of twelve bytes, short of the step of the rows.
+    let pattern: Vec<u8> = (1..=24).collect();
+    let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
+    let what = read_of(
+        &device,
+        DeviceObject::Texture(texture),
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    let read =
+        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    assert_eq!(read, pattern, "the rows sent apart, read back as given");
+}
+
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels short of
+/// their extent, past it, or an extent of no width or no height, are refused by
+/// `gpu.out_of_bounds` before anything is taken from the ring; the bytes the extent asks
+/// (`GpuDevice::texels_upload_bytes`) are those an upload of the right length takes.
+#[test]
+fn texels_refused_take_nothing_from_the_ring() {
+    let device = device(&DeviceOptions::default());
+    service_point(&device);
+    let leased = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width: 3,
+                height: 2,
+                usage: TextureUsage::COPY_DESTINATION,
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let header = PassHeader::main(1, leased.pass_region());
+    let (region, _) = header.region.parts();
+    let taken = || {
+        device
+            .backend_ref()
+            .upload_taken(region)
+            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
+    };
+    let format = TextureFormat::Rgba8Unorm;
+    let whole: Vec<u8> = (1..=25).collect();
+    let before = taken();
+    let _tape = copy_tape(&device, &header, |pass| {
+        for (case, texels, extent) in [
+            ("short", &whole[..23], [3, 2]),
+            ("long", &whole[..], [3, 2]),
+            ("no width", &whole[..0], [0, 2]),
+            ("no height", &whole[..0], [3, 0]),
+        ] {
+            assert!(
+                matches!(
+                    pass.upload_texels(texels, texture, extent, format),
+                    Err(GpuError::OutOfBounds { .. })
+                ),
+                "{case}"
+            );
+        }
+        assert_eq!(taken(), before, "nothing taken for a refusal");
+        assert_eq!(
+            pass.upload_texels(&whole[..24], texture, [3, 2], format),
+            Ok(())
+        );
+    });
+    assert_eq!(
+        Some(taken() - before),
+        device.texels_upload_bytes([3, 2], format),
+        "the bytes of the extent taken"
+    );
+    assert_eq!(device.texels_upload_bytes([0, 2], format), None);
+}
+
+/// `PassRecorder::upload_texels` (`docs/design/gpu.md` amendment 59 line 4): texels sent in a
+/// render pass are refused by `gpu.usage_mismatch` before anything is taken from the ring, as
+/// any copy a render pass does not hold.
+#[test]
+fn texels_in_a_render_pass_are_refused_by_usage() {
+    use crate::tape::format::{ColorAttachment, LoadAction, RenderPassDesc, StoreAction};
+
+    let device = device(&DeviceOptions::default());
+    service_point(&device);
+    let leased = device
+        .begin_background_region()
+        .unwrap_or_else(|error| panic!("a lease: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc {
+                width: 3,
+                height: 2,
+                usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION),
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let header = PassHeader::main(1, leased.pass_region());
+    let (region, _) = header.region.parts();
+    let taken = || {
+        device
+            .backend_ref()
+            .upload_taken(region)
+            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
+    };
+    let colors = [ColorAttachment {
+        target: TextureRegion::corner(texture),
+        load: LoadAction::Clear([0.0, 0.0, 0.0, 1.0]),
+        store: StoreAction::Store,
+    }];
+    let format = TextureFormat::Rgba8Unorm;
+    let texels: Vec<u8> = (1..=24).collect();
+    let before = taken();
+    let mut pass = device
+        .begin_render(
+            &RenderPassDesc {
+                colors: &colors,
+                depth: None,
+                resumes: false,
+                suspends: false,
+            },
+            &header,
+        )
+        .unwrap_or_else(|error| panic!("a render pass: {error}"));
+    let refused = pass.upload_texels(&texels, texture, [3, 2], format);
+    assert!(
+        matches!(refused, Err(GpuError::UsageMismatch { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.map_err(|error| error.code().as_str()),
+        Err("gpu.usage_mismatch")
+    );
+    assert_eq!(taken(), before, "nothing taken for a refusal");
+    assert!(pass.finish().is_ok(), "the pass still closes");
+}
+
 #[test]
 fn a_read_without_copy_source_is_refused_by_name() {
     // One place of ring, held: a read that made a ring would be refused for the table instead.
@@ -214,20 +347,16 @@ fn a_read_waits_for_every_queue() {
     let reference = reference(&device);
     reference.hold_queue(copy, true);
     let header = PassHeader::on(1, QueueRole::Copy, PassRegion::without());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    pass.fill_buffer(
-        BufferRange {
-            buffer: BufferRef::Buffer(buffer),
-            offset: 0,
-            bytes: 64,
-        },
-        0x0102_0304,
-    );
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let tape = copy_tape(&device, &header, |pass| {
+        pass.fill_buffer(
+            BufferRange {
+                buffer: BufferRef::Buffer(buffer),
+                offset: 0,
+                bytes: 64,
+            },
+            0x0102_0304,
+        );
+    });
     let Ok(BackgroundSubmit::Submitted(written)) =
         device.submit_background(QueueRole::Copy, &[&tape], &[], None)
     else {
@@ -311,6 +440,8 @@ fn a_read_waits_for_its_fresh_ring() {
     // The host of the module, serving on its own thread while the read waits.
     let done = core::sync::atomic::AtomicBool::new(false);
     let read = std::thread::scope(|scope| {
+        // The host stops serving as the guard falls, whatever way the test ends.
+        let served = t3dd_base::test_support::Lift::releasing(&done);
         scope.spawn(|| {
             while !done.load(Ordering::SeqCst) {
                 service_point(&device);
@@ -318,7 +449,7 @@ fn a_read_waits_for_its_fresh_ring() {
             }
         });
         let read = read_tight(&device, what, later());
-        done.store(true, Ordering::SeqCst);
+        drop(served);
         read
     })
     .unwrap_or_else(|error| panic!("a read: {error:?}"));

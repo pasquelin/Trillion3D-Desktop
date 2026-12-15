@@ -29,21 +29,108 @@ pub(crate) enum DocumentAsk {
     None,
     /// What they show changed: drawn again.
     Changed,
+    /// The tab of this rank chosen: by its command (`editor.document.set_chosen`).
+    Choose(usize),
+    /// The tab of this rank closed: by its command (`editor.document.close`).
+    Close(usize),
+    /// The document of this place in [`DOCUMENTS`] opened: by its command
+    /// (`editor.document.open`).
+    Open(usize),
 }
 
-/// The documents open, the one chosen, the band of their tabs, the documents opened last and the
-/// welcome.
+/// The documents the editor keeps (docs/design/editeur.md, amendment 16, point 2): those open, by
+/// their places in [`DOCUMENTS`] in the order of their tabs, the tab chosen, and those of the
+/// project opened last, the most recent first. Written by the commands `editor.document.*` alone;
+/// the band of the tabs shows a copy of them ([`Documents::follow`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DocumentsKept {
+    open: Vec<usize>,
+    chosen: usize,
+    recent: Vec<usize>,
+}
+
+impl DocumentsKept {
+    /// The scene open and chosen, as at the start; the documents of example opened last in their
+    /// order, the scene first. Its room made once: nothing is allocated after.
+    pub(crate) fn new() -> Self {
+        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
+        open.push(SCENE);
+        Self {
+            open,
+            chosen: 0,
+            recent: (0..DOCUMENT_COUNT).collect(),
+        }
+    }
+
+    /// The count of the documents open.
+    pub(crate) fn count(&self) -> usize {
+        self.open.len()
+    }
+
+    /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
+    pub(crate) fn shown(&self) -> Option<usize> {
+        self.open.get(self.chosen).copied()
+    }
+
+    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
+    /// it becomes the most recent. Whether it is a document of the project.
+    pub(crate) fn open_document(&mut self, document: usize) -> bool {
+        if document >= DOCUMENT_COUNT {
+            return false;
+        }
+        match self.open.iter().position(|open| *open == document) {
+            Some(tab) => self.chosen = tab,
+            None => {
+                self.open.push(document);
+                self.chosen = self.open.len() - 1;
+            }
+        }
+        match self.recent.iter().position(|one| *one == document) {
+            Some(rank) => self.recent[..=rank].rotate_right(1),
+            None => self.recent.insert(0, document),
+        }
+        true
+    }
+
+    /// Chooses the tab `tab`; whether there is one.
+    pub(crate) fn choose(&mut self, tab: usize) -> bool {
+        let there = tab < self.open.len();
+        if there {
+            self.chosen = tab;
+        }
+        there
+    }
+
+    /// Whether no document is open: the welcome shows.
+    pub(crate) fn none_open(&self) -> bool {
+        self.open.is_empty()
+    }
+
+    /// Closes the tab `tab`: the one after it is chosen in its place, else the one before; whether
+    /// there is one.
+    pub(crate) fn close(&mut self, tab: usize) -> bool {
+        if tab >= self.open.len() {
+            return false;
+        }
+        self.open.remove(tab);
+        if self.chosen > tab {
+            self.chosen -= 1;
+        }
+        self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
+        true
+    }
+}
+
+/// What the band of the tabs and the welcome show of the documents the editor keeps (a copy of
+/// [`DocumentsKept`], taken after each boundary by [`Self::follow`]), the band of their tabs and
+/// the welcome.
 #[derive(Debug)]
 pub(crate) struct Documents {
-    /// The documents open, by their places in [`DOCUMENTS`], in the order of their tabs.
-    open: Vec<usize>,
-    /// The tab chosen.
-    chosen: usize,
+    /// The documents open, the tab chosen, those of the project opened last: a copy of what is
+    /// kept, the one writing of them ([`DocumentsKept`]).
+    kept: DocumentsKept,
     /// The band of the tabs.
     strip: TabStrip,
-    /// The documents of the project opened last, the most recent first, by their places in
-    /// [`DOCUMENTS`]: those of example, the scene open first.
-    recent: Vec<usize>,
     /// What each document says of itself under its name, by its place in [`DOCUMENTS`] (its kind
     /// in its folder), and the language it is written in: written again only when it changes.
     hints: ([String; DOCUMENT_COUNT], Option<Language>),
@@ -55,15 +142,11 @@ pub(crate) struct Documents {
 }
 
 impl Documents {
-    /// The scene open and chosen, as at the start.
+    /// What shows the documents kept at the start: the scene open and chosen.
     pub(crate) fn new() -> Self {
-        let mut open = Vec::with_capacity(DOCUMENT_COUNT);
-        open.push(SCENE);
         Self {
-            open,
-            chosen: 0,
+            kept: DocumentsKept::new(),
             strip: TabStrip::default(),
-            recent: (0..DOCUMENT_COUNT).collect(),
             hints: (std::array::from_fn(|_| String::new()), None),
             start: LibraryView::scenes(),
             scene_unsaved: false,
@@ -73,7 +156,7 @@ impl Documents {
     /// The documents of the project opened last, the most recent first, by their places in
     /// [`DOCUMENTS`].
     pub(crate) fn recent(&self) -> &[usize] {
-        &self.recent
+        &self.kept.recent
     }
 
     /// Writes what each document says of itself under its name in `language`, if it is not
@@ -105,21 +188,21 @@ impl Documents {
     pub(crate) fn recent_tip(
         &self,
         setup: (&Text, &Look),
-        (tiles, side): (widgets::Rect, i64),
-    ) -> Option<(widgets::Rect, &str)> {
+        (tiles, side): (Rect, i64),
+    ) -> Option<(Rect, &str)> {
         let view = &self.start;
-        if !self.open.is_empty() || !view.recent || view.recent_folded {
+        if !self.kept.open.is_empty() || !view.recent || view.recent_folded {
             return None;
         }
         let rank = view.tiles.hovered()?;
-        let document = *self.recent.get(rank)?;
+        let document = *self.kept.recent.get(rank)?;
         let tile = Tiles::place(setup.0, setup.1, (tiles, 0), TileLay::Grid(side), rank);
         Some((tile, self.hint(document)))
     }
 
     /// The document shown, by its place in [`DOCUMENTS`]; none: the welcome.
     pub(crate) fn shown(&self) -> Option<usize> {
-        self.open.get(self.chosen).copied()
+        self.kept.shown()
     }
 
     /// Whether the scene is the document shown: the view shows it.
@@ -132,51 +215,37 @@ impl Documents {
     pub(crate) fn cursor_at(
         &self,
         setup: (&Text, &Look),
-        band: widgets::Rect,
+        band: Rect,
         point: (f32, f32),
     ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
         self.strip
-            .cursor_at(setup, band, (&tabs[..count], self.chosen), point)
+            .cursor_at(setup, band, (&tabs[..count], self.kept.chosen), point)
     }
 
     /// The count of the documents open.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn count(&self) -> usize {
-        self.open.len()
+        self.kept.count()
     }
 
-    /// Opens the document of place `document` in [`DOCUMENTS`], or chooses its tab if it is open:
-    /// it becomes the most recent.
-    pub(crate) fn open_document(&mut self, document: usize) {
-        if document >= DOCUMENT_COUNT {
-            return;
-        }
-        match self.open.iter().position(|open| *open == document) {
-            Some(tab) => self.chosen = tab,
-            None => {
-                self.open.push(document);
-                self.chosen = self.open.len() - 1;
+    /// Shows the documents `kept` (after a boundary): copied into the room made at the start,
+    /// nothing allocated; the welcome back on the scenes when the last document closed. Whether
+    /// what is shown changed.
+    pub(crate) fn follow(&mut self, kept: &DocumentsKept, welcome: (bool, i64)) -> bool {
+        let mut moved = (self.start.recent_folded, self.start.offset) != welcome;
+        if self.kept != *kept {
+            let emptied = !self.kept.open.is_empty() && kept.open.is_empty();
+            self.kept.clone_from(kept);
+            if emptied {
+                self.start = LibraryView::scenes();
             }
+            moved = true;
         }
-        match self.recent.iter().position(|one| *one == document) {
-            Some(rank) => self.recent[..=rank].rotate_right(1),
-            None => self.recent.insert(0, document),
-        }
-    }
-
-    /// Closes the tab `tab`: the one after it is chosen in its place, else the one before.
-    fn close(&mut self, tab: usize) {
-        if tab >= self.open.len() {
-            return;
-        }
-        self.open.remove(tab);
-        if self.chosen > tab {
-            self.chosen -= 1;
-        }
-        self.chosen = self.chosen.min(self.open.len().saturating_sub(1));
-        if self.open.is_empty() {
-            self.start = LibraryView::scenes();
-        }
+        // What is kept of the welcome, kept across a centre emptied: its recent documents folded
+        // or not, how far its tiles scroll.
+        (self.start.recent_folded, self.start.offset) = welcome;
+        moved
     }
 
     /// The tabs of the documents open, the first `count` of them. No allocation.
@@ -187,48 +256,49 @@ impl Documents {
             unsaved: false,
             closable: true,
         }; DOCUMENT_COUNT];
-        for (tab, document) in tabs.iter_mut().zip(&self.open) {
+        for (tab, document) in tabs.iter_mut().zip(&self.kept.open) {
             let (kind, name) = DOCUMENTS[*document];
             tab.label = name;
             tab.icon = Some(NEW_KINDS[kind].icon);
             tab.unsaved = *document == SCENE && self.scene_unsaved;
         }
-        (tabs, self.open.len())
+        (tabs, self.kept.open.len())
     }
 
-    /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed.
+    /// Takes `event` for the band of the tabs at `band`: a tab chosen, a tab closed, asked of
+    /// their commands; the band drawn again when it changed.
     pub(crate) fn event_band(
         &mut self,
         event: Event<'_>,
         setup: (&Text, &Look),
-        band: widgets::Rect,
+        band: Rect,
     ) -> DocumentAsk {
         let (tabs, count) = self.tabs();
-        let before = (self.strip, self.chosen);
+        let before = self.strip;
         match self
             .strip
-            .event(event, setup, band, (&tabs[..count], self.chosen))
+            .event(event, setup, band, (&tabs[..count], self.kept.chosen))
         {
-            TabIntent::Choose(tab) if tab < count => self.chosen = tab,
-            TabIntent::Close(tab) => self.close(tab),
+            TabIntent::Choose(tab) if tab < count && tab != self.kept.chosen => {
+                DocumentAsk::Choose(tab)
+            }
+            TabIntent::Close(tab) if tab < count => DocumentAsk::Close(tab),
             // The menu of a tab is the system's, which the editor has not yet.
-            _ => {}
-        }
-        if (self.strip, self.chosen) == before && self.open.len() == count {
-            DocumentAsk::None
-        } else {
-            DocumentAsk::Changed
+            _ if self.strip == before => DocumentAsk::None,
+            _ => DocumentAsk::Changed,
         }
     }
 
     /// Where the button that closes the tab shown lies in the band at `band`, as the band lays it.
-    pub(crate) fn close_place(
-        &self,
-        setup: (&Text, &Look),
-        band: widgets::Rect,
-    ) -> Option<widgets::Rect> {
+    pub(crate) fn close_place(&self, setup: (&Text, &Look), band: Rect) -> Option<Rect> {
         let (tabs, count) = self.tabs();
-        TabStrip::tab_rect(setup, band, (&tabs[..count], self.chosen), self.chosen)?.1
+        TabStrip::tab_rect(
+            setup,
+            band,
+            (&tabs[..count], self.kept.chosen),
+            self.kept.chosen,
+        )?
+        .1
     }
 
     /// The menu of the overflow of the band: what the window gives the clock to, and the pointer
@@ -240,7 +310,8 @@ impl Documents {
     /// What the menu of the overflow of the band opens over the content, if open.
     pub(crate) fn surface(&self, setup: (&Text, &Look)) -> Option<Surface> {
         let (tabs, count) = self.tabs();
-        self.strip.surface(setup, (&tabs[..count], self.chosen))
+        self.strip
+            .surface(setup, (&tabs[..count], self.kept.chosen))
     }
 
     /// Takes `event`, in the pixels of the surface of the overflow (`size` large).
@@ -253,12 +324,9 @@ impl Documents {
         let (tabs, count) = self.tabs();
         match self
             .strip
-            .event_surface(event, look, (&tabs[..count], self.chosen), size)
+            .event_surface(event, look, (&tabs[..count], self.kept.chosen), size)
         {
-            TabIntent::Choose(tab) if tab < count => {
-                self.chosen = tab;
-                DocumentAsk::Changed
-            }
+            TabIntent::Choose(tab) if tab < count => DocumentAsk::Choose(tab),
             _ => DocumentAsk::None,
         }
     }
@@ -271,7 +339,7 @@ impl Documents {
     ) -> widgets::Cursor {
         let (tabs, count) = self.tabs();
         self.strip
-            .surface_cursor(look, (&tabs[..count], self.chosen), at)
+            .surface_cursor(look, (&tabs[..count], self.kept.chosen), at)
     }
 
     /// Draws the surface of the overflow at (0, 0) of `canvas`, `size` large.
@@ -283,8 +351,36 @@ impl Documents {
     ) {
         let (tabs, count) = self.tabs();
         self.strip
-            .draw_surface(canvas, setup, (&tabs[..count], self.chosen), size);
+            .draw_surface(canvas, setup, (&tabs[..count], self.kept.chosen), size);
     }
+}
+
+#[cfg(test)]
+impl Documents {
+    /// What the commands `editor.document.*` keep, as this copy shows it.
+    fn as_kept(&self) -> DocumentsKept {
+        self.kept.clone()
+    }
+
+    /// The document of place `document` opened by its command, and shown.
+    pub(crate) fn open_document(&mut self, document: usize) {
+        let mut kept = self.as_kept();
+        kept.open_document(document);
+        self.follow(&kept, (self.start.recent_folded, self.start.offset));
+    }
+
+    /// The tab `tab` closed by its command, and shown.
+    pub(crate) fn close(&mut self, tab: usize) {
+        let mut kept = self.as_kept();
+        kept.close(tab);
+        self.follow(&kept, (self.start.recent_folded, self.start.offset));
+    }
+}
+
+/// The band of the tabs of the documents at `document`, over the view at `view`: the one place it
+/// is worked out, for what paints it and what marks it to paint again.
+pub(crate) fn tabs_band(document: Rect, view: Rect) -> Rect {
+    document.split_top(view.y - document.y).0
 }
 
 /// Paints the documents at `document`, the view at `view` under their band (§4.8): the panel,
@@ -293,12 +389,22 @@ impl Documents {
 /// the mark of a document not saved when `scene_unsaved`.
 pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene_unsaved: bool) {
     paint.inputs.documents.scene_unsaved = scene_unsaved;
+    let band = tabs_band(document, view);
+    // Under the scene, the view lies over its room: the card of the whole document is painted
+    // within the band alone, its corners those of the document, and nothing of the room of the
+    // view is touched (no pixel written there, none laid over what was there).
+    let room = if paint.inputs.documents.scene_shown() {
+        band
+    } else {
+        document
+    };
+    let whole = paint.canvas.clip_to((room.x, room.y, room.w, room.h));
     paint.card(document);
-    if paint.inputs.documents.open.is_empty() {
+    paint.canvas.restore(whole);
+    if paint.inputs.documents.kept.open.is_empty() {
         home(paint, document);
         return;
     }
-    let band = Rect::new(document.x, document.y, document.width, view.y - document.y);
     paint.note(band, Hit::Tabs);
     let look = paint.inputs.look;
     let documents = &paint.inputs.documents;
@@ -307,11 +413,11 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
         paint.canvas,
         paint.text,
         &look,
-        (band.control(), true),
-        (&tabs[..count], documents.chosen),
+        (band, true),
+        (&tabs[..count], documents.kept.chosen),
     );
+    // Under the scene, the view lies over its room: the editor of a document is not painted.
     if documents.scene_shown() {
-        widgets::Ground::flat(paint.canvas, view.control(), theme::chart().viewport);
         return;
     }
     let Some(shown) = documents.shown() else {
@@ -320,13 +426,7 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     let words = paint.word(Label::EditorLater);
     paint.note_inert(view);
-    EmptyState::draw(
-        paint.canvas,
-        paint.text,
-        &look,
-        view.control(),
-        (icon, words, None),
-    );
+    EmptyState::draw(paint.canvas, paint.text, &look, view, (icon, words, None));
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a
@@ -334,16 +434,11 @@ pub(crate) fn paint(paint: &mut Paint<'_>, (document, view): (Rect, Rect), scene
 /// on the scenes, the documents opened last a family at the head of its column.
 fn home(paint: &mut Paint<'_>, rect: Rect) {
     let look = paint.inputs.look;
-    let head = Rect::new(rect.x, rect.y, rect.width, PanelHead::height(&look));
+    let (head, rest) = rect.split_top(PanelHead::height(&look));
     let title = paint.word(Label::LibraryStartTitle);
-    PanelHead::draw_title(paint.canvas, (paint.text, &look), head.control(), title);
+    PanelHead::draw_title(paint.canvas, (paint.text, &look), head, title);
     let inset = paint.p(theme::chart().inset);
-    let library = Rect::new(
-        rect.x,
-        head.bottom(),
-        rect.width,
-        (rect.bottom() - head.bottom() - inset).max(0),
-    );
+    let (library, _) = rest.split_bottom(inset);
     let language = paint.language;
     paint.inputs.documents.write_hints(language);
     crate::panels::library_browser(paint, library, (LibraryPlace::Start, ""));
@@ -399,20 +494,76 @@ mod tests {
 
     /// Paints the documents of `inputs` at 2 pixels a point in a centre of 1 000 by 700 points.
     fn painted(inputs: &mut crate::ui::Inputs, ui: &mut crate::ui::Ui, text: &Text) -> Canvas {
-        let scale = 2.0;
         let mut canvas = sized_canvas(2400, 1600);
+        let centre = Rect::new(100, 100, 2000, 1400);
+        painted_on(&mut canvas, (inputs, ui, text), (centre, centre));
+        canvas
+    }
+
+    /// Paints the documents of `inputs` on `canvas` at 2 pixels a point, at `document`, the view
+    /// at `view`.
+    fn painted_on(
+        canvas: &mut Canvas,
+        (inputs, ui, text): (&mut crate::ui::Inputs, &mut crate::ui::Ui, &Text),
+        (document, view): (Rect, Rect),
+    ) {
         ui.begin_under();
         let mut painter = Paint {
-            canvas: &mut canvas,
+            canvas,
             text,
-            scale,
+            scale: 2.0,
             language: Language::French,
             ui,
             inputs,
         };
-        let centre = Rect::new(100, 100, 2000, 1400);
-        paint(&mut painter, (centre, centre), false);
-        canvas
+        paint(&mut painter, (document, view), false);
+    }
+
+    /// The fault: under the scene, the card of the document filled the whole room of the view, in
+    /// millions of pixels unseen at each hover of a tab, and laid its corners over what was there
+    /// before, so that the band painted alone did not paint as the layer painted whole. Under the
+    /// scene, the painting of the documents touches no pixel of the view, and paints the band the
+    /// same whatever lies under the view.
+    #[test]
+    fn under_the_scene_the_documents_touch_no_pixel_of_the_view() {
+        let text = crate::test_kit::text(2.0);
+        let mut ui = crate::ui::Ui::new();
+        let mut inputs = crate::ui::Inputs::new();
+        inputs.look = crate::test_kit::look(2.0);
+        assert!(
+            inputs.documents.scene_shown(),
+            "the scene in front at the opening"
+        );
+        let document = Rect::new(100, 100, 2000, 1400);
+        let view = Rect::new(100, 180, 2000, 1320);
+        let band = tabs_band(document, view);
+        let ground = inputs.look.chassis;
+        let mut painted_over = |under: t3dd_controls::canvas::Pixel| {
+            let mut canvas = sized_canvas(2400, 1600);
+            canvas.fill(0, 0, 2400, 1600, ground);
+            canvas.fill(view.x, view.y, view.w, view.h, under);
+            painted_on(&mut canvas, (&mut inputs, &mut ui, &text), (document, view));
+            canvas
+        };
+        let (red, blue) = (
+            t3dd_controls::canvas::rgb(255, 0, 0),
+            t3dd_controls::canvas::rgb(0, 0, 255),
+        );
+        let (over_red, over_blue) = (painted_over(red), painted_over(blue));
+        let room = (view.x, view.y, view.w, view.h);
+        assert!(
+            over_red
+                .pixels_of(room)
+                .iter()
+                .all(|pixel| *pixel == Some(red)),
+            "a pixel of the view was written"
+        );
+        let strip = (band.x, band.y, band.w, band.h);
+        assert_eq!(
+            over_red.pixels_of(strip),
+            over_blue.pixels_of(strip),
+            "the band painted alone depends on nothing under the view"
+        );
     }
 
     /// The tab of the scene wears the mark of a document not saved once the scene was edited, as
@@ -425,7 +576,7 @@ mod tests {
         inputs.look = crate::test_kit::look(2.0);
         inputs.documents.open_document(2);
         let setup = (&text, &crate::test_kit::look(2.0));
-        let band = widgets::Rect::new(0, 0, 2000, setup.1.control);
+        let band = Rect::new(0, 0, 2000, setup.1.control);
         let mut laid = |inputs: &mut crate::ui::Inputs, unsaved: bool| {
             let mut canvas = sized_canvas(2400, 1600);
             ui.begin_under();
@@ -470,7 +621,7 @@ mod tests {
     /// The pixels of `canvas` in the band `line` from `from` to `to` across.
     fn band(
         canvas: &Canvas,
-        line: widgets::Rect,
+        line: Rect,
         (from, to): (i64, i64),
     ) -> Vec<t3dd_controls::canvas::Pixel> {
         canvas
@@ -481,12 +632,7 @@ mod tests {
     }
 
     /// Whether `line` of `canvas` shows `count` at its end, nothing between its name and it.
-    fn counted(
-        canvas: &Canvas,
-        (text, look): (&Text, &Look),
-        line: widgets::Rect,
-        count: usize,
-    ) -> bool {
+    fn counted(canvas: &Canvas, (text, look): (&Text, &Look), line: Rect, count: usize) -> bool {
         let written = widgets::Small::of(&count);
         let end = line.right() - look.field_padding;
         let width = text.width(t3dd_controls::text::Style::Figures, written.as_str());
@@ -500,7 +646,7 @@ mod tests {
     }
 
     /// A press and a release at the middle of `rect`.
-    fn click_at(rect: widgets::Rect) -> [Event<'static>; 2] {
+    fn click_at(rect: Rect) -> [Event<'static>; 2] {
         let middle = rect.middle();
         let mods = widgets::Mods::default();
         [Event::Down(middle, mods), Event::Up(middle, mods)]
@@ -512,7 +658,7 @@ mod tests {
     #[test]
     fn each_kind_of_the_library_wears_its_color_and_its_count_of_templates() {
         let (mut inputs, mut ui, text) = welcome();
-        inputs.documents.recent.clear();
+        inputs.documents.kept.recent.clear();
         let canvas = painted(&mut inputs, &mut ui, &text);
         let look = inputs.look;
         let Some(column) = ui.rect_of(Hit::LibraryKinds(LibraryPlace::Start)) else {
@@ -520,7 +666,7 @@ mod tests {
         };
         let kinds = &inputs.documents.start.kinds;
         for (index, kind) in NEW_KINDS.iter().enumerate().take(3) {
-            let line = kinds.line_rect(&look, column.control(), (NEW_KINDS.len(), index));
+            let line = kinds.line_rect(&look, column, (NEW_KINDS.len(), index));
             let glyph = band(&canvas, line, (line.x, line.x + line.w / 4));
             assert!(
                 glyph.contains(&kind.tint.pixel()),
@@ -546,9 +692,9 @@ mod tests {
         };
         let lines = NEW_KINDS.len() + 1;
         let kinds = &inputs.documents.start.kinds;
-        let first = kinds.line_rect(&look, column.control(), (lines, 0));
+        let first = kinds.line_rect(&look, column, (lines, 0));
         assert!(counted(&canvas, (&text, &look), first, DOCUMENT_COUNT));
-        let scenes = kinds.line_rect(&look, column.control(), (lines, 1));
+        let scenes = kinds.line_rect(&look, column, (lines, 1));
         let glyph = band(&canvas, scenes, (scenes.x, scenes.x + scenes.w / 4));
         assert!(
             glyph.contains(&theme::chart().tint_scene),
@@ -590,7 +736,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
         let family =
             inputs
                 .documents
@@ -613,10 +758,7 @@ mod tests {
         ) else {
             panic!("their head and their tiles");
         };
-        assert!(
-            head.y + head.height <= tiles.y,
-            "their tiles under their head"
-        );
+        assert!(head.y + head.h <= tiles.y, "their tiles under their head");
         let found = ("", Language::French);
         assert_eq!(
             crate::panels::library_tile_count(&inputs, place, found),
@@ -629,9 +771,9 @@ mod tests {
         );
         // A click on the tile of the material picks it, the template « Base » let go.
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let press = click_at(stone)[0];
-        let tiles_at = (place, (tiles.control(), side));
+        let tiles_at = (place, (tiles, side));
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
         let start = inputs.documents.start;
         assert_eq!((start.picked, start.template), (Some(1), None));
@@ -661,9 +803,10 @@ mod tests {
         let double = widgets::Event::Down(point, mods.with_double(true));
         assert_eq!(
             crate::panels::library_tiles_event(&mut inputs, tiles_at, (double, &text), found),
-            DocumentAsk::Changed,
-            "opened: the caller tells the session which document is in front"
+            DocumentAsk::Open(1),
+            "asked of its command, which the band shows at the boundary"
         );
+        inputs.documents.open_document(1);
         assert_eq!(inputs.documents.shown(), Some(1));
         assert_eq!(inputs.documents.recent()[..2], [1, 0]);
     }
@@ -680,7 +823,6 @@ mod tests {
         let Some(column) = ui.rect_of(Hit::LibraryKinds(place)) else {
             panic!("the welcome shows the library");
         };
-        let column = column.control();
         // Opened on the scenes, their first template chosen: its card and its button that creates.
         let Some(create) = ui.first_inert() else {
             panic!("the card of the template chosen and its button");
@@ -691,9 +833,13 @@ mod tests {
         // The column of what is chosen, past the tiles: a card writes its title in the ink of the
         // text; an empty state says what to do in the muted ink only.
         let inset = theme::px(theme::chart().inset, 2.0);
-        let preview = widgets::Rect::new(tiles.x + tiles.width + inset, column.y, 2_000, column.h);
+        let chosen_column = Rect::new(tiles.x + tiles.w + inset, column.y, 2_000, column.h);
         let inks = |canvas: &Canvas| {
-            let seen = band(canvas, preview, (preview.x, preview.right()));
+            let seen = band(
+                canvas,
+                chosen_column,
+                (chosen_column.x, chosen_column.right()),
+            );
             (seen.contains(&look.text), seen.contains(&look.muted))
         };
         assert_eq!(inks(&canvas), (true, true), "a template chosen: its card");
@@ -719,7 +865,7 @@ mod tests {
         let canvas = painted(&mut inputs, &mut ui, &text);
         assert!(inputs.documents.start.recent && inputs.documents.start.picked.is_none());
         assert!(
-            !matches!(ui.at(create.middle()), Some(Hit::Inert(_))),
+            !matches!(ui.at(create.centre()), Some(Hit::Inert(_))),
             "no template card among the recent documents"
         );
         assert_eq!(ui.rect_of(Hit::RecentOpen), None);
@@ -733,8 +879,8 @@ mod tests {
             panic!("their tiles");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
-        let tiles_at = (place, (tiles.control(), side));
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
+        let tiles_at = (place, (tiles, side));
         let found = ("", Language::French);
         let press = click_at(stone)[0];
         crate::panels::library_tiles_event(&mut inputs, tiles_at, (press, &text), found);
@@ -764,9 +910,9 @@ mod tests {
             panic!("the tiles of the recent documents");
         };
         let side = crate::theme::px(crate::theme::chart().library_tile, 2.0);
-        let lay = (tiles.control(), side);
+        let lay = (tiles, side);
         assert_eq!(inputs.documents.recent_tip((&text, &look), lay), None);
-        let stone = Tiles::place(&text, &look, (tiles.control(), 0), TileLay::Grid(side), 1);
+        let stone = Tiles::place(&text, &look, (tiles, 0), TileLay::Grid(side), 1);
         let moved = Event::Move(stone.middle(), widgets::Mods::default());
         crate::panels::library_tiles_event(
             &mut inputs,
@@ -846,7 +992,7 @@ mod tests {
         let text = crate::test_kit::text(2.0);
         let look = crate::test_kit::look(2.0);
         let setup = (&text, &look);
-        let band = widgets::Rect::new(0, 0, 2000, look.control);
+        let band = Rect::new(0, 0, 2000, look.control);
         let mut documents = Documents::new();
         documents.open_document(2);
         let (tabs, count) = documents.tabs();
@@ -855,12 +1001,31 @@ mod tests {
         };
         let down = Event::Down(tab.middle(), widgets::Mods::default());
         let press = |documents: &mut Documents| documents.event_band(down, setup, band);
-        assert_eq!(press(&mut documents), DocumentAsk::Changed);
+        // The tab asked of its command, which the band shows at the boundary.
+        assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
+        let mut kept = documents.as_kept();
+        assert!(kept.choose(0));
+        assert!(documents.follow(&kept, (false, 0)));
         assert!(documents.scene_shown());
-        // The menu of the overflow chooses the other tab, as `event_surface` does.
-        documents.chosen = 1;
-        assert_eq!(press(&mut documents), DocumentAsk::Changed);
-        assert!(documents.scene_shown());
+        // The menu of the overflow chooses the other tab, as `event_surface` asks it.
+        assert!(kept.choose(1));
+        assert!(documents.follow(&kept, (false, 0)));
+        assert_eq!(press(&mut documents), DocumentAsk::Choose(0));
+    }
+
+    /// The last tab closed, the welcome starts afresh on the scenes but keeps what is kept of it:
+    /// its recent documents folded, how far its tiles scroll.
+    #[test]
+    fn the_welcome_left_by_the_last_tab_keeps_its_folds_and_its_scroll() {
+        let mut documents = Documents::new();
+        let mut kept = documents.as_kept();
+        assert!(kept.close(0));
+        assert!(documents.follow(&kept, (true, 120)));
+        assert_eq!(documents.shown(), None, "the welcome");
+        let start = documents.start;
+        assert_eq!((start.recent_folded, start.offset), (true, 120));
+        assert_eq!(start.kind, LibraryView::scenes().kind, "on the scenes");
+        assert!(!documents.follow(&kept, (true, 120)), "nothing moved");
     }
 
     #[test]

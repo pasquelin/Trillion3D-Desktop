@@ -5,16 +5,17 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::Outcome;
 
 use super::common::{
-    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Outcome, Step, TRACK, Witness,
-    ask, closed, commands, head_of, history, install_launch, open_thread, place, prepared_host,
-    present, present_now, remove_nothing, said_host, scheduler, serve, serve_with,
-    settings_service, until, witness, world,
+    CAUSE_COMMAND, CAUSE_FAILURE, Heard, Inert, KeptOpener, Log, Step, Witness, ask, closed,
+    commands, head_of, history, install_launch, open_thread, place, prepared_host, present,
+    present_now, remove_nothing, said_host, scheduler, serve, serve_with, settings_service,
+    trim_panics_if, until, witness, world,
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::EngineError;
+use t3dd_base::{EngineError, TrackId};
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState,
@@ -73,14 +74,14 @@ struct Fragile {
 
 impl ModuleDefinition for Fragile {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        if let Some(set) = self.set {
-            declared.settings(set);
-        }
-        if let Some(fact) = self.gives {
-            declared.fact(fact);
-        }
-        Ok(declared)
+        super::common::declaring(|declared| {
+            if let Some(set) = self.set {
+                declared.settings(set);
+            }
+            if let Some(fact) = self.gives {
+                declared.fact(fact);
+            }
+        })
     }
 
     fn prepare(
@@ -139,10 +140,7 @@ impl PreparedModule for Shaky {
 
 impl RunningModule for Shaky {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(
-            self.panics_in != PanicsIn::Trim,
-            "the trim panics on purpose"
-        );
+        trim_panics_if(self.panics_in == PanicsIn::Trim);
     }
 
     fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
@@ -197,8 +195,9 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let place = host
@@ -289,8 +288,9 @@ fn a_panicking_install_fails_the_start() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.started"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     ask(&host, "steady", true, PANICKING_INSTALL_INVOCATION - 1)?;
     ask(&host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
@@ -374,8 +374,9 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
@@ -427,9 +428,9 @@ struct Giver {
 
 impl ModuleDefinition for Giver {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        let mut declared = ModuleDeclarations::new();
-        declared.fact(self.fact);
-        Ok(declared)
+        super::common::declaring(|declared| {
+            declared.fact(self.fact);
+        })
     }
 
     fn prepare(
@@ -471,8 +472,9 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     let (mut host, commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
@@ -545,8 +547,9 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
@@ -668,8 +671,9 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
     )?;
     let mut world = world()?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 2);
     for key in ["tuned.width", "linger.wait_ms"] {

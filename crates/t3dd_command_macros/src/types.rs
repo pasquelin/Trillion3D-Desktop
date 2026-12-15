@@ -11,7 +11,7 @@ use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
 use crate::Refusals;
-use crate::attrs::trust_keys;
+use crate::attrs::{REFUSED_KEYS, SKIP_KEY, reflect_keys};
 use crate::set::{MACRO_SUPPORT, reflect_crate};
 
 /// What the type is to its command.
@@ -32,11 +32,11 @@ impl Role {
         }
     }
 
-    /// What the type is, in a message, and the verb that agrees with it.
-    fn what(self) -> (&'static str, &'static str) {
+    /// What the type is, in a message, and the verbs `have` and `be` that agree with it.
+    fn what(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Self::Args => ("arguments", "have"),
-            Self::Result => ("result", "has"),
+            Self::Args => ("arguments", "have", "are"),
+            Self::Result => ("result", "has", "is"),
         }
     }
 }
@@ -80,7 +80,7 @@ pub(crate) fn command_type(
     item: TokenStream,
 ) -> syn::Result<TokenStream> {
     let attribute = role.attribute();
-    let (what, have) = role.what();
+    let (what, have, are) = role.what();
     if !arguments.is_empty() {
         return Err(syn::Error::new(
             arguments.span(),
@@ -116,10 +116,19 @@ pub(crate) fn command_type(
             ),
         ));
     }
-    if role == Role::Args {
-        let mut refusals = Refusals::default();
-        for field in all_fields(&input.data) {
-            for (key, at) in trust_keys(&field.attrs)? {
+    let mut refusals = Refusals::default();
+    for field in all_fields(&input.data) {
+        for (key, at) in reflect_keys(&field.attrs, REFUSED_KEYS)? {
+            if key == SKIP_KEY {
+                refusals.at(
+                    at,
+                    format!(
+                        "`skip` leaves a field out of the walk; the {what} of `{ident}` {are} kept \
+                         from one call to the next and written by a copy that walks every field, \
+                         so a field left out would keep the value of an earlier call: remove it"
+                    ),
+                );
+            } else if role == Role::Args {
                 refusals.at(
                     at,
                     format!(
@@ -130,8 +139,8 @@ pub(crate) fn command_type(
                 );
             }
         }
-        refusals.finish()?;
     }
+    refusals.finish()?;
     let refusal = LitStr::new(
         &format!(
             "the {what} `{ident}` {have} no starting value, which {} fills: `#[reflect(default)]` \

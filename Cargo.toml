@@ -5,7 +5,7 @@
 
 [workspace]
 resolver = "3"
-members = ["crates/*", "examples/p0-profilage", "examples/p1-settings-host", "examples/p1-simulation", "examples/p2-image-d-essai", "xtask", "bench/shared", "tools/conformity"]
+members = ["crates/*", "examples/p0-profilage", "examples/p1-settings-host", "examples/p1-simulation", "examples/p2-image-d-essai", "examples/p2-fenetre", "xtask", "bench/shared", "tools/conformity"]
 # A plain `cargo build` builds the engine, not its tooling nor its examples: the build-time
 # measure times that command, and must not time the build of the tool that runs it.
 # Commands given `--workspace` still cover `xtask`, `bench-runner`, `conformity-check` and the
@@ -96,7 +96,21 @@ raw-cpuid = "11.6.0"
 memory-stats = "1.2.0"
 getrandom = "0.4.3"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
+# The signature of the packages of shaders (docs/design/gpu.md §3.14, §10; docs/design/workspace.md,
+# amendment 49, point 9): Ed25519, MIT. Without its default options: a boundary verifies only; the
+# tooling, which draws the key of development and signs, turns on `random` (`getrandom`).
+ed25519-compact = { version = "2.6.1", default-features = false }
 memmap2 = "0.9.12"
+# The stop signals of the system (docs/design/core.md amendment 53): `signal-hook` on the systems
+# of the Unix family, only its iterator (a handler that raises a mark and writes one byte in a
+# pipe); `ctrlc` under Windows, for Ctrl+C, Ctrl+Break and the close of the console. Inherited
+# under `[target.'cfg(unix)'.dependencies]` and `[target.'cfg(windows)'.dependencies]`.
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
+ctrlc = "3.5.4"
+# The reading of the disposition of a signal, in the boundary crate `t3dd_unix_signal_disposition`
+# (docs/design/core.md amendment 53): `sigaction` with no new action; and the number of `SIGTERM`
+# in the test `stop_on_signal` of `p1-simulation`.
+libc = "0.2.191"
 # The same requirement as `wide` 1.7.1, so the tree holds one `bytemuck`.
 # `extern_crate_alloc` and `zeroable_atomics`, both empty, make the arrays of atomics at zero of
 # `t3dd_alloc` (docs/design/core.md amendment 33 point 3).
@@ -141,6 +155,12 @@ hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"
 clap = { version = "4.6.8", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
 # Tests only. Default features off: they pull in HTTP resolution and `rustls`.
 jsonschema = { version = "0.61.2", default-features = false }
+# The transport of a command provider by a child process (docs/design/core.md, amendment 74,
+# point 15): the job object that stops a whole tree of processes under Windows, its stop and its
+# shared handle through safe functions. Pinned exactly; default features off. Windows only:
+# inherited under `[target.'cfg(windows)'.dependencies]` of `t3dd_process_transport`, behind its
+# option `provider`, with the options `std`, `job-object` and `kill-on-drop`.
+process-wrap = { version = "=11.1.0", default-features = false }
 # Scheduler (P1): the keys of docs/design/ordonnanceur.md, §10, with its versions and
 # options, written by the lot L0b of core.md. `loom`, `crossbeam-queue`, `sysctl` and
 # `allocation-counter` are declared once, under Foundation.
@@ -154,7 +174,11 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 atomic_refcell = "0.1.14"
 # Also the key of docs/design/frame.md, §10. Each crate inherits it under its own target
 # table: Linux for `t3dd_tasks`, Linux and Android for `t3dd_frame`, and Linux and Android
-# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3).
+# for `t3dd_topology`, which adds the `process` feature (docs/design/ordonnanceur.md, amendment 3),
+# Unix for `xtask`, which adds it too for the signals of the stop of a timed build
+# (docs/design/workspace.md, amendment 43), and `t3dd_process_transport`, which adds it for the
+# wait without taking back, with `event` and `net` under its `provider` option
+# (docs/design/core.md, amendment 74).
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
 # the conductor takes its absolute deadline on (docs/design/frame.md, amendment 8, point 11).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std", "time"] }
@@ -194,6 +218,13 @@ memchr = "2.8.3"
 # of text come in; the handles of `raw-window-handle` 0.6, X11 and Wayland, the libraries of
 # Wayland opened at run time.
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+# Tests only: the harness of the test programs without the standard one, which run their tests
+# on the main thread (docs/design/gpu.md amendment 55, docs/design/presentation.md amendment 32).
+# It has no option of its own; it turns on `clap` with its default options and `derive`. Pinned
+# exactly: the runner of those programs reads before it what it does not take as the standard
+# harness does, by lists that follow this version (`tests/common/main_thread_arguments.rs` of
+# `t3dd_platform`); they are read again at each new version.
+libtest-mimic = "=0.8.2"
 # The bindings of Metal and of its presentation layer, for the boundary crate
 # `t3dd_metal_bridge` alone (docs/design/gpu.md §10): default features off, only the files
 # of the types the boundary uses, and `block2`, the block of the notifications of the
@@ -274,7 +305,10 @@ png = "0.18.1"
 # The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/design/gpu.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default
-# features off; each crate takes its features where it uses them.
+# features off; each crate takes its features where it uses them. `objc2-core-graphics` also
+# gives the boundary the one safe question of which device of Metal drives a display,
+# `CGDirectDisplayCopyCurrentMetalDevice` (docs/design/gpu.md amendment 50, accepted by the agent
+# that leads the work on 2026-12-10); never the list of the displays, whose calls are not safe.
 objc2-app-kit = { version = "0.3.2", default-features = false }
 objc2-ui-kit = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }
@@ -379,6 +413,23 @@ panic = "unwind"
 [profile.bridge-alloc]
 inherits = "dev"
 debug-assertions = false
+
+# test-optimized: the tests in an optimised build (`cargo test --profile test-optimized`),
+# checked to build by the step `test-optimized` of tools/check.sh. The code of `release`, with
+# the debug assertions and the overflow checks of `dev`: the aids of the tests sit behind the
+# debug assertions (docs/regles/07-conventions-rust.md, the test aids shared between crates), so
+# `--release` cannot build the tests that take them (core.md amendment 69 point 9 (a)). No
+# link-time optimisation and the codegen units of Cargo's default: a check of tests, not a
+# shipped program, built in a fraction of the time. `panic = "unwind"` as the test harness needs
+# it, the programs a test runs included; the symbols kept, so a failure names its functions.
+[profile.test-optimized]
+inherits = "release"
+debug-assertions = true
+overflow-checks = true
+lto = false
+codegen-units = 16
+panic = "unwind"
+strip = false
 
 # web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and

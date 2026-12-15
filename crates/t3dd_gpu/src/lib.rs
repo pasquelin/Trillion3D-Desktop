@@ -20,6 +20,10 @@
 //!   realizations of its platform, `Realization`): it declares, prepares off the frame, says
 //!   itself blocked by its name when no adapter suits, installs the state its commands read,
 //!   publishes the facts `gpu.*`, serves what its commands ask and stops.
+//! - **The gate of the image** (`ImageAccess`, `ImageUse`): the one way a task of an image holds
+//!   the device, closed and emptied by the watcher before the device ends; the case of the tapes
+//!   of an output (`ImageTapesSlot`) and the nodes that lend and take back its list
+//!   (`LendTapesTask`, `TakeBackTapesTask`), placed with `NativeEncodeTask` and `SubmitTask`.
 //! - **The commands** `gpu.status`, `gpu.adapter.list`, `gpu.adapter.reread`,
 //!   `gpu.capability.list`, `gpu.capability.get`, which the module declares itself.
 //! - **The reference backend** (option `reference-backend`): on the processor, for the tests
@@ -34,6 +38,7 @@ mod device;
 mod encode;
 mod facts;
 mod handle_table;
+mod image_gate;
 mod memory {
     pub(crate) mod budget;
     pub(crate) mod heap;
@@ -76,8 +81,10 @@ mod tape {
     pub(crate) mod kept;
     pub(crate) mod recorder;
 }
-#[cfg(test)]
-mod test_support;
+// The aids of the tests of the crate (`cfg(test)`), and the device and the surface of a test of a
+// window for the programs of tests, under the two barriers of the rule of the test aids.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
 // The graph of the images the tests of the crate and of its backends run (exception (4) of the
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]
@@ -86,16 +93,21 @@ mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
 pub use backend::{
-    BackendOptions, BatchKind, BatchList, ChainImage, CopiedOutput, CreateRequest, DeviceBackend,
-    DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink,
-    EncodeReport, FinalPath, FinalStep, Footprint, FrameRateRange, GpuBackend, HdrMetadata,
-    HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate, MemoryReading, NativeBatch,
-    NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet, ObjectBackend, OutputLastWrite,
-    PresentMode, PresentedKind, PresentedTime, ReadRingId, Realization, RegionOutcome, Released,
-    ResourceDesc, RuntimeConstraints, RuntimeImages, SkipReason, SlotRead, SubmitBackend,
+    ATTACHMENT_WITHOUT_TARGET_USE, BackendOptions, BatchKind, BatchList, COPY_ACROSS_FORMATS,
+    COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
+    CopiedOutput, CreateRequest, DeviceBackend, DeviceOptions, DeviceSurfaceBackend,
+    DisplayLinkBackend, DisplayLinkDesc, DisplayLinkSink, EncodeReport, FinalPath, FinalStep,
+    Footprint, FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale,
+    LinkUpdate, MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait,
+    NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED,
+    PresentMode, PresentModes, PresentedKind, PresentedTime, READ_OF_ANOTHER_FORMAT, ReadRingId,
+    Realization, RegionOutcome, Released, ResourceDesc, RuntimeConstraints, RuntimeImages,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, SkippedCommand, SlotRead, SubmitBackend,
     SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat, SurfaceMaking,
-    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, presented_history,
-    presented_window, push_presented_time,
+    SurfaceTarget, SurfaceWindow, TargetTime, WaitOutcome, WindowKind, check_apart,
+    check_copy_destination, check_copy_source, check_fill, check_inside, check_rows_hold,
+    check_rows_steps, faulty_command, misused_command, presented_history, presented_window,
+    push_presented_time,
 };
 pub use binding::{
     SamplerAddress, SamplerDesc, SamplerFilter, SamplerId, ViewDesc, ViewId, ViewResource,
@@ -108,6 +120,9 @@ pub use commands::status::module_device;
 pub use device::GpuDevice;
 pub use encode::{ImageTape, ImageTapes, NativeEncodeTask};
 pub use handle_table::{HandleTable, Resolved};
+pub use image_gate::{
+    ImageAccess, ImageTapesOutcome, ImageTapesSlot, ImageUse, LendTapesTask, TakeBackTapesTask,
+};
 pub use memory::budget::{BudgetChange, MemoryPressure, MemoryStatus};
 pub use memory::heap::TrimReport;
 pub use memory::kinds::{
@@ -140,18 +155,19 @@ pub use settings::base::{
     GpuIndirectSettings, GpuMeshSettings, GpuMetalSettings, GpuPathSettings, GpuQueueSettings,
     GpuRaysSettings, GpuSettings, GpuTileSettings, GpuVulkanSettings, HeadlessChoice,
     INDIRECT_MAX_LEVEL_HIGHEST, INDIRECT_MAX_LEVEL_LOWEST, INDIRECT_MAX_LEVEL_RULE_CAP, MetalApi,
-    OnOffChoice, PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
+    PATH_FORCE_KEYS, PathForceChoice, PathSettingValues, QueueChoice, VulkanBinding,
 };
 pub use settings::memory::{
     BLOCKS_PER_BUDGET_DEFAULT, CardLimited, DEDICATED_PERMILLE_DEFAULT, GpuBindSettings,
     GpuFlightSettings, GpuHandleSettings, GpuHeapSettings, GpuMemorySettings, GpuRetireSettings,
     GpuTableSettings, GpuUploadSettings, OBJECTS_PIPELINES_AND_ACCELS, ObjectOptions, ObjectSizes,
+    SAMPLER_SLOTS_LOWEST,
 };
 pub use settings::metal::{GpuMetalTimesSettings, PresentedTimes};
-pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions};
+pub use settings::surface::{FinalCopyChoice, GpuSurfaceSettings, SurfaceOptions, WINDOW_MAX};
 pub use settings::tape::{
     GpuEncodeSettings, GpuKeptSettings, GpuPoolSettings, GpuPushSettings, GpuTapeSettings,
-    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PoolCounts, TapeOptions, TapeSizes,
+    PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PUSH_DATA_HIGHEST, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use settings::timing::GpuTimingSettings;
 pub use settings::watch::{
@@ -169,6 +185,7 @@ pub use tape::format::{
     CommandWords, CopyKind, DepthAttachment, DrawArgs, EXTENT_AXES, FILL_ALIGN, GROUP_AXES,
     HandleKind, HandleWord, IndirectBatch, LoadAction, Opcode, PLACE_FIELDS, ReadKind,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion, TimingLabel, places_overlap,
+    ranges_overlap,
 };
 pub use tape::kept::KeptTape;
 pub use tape::recorder::{

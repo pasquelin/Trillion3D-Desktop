@@ -174,6 +174,7 @@
 ///     impl Reflected for SoundArgs {
 ///         const VALUE_KIND: ValueKind = ValueKind::Composite;
 ///         const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+///             core::any::TypeId::of::<Self>(),
 ///             "demo.sound_args",
 ///             1,
 ///             FIELDS,
@@ -1303,6 +1304,7 @@ mod play_input_refuses_path_argument {
     //! impl Reflected for SoundArgs {
     //!     const VALUE_KIND: ValueKind = ValueKind::Composite;
     //!     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+    //!         core::any::TypeId::of::<Self>(),
     //!         "demo.sound_args",
     //!         1,
     //!         FIELDS,
@@ -1359,6 +1361,21 @@ mod trust_on_arguments_refused {
     //! #[derive(Default)]
     //! pub struct LabelArgs {
     //!     #[reflect(trusted)]
+    //!     pub label: String,
+    //! }
+    //! ```
+}
+
+mod skip_on_arguments_refused {
+    //! `skip` on a field of arguments, whose box is kept from one call to the next and written
+    //! by a copy that walks every field (twin: `trust_on_arguments_refused`):
+    //!
+    //! ```compile_fail
+    //! #[t3dd_command::command_args]
+    //! #[reflect(name = "demo.label_args", default)]
+    //! #[derive(Default)]
+    //! pub struct LabelArgs {
+    //!     #[reflect(skip)]
     //!     pub label: String,
     //! }
     //! ```

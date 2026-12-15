@@ -16,19 +16,36 @@ use crate::clock::SimClock;
 use crate::family::FamilySteps;
 
 /// Fixed (format): the description of the clock of the step as a resource.
-static SIM_CLOCK_DESC: TypeDesc = TypeDesc::opaque("frame.sim_clock", ValueKind::Composite, None);
+static SIM_CLOCK_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<SimClock>(),
+    "frame.sim_clock",
+    ValueKind::Composite,
+    None,
+);
 
 /// Fixed (format): the description of the state of the families as a resource.
-static FAMILY_STEPS_DESC: TypeDesc =
-    TypeDesc::opaque("frame.family_steps", ValueKind::Composite, None);
+static FAMILY_STEPS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<FamilySteps>(),
+    "frame.family_steps",
+    ValueKind::Composite,
+    None,
+);
 
 /// Fixed (format): the description of the commands a graph of steps plays, as a resource.
-static BOUNDARY_COMMANDS_DESC: TypeDesc =
-    TypeDesc::opaque("frame.boundary_commands", ValueKind::Composite, None);
+static BOUNDARY_COMMANDS_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<BoundaryCommands>(),
+    "frame.boundary_commands",
+    ValueKind::Composite,
+    None,
+);
 
 /// Fixed (format): the description of the deadline of the reads of the boundary as a resource.
-static BOUNDARY_DEADLINE_DESC: TypeDesc =
-    TypeDesc::opaque("frame.boundary_deadline", ValueKind::Composite, None);
+static BOUNDARY_DEADLINE_DESC: TypeDesc = TypeDesc::opaque(
+    core::any::TypeId::of::<BoundaryDeadline>(),
+    "frame.boundary_deadline",
+    ValueKind::Composite,
+    None,
+);
 
 /// The deadline of the reads of the boundary: written by node 1 when reads wait, read by node 2,
 /// never a write of the game.

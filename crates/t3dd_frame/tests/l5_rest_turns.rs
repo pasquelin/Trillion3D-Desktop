@@ -14,13 +14,14 @@ mod asleep;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
 use t3dd_base::{Rate, TickIndex};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::idle::{at_rest, rest_turns};
 
 use asleep::put_to_sleep;
-use l2_common::{INNER_LIMIT, Probe, Rig, idle_service, within};
+use l2_common::{Probe, Rig, idle_service, within};
 
 /// The lots the track plays before it is put to sleep.
 const PLAYED_LOTS: usize = 8;
@@ -42,7 +43,7 @@ fn rest_turns_are_odd_at_rest_and_even_in_play() {
         // In play: the count even while the track plays its lots.
         let in_play = Arc::new(AtomicU64::new(UNREAD));
         let (kept, played) = (Arc::clone(&in_play), Arc::clone(&probe));
-        rig.run_until(INNER_LIMIT, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             let turns = rest_turns();
             let held = !at_rest(turns) && played.count_of(track) >= PLAYED_LOTS;
             if held {
@@ -79,7 +80,7 @@ fn rest_turns_are_odd_at_rest_and_even_in_play() {
             Arc::clone(&again),
             Arc::clone(&probe),
         );
-        rig.run_until(INNER_LIMIT, move || {
+        rig.run_until(TEST_WAIT_LIMIT, move || {
             let turns = rest_turns();
             let rest = rested.load(Ordering::Acquire);
             if rest == UNREAD {

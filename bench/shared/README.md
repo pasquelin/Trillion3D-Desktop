@@ -19,9 +19,12 @@ qui a besoin d'y changer quelque chose le lui demande.
 1. Son projet dépend d'elle par chemin : `bench-runner = { path = "../shared" }`.
 2. Son programme implémente le trait `Bench` (nom, fichier de résultat par défaut, commande
    de lancement, dossier de son manifeste, noms des programmes qu'il mesure, `settings`,
-   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)`.
+   `build`, `run`) et appelle `bench_runner::main(&mut mon_banc)` ; le nom, le dossier du
+   manifeste, les programmes et, s'il ne dépend pas des réglages, le fichier de résultat
+   s'écrivent par `bench_runner::bench_identity!` (voir « Ce qu'un banc n'écrit plus
+   lui-même »).
 3. Il se lance depuis la racine du dépôt :
-   `cargo run --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
+   `cargo run --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> -- [--trial] [--output <fichier>]`.
 
 Exemple complet : `bench/prep-maths/src/main.rs`.
 
@@ -33,11 +36,67 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   (`NaN`), que le JSON d'un résultat écrit `null`, à côté du compte de la série (un 0 se lirait
   comme une mesure) ; `mean(valeurs)`, la moyenne, de même `null` d'une série vide (comme la plus
   petite et la plus grande valeur que les résumés des bancs en écrivent) ;
-  `ParamsReader(&json)`, la lecture des réglages qu'une commande donne à son programme mesuré
-  (`--params`), `whole` (un nombre entier), `wholes` (une liste d'entiers), `text` (un texte),
-  `texts` (une liste de textes), et pour un type propre au programme `field` (un champ) et
-  `list` (une liste), un champ absent ou mal formé étant une erreur, jamais un défaut du
-  programme ; `build_description()`, ce pour quoi
+  `ParamsReader::new(&json)` (`src/params_reader.rs`), la lecture des réglages qu'une commande
+  donne à son programme mesuré (`--params`), ou `ParamsReader::from_source(&json, fichier)` pour
+  des réglages lus dans un fichier, que ses erreurs nomment : `whole` (un nombre entier),
+  `whole_u32`, `count` (un compte ou une taille en mémoire), `count_or_null`, `wholes`, `counts`,
+  `number` et `numbers` (des nombres, entiers ou non), `flag` (oui ou non), `millis` et `micros`
+  (une durée en millisecondes, en microsecondes), `millis_as_nanos` (une durée donnée en
+  millisecondes, rendue en nanosecondes, au plus ce que tiennent 64 bits, par `millis_to_nanos`,
+  la seule conversion des millisecondes en nanosecondes des bancs), `text` (un texte),
+  `texts` (une liste de textes), `section` (un objet des réglages, lu de même) et `sections`
+  (une liste d'objets), et pour un type propre au programme `field` (un champ) et `list` (une liste) ; un champ absent ou mal formé est une erreur qui le
+  nomme par son chemin entier (`chunk.min_rows`, `b1_chunks[1].label`), une valeur d'une liste
+  par son rang (`sizes[2]`), jamais un défaut du programme. Le ménage du 2026-12-11 y a réuni
+  les lecteurs propres de `prep-pistes/timed`, `prep-memoire/kernels`,
+  `prep-reglages-formats/work` et `prep-ecs/loops` ;
+  `describes(décrit, attendu)`, interne à la crate, le contrôle d'un build tel que son banc
+  l'a demandé (par `CpuLevel::check_release_with`) : la
+  description tient chaque champ attendu, à toute profondeur (un champ absent n'est jamais tenu,
+  même là où `null` ou `{}` est attendu), chaque banc donnant ses règles en
+  données (`prep-maths`, `prep-memoire`, `prep-scene-formats`, `prep-ecs`, `prep-reglages-formats`,
+  `prep-ordonnanceur`) ; `arguments::read_value(nom, texte)`, la seule lecture d'une valeur de la
+  ligne de commande d'un programme mesuré (`Args`, et `TimedLaunch` par le même message) ; une
+  seule coupe d'une liste, celle d'un réglage comme celle d'un mot d'un programme mesuré
+  (`LIST_SEPARATOR`, chaque élément sans ses espaces ; la liste vide, ou `-`, admise sur une ligne
+  de commande seulement, par `arguments::word_list`) ; `write_json` et `TimedLaunch::write`
+  écrivent un JSON en flot par la même aide ; `write_hidden_json` (par `hidden_json`, interne), un JSON
+  gardé comme un résultat (indenté, chemins personnels cachés : l'enveloppe, les résultats
+  partiels de `prep-ecs` et `prep-memoire`) ; un fichier JSON se lit par une seule aide,
+  `read_json` (`TimedLaunch::params_file`, le contrôle de `pair`, la sortie d'un programme
+  mesuré, un résultat relu) ; `listed_wholes_from`, une liste d'entiers lue dans l'ordre donné,
+  un entier répété gardé (des cas tour à tour : `prep-memoire`, `prep-ordonnanceur`), sous
+  `wholes_from`, chaque entier une fois ;
+  `sorted_wholes_from(nom, texte, plancher)`, une liste d'entiers dont l'ordre ne compte pas, lue dans un texte d'ailleurs que l'environnement (`prep-memoire`,
+  `prep-reglages-lecture`, `prep-commandes-common` ; `sorted_wholes_setting`, de
+  l'environnement, sert `prep-maths`) ; `bounded_real_setting` et `bounded_reals_setting`, un
+  réglage d'un nombre ou d'une liste de nombres bornés des deux côtés (`prep-ecs`,
+  `prep-commandes-recherche`) ; `names_given_in`, une liste de noms connus dans l'ordre donné
+  (`prep-frame-attente`, `prep-ecs`, `prep-maths`, `prep-commandes-common`), sous
+  `known_names_in`, dans l'ordre des noms connus (`ordonnanceur`, `prep-reglages-lecture`,
+  `prep-pistes`, `prep-memoire`, `prep-scene-formats`), chacune rendant les noms connus
+  eux-mêmes, sans copie ; `not_read_before(quoi)`, le refus d'une étape qui lit ce qu'une
+  étape d'avant écrit, ce qui manque nommé (`read_before(case, quoi)`, la lecture d'une case
+  qu'une étape d'avant remplit : les réglages, le niveau de CPU, un build) ;
+  `launch_words(nom)`, les mots qui suivent Cargo pour lancer un banc depuis la racine (`run
+  --locked --manifest-path bench/<nom>/Cargo.toml --target-dir target/bench/<nom> --`, le
+  dossier de build sous `BENCH_TARGET`), la seule écriture de ce lancement : `dev.bench.run`
+  lance ces mots, et `launch_line(nom)` les écrit en ligne pour `Bench::launch` (que seul
+  `prep-ordonnanceur` redéfinit, en la faisant précéder de ce qu'il pose ; `dev.bench.check`
+  refuse un autre corps, et une fiche dont un lancement verrouillé n'est pas cette ligne) ;
+  `timing::warm_up_passes(passes, chauffe, passe_froide)`, interne à la crate, la seule boucle
+  de chauffe des bancs (`warm_up_runs` pour des passes qui ne peuvent pas échouer) : une première passe, froide, puis
+  des lots qui doublent jusqu'à la fin de la chauffe ; la passe froide hors de l'allure
+  (`ColdPass::Apart`, `timing::warm_up` de `prep-pistes` et `prep-scene-formats`), hors de
+  l'allure et suivie de lots chauds de 1, 2, 4… passes, un au moins (`ColdPass::ApartThenWarm`,
+  `prep-ecs/loops`, qui prend ensuite l'allure que ses charges chronomètrent), ou comptée
+  (`ColdPass::Counted`, `prep-maths/kernels`). Deux boucles restent à part, parce que ce qu'elles
+  mesurent n'est pas une chauffe de cette forme et qu'elles y passeraient en changeant la mesure :
+  `warm_up` de `prep-frame-attente/timed/src/memory.rs` garde chaque lot et prend le plus rapide
+  des derniers, au-dessus d'une durée liée au pas de l'horloge (un lot froid ou arrêté laissé
+  hors de l'allure) ; `calibrate` de `prep-reglages-formats/work/src/timing.rs` ne chauffe pas :
+  il double un lot jusqu'à ce qu'un seul dure un échantillon, et prend l'allure de ce lot ;
+  `build_description()`, ce pour quoi
   le programme mesuré a été compilé (`--describe` : assertions de débogage, stratégie de panique,
   architecture et quelques extensions de chaque architecture visée), que
   `CpuLevel::check_described` contrôle ; appelée dans le programme mesuré, elle décrit son build,
@@ -47,7 +106,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   qui compare un résultat à cette machine ; `mode_setting(nom, essai, mesure, en_essai,
   plancher)`, un réglage entier dont le défaut dépend du mode, une mesure ou un essai
   (`prep-reglages-formats`, `prep-scene-formats`).
-  Servent : `ordonnanceur` (sa commande et son programme `timed/`) ; `quantile`, la seule
+  Servent : `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies` (leurs commandes par `pair`, qui les appelle pour
+  les deux, et leurs programmes `timed/`) ; `quantile`, la seule
   écriture du dépôt pour les bancs qui en dépendent : `prep-commandes-common`, `prep-ecs`,
   `prep-frame-attente` (`timed/`), `prep-maths`, `prep-memoire`, `prep-ordonnanceur` (sa
   commande et sa sonde), `prep-pistes`, `prep-reglages-formats`, `prep-reglages-lecture`
@@ -55,12 +115,51 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   a retiré leurs copies, qui rendaient pour une série vide les unes 0, les autres `NaN`, les
   dernières une panique ; les résultats versés avant gardent ce qu'elles y écrivaient (0 pour
   `earliness_ns` de `prep-frame-attente` quand aucun appel ne revient en avance).
+  `ParamsReader::whole_u32`, un entier des paramètres sur 32 bits, refusé au-delà avec le même
+  message partout, sert les programmes mesurés de `ordonnanceur`, `gpu-plan` et
+  `gpu-encodage-copies`. `bounded_whole_setting` (un réglage borné des deux côtés) et `at_most`
+  (le refus d'un réglage au-delà de sa borne) servent la commande de `gpu-encodage-copies` et
+  celle de `ordonnanceur` (`at_most`).
   `ParamsReader` sert aussi les programmes mesurés de `prep-frame-attente`,
   `prep-reglages-lecture` et `prep-temps-rationnel` (qui y lit ses cadences par un trait à lui,
-  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Gardent leur
-  description, qui ajoute à la commune ce que leur contrôle lit : `prep-pistes/timed`
-  (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la ligne de cache),
-  `prep-frame-attente/timed` (l'attente active par défaut, les cœurs).
+  `RateParams`) ; `build_description()` celui de `prep-temps-rationnel`. Les autres programmes
+  mesurés partent de la description commune et y ajoutent ce que leur contrôle lit :
+  `prep-pistes/timed` (`simd128`), `prep-reglages-lecture/timed` (`rcpc`, `lse`, les cœurs et la
+  ligne de cache), `prep-frame-attente/timed` (l'attente active par défaut, les cœurs),
+  `prep-maths/kernels` (`fp16`, `dotprod`, les calculs scalaires de glam), `prep-ecs/loops`
+  (bevy en plusieurs fils, le compte des allocations), `prep-memoire/kernels` (l'allocateur, le
+  pas de l'horloge, les lignes de cache), `prep-reglages-formats/work` (les options de kdl et du
+  lecteur de TOML), `prep-scene-formats/work` (`simd`), la sonde de `prep-commandes-common`
+  (le compte des allocations, l'horloge, les cœurs) ; `prep-ordonnanceur/probe` la donne telle
+  quelle. Le ménage du 2026-12-11 a retiré leurs copies, qui ne décrivaient que `neon`, `bf16`
+  et `i8mm` : leur `--describe` dit en plus la stratégie de panique, l'architecture et les
+  extensions de x86-64, que leurs commandes ne lisent pas.
+
+- **Un lancement d'un programme mesuré** (`src/launch.rs`), une écriture pour tous :
+  `TimedLaunch::read(mots)` lit sa ligne de commande (`--describe`, et chacun des `mots`
+  déclarés suivi de sa valeur ; tout autre mot est refusé, et un mot donné deux fois),
+  `read_with_flags` y ajoute des drapeaux sans valeur (`--exactness` de `prep-maths/kernels`),
+  par la règle de `arguments::Args`, une seule (`read_words` : « needs a value », « given
+  twice », « is needed ») ; `describes`, `flag`, `given`, `text` (une valeur requise),
+  `whole`, `count`, `counts` et `texts` (une valeur lue comme toute valeur d'un programme mesuré,
+  une liste coupée comme toute liste des bancs), `params` (l'objet JSON de `--params`),
+  `params_file` (l'objet JSON du fichier qu'un mot nomme, et ce nom, pour
+  `ParamsReader::from_source` : `prep-ecs/loops`, `prep-memoire/kernels`), un JSON qui n'est pas
+  un objet refusé, et `write` (un résultat écrit dans le fichier qu'un mot nomme, ou sur la
+  sortie standard pour `-`, en flot par un tampon, jamais bâti en entier en texte d'abord ; une
+  sortie fermée est une erreur, pas une panique) ; `answer(compilé, sortie, mesure)`, la seule
+  forme d'un lancement : `--describe`, ou les réglages lus, mesurés, et le résultat écrit où dit
+  `sortie` (`prep-pistes/timed`, `prep-reglages-lecture/timed`, `prep-frame-attente/timed`,
+  dont la mesure écrit aussi `--raw`) ; `launch_result(compilé, réglages, mesure)`, interne à
+  la crate, la seule forme du résultat d'un lancement (`compiled`, `params`, `result`) ;
+  `printed_launch(mots, mesure)`, `answer` pour un programme qui imprime son résultat
+  (`gpu-plan`, `ordonnanceur`, `gpu-encodage-copies`, `prep-temps-rationnel`) ; `program_exit(nom, issue)`, le statut de sortie d'un programme
+  mesuré, son erreur écrite après son nom (`program_exit_with` pour un autre statut d'erreur,
+  `checked_program_exit` pour un programme dont les charges contrôlent ce qu'elles calculent :
+  1 pour un contrôle manqué, 2 pour une erreur). Servent tous les programmes mesurés qui
+  dépendent de `bench_runner` ; restent à part `prep-reglages-formats/minimal` et le serveur
+  d'écho de `prep-commandes-common`, dont un banc pèse le binaire et qui ne dépendent pas de
+  `bench_runner`.
 
 - **Le profil `release` épinglé** (`src/profile.rs`) : `PINNED_RELEASE`, le profil `release`
   du moteur (`Cargo.toml` de la racine, T-BUILD-1) sans `strip`, en réglages `--config` qu'un
@@ -73,19 +172,23 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   arguments d'un build (`--config` devant chacun), une écriture pour tous les bancs. Servent : `prep-commandes-common` (et
   les bancs qui passent par lui), `prep-ecs`, `prep-frame-attente`, `prep-maths`,
   `prep-memoire`, `prep-ordonnanceur`, `prep-pistes`, `prep-reglages-formats`,
-  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `ordonnanceur`, qui
-  construit le profil `game-release` (qui se déroule), garde le sien.
+  `prep-reglages-lecture`, `prep-scene-formats`, `prep-temps-rationnel`. `PINNED_GAME_RELEASE`,
+  le profil `game-release` du moteur (le `release`, mais une panique qui se déroule, DEC-204),
+  épinglé de même, qu'un essai tient égal à la racine (`the_pinned_game_release_is_the_engine_s`) :
+  servent `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, par leur `Frame` (`pair` le donne à leurs builds).
 - **Les aides des essais des bancs** (`src/test_support.rs`, derrière deux barrières : l'option
   `test-support`, qu'un banc demande dans ses `[dev-dependencies]`, et les assertions de
   débogage, qu'aucun build d'une mesure n'a) :
   `pinned_profile_mismatch(manifeste, profil, épinglés)`, ce qui sépare les réglages épinglés
   de la table `[profile.<profil>]` d'un manifeste (`None` quand chaque clé écrite est épinglée
-  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins), que l'essai
-  de chaque banc appelle sur le manifeste de son programme mesuré ; `profile_table`, les
-  lignes d'une table de profil, dont `ordonnanceur` compose le profil effectif de
-  `game-release` (ses lignes sur celles de `release`, dont il hérite) ; `cpu_level(hôte, niveau, arch,
+  à sa valeur, `strip` passé quand il n'est pas épinglé, quatre clés au moins ; un profil qui
+  hérite, `inherits = "release"`, est lu effectif : ses lignes sur celles qu'il hérite), que
+  l'essai de chaque banc appelle sur le manifeste de son programme mesuré (`ordonnanceur` et
+  `gpu-plan` sur leur `game-release`) ; `profile_table`, les lignes d'une table de profil ; `cpu_level(hôte, niveau, arch,
   extensions)`, un niveau fait à la main (son nom et `native` aux mêmes extensions, aucune au
-  défaut), et `described(arch, noms, posées, assertions)`, la description d'un build par son
+  défaut, le compilateur ne connaissant que lui), `aarch64_level(niveau, extensions)` sur un hôte
+  aarch64 d'Apple et `M2_FEATURES`, les extensions de ce niveau que la plupart des essais
+  vérifient, et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
@@ -103,10 +206,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `prep-pistes` (`timed/`), `prep-reglages-formats` (sa commande), `prep-reglages-lecture`
   (`timed/`), `prep-temps-rationnel` (`timed/`). Gardent leur écriture, faute de dépendre de cette
   bibliothèque : les programmes mesurés de `prep-ecs` (`loops/`), `prep-maths` (`kernels/`),
-  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`) ; la prendre unifierait
-  les options de leur `serde_json` avec celles du workspace (`preserve_order`,
-  `float_roundtrip`), ce qui change la bibliothèque que deux d'entre eux mesurent et la lecture
-  des réglages de tous.
+  `prep-reglages-formats` (`work/`) et `prep-scene-formats` (`work/`). Un programme mesuré prend
+  cette bibliothèque par son seul côté commun (`default-features = false`, comme les programmes
+  de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, et `bench/timed-gpu`) : il n'ajoute
+  alors aucune option à son `serde_json` (`preserve_order`, `float_roundtrip` sont celles du
+  côté qui conduit un banc) ; ces quatre programmes pourraient donc la prendre ainsi, ce qui
+  n'est pas fait.
 - **Le nom du résultat d'une variante** (`VariantOutput`, `src/variant.rs`). `main` demande le
   fichier de résultat après les réglages, sous une durée de vie `'static`. Un banc dont le nom
   dépend de ses réglages garde un `static OUTPUT: VariantOutput = VariantOutput::new("<nom
@@ -116,6 +221,101 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   résultat publié. Servent : `prep-frame-attente`, `prep-commandes-reveil`,
   `prep-commandes-socket`, `prep-reglages-lecture`, `prep-temps-rationnel` (ses parties et ses
   réglages de couverture), `prep-pistes`, `prep-commandes-recherche`.
+- **Le cadre des bancs à deux bâtis** (`src/pair/`, `bench_runner::pair`), écrit une fois pour
+  les bancs qui mesurent des crates du moteur sur une tête contre sa référence : un banc décrit
+  ses crates (`Frame::crates`, une ou plusieurs, quand le changement mesuré passe par leurs
+  interfaces ensemble), son programme mesuré, ses variables, son profil épinglé et la stratégie
+  de panique qu'il exige dans un `Frame`, ses seules données ; puis `Pair` fait les deux copies
+  par `git archive` du commit du banc où ces crates seules sont remises, ensemble, de chaque
+  commit (`make_copy` ; le résultat écrit l'arbre de chacune, `<crate>_tree`), les
+  bâtit au niveau de CPU de la machine (`Frame::build_args`), vérifie ce pour quoi chacun a été
+  compilé (`Frame::built_as_asked`), lance les deux bâtis en alternance, l'ordre de chaque paire
+  inversé, la machine relevée autour de chaque lancement, puis lit les chemins, décide et écrit
+  le résultat dans son ordre, une fois pour tous (`Pair::run` : `decision`, `paths`,
+  `noise_rule`, `clock_step_ns`, `bench_commit`, `copies`, `toolchain`, `cpu_level`, `build`,
+  `profile`, `compiled`, `launch_order`, `launches`), le banc n'y donnant que sa règle, ses mots
+  et ses champs propres, aux places que `Fields` nomme ; `reading.rs` lit
+  les lancements (p50 de tous les lots, p99 de chaque lancement, l'écart interquartile de la
+  grandeur comparée, la règle du bruit au pas d'un chemin, `TickRule` : la résolution divisée par
+  les unités d'un lot, ou multipliée par les lectures qu'une valeur somme) ; `control.rs` juge le
+  contrôle « A contre A » et ses treize conditions ; `decide.rs` donne les issues 1 à 3, les mots
+  des issues 1 et 2 restant ceux du banc (`Words`) ; `settings.rs` lit la tête, la référence (la
+  base commune par défaut), le commit du banc, et refuse trop peu de lots ou de lancements pour
+  un p99, et nomme le résultat d'une variante (`variant_parts`, `differing` : les réglages hors
+  de leur défaut, les nombres de lots et de lancements compris). Servent : `ordonnanceur` et
+  `gpu-plan` (une crate chacun), `gpu-encodage-copies` (trois : `t3dd_gpu`, `t3dd_gpu_metal`,
+  `t3dd_metal_bridge`).
+
+  Le cadre donne aussi, une fois pour tous :
+  - **la partie commune de la commande** (`src/pair/command.rs`, `PairCommand`,
+    `PairSettings`, `Rules`) : les réglages que le cadre emploie, gardés ; l'environnement des
+    builds lu et écrit avec eux ; le fichier de résultat nommé d'après la variante ; les deux
+    builds ; la mesure. Un banc n'y donne que ses noms, ses réglages lus, sa règle et ses
+    `Fields`. Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
+  - **les mots des issues 1 et 2 d'un banc qui ne cite aucun point de son design**
+    (`Words::plain`, `src/pair/decide.rs`, essayés là). Servent : `gpu-plan`,
+    `gpu-encodage-copies` (l'ordonnanceur cite son point 30 (e) et garde ses mots) ;
+  - **le contrôle des parts d'une image** (`parts_fit`, `units`, `PROGRAM_THREADS`,
+    `src/pair/settings.rs`) : des parts qui divisent les bandes, et pas plus de fils occupés (les
+    parts et le fil du programme mesuré, `PROGRAM_THREADS`) que d'unités du processus (`units`,
+    lu au départ, le programme relisant la topologie à chaque lancement). Servent : les commandes
+    de `gpu-plan` et `gpu-encodage-copies` ; `PROGRAM_THREADS` sert aussi `bench/timed-gpu`, qui
+    le relit dans chaque programme mesuré : un seul compte du fil du programme ;
+  - **les aides d'essai** (`src/pair/test_support.rs`, sous les deux barrières des aides
+    d'essai) : un chemin `one-shot` et ses lots, et le chemin d'un banc dont la valeur somme des
+    lectures (`PathShape`, `launch_of`, `spread_lots`, `run_of`). Servent : les essais du cadre,
+    de `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`.
+
+  **Les treize conditions d'un contrôle** (`src/pair/control.rs`). Une mesure dont les deux bâtis
+  ont des crates différentes ne tranche qu'avec le contrôle « A contre A » de sa séance, lu au
+  départ ; il ne la sert que si les treize conditions tiennent ; sinon la mesure s'écrit issue 3,
+  le banc le dit dès son départ, et le résultat donne toutes les raisons, pas la première
+  seulement. Chacune ne fait que refuser plus : au pire une séance rejouée, jamais un faux
+  verdict.
+
+  1. **Un fichier est nommé** par la variable du contrôle du banc (`T3DD_<BANC>_CONTROL`).
+  2. **Il se lit** : il existe et c'est du JSON ; son chemin se lit depuis le dossier courant,
+     comme `--output`.
+  3. **C'est un résultat de ce banc** (`bench` vaut le nom du banc).
+  4. **Il a tourné au même commit du banc que la mesure** (son `commit`) ; la mesure relit le sien
+     sous le verrou de la machine, et s'arrête s'il a changé depuis ses réglages.
+  5. **Il dit « contrôle passé »** : `result.decision.control.passed` vaut exactement vrai.
+  6. **`bench/shared` ne l'a pas rangé en échec** : `integrity_problems` est une liste vide (une
+     liste non vide dit que le commit ou l'arbre a changé, ou qu'un autre banc ou un programme
+     mesuré tournait, pendant son lancement : `failed.json`) ; une enveloppe sans ce champ est
+     refusée aussi.
+  7. **Son lancement était au repos** selon `bench/shared` (`machine_at_rest` vrai) : ce verdict
+     s'écrit après la décision du banc, si bien qu'un contrôle peut dire « passé » sans avoir été
+     au repos ; un essai (`--trial`) ne sert donc jamais de contrôle.
+  8. **Il écrit ses réglages par variable** (`bench_settings.settings_by_variable` est un objet) ;
+     sans eux, une seule raison est donnée, pas une par réglage.
+  9. **Sa référence est sa tête** : la variable de la référence y est écrite et vaut celle de la
+     tête, deux commits résolus. C'est plus strict que « les mêmes crates des deux
+     côtés » (toutes celles du cadre, chacune au même arbre), qui fait d'un lancement un
+     contrôle : un lancement dont la référence est un autre commit aux mêmes crates se joue comme
+     un contrôle, mais ne sert pas à une mesure.
+  10. **Tous ses autres réglages par variable valent ceux de la mesure**, sauf la référence et le
+      fichier du contrôle : la tête (donc « une autre tête »), et chaque réglage du banc, que sa
+      fiche nomme ; chacun tel qu'en vigueur (un défaut écrit comme sa valeur ; la tête et
+      la référence en commits, la branche de base sous son nom) ; un réglage absent d'un côté s'y
+      lit nul.
+  11. **Les réglages de la partie « machine » valent ceux de la mesure** (`settings` de
+      l'enveloppe, contre ceux en vigueur au départ de la mesure : le facteur du bruit, la limite
+      de charge et les niveaux de cœurs, l'attente, la limite thermique, les compilateurs admis).
+  12. **Il est du jour de la mesure, en UTC** : le jour de son `date_utc` est le jour UTC du départ
+      de la mesure (la fiche de chaque banc dit comment jouer la séance).
+  13. **Il a tourné sur la même machine que la mesure** : le champ `machine` de son enveloppe,
+      entier (le modèle, la puce, les cœurs de performance et d'efficacité, la mémoire, le
+      système, sa version et sa construction), vaut ce que `bench/shared` lit de cette machine au
+      départ de la mesure, par la même fonction que celle qui écrit l'enveloppe
+      (`bench_runner::machine_facts`). Une mise à jour du système entre le contrôle et la mesure
+      suffit donc à refuser le contrôle.
+
+  Ce que la mesure lit en clair (ses réglages par variable, ceux de la partie « machine », sa
+  machine) est comparé **sous le même masquage que l'enveloppe écrite** (`hide_personal` : le
+  dossier personnel, le nom d'utilisateur, le dossier temporaire), sans quoi un dossier de travail
+  ou une valeur relevée qui les contient ferait refuser toute mesure.
+
 - **La règle du bruit** (`src/noise.rs`, DEC-103). Deux valeurs, chacune avec son écart
   interquartile, ne se départagent qu'au-delà de `noise_iqrs()` (2 par défaut : le réglage
   `dev.bench.noise_iqr_permille`, en millièmes, lu une fois par processus) fois le plus grand des deux
@@ -151,7 +351,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   courbes d'une passe, le plus grossier des deux cas), `prep-commandes-recherche` (`src/main.rs`,
   `synonyms_cost` : les médianes des recherches sans et avec synonymes, le pas que publie son
   programme mesuré), et, entre deux médianes sans pas de l'horloge, `prep-maths` (`src/main.rs`),
-  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`).
+  `prep-reglages-formats` (`src/summary.rs`) et `prep-scene-formats` (`src/summary.rs`) ; et
+  `pair` (`src/pair/reading.rs`, `gap_at`), qui l'appelle pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, au
+  pas de chaque chemin (`TickRule`), et pour les contrastes d'`ordonnanceur`.
 
   Reste propre à un banc, déclarée comme telle : la variante de `compare_long` de la sonde de
   `prep-ordonnanceur` (`probe/src/throttle.rs`), qui n'appelle pas `noise_gap` (les rapports
@@ -252,7 +454,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `rust_build_environment_or_stop`, le même pour un banc qui ne construit que du Rust (refusées
   par `changes_a_build`, enregistrées par `situates_a_build`). Chaque banc n'y ajoute que ce que
   changeraient les variables refusées, en ses mots, et ses propres tests de variables pour
-  `prep-memoire` et `ordonnanceur` : les refusées
+  `prep-memoire`, et `pair` (`Pair::build_environment`) pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies` : les refusées
   et les enregistrées sortent triées par nom, quel que soit l'ordre que donne le shell (les
   variables `T3DD_*` d'un résultat aussi). Ce qu'un
   banc qui ne construit que du Rust écarte volontairement est une liste à part, avec sa
@@ -307,7 +509,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   au-delà, une pression thermique au-delà de la limite ou dont la lecture a échoué, un
   compilateur, Cargo ou un autre banc qui tourne ; une pression que le système ne donne pas ne
   compte pas, comme pour le lancement). Servent : `prep-ordonnanceur` (ses démarrages calmes)
-  et `ordonnanceur` (chaque lancement de son programme mesuré), jamais par une copie ;
+  et `pair` (`Pair::launches`, chaque lancement des programmes mesurés d'`ordonnanceur` et de
+  `gpu-plan`), jamais par une copie ;
   `prep-memoire` prend dans `SETTINGS` les réglages qu'il refuse pour ses compléments, et
   leurs défauts. Les copies et les tests qui lisaient le texte de cette bibliothèque sont
   retirés avec elles.
@@ -329,9 +532,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
     une instruction que la machine n'a pas, ou rester sous son niveau réel ;
   - `arch` et `level_features`, l'architecture et les extensions du nom seul (lignes
     `target_arch` et `target_feature` de `rustc --print cfg -C target-cpu=<nom>`), triées, lues
-    par `at_level(dossier, nom)`, la seule lecture d'un niveau par son nom : celle du niveau de
-    la machine, et celle d'un niveau donné à un banc (`Level` de `bench/prep-commandes-common/`,
-    le test du plancher de `prep-frame-attente`) ;
+    par `at_level(dossier, nom)`, la seule lecture d'un niveau par son nom, interne à la
+    crate : celle du niveau de la machine, et, par `named`, celle d'un niveau qu'un banc nomme ;
   - `default_features`, les extensions du niveau par défaut du compilateur (`rustc --print
     cfg`, sans `target-cpu`), triées. Ce niveau est égal aujourd'hui au plancher de
     `.cargo/config.toml` pour cette cible (`apple-m1` pour `aarch64-apple-darwin`), par
@@ -345,6 +547,42 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   `target-feature=<écart>` (les extensions jointes par des virgules), aucun quand l'écart est
   vide : la seule écriture de l'écart, celle de `rustflags_config()` et de
   `prep-commandes-compilation`, qui compose sa propre liste de drapeaux.
+  `named(nom)` rend le niveau `nom` qu'un banc nomme, sur l'hôte lu, lu par le compilateur du
+  dossier où le niveau de la machine l'a été (`read_in`) (ses extensions
+  celles du nom, sans écart), refusé quand le compilateur ne le connaît pas (ni listé par `rustc
+  --print target-cpus`, ni lu sans qu'il le nomme dans un avertissement : il prend sans le lister
+  `apple-m1` à `apple-m3`, d'autres noms de niveaux qu'il liste, et ignore un nom inconnu en
+  construisant à son défaut, sans échouer), quand c'est `native`, ou quand une de ses extensions
+  manque à la machine ; un build au nom d'un niveau qui n'a pas été construit ne peut donc plus
+  passer (DEC-148), et l'essai `a_level_the_compiler_does_not_know_is_refused` le tient. Pour un
+  niveau que le banc fixe lui-même, un refus est un échec (sortie 1) ; pour un niveau qu'un
+  réglage donne, `named_by_setting(réglage, nom)` en fait un arrêt d'usage (sortie 2) qui nomme
+  le réglage (`T3DD_PREP_ECS_CPU`, `T3DD_PREP_COMMANDES_CPU`, qui y ajoute la sortie : le
+  désactiver) ; un compilateur illisible reste un échec. Le niveau de la machine, déjà lu par
+  son nom, n'est pas relu.
+  `named_level(dossier, nom)` lit la machine puis ce niveau, en arrêt du banc : `prep-ecs`,
+  `prep-memoire`, `prep-scene-formats`, `prep-ordonnanceur`, `prep-reglages-formats` ;
+  `prep-maths` lit la machine une fois et chaque niveau de ses variantes une fois ; `Level` de
+  `prep-commandes-common` et `prep-ecs` passent par `named_by_setting` pour le niveau de leur
+  réglage.
+  `CheckedBuild` (`src/checked_build.rs`) fait la suite « construire, demander au programme pour
+  quoi il a été compilé, lire, contrôler, s'arrêter avec la raison », une fois pour ces bancs,
+  `prep-commandes-common` et `TimedBuild::build_at_machine_level` (par qui passe `prep-pistes`),
+  et rend `Built` : la description lue (`compiled`) et la ligne qui rejoue le build depuis la
+  racine (`replay`, depuis le dossier `from_root` du programme, ou la ligne de Cargo seule) ;
+  `Replays` garde ces lignes par variante (`prep-maths`, `prep-memoire`,
+  `prep-reglages-formats`), une variante jamais construite refusée par `not_read_before` ;
+  `described_build` lance un programme construit ailleurs pour qu'il se décrive, et le contrôle
+  (`pair`) ; `printed_json(quoi, commande)` lit la sortie d'un lancement en JSON (`json_of`) ;
+  `CpuLevel::build_named(quoi)` nomme un build avec son hôte et son niveau, dans ses messages ;
+  `CpuLevel::toolchain()`, l'enregistrement de la toolchain d'un résultat (`rustc`, le texte que
+  la lecture du niveau a déjà rendu, et `cargo -V` dans le dossier de cette lecture), écrit une
+  fois pour tous les bancs. `TimedProgram` donne le build d'un programme mesuré
+  (`build_args`, `program_path`, et `TimedBuild::build_at_machine_level`, qui garde la ligne
+  qui le rejoue, `replay`) et celui de chacune de ses variantes, chacune dans son dossier
+  (`variant_build_args`, `variant_path` : `prep-ecs`, `prep-scene-formats`,
+  `prep-reglages-formats`). Les essais de la crate prennent leur dossier temporaire par
+  `test_support::TestFolder`, effacé à sa fin, l'essai réussi ou non.
   `rustflags_config()` rend l'argument `--config` qui construit pour cet hôte avec les
   extensions de `native` : `target."<hôte>".rustflags=["-C","target-cpu=<nom>"]`, suivi, s'il
   y a un écart, de `"-C","target-feature=<écart>"`. Le build a ainsi les extensions de
@@ -372,28 +610,124 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   commune du contrôle du build. `check_release_described(décrit)` la fait, puis refuse un build
   avec assertions de débogage (`check_no_debug_assertions`, « built with debug assertions »,
   seul pour un build WebAssembly, qui n'a pas de niveau à contrôler) : le contrôle d'un
-  programme mesuré construit en `release`, écrit une fois. Chaque banc y ajoute le sien :
+  programme mesuré construit en `release`, écrit une fois ; `check_release_with(décrit,
+  options)` y ajoute les options que le programme doit dire (`describes`), refusé « its options
+  are not … » : `prep-ecs`, `prep-maths`, `prep-memoire`, `prep-scene-formats`,
+  `prep-reglages-formats`, `prep-commandes-common` et `pair`. Chaque banc y ajoute le sien :
   `prep-frame-attente`, `prep-temps-rationnel`, `prep-pistes` rien de plus ;
   `prep-reglages-lecture`, une ligne de cache lue au départ qui tient dans l'alignement que le
   programme mesuré dit donner à ses sources (`lines_hold`, comme `prep-memoire`) ;
-  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `ordonnanceur`,
-  un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
+  `bench/prep-commandes-common/`, le compte des allocations tel que demandé ; `pair`
+  (`Frame::built_as_asked`), pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, un profil qui se déroule. `written_with_default_check(décrit, lu_dans)` écrit le niveau
   (`written`) et si le contrôle du build distingue `native` du défaut
   (`level_checked_against_default`, `features_differing_from_default`, les extensions décrites
   que `described_differing_from_default` trouve posées autrement par les deux) : le
   `result.cpu_level` de `prep-frame-attente`, `prep-pistes`, `prep-reglages-lecture` et
   `prep-temps-rationnel`. Les essais de ces bancs fabriquent leur niveau et leur description
-  par `test_support::cpu_level` et `test_support::described` (option `test-support`). Ses
-  messages : « built
-  for the architecture <lue ou none>, not <arch> of the host <hôte> » ; « the program describes
-  no target features » ;
+  par `test_support::aarch64_level`, `test_support::x86_64_level` (sous `cpu_level`) et
+  `test_support::described` (option `test-support`). Ses messages : « built for the architecture
+  <lue ou none>, not <arch> of the host <hôte> » ; « the program describes no target features » ;
   « these features are not as the level <nom> with its gap [<écart>] sets them: <extensions> » ;
   « none of the features the program describes (<extensions>) is on at the level <nom> with its
   gap: the check would check nothing; describe one of this architecture ». Sert
   aujourd'hui : `prep-frame-attente`, `prep-reglages-lecture`, `prep-temps-rationnel`, `prep-pistes`, et les quatre bancs de
   `commandes.md` par `bench/prep-commandes-common/` (`Level`, qui y ajoute le réglage
   `T3DD_PREP_COMMANDES_CPU` : un niveau donné, sur l'hôte lu, avec ses propres extensions lues
-  par `at_level`, sans écart).
+  par `named`, sans écart ; son refus nomme le réglage et garde son statut).
+
+## Ce qu'un banc n'écrit plus lui-même (lot `doublons-42-bancs`)
+
+Ce que plusieurs bancs écrivaient chacun, écrit une fois ici (`docs/design/workspace.md`,
+amendement 52) :
+
+- **Le nom d'un banc vient de son paquet.** `bench_identity!` écrit les méthodes de `Bench`
+  qui ne font que nommer le banc : `name` (`env!("CARGO_PKG_NAME")`, que `main` tient égal au
+  nom de son programme et `dev.bench.check` au nom de son dossier), `manifest_dir`
+  (`env!("CARGO_MANIFEST_DIR")`, lus là où la macro est écrite : une fonction de cette crate
+  ne les lirait pas), `programs`, et `default_output` quand le fichier ne dépend pas des
+  réglages lus. `timed_program!(partie, paquets)` écrit le programme mesuré d'un banc
+  (`bench/<banc>/<partie>`, `target/bench/<banc>-<partie>`, `<banc>-<partie>`), chaque nom par sa
+  macro (`timed_folder!`, `timed_build_folder!`, `timed_program_name!`), que prennent aussi le
+  `Frame` d'un banc à deux bâtis, `timed_build!` de `prep-commandes-common` pour ses builds, le
+  dossier du build WebAssembly de `prep-pistes`, les témoins et les données d'un banc (le
+  témoin de `prep-ordonnanceur`, le crate de `prep-ecs/derive`, le programme minimal de
+  `prep-reglages-formats`, les feuilles de `prep-commandes-compilation`, le serveur d'écho,
+  `ECHO_FOLDER` de `prep-commandes-common`, les données de `prep-commandes-recherche`) et le
+  build de l'éditeur des bancs de l'éditeur ; un programme mesuré se nomme par
+  `env!("CARGO_PKG_NAME")`. `result_file!(chantier)` et `result_file!(chantier, fin)` écrivent le
+  fichier de résultat d'un banc (`bench/resultats/<chantier>/<banc><fin>.json`), `say!(…)` la
+  tête d'une ligne de progrès (`<paquet>: …`), d'un banc comme d'un programme mesuré. `TimedProgram::part_command(racine, partie, réglages)` lance une
+  partie du programme bâti ; `add_part(commande, partie, réglages)` ajoute la partie et ses
+  réglages à toute autre commande (une variante, un programme sous un lanceur). `preparatory_cpu_level!` écrit `PREPARATORY_CPU_LEVEL` en texte, pour
+  un nom de variante qui en est tiré (`prep-maths`).
+- **Les règles des échantillons** : `least_in(essai, mesure)` (un dans un essai, `mesure` sinon :
+  le seul choix entre les deux), `least_samples(essai)` (dix dans une mesure : médiane et
+  intervalle interquartile), `LEAST_P99_SAMPLES` (100 : une valeur au moins au-delà d'un 99ᵉ
+  centile ; la borne des lots d'un banc à deux bâtis et des séries des bancs de commandes) ;
+  `quartiles(triées)` et `median_iqr(triées)` (les trois quartiles, la médiane et l'écart
+  interquartile, une seule lecture pour tous les résumés) ; `written_median_iqr(résumé)` et
+  `written_p50_iqr(résumé)` (la médiane et l'écart interquartile qu'un résumé écrit, sous
+  `median` ou sous `p50`), `written_numbers(liste)` (les nombres d'une liste d'un résultat) ;
+  `derived_or_whole(réglage)` (« auto » ou un entier d'un au moins).
+- **Les mots des résultats et des lancements** : `NOT_MEASURED` (« not measured », l'ancien
+  `GAP_NOT_MEASURED`), `BLOCKED_HERE` (« blocked here », interne au crate : `machine_blocked_here`
+  l'écrit), `DESIGNED_NOT_MEASURED_HERE` (le champ d'un résultat qui liste ce que le design nomme
+  et que la machine ne mesure pas), `THE_LAUNCH`, `DERIVED` (« auto » : une valeur lue sur la
+  machine ou choisie par le banc), `PARAMS`, `OUTPUT_OPTION`, `PART_OPTION`, `DESCRIBE_OPTION`, `CARGO`,
+  `PREPARATORY_CPU_LEVEL` (le niveau que nomment les demandes des bancs préparatoires),
+  `GAME_RELEASE`, `PINNED_DEV`, `REPOSITORY_CARGO_CONFIG`, `WORD_BYTES` (le mot des bancs de
+  `t3dd_gpu`, qu'un essai de `bench/timed-gpu` tient égal à `FILL_ALIGN` de `t3dd_gpu`, sur
+  l'arbre courant seul), `P10`, `MEDIAN`, `LOWER_QUARTILE`, `UPPER_QUARTILE`, `P90`, `P95`, `P99`, `P999`, `WHOLE_PERCENT`, `SECONDS_PER_DAY`, `SECONDS_PER_HOUR`,
+  `SECONDS_PER_MINUTE`, `PERFORMANCE_CORES_KEY` (la clé de `sysctl` des cœurs physiques du
+  niveau le plus rapide) ; `case_not_measured(cas, pourquoi)` et `machine_blocked_here(machine,
+  pourquoi)` (ce que le design nomme et que ce lancement ne mesure pas).
+- **Les refus** : `unknown(sorte, nom)` et `unknown_among(sorte, nom, connus)` (« unknown part
+  'x'; known: … »), `unknown_in_program(sorte, nom)` (« unknown part 'x'; see the head of
+  src/main.rs », le refus d'un programme mesuré, qui liste ses mots en tête de son source), `read_before(case, THE_SETTINGS)` et `read_before(niveau, THE_CPU_LEVEL)`,
+  `not_run(programme)` (un programme qui ne se lance pas), `failed_on(fichier)` partout, et
+  `io_failed_on(fichier)` pour ce qui répond par des mots (un programme mesuré),
+  `clock_step_or_refusal(changements)` (le pas de l'horloge, refusé sans changement demandé).
+- **Les pièces** : `TimedBuild::with_build_environment` (sans rien garder), `cpu_level` et `result_with` (les
+  champs d'un build d'un programme mesuré en tête du résultat), `timed_cargo` (le chronométrage
+  d'un build de Cargo), `compiled_crates` (les crates d'un journal de Cargo), `paired_cases`
+  (les cas de deux courses d'un même build appariés), `busy_rounds` et `ROUNDS_PER_LOOK` (le
+  tronçon d'un fil de charge entre deux regards sur son arrêt), `CpuLevel::written_given` (le
+  niveau écrit d'un niveau donné par un réglage, avec la façon dont son nom et ses traits ont été
+  lus), `notified_thermal_level` (la pression thermique que publie macOS, lue d'un coup, pour un
+  programme mesuré qui la lit entre ses séries : la même lecture que les conditions d'un
+  lancement) ; dans `bench/timed-gpu`, `with_clock_step` (le pas de l'horloge lu une fois après
+  les lots, donné à chaque chemin comme sa résolution, et écrit à côté).
+- **Le cadre des bancs à deux bâtis** (`pair`) : `Session::open` (la tête, la référence, la
+  ligne principale, le dossier de travail, le commit du banc), `Session::by_variable`,
+  `Session::written`, `Session::same_crate` et `Session::control`, `Counts::read` (les lots, la
+  chauffe, les lancements et la règle de la queue) avec `Counts::differing`,
+  `Counts::write_by_variable`, `Counts::write_params` et `Counts::write_defaults` (les trois
+  comptes écrits par le cadre, à leur place, avec les défauts du banc), `parts_fit` (qui lit
+  lui-même les unités de la machine), `units_or_one` (les unités de la machine, une quand le
+  système ne les dit pas : les fils qu'un banc prend quand on lui demande de les lire),
+  `noise_rule(propre)` (la règle d'un banc à deux bâtis : le texte commun, ce qui est propre au
+  banc, puis la lecture des deux bâtis à p50 et à p99, écrite une fois),
+  `DEFAULT_MAINLINE`, `LEAST_BANDS`, `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ;
+  `DEFAULT_EXECUTIONS` reste public dans `pair::settings`, sans être repris par `pair` : seul
+  `Counts` l'écrit, mais la règle des valeurs en dur veut public le défaut d'un réglage ; dans `bench/timed-gpu`,
+  `LotCounts::read` (les comptes d'un lot lus des réglages d'un programme mesuré) ; un `Frame` nomme aussi la variable de
+  son dossier de travail (`work`) et celle de sa chauffe (`warmup_lots`) ; il ne nomme plus la
+  marque de ses dossiers de lancement, tirée de son nom (`RunFolder::make_marked`).
+- **Retirés** : `listed_in_source` et `string_in_source` (les listes qu'un banc tenait égales à
+  celles de son programme mesuré par un essai sont désormais un seul fichier pris des deux
+  côtés par `#[path]` : les candidats de `prep-commandes-reveil`, les serveurs de
+  `prep-commandes-mcp-liste`, les classes de `prep-commandes-common`, les formes de
+  `prep-scene-formats`, les noms des courses de la partie A de `prep-ordonnanceur`, les
+  options de mimalloc de `prep-memoire`, les verdicts de dérive de `prep-frame-attente` ; et,
+  du même geste, les noms des champs qu'un programme mesuré écrit et que son banc relit, les
+  options qu'un banc donne à sa sonde et les identifiants des séries : `fields.rs`,
+  `counters.rs`, `resources.rs`, `verdicts.rs`, `expected.rs`, `probe_options.rs`,
+  `candidates.rs`, `series_ids.rs`),
+  `busy_round` public (`busy_rounds` le prend), `pair::revisions`, `pair::bench_commit`,
+  `pair::enough_for_a_tail` et `pair::CHECKED_BY_THE_TAIL` publics (pris par `Session::open`
+  et `Counts::read`), `given_folder` public, `settings_read_before` (`read_before(case,
+  THE_SETTINGS)` le remplace), le champ `TimedBuild::environment` (lu par personne),
+  `LEAST_SAMPLES` et `LEAST_TRIAL_SAMPLES` publics (pris par `least_in` et `least_samples`).
 
 ## Le dossier de travail hors du dépôt
 
@@ -401,23 +735,24 @@ Un banc qui écrit hors du dépôt (des builds, des fichiers de mesure) prend so
 réglage et passe par ce qui suit, la seule source de ce garde et de ce nettoyage pour les
 bancs qui s'en servent (`prep-reglages-formats`, `prep-scene-formats`) :
 
-- `given_folder(réglage)` lit le dossier donné : le texte du réglage, ou le dossier temporaire
-  du système quand il n'est pas posé, rendu absolu contre le dossier courant.
-- `bench_folder(racine, réglage, donné, nom)` rend le dossier propre du banc, `<donné>/<nom>`,
-  résolu par `resolved` et refusé par `in_repository` s'il est dans le dépôt : c'est ce
-  dossier-là qui est contrôlé, celui que le banc crée et où il travaille (un lien de ce nom
-  posé dans le dossier donné pourrait mener dans le dépôt).
-- `RunFolder::make_marked(dossier du banc, préfixe, marque, banc)` crée le dossier du banc, y
-  efface les dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom
-  commence par `préfixe` et qui tiennent le fichier `marque` (jamais un dossier d'un autre nom,
-  ni un dossier sans marque) —, puis crée le dossier de lancement `<préfixe><numéro du
-  processus>` et y écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
+- `bench_folder(racine, réglage, banc)` rend le dossier propre du banc, `<donné>/t3dd-<banc>`
+  (`own_folder_name(banc)`, la seule écriture de ce nom, que `prep-commandes-common` prend
+  aussi pour son dossier temporaire), le dossier donné lu par `given_folder` (interne) : le
+  texte du réglage, ou le dossier temporaire du système quand il n'est pas posé, rendu absolu
+  contre le dossier courant ; résolu par `resolved` et refusé par `in_repository` s'il est
+  dans le dépôt : c'est ce dossier-là qui est contrôlé, celui que le banc crée et où il
+  travaille (un lien de ce nom posé dans le dossier donné pourrait mener dans le dépôt).
+- `RunFolder::make_marked(dossier du banc, banc)` crée le dossier du banc, y efface les
+  dossiers de lancement qu'un lancement interrompu a laissés — ceux dont le nom commence par
+  `run-` et qui tiennent le fichier `.<banc>-run` (jamais un dossier d'un autre nom, ni un
+  dossier sans marque) —, puis crée le dossier de lancement `run-<numéro du processus>` et y
+  écrit la marque dans la même étape : aucun dossier de lancement non marqué ne
   peut rester. Il est tenu dès le début : quelle que soit l'étape qui échoue, ce qui a été créé
   est effacé quand il est lâché. Lâché (`Drop`), il efface le dossier de lancement, puis les
   dossiers que la création a faits (`Resolved::remove_made`), dossier du banc compris s'il en
   est : **jamais un dossier du banc qui existait avant** (effacer la cible d'un lien de ce nom
   casserait le lien, et le refus d'un lien cassé bloquerait les lancements suivants). Sert :
-  `ordonnanceur`, `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
+  `pair` (`Pair::build`, pour `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`), `prep-reglages-formats`, `prep-scene-formats` (la règle des restes écrite une
   fois ; `prep-scene-formats` effaçait avant tout dossier `run-*`, marqué ou non).
 
 - `resolved(chemin)` donne le dossier tel que le système le résoudra une fois ses dossiers

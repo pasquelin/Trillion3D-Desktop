@@ -4,6 +4,7 @@
 //! authority left out of a world whose authority is elsewhere; the filter of the entities
 //! predicted the queries that write receive; the types of the interface never predicted.
 
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::__support::ShapeRule;
 use t3dd_ecs::{
     AuthorityCheck, Component, ComponentDecl, ComponentSet, EcsError, GraphSystems,
@@ -15,10 +16,10 @@ use t3dd_tasks::NodeRank;
 
 use crate::support::{
     BEND, BURST, Body, BornIn, Burst, Cell, ChildOf, Cursor, DIM, FADE_HEALTH, FLUTTER, FRAY,
-    Footstep, GLIMMER, GLOW, GUST, Glow, HEAL, HIDE, Health, LEAN, LISTEN, LOOSE, Outcome, PACE,
-    PEEK, RECKON, RIPPLE, Reach, Roster, SERVE, SHED, SHED_GLOW, SHED_HEALTH, SHED_MIXED,
-    SHED_SWAY, SHOW, SPROUT, SPROUT_BODY, SPROUT_REACH, STILL, STRETCH, SWAY, SWING, Sway,
-    TINT_HEALTH, Tether, UNRAVEL, WAVE, WITHER_BODY, create, duel, values,
+    Footstep, GLIMMER, GLOW, GUST, Glow, HEAL, HIDE, Health, LEAN, LISTEN, LOOSE, PACE, PEEK,
+    RECKON, RIPPLE, Reach, Roster, SERVE, SHED, SHED_GLOW, SHED_HEALTH, SHED_MIXED, SHED_SWAY,
+    SHOW, SPROUT, SPROUT_BODY, SPROUT_REACH, STILL, STRETCH, SWAY, SWING, Sway, TINT_HEALTH,
+    Tether, UNRAVEL, WAVE, WITHER_BODY, create, duel, values,
 };
 
 #[test]
@@ -288,8 +289,8 @@ fn remote_world_runs_no_authority_only_system() -> Outcome {
     Ok(())
 }
 
-/// Bodies, half of those predicted here switched on, the other half off, and two players
-/// received, without `Predicted`.
+/// Two players received, without `Predicted`, made first so that their archetype is walked
+/// first; then bodies, half of those predicted here switched on, the other half off.
 fn half_predicted(world: &mut t3dd_ecs::TestWorld) -> Outcome {
     let body = Body { x: 0.0 };
     let reach = Reach::default();
@@ -297,6 +298,7 @@ fn half_predicted(world: &mut t3dd_ecs::TestWorld) -> Outcome {
         .types()
         .key_of::<Predicted>()
         .ok_or(EcsError::UnknownType)?;
+    create(world, 2, &[(Body::DECL, &body), (Reach::DECL, &reach)])?;
     for at in 0..8_u32 {
         let handle = world.create_now(&mut t3dd_ecs::ReflectedValues(&[
             (Body::DECL, &body),
@@ -307,7 +309,6 @@ fn half_predicted(world: &mut t3dd_ecs::TestWorld) -> Outcome {
             world.set_enabled_now(handle, switch, false)?;
         }
     }
-    create(world, 2, &[(Body::DECL, &body), (Reach::DECL, &reach)])?;
     Ok(())
 }
 

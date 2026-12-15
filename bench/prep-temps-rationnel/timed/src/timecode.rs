@@ -9,17 +9,17 @@
 //! names a skipped number refused; the days given apart; the public values of `PUBLISHED`. Timed:
 //! the conversion each way, on the frames drawn over a day.
 
+use crate::fields;
 use crate::forms::Rate;
 use crate::span::LARGEST_NOMINAL;
 use crate::stats::{nanos, series, stream, tag};
-use bench_runner::{ParamsReader, clock_step_changes, clock_step_ns};
+use bench_runner::{ParamsReader, clock_step_changes, clock_step_or_refusal};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::time::Instant;
 
-/// Seconds in a minute, minutes in an hour, hours in a day, minutes in a block of the
-/// dropped-number rule: the rule's own counts, not settings.
-const SECONDS_PER_MINUTE: u64 = 60;
+/// Minutes in an hour, hours in a day, minutes in a block of the dropped-number rule: the rule's
+/// own counts, not settings (seconds in a minute: `bench_runner::SECONDS_PER_MINUTE`).
 const MINUTES_PER_HOUR: u64 = 60;
 const HOURS_PER_DAY: u64 = 24;
 const MINUTES_PER_BLOCK: u64 = 10;
@@ -39,7 +39,7 @@ pub struct Format {
 impl Format {
     /// Images in a minute whose first numbers are skipped.
     fn per_short_minute(self) -> u64 {
-        self.nominal * SECONDS_PER_MINUTE - self.dropped
+        self.nominal * bench_runner::SECONDS_PER_MINUTE - self.dropped
     }
 
     /// Images in a block of ten minutes: one whole minute and nine short ones.
@@ -55,7 +55,7 @@ impl Format {
     /// The first image of the minute `minute` of the day (0 to 1 439; 1 440, the first of the
     /// next day, is the count of a day).
     fn first_of_minute(self, minute: u64) -> u64 {
-        minute * self.nominal * SECONDS_PER_MINUTE
+        minute * self.nominal * bench_runner::SECONDS_PER_MINUTE
             - self.dropped * (minute - minute / MINUTES_PER_BLOCK)
     }
 
@@ -131,9 +131,9 @@ pub fn reference_timecode_of_frame(frame: u64, format: Format) -> Result<Code, R
     // images under the images of a second.
     Ok(Code {
         days,
-        hours: (seconds / (SECONDS_PER_MINUTE * MINUTES_PER_HOUR)) as u8,
-        minutes: (seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
-        seconds: (seconds % SECONDS_PER_MINUTE) as u8,
+        hours: (seconds / bench_runner::SECONDS_PER_HOUR) as u8,
+        minutes: (seconds / bench_runner::SECONDS_PER_MINUTE % MINUTES_PER_HOUR) as u8,
+        seconds: (seconds % bench_runner::SECONDS_PER_MINUTE) as u8,
         frames: (label % format.nominal) as u16,
     })
 }
@@ -148,7 +148,7 @@ pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Re
     );
     if hours >= HOURS_PER_DAY
         || minutes >= MINUTES_PER_HOUR
-        || seconds >= SECONDS_PER_MINUTE
+        || seconds >= bench_runner::SECONDS_PER_MINUTE
         || frames >= format.nominal
     {
         return Err(Refused::OutOfRange);
@@ -157,7 +157,7 @@ pub fn reference_frame_of_timecode(code: Code, format: Format) -> Result<u64, Re
         return Err(Refused::Skipped);
     }
     let minutes = hours * MINUTES_PER_HOUR + minutes;
-    let label = (minutes * SECONDS_PER_MINUTE + seconds) * format.nominal + frames;
+    let label = (minutes * bench_runner::SECONDS_PER_MINUTE + seconds) * format.nominal + frames;
     let skipped = format.dropped * (minutes - minutes / MINUTES_PER_BLOCK);
     u64::from(code.days)
         .checked_mul(format.per_day())
@@ -235,8 +235,8 @@ impl Checked {
 
     fn written(&self) -> Value {
         json!({
-            "values": self.values,
-            "round_trips_wrong": self.round_trips_wrong,
+            fields::VALUES: self.values,
+            fields::ROUND_TRIPS_WRONG: self.round_trips_wrong,
         })
     }
 }
@@ -247,15 +247,16 @@ impl Checked {
 /// of day `d` is `d` days and `00:00:00:00`.
 fn days_apart(format: Format, days: u64) -> Value {
     let short_minutes_per_hour = MINUTES_PER_HOUR - MINUTES_PER_HOUR / MINUTES_PER_BLOCK;
-    let expected = HOURS_PER_DAY * MINUTES_PER_HOUR * SECONDS_PER_MINUTE * format.nominal
-        - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
+    let expected =
+        HOURS_PER_DAY * MINUTES_PER_HOUR * bench_runner::SECONDS_PER_MINUTE * format.nominal
+            - format.dropped * HOURS_PER_DAY * short_minutes_per_hour;
     // The last of each field, from the rule's counts alone; none read from the conversions.
     let last = (|| {
         Some(Code {
             days: 0,
             hours: u8::try_from(HOURS_PER_DAY - 1).ok()?,
             minutes: u8::try_from(MINUTES_PER_HOUR - 1).ok()?,
-            seconds: u8::try_from(SECONDS_PER_MINUTE - 1).ok()?,
+            seconds: u8::try_from(bench_runner::SECONDS_PER_MINUTE - 1).ok()?,
             frames: u16::try_from(format.nominal - 1).ok()?,
         })
     })();
@@ -269,19 +270,19 @@ fn days_apart(format: Format, days: u64) -> Value {
         })
         .count();
     json!({
-        "images_per_day_expected": expected,
-        "images_per_day_right": format.per_day() == expected,
-        "last_image_of_a_day_right": last.is_some()
+        fields::IMAGES_PER_DAY_EXPECTED: expected,
+        fields::IMAGES_PER_DAY_RIGHT: format.per_day() == expected,
+        fields::LAST_IMAGE_OF_A_DAY_RIGHT: last.is_some()
             && reference_timecode_of_frame(expected - 1, format).ok() == last,
         "first_images_of_a_day_checked": days,
-        "first_images_of_a_day_wrong": first_wrong,
+        fields::FIRST_IMAGES_OF_A_DAY_WRONG: first_wrong,
     })
 }
 
 /// Every code of a day that names a skipped number: how many, how many refused as skipped.
 fn skipped_codes(format: Format) -> Value {
     if format.dropped == 0 {
-        return json!({ "codes": 0, "refused_as_skipped": 0 });
+        return json!({ fields::CODES: 0, fields::REFUSED_AS_SKIPPED: 0 });
     }
     let (mut codes, mut refused) = (0u64, 0u64);
     for hours in 0..HOURS_PER_DAY {
@@ -295,7 +296,7 @@ fn skipped_codes(format: Format) -> Value {
             }
         }
     }
-    json!({ "codes": codes, "refused_as_skipped": refused })
+    json!({ fields::CODES: codes, fields::REFUSED_AS_SKIPPED: refused })
 }
 
 /// The public values of `format`, each both ways.
@@ -307,11 +308,11 @@ fn published(format: Format) -> Vec<Value> {
             let to_code = reference_timecode_of_frame(p.frame, format);
             let to_frame = reference_frame_of_timecode(p.code, format);
             json!({
-                "frame": p.frame,
+                fields::FRAME: p.frame,
                 "code": p.code.text(p.dropped),
                 "code_of_frame": to_code.ok().map(|c| c.text(p.dropped)),
                 "frame_of_code": to_frame.ok(),
-                "both_ways_right": to_code == Ok(p.code) && to_frame == Ok(p.frame),
+                fields::BOTH_WAYS_RIGHT: to_code == Ok(p.code) && to_frame == Ok(p.frame),
             })
         })
         .collect()
@@ -415,19 +416,19 @@ fn one(format: Format, r: &Settings) -> Result<Value, String> {
         }
     }
     Ok(json!({
-        "format": format.text(),
-        "num": format.rate.num,
-        "den": format.rate.den,
-        "nominal": format.nominal,
-        "dropped": format.dropped,
+        fields::FORMAT: format.text(),
+        fields::NUM: format.rate.num,
+        fields::DEN: format.rate.den,
+        fields::NOMINAL: format.nominal,
+        fields::DROPPED: format.dropped,
         "images_per_day": per_day,
-        "in_a_row_from_0": in_a_row.written(),
-        "drawn_over_a_day": over_a_day.written(),
-        "around_each_change_of_minute": minute_changes.written(),
-        "around_each_change_of_day": day_changes.written(),
-        "days_apart": days_apart(format, r.days),
-        "skipped_codes": skipped_codes(format),
-        "published_values": published(format),
+        fields::IN_A_ROW_FROM_0: in_a_row.written(),
+        fields::DRAWN_OVER_A_DAY: over_a_day.written(),
+        fields::AROUND_EACH_CHANGE_OF_MINUTE: minute_changes.written(),
+        fields::AROUND_EACH_CHANGE_OF_DAY: day_changes.written(),
+        fields::DAYS_APART: days_apart(format, r.days),
+        fields::SKIPPED_CODES: skipped_codes(format),
+        fields::PUBLISHED_VALUES: published(format),
         "warmup_ns": warmup_ns,
         "tick_ns_per_conversion": r.step / drawn.len() as f64,
         "ns_per_conversion": {
@@ -452,23 +453,23 @@ struct Settings {
 fn format_of(v: &Value) -> Option<Format> {
     Some(Format {
         rate: crate::params::rate(v)?,
-        nominal: v.get("nominal")?.as_u64()?,
-        dropped: v.get("dropped")?.as_u64()?,
+        nominal: v.get(fields::NOMINAL)?.as_u64()?,
+        dropped: v.get(fields::DROPPED)?.as_u64()?,
     })
 }
 
 /// Part T3.
 pub fn run(r: &ParamsReader) -> Result<Value, String> {
-    let formats = r.list("formats", "a format", format_of)?;
+    let formats = r.list(fields::FORMATS, "a format", format_of)?;
     let changes = clock_step_changes()?;
     let settings = Settings {
-        values: r.whole("values")?,
-        window: r.whole("minute_window")?,
-        days: r.whole("days")?,
-        samples: r.whole("samples")?,
-        warmup_rounds: r.whole("warmup_rounds")?,
-        seed: r.whole("seed")?,
-        step: clock_step_ns(changes).ok_or("the step of the clock cannot be read")?,
+        values: r.whole(fields::VALUES)?,
+        window: r.whole(fields::MINUTE_WINDOW)?,
+        days: r.whole(fields::DAYS)?,
+        samples: r.whole(fields::SAMPLES)?,
+        warmup_rounds: r.whole(fields::WARMUP_ROUNDS)?,
+        seed: r.whole(fields::SEED)?,
+        step: clock_step_or_refusal(changes)?,
     };
     if settings.values == 0 || settings.samples == 0 {
         return Err("values and samples must be at least 1".into());
@@ -480,7 +481,7 @@ pub fn run(r: &ParamsReader) -> Result<Value, String> {
     Ok(json!({
         "clock_step_ns": settings.step,
         "clock_step_changes": changes,
-        "formats": per_format,
+        fields::FORMATS: per_format,
     }))
 }
 
@@ -620,7 +621,7 @@ mod tests {
             "values": 100, "minute_window": 2, "days": 1, "samples": 1,
             "warmup_rounds": 0, "seed": 1,
         });
-        let read = run(&ParamsReader(&params));
+        let read = run(&ParamsReader::new(&params));
         assert!(read.is_ok(), "{read:?}");
         let read = read.unwrap_or_default();
         let first = &read["formats"][0];

@@ -18,8 +18,8 @@ use super::template::ServiceBindRefused;
 use crate::conductor::{
     ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue, ServiceLoad, TrackLot,
 };
-use crate::ring::FrameRing;
-use crate::settings::{FrameServiceSettings, read_copy};
+use crate::ring::{FrameRing, FrameSlot};
+use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
@@ -63,7 +63,7 @@ impl ExclusiveTask for SettingsIntake {
             entries,
             entries_spare,
             budget,
-            budget_reads,
+            counts,
             budget_step_ns,
             ..
         } = load;
@@ -80,7 +80,7 @@ impl ExclusiveTask for SettingsIntake {
         if boundary.take_budget_moved() || *budget_step_ns != step_ns {
             duration = lot_budget(world, step_ns);
             *budget_step_ns = step_ns;
-            *budget_reads = budget_reads.saturating_add(1);
+            counts.budget_reads = counts.budget_reads.saturating_add(1);
         }
         *budget = LotBudget {
             started: now,
@@ -185,9 +185,9 @@ impl ExclusiveTask for SettingsPublication {
             route,
             first_unplanned,
             budget,
-            s2_ns,
-            overran,
+            counts,
             clock_waits,
+            removed,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -222,6 +222,12 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
         }
+        // The tracks the conductor removed leave the registry first: a track born in this lot at
+        // the place of one of them takes values of its own, never those of the track before.
+        for gone in removed.drain(..) {
+            service.registry_mut().track_removed(gone);
+            *progress = progress.saturating_add(1);
+        }
         // The tracks to be born, in the order of the bundle, after the global commands: a
         // refusal goes back with the bundle.
         if let Some(bundle) = bundle.as_mut() {
@@ -251,9 +257,9 @@ impl ExclusiveTask for SettingsPublication {
         // A read of its own: the pass, the births and the closing of the pass took a time the
         // read of the budget cannot see.
         let ended = self.clock.now();
-        *s2_ns = ended.0.saturating_sub(budget.started.0);
+        counts.s2_ns = ended.0.saturating_sub(budget.started.0);
         if ended > budget.end() {
-            *overran = overran.saturating_add(1);
+            counts.overran = counts.overran.saturating_add(1);
         }
         let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);
@@ -292,7 +298,7 @@ fn say_notes(service: &SettingsService) {
         t3dd_journal::journal!(
             warn,
             "setting",
-            "{}: {}",
+            t3dd_journal::joined_text!("{}", t3dd_journal::CODE_SEPARATOR, "{}"),
             note.code.as_str(),
             &*note.message
         );
@@ -371,11 +377,23 @@ impl WorldAccess for ServiceLent<'_> {
     }
 }
 
+/// Whether the demand of the lot carries the trim (`ServiceDemand::TRIM`): one read.
+fn trim_asked(lot: &TrackLot) -> bool {
+    lot.service
+        .bundle
+        .as_ref()
+        .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
+}
+
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
 /// track's steps; when the demand of the lot carries the trim (`ServiceDemand::TRIM`), and only
-/// then, the world of the track gives back what it keeps beyond its need (`World::trim`), and
-/// the journal says how much. A lot without the trim pays one read of its demand. A trim that
-/// gave something back adds one to the progress of the lot.
+/// then, the world of the track gives back what it keeps beyond its need (`World::trim`), the
+/// free slots the conductor lent the lot give back the room of their lanes above their need
+/// (`FrameSlot::release_capacity_keeping`, by `frame.pipeline.trim_keep_permille`), and the
+/// journal says how much, the stores' nodes included. The demand of the world stays up: the
+/// conductor lets it down when the lot comes back (`TrackEntry::end_trim`). A lot without the
+/// trim pays one read of its demand. A trim that gave something back adds one to the progress
+/// of the lot.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -393,12 +411,24 @@ impl ExclusiveTask for ServiceTrim {
         {
             service.free_released();
         }
-        let asked = lot
-            .service
-            .bundle
-            .as_ref()
-            .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM));
-        if asked && trim_world(&mut lot.world) > 0 {
+        if !trim_asked(lot) {
+            return Ok(ExclusiveOutcome::Continue);
+        }
+        let stores = lot.world.take_trimmed_by_nodes();
+        let world = trim_world(&mut lot.world);
+        let slots = trim_slots(&lot.world, &mut lot.service.trim_slots);
+        let given = stores.saturating_add(world).saturating_add(slots);
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "the trim of the track {} gave back {} bytes: {} by the nodes of the stores, {} by the world, {} by its free slots",
+            lot.track().to_raw(),
+            given,
+            stores,
+            world,
+            slots
+        );
+        if given > 0 {
             lot.service.progress = lot.service.progress.saturating_add(1);
         }
         Ok(ExclusiveOutcome::Continue)
@@ -408,24 +438,39 @@ impl ExclusiveTask for ServiceTrim {
 /// The trim of `world`, asked by the demand of the lot: everything the world keeps beyond its
 /// need — the pools and the buffers, `TrimScope::All` — since the lot of service is the moment
 /// it is out of a step; the nudge of the allocator is not the world's. Off the steady state:
-/// the report allocates. The bytes given back.
-fn trim_world(world: &mut t3dd_ecs::World) -> u64 {
+/// the report allocates. The bytes given back; none on a failure, said in the journal.
+fn trim_world(world: &mut World) -> u64 {
     let mut report = TrimReport::new();
-    match world.trim(TrimScope::All, &mut report) {
-        Ok(()) => t3dd_journal::journal!(
-            info,
-            "frame",
-            "the trim of the world gave back {} bytes",
-            report.total_bytes()
-        ),
-        Err(error) => t3dd_journal::journal!(
+    if let Err(error) = world.trim(TrimScope::All, &mut report) {
+        t3dd_journal::journal!(
             warn,
             "frame",
             "the trim of the world failed ({}): the world keeps it until a trim is asked again",
             error.code().as_str()
-        ),
+        );
     }
     report.total_bytes()
+}
+
+/// The free slots the conductor lent the lot that trims give back the room of their lanes above
+/// `frame.pipeline.trim_keep_permille` thousandths of their need, read in the copies of `world`
+/// (its declared default where it holds none), on the worker of the lot: the conductor never
+/// gives memory back. None lent — memory never returns to the system here — and nothing is read.
+/// The bytes given back.
+fn trim_slots(world: &World, slots: &mut [FrameSlot]) -> u64 {
+    if slots.is_empty() {
+        return 0;
+    }
+    let keep = read_copy(world, FramePipelineSettings::DECL, |copy| {
+        copy.read(FramePipelineSettings::TRIM_KEEP_PERMILLE.field)
+            .as_unsigned()
+    })
+    .and_then(|keep| u32::try_from(keep).ok())
+    .unwrap_or(FramePipelineSettings::default().trim_keep_permille);
+    slots.iter_mut().fold(0_u64, |given, slot| {
+        let bytes = u64::try_from(slot.release_capacity_keeping(keep)).unwrap_or(u64::MAX);
+        given.saturating_add(bytes)
+    })
 }
 
 /// Node S6, the binding and the end of the lot, out of a step: the reload of the clock the lot
@@ -575,7 +620,7 @@ fn bind_graphs(
         }
     }
     if let Some(service) = graphs.service.take() {
-        match service.bind() {
+        match service.bind(world) {
             Ok(graph) => *bound.1 = Some(graph),
             Err(refused) => {
                 let ServiceBindRefused { error, service } = *refused;

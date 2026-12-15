@@ -1,29 +1,31 @@
 //! What the tests of the host of the modules share: a scheduler, a world, the frozen registry
 //! of the commands, and witness modules that write what they do in a log.
 
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::ThreadId;
 use std::time::Instant;
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::{Lift, TEST_PAUSE, TEST_WAIT_LIMIT, held_until, until_within};
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock,
     NanoDuration, Nanos, TrackId,
 };
-use t3dd_collections::ContentHash;
-use t3dd_command::test_support::{CommandGate, ResourceList, listen, local_person};
+/// The result of `name` called with `args`, read as `T`.
+pub use t3dd_command::test_support::result_now as result;
+use t3dd_command::test_support::{CommandGate, ResourceList, answered_now, local_person};
 use t3dd_command::{
-    CallRequest, CallSource, EVENT_PAYLOAD_WORDS, Envelope, EventSorter, HostFacts, JobPriority,
-    JobStep, Registry, RegistryBuilder, SourceId, TopicId,
+    CallRequest, Envelope, EventPayload, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
-use t3dd_ecs::test_support::test_world;
+use t3dd_ecs::test_support::{system_by_hand, test_world};
 use t3dd_ecs::{SystemDecl, TypeRegistry, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
-use t3dd_module::test_support::{host_values, present_module};
+use t3dd_module::test_support::{TEST_DEDICATED_THREADS, host_values};
 use t3dd_module::{
     ChangeCause, HeldResource, LeftOver, ModuleBoard, ModuleDeclarations, ModuleDefinition,
     ModuleHost, ModuleHostValues, ModuleOpener, ModuleState, ModuleStateSettings, PrepareContext,
@@ -31,38 +33,31 @@ use t3dd_module::{
     ServiceContext, StartOutput, StopContext, Switch, SwitchSense,
 };
 use t3dd_settings::commands::SettingsService;
+use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{
-    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, SettingSetDecl, SettingValue,
-    SettingsBuilder, SettingsEntry, Source,
+    CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
+    SettingValue, SettingsBuilder, SettingsEntry, Source,
 };
-use t3dd_tasks::test_support::test_config;
+use t3dd_tasks::test_support::{start_with_service_held_before_its_class, test_config};
 use t3dd_tasks::{
     Count, DedicatedContext, DedicatedSpec, DedicatedThread, JobTraits, NativeThreads, Scheduler,
     SchedulerConfig, SteppedJob, TaskContext, ThreadProvider,
 };
-use t3dd_topology::CpuTopology;
+use t3dd_topology::{CpuTopology, ThreadClass};
 
-/// What a test gives back: a failure is said by its message.
-pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
-/// Fixed (structure): the bound of a wait for something that must come. Only a hang reaches
-/// it: a slow machine does not change the result.
-const WAIT_LIMIT: Duration = Duration::from_secs(60);
-
-/// Fixed (structure): the pause between two looks of a wait: short against any wait, long
-/// enough that a test waiting leaves its cores to the threads it waits for.
-const LOOK_PAUSE: Duration = Duration::from_micros(100);
-
-/// Waits until `done`, at most `WAIT_LIMIT`, pausing between two looks: whether it came.
+/// Waits until `done`, at most `TEST_WAIT_LIMIT`, the pause of the tests between two looks:
+/// whether it came.
 pub fn until(mut done: impl FnMut() -> bool) -> bool {
-    t3dd_base::test_support::until_within(WAIT_LIMIT, LOOK_PAUSE, &mut done)
+    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut done)
 }
 
 /// The records of the channel `module` of the journal numbered past `after` that hold `text`,
 /// once every record written before this call is in its history (`t3dd_journal::test_support`,
 /// the one search the tests share); a record the history overwrote before the search fails it.
 pub fn journal_lines_after(after: u64, text: &str) -> Outcome<usize> {
-    if !settle_within(WAIT_LIMIT) {
+    if !settle_within(TEST_WAIT_LIMIT) {
         return Err("the journal was never drained".into());
     }
     let (found, read) = count_after(after, Some("module"), text);
@@ -84,7 +79,7 @@ pub enum Step {
 /// The log of a set of witnesses: what each did, in order, and the seed of the lengths of
 /// their preparations.
 pub struct Log {
-    events: Mutex<Vec<(Step, &'static str)>>,
+    events: Mutex<Vec<(Step, &'static str, ThreadId)>>,
     seed: AtomicU64,
 }
 
@@ -97,22 +92,33 @@ impl Log {
         }
     }
 
-    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str)>> {
+    fn events(&self) -> MutexGuard<'_, Vec<(Step, &'static str, ThreadId)>> {
         self.events.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `step` of `name`.
+    /// Writes `step` of `name`, on the calling thread.
     pub fn write(&self, step: Step, name: &'static str) {
-        self.events().push((step, name));
+        self.events()
+            .push((step, name, std::thread::current().id()));
+    }
+
+    /// What `pick` reads of each event of `step`, in order.
+    fn events_of<R>(&self, step: Step, pick: impl Fn(&'static str, ThreadId) -> R) -> Vec<R> {
+        self.events()
+            .iter()
+            .filter(|(done, _, _)| *done == step)
+            .map(|(_, name, thread)| pick(name, *thread))
+            .collect()
     }
 
     /// The names that did `step`, in order.
     pub fn of(&self, step: Step) -> Vec<&'static str> {
-        self.events()
-            .iter()
-            .filter(|(done, _)| *done == step)
-            .map(|(_, name)| *name)
-            .collect()
+        self.events_of(step, |name, _| name)
+    }
+
+    /// The threads that did `step`, in order.
+    pub fn threads_of(&self, step: Step) -> Vec<ThreadId> {
+        self.events_of(step, |_, thread| thread)
     }
 
     /// Empties the log and sets the seed of the lengths of the next preparations.
@@ -137,9 +143,9 @@ pub enum Fault {
     Leaves,
 }
 
-/// A module of the tests: it writes each of its steps in its log; its preparation lasts a
-/// length drawn from the seed of the log; it declares one system, and its installation
-/// registers one resource. The same value is its definition, its prepared value and its running module.
+/// A module of the tests: it writes each of its steps in its log; its preparation lasts a length
+/// drawn from the seed of the log; it declares one system, and its installation registers one
+/// resource. The same value is its definition, its prepared value and its running module.
 #[derive(Clone, Copy)]
 pub struct Witness {
     pub name: &'static str,
@@ -163,30 +169,8 @@ pub const fn witness(name: &'static str, log: &'static Log) -> Witness {
 }
 
 /// The system every witness registers.
-pub static WITNESS_SYSTEM: SystemDecl = SystemDecl {
-    name: "witness.system",
-    module: "witness",
-    build: never_built,
-    exclusive: false,
-    always: false,
-    order: &[],
-    phase: None,
-    classes: t3dd_ecs::SystemClasses {
-        predicted: false,
-        cosmetic: false,
-        derived: false,
-    },
-    family: None,
-    touches: None,
-    destroys_with: None,
-    passes: None,
-};
-
-fn never_built(
-    _setup: &t3dd_ecs::SystemSetup<'_>,
-) -> Result<t3dd_ecs::BuiltSystem, t3dd_ecs::EcsError> {
-    Err(t3dd_ecs::EcsError::Busy)
-}
+pub static WITNESS_SYSTEM: SystemDecl =
+    system_by_hand(("witness.system", "witness"), false, None, None);
 
 /// The removal of the resource of a witness whose removals are not counted: it holds nothing
 /// in the world of the tests.
@@ -279,19 +263,13 @@ impl RunningModule for Witness {
 pub struct Inert;
 
 impl PreparedModule for Inert {
-    fn install(
-        self: Box<Self>,
-        _ctx: &mut ServiceContext<'_>,
-        _output: &mut StartOutput,
-    ) -> Result<Box<dyn RunningModule>, EngineError> {
-        Ok(self)
-    }
+    t3dd_module::installs_as_is!();
 }
 
 impl RunningModule for Inert {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {}
+    t3dd_module::trims_nothing!();
 
-    fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {}
+    t3dd_module::stops_nothing!();
 }
 
 /// Opens through `opener` the thread `name` of a module of the tests, running `body`: a refusal
@@ -355,14 +333,14 @@ impl Latch {
         }
     }
 
-    /// Holds the latch shut for a test: it opens when the guard is opened or dropped, so that a
-    /// test that fails before it opens it never keeps the worker of service waiting.
-    pub fn held(&'static self) -> LatchHeld {
+    /// Holds the latch shut for a test: it opens when the guard falls (`drop`), at its place or
+    /// as a test that failed unwinds, so that it never keeps the worker of service waiting.
+    pub fn held(&'static self) -> Lift<'static> {
         assert!(
             !self.open.load(Ordering::Acquire),
             "a latch is held once, shut"
         );
-        LatchHeld { latch: self }
+        Lift::releasing(&self.open)
     }
 
     /// The preparations that began.
@@ -375,14 +353,31 @@ impl Latch {
         self.open.store(true, Ordering::Release);
     }
 
-    /// Waits until the latch opens. Bounded: a test that fails before it opens the latch ends,
-    /// the worker freed, the preparation failed.
+    /// Waits until the code it tells opened the latch (`signal`): a fact, at most
+    /// `TEST_WAIT_LIMIT`.
+    ///
+    /// # Errors
+    ///
+    /// `witness.latch_shut`: the latch never opened.
+    pub fn reached(&self) -> Result<(), EngineError> {
+        Self::opened(until(|| self.open.load(Ordering::Acquire)))
+    }
+
+    /// Waits, held, until the guard of the test opens the latch (`held`): at most the bound of
+    /// last resort of a hold, so that a test that fails before it opens the latch ends, the
+    /// worker freed, the preparation failed.
     ///
     /// # Errors
     ///
     /// `witness.latch_shut`: the latch never opened.
     pub fn pass(&self) -> Result<(), EngineError> {
-        if until(|| self.open.load(Ordering::Acquire)) {
+        held_until(&self.open);
+        Self::opened(self.open.load(Ordering::Acquire))
+    }
+
+    /// Whether the latch opened, as an error when it did not.
+    fn opened(open: bool) -> Result<(), EngineError> {
+        if open {
             return Ok(());
         }
         t3dd_base::error_code!(SHUT = "witness.latch_shut");
@@ -390,25 +385,6 @@ impl Latch {
             SHUT,
             t3dd_base::message!("the latch of the test never opened"),
         ))
-    }
-}
-
-/// A latch held shut by a test: opened as it drops.
-#[must_use = "a guard not kept opens its latch at once"]
-pub struct LatchHeld {
-    latch: &'static Latch,
-}
-
-impl LatchHeld {
-    /// Lets the preparations waiting, and those to come, go.
-    pub fn open(self) {
-        drop(self);
-    }
-}
-
-impl Drop for LatchHeld {
-    fn drop(&mut self) {
-        self.latch.signal();
     }
 }
 
@@ -453,9 +429,7 @@ impl Held {
 }
 
 impl ModuleDefinition for Held {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        Ok(ModuleDeclarations::new())
-    }
+    t3dd_module::declares_nothing!();
 
     fn prepare(
         &self,
@@ -478,12 +452,17 @@ impl PreparedModule for Held {
 
 impl RunningModule for Held {
     fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        assert!(!self.trim_panics, "the trim panics on purpose");
+        trim_panics_if(self.trim_panics);
     }
 
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
         self.pass(HeldStep::Stop);
     }
+}
+
+/// The trim of a module of the tests that panics on purpose when `panics`.
+pub fn trim_panics_if(panics: bool) {
+    assert!(!panics, "the trim panics on purpose");
 }
 
 /// Deposits, from a thread of `scope`, the switches `sent` of the module `name` on `board`, in
@@ -493,19 +472,19 @@ impl RunningModule for Held {
 pub fn switch_when_entered<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     board: Arc<ModuleBoard>,
-    (entered, released): (&'static Latch, LatchHeld),
+    (entered, released): (&'static Latch, Lift<'static>),
     name: &'static str,
     sent: Vec<Switch>,
 ) -> std::thread::ScopedJoinHandle<'scope, Result<(), String>> {
     scope.spawn(move || {
         let deposited = entered
-            .pass()
+            .reached()
             .and_then(|()| {
                 sent.into_iter()
                     .try_for_each(|switch| board.request(name, switch).map(drop))
             })
             .map_err(|error| error.to_string());
-        released.open();
+        drop(released);
         deposited
     })
 }
@@ -543,7 +522,12 @@ pub const fn present(
     requires: &'static [&'static str],
     module: &'static dyn ModuleDefinition,
 ) -> PresentModule {
-    present_module(name, requires, HostSet::of(&[HostKind::Game]), module)
+    PresentModule::new(
+        ModuleName(name),
+        requires,
+        HostSet::of(&[HostKind::Game]),
+        module,
+    )
 }
 
 /// The directory of the tests: no module beyond those present.
@@ -551,11 +535,8 @@ pub static DIRECTORY: &[KnownModule] = &[];
 
 /// The values of the host of the tests.
 pub fn values() -> ModuleHostValues {
-    host_values(MAX_DEDICATED_THREADS)
+    host_values(TEST_DEDICATED_THREADS)
 }
-
-/// Fixed (structure): the threads of their own the modules of the host of the tests may take.
-const MAX_DEDICATED_THREADS: usize = 8;
 
 /// A scheduler of two workers of frame and one of service, on a machine given rather than
 /// read.
@@ -580,6 +561,41 @@ pub fn scheduler_of_two_services() -> Outcome<Scheduler> {
     scheduler_of(Box::new(NativeThreads), Count::Set(2), Some(Count::Set(2)))
 }
 
+/// A scheduler of `scheduler` with one worker of service and one place for a blocking task: the
+/// worker that holds it leaves no place, and a thread of the test that plays the work of the
+/// service while it waits takes none.
+pub fn scheduler_with_one_blocking_place() -> Outcome<Scheduler> {
+    scheduler_of(Box::new(NativeThreads), Count::Set(1), Some(Count::Set(1)))
+}
+
+/// A scheduler of `scheduler` whose one worker of service is posed `service_class`, below
+/// `task.waited_class` (`standard` by default), with one waited worker: what a game has under
+/// macOS (`idle`), or a tool (`economy`) — the work a person waits for goes to the waited worker
+/// (`ordonnanceur.md` amendments 51 and 56). Its start returns once the worker of service made
+/// what it keeps and the waited worker is in its turns (amendment 56), waiting for them up to
+/// the top of `task.service.start_wait_ms`, read in its declared range, for a loaded machine.
+/// The worker of service is held before it poses its class while `hold` is set
+/// (`start_with_service_held_before_its_class`, amendment 62): it searches nothing meanwhile.
+pub fn scheduler_with_low_service(
+    service_class: ThreadClass,
+    hold: &Arc<AtomicBool>,
+) -> Outcome<Scheduler> {
+    let config = SchedulerConfig {
+        service_class: Some(service_class),
+        waited_workers: 1,
+        service_start_wait: NanoDuration::from_millis(u64::from(
+            *t3dd_tasks::TaskServiceSettings::START_WAIT_MS_RANGE.end(),
+        )),
+        ..test_config()
+    };
+    Ok(start_with_service_held_before_its_class(
+        &config,
+        &test_topology()?,
+        Box::new(NativeThreads),
+        hold,
+    )?)
+}
+
 /// The scheduler of `scheduler` with `service_workers`, `max_blocking` of them free to block at
 /// once when given — the default otherwise —, its threads started by `provider`.
 fn scheduler_of(
@@ -587,14 +603,26 @@ fn scheduler_of(
     service_workers: Count,
     max_blocking: Option<Count>,
 ) -> Outcome<Scheduler> {
-    let topology = CpuTopology::given_one_level(SCHEDULER_CORES)?;
     let base = test_config();
     let config = SchedulerConfig {
         service_workers,
         max_blocking: max_blocking.unwrap_or(base.max_blocking),
         ..base
     };
-    Ok(Scheduler::start_with(&config, &topology, provider)?)
+    scheduler_from(&config, provider)
+}
+
+/// The scheduler of `config` on the cores of the tests, its threads started by `provider`.
+fn scheduler_from(
+    config: &SchedulerConfig,
+    provider: Box<dyn ThreadProvider>,
+) -> Outcome<Scheduler> {
+    Ok(Scheduler::start_with(config, &test_topology()?, provider)?)
+}
+
+/// The machine the scheduler of the tests runs on: `SCHEDULER_CORES` cores of one level.
+fn test_topology() -> Outcome<CpuTopology> {
+    Ok(CpuTopology::given_one_level(SCHEDULER_CORES)?)
 }
 
 /// Fixed (structure): the cores of the machine the scheduler of the tests runs on.
@@ -711,6 +739,8 @@ pub fn prepare_on(
         &|_| all_on,
         &mut |_| PrepareInputs::new(Arc::clone(commands), FactSet::default(), clock),
         &mut |_| {},
+        // No attachment of its own to play the work on: it sleeps until each outcome.
+        &mut || false,
     )
 }
 
@@ -921,25 +951,20 @@ pub struct SwitchSaid {
 
 /// The events of some topics of a registry, heard from the moment of `Heard::of`.
 pub struct Heard {
-    topics: Vec<TopicId>,
+    heard: t3dd_command::test_support::Heard,
     /// Whether the topic of each rank says its code in its fourth word, and no cause.
     code_fourth: Vec<bool>,
-    sorter: EventSorter,
 }
 
 impl Heard {
     /// Subscribes to the topics `names` of `commands`, and takes its one sorter of events.
     pub fn of(commands: &Registry, names: &[&str]) -> Outcome<Self> {
-        let (topics, sorter) = listen(commands, names, SourceId::live(1))?;
+        let heard = t3dd_command::test_support::Heard::of(commands, names)?;
         let code_fourth = names
             .iter()
             .map(|name| CODE_FOURTH_TOPICS.contains(name))
             .collect();
-        Ok(Self {
-            topics,
-            code_fourth,
-            sorter,
-        })
+        Ok(Self { heard, code_fourth })
     }
 
     /// Every event of a switch heard so far, in order, its words named: the topics heard are
@@ -966,44 +991,14 @@ impl Heard {
 
     /// Every event heard so far, in order: the rank of its topic among the names heard, and
     /// its words. More than `EVENTS_READ_AT_MOST` fails the test, never cut in silence.
-    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, [u64; EVENT_PAYLOAD_WORDS])> {
-        commands.sort_events(&mut self.sorter);
-        let read = commands.read_events(&self.topics, 0, EVENTS_READ_AT_MOST + 1);
-        assert!(
-            read.events.len() <= EVENTS_READ_AT_MOST,
-            "a test heard more than {EVENTS_READ_AT_MOST} events: they would be cut"
-        );
-        read.events
-            .iter()
-            .filter_map(|event| {
-                let rank = self
-                    .topics
-                    .iter()
-                    .position(|topic| topic.0 == event.topic)?;
-                Some((rank, event.payload))
-            })
-            .collect()
+    pub fn said(&mut self, commands: &Registry) -> Vec<(usize, EventPayload)> {
+        self.heard.all(commands, EVENTS_READ_AT_MOST)
     }
 }
 
 /// Makes `request` as a person granted every class; the envelope, at once.
 pub fn call(registry: &Registry, request: CallRequest<'_>) -> Outcome<Box<Envelope>> {
-    let mut source = local_person(false);
-    let name = request.name.to_owned();
-    registry
-        .call(&mut source, request)
-        .ready()
-        .ok_or_else(|| format!("{name} answers at once").into())
-}
-
-/// The result of `name` called with `args`, read as `T`.
-pub fn result<T: t3dd_reflect::Reflect + Clone>(
-    registry: &Registry,
-    name: &str,
-    args: &str,
-) -> Outcome<T> {
-    let envelope = call(registry, CallRequest::json(name, args))?;
-    Ok(t3dd_command::test_support::result_of(name, &envelope)?)
+    Ok(answered_now(registry, &mut local_person(false), request)?)
 }
 
 /// The gate of the commands of the tests (`CommandGate`, docs/design/commandes.md amendment 50
@@ -1030,10 +1025,8 @@ impl Gate {
     }
 }
 
-/// The first eight bytes of the hash of `text`, as an event carries a name or a code.
-pub fn head_of(text: &str) -> u64 {
-    ContentHash::of(text.as_bytes()).head_word()
-}
+/// The head of the hash of `text`, as an event carries a name or a code.
+pub use t3dd_collections::name_head as head_of;
 
 /// A service point of the tests, as the facade and node S3 make it without a scheduled graph:
 /// the graphs of the generation wanted said in force, then the host served with no settings
@@ -1114,10 +1107,6 @@ fn serve_settings(
     )
 }
 
-/// Fixed (structure): the number of the source of calls the settings service of the tests
-/// keeps for its saves, which no test makes.
-const SAVES_SOURCE: u32 = 7;
-
 /// The settings service of the tests: a registry of the sets `sets`, each declared by its
 /// module, of the keys of its keyed sets `keys`, of the facts `facts` and of the values `given`
 /// on the command line, frozen.
@@ -1138,12 +1127,7 @@ pub fn settings_service(
     builder.add_facts(facts);
     builder.add_command_line(given);
     let (registry, _) = builder.freeze()?;
-    let compiler = registry.profile_compiler();
-    Ok(SettingsService::new(
-        registry,
-        compiler,
-        CallSource::interface(SAVES_SOURCE).id(),
-    ))
+    Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
 }
 
 /// The bounds `module.thread_stop_grace_ms` admits, read from its declaration: the least and
@@ -1185,7 +1169,7 @@ pub fn grace_service(
     let mut all = sets.to_vec();
     all.push(("module", ModuleStateSettings::DECL));
     let grace = CommandLineSetting {
-        target: Box::from("module.thread_stop_grace_ms"),
+        target: Box::from(ModuleStateSettings::THREAD_STOP_GRACE_MS_NAME),
         value: EntryValue::Value(SettingValue::Unsigned(grace_ms)),
         argument: 0,
     };
@@ -1211,6 +1195,41 @@ pub fn write_setting(
     service.close_pass(commands);
 }
 
+/// A lot of service of the settings up to node S3, at the instant `at`: node S1 applies what
+/// waited, node S2 applies `write` when given, the pass closes. The count of the values each
+/// `Reloaded` node S1 applied made running, in their order.
+pub fn settings_lot(
+    service: &mut SettingsService,
+    commands: &t3dd_command::Registry,
+    at: u64,
+    write: Option<SettingsEntry>,
+) -> Vec<u32> {
+    service.begin_lot(Nanos(at), commands);
+    // Node S1 opens a pass, which its answers are the answers of, only when entries wait.
+    let waited = service.next_due() == Some(Nanos(at));
+    service.apply_waiting();
+    let replies = if waited { service.replies() } else { &[] };
+    let reloaded = replies
+        .iter()
+        .filter_map(|reply| match reply.outcome {
+            ReplyOutcome::Reloaded { applied } => Some(applied),
+            _ => None,
+        })
+        .collect();
+    if let Some(write) = write {
+        let written = service.apply(0, write);
+        assert!(
+            matches!(
+                written,
+                ReplyOutcome::Written(Ok(_)) | ReplyOutcome::Swapped(_)
+            ),
+            "{written:?}"
+        );
+    }
+    service.close_pass(commands);
+    reloaded
+}
+
 /// Puts the facts `facts` in the registry of `service` in a pass, then closes it.
 pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: FactSet) {
     service.apply(WRITE_INVOCATION, SettingsEntry::Facts(facts));
@@ -1222,7 +1241,8 @@ pub fn put_facts(service: &mut SettingsService, commands: &Registry, facts: Fact
 pub fn launch_target(world: &World) -> Outcome<OwnedStepTarget> {
     Ok(OwnedStepTarget {
         world: world.id(),
-        types: Arc::new(TypeRegistry::new().freeze()?),
+        // The types of the world itself: the graph of service compiled for it binds to it.
+        types: Arc::new(world.types().clone()),
         authority: AuthorityCheck::Off,
         settings: OwnedStepSettings {
             index: Arc::new(DeclIndex::default()),
@@ -1250,7 +1270,7 @@ pub fn launched(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TRACK, None, None))?;
+    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(present, all_on, scheduler, commands)?;
     let set_count = service.registry().set_count();
     host.launch_recipe(launch_target(&world)?, set_count)?;
@@ -1266,8 +1286,9 @@ pub fn installed(
 ) -> Outcome<(ModuleHost, World)> {
     let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
     let mut ctx = ServiceContext {
-        track: TRACK,
+        track: TrackId::MAIN,
         world: &mut world,
+        output: None,
     };
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {
@@ -1302,9 +1323,6 @@ pub fn closed(host: ModuleHost) -> bool {
     drop(host);
     until(|| board.upgrade().is_none())
 }
-
-/// The track of the tests.
-pub const TRACK: TrackId = TrackId::from_raw(0);
 
 /// Fixed (format): the kind of the cause « command » in the fifth word of an event of a change.
 pub const CAUSE_COMMAND: u64 = 1;
@@ -1362,6 +1380,7 @@ pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
         JobTraits {
             priority: JobPriority::Normal,
             blocking: true,
+            indivisible: false,
         },
     )?;
     Ok(until(|| ran.load(Ordering::Acquire)))
@@ -1370,50 +1389,69 @@ pub fn behind(scheduler: &Scheduler) -> Outcome<bool> {
 /// A job of the background that holds its place of the table of the jobs until it is let go.
 struct Holder {
     go: Arc<AtomicBool>,
+    started: Arc<AtomicU32>,
 }
 
 impl SteppedJob for Holder {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        // Bounded: a test that fails before it lets go ends, its worker freed.
-        let _ = until(|| self.go.load(Ordering::Acquire));
+        self.started.fetch_add(1, Ordering::AcqRel);
+        held_until(&self.go);
         JobStep::Done
     }
 }
 
-/// Places of the table of the jobs held: let go when the guard drops, so that a test that fails
-/// before it lets them go never keeps the worker of service waiting.
-#[must_use = "a guard not kept lets its places go at once"]
+/// Places of the table of the jobs a test holds: the flag that lets them go, raised by the
+/// guard the test takes before it holds them (`Lift::releasing(places.let_go())`), so that a
+/// test that fails before it lets them go never keeps the worker of service waiting; and the
+/// holders a worker took.
+#[derive(Default)]
 pub struct HeldPlaces {
     go: Arc<AtomicBool>,
+    started: Arc<AtomicU32>,
 }
 
-impl Drop for HeldPlaces {
-    fn drop(&mut self) {
-        self.go.store(true, Ordering::Release);
+impl HeldPlaces {
+    /// The flag that lets the places go, for the guard of the test.
+    pub fn let_go(&self) -> &AtomicBool {
+        &self.go
+    }
+
+    /// The holders a worker took: begun, and holding it.
+    pub fn started(&self) -> u32 {
+        self.started.load(Ordering::Acquire)
+    }
+
+    /// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
+    /// service, once every job before has given its place back, until the flag of `let_go` is
+    /// raised.
+    pub fn hold(&self, scheduler: &Scheduler, places: u32) -> Outcome {
+        if !until(|| scheduler.status().jobs.in_use == 0) {
+            return Err("the table of the jobs never emptied".into());
+        }
+        let spawner = scheduler.job_spawner();
+        let traits = JobTraits {
+            priority: JobPriority::Normal,
+            blocking: true,
+            indivisible: false,
+        };
+        for _ in 0..places {
+            spawner.spawn_job(
+                Box::new(Holder {
+                    go: Arc::clone(&self.go),
+                    started: Arc::clone(&self.started),
+                }),
+                traits,
+            )?;
+        }
+        Ok(())
     }
 }
 
-/// Holds `places` places of the table of the jobs of `scheduler`, behind the one worker of
-/// service, once every job before has given its place back: the guard that lets them go.
-pub fn hold_job_places(scheduler: &Scheduler, places: u32) -> Outcome<HeldPlaces> {
-    if !until(|| scheduler.status().jobs.in_use == 0) {
-        return Err("the table of the jobs never emptied".into());
-    }
-    let held = HeldPlaces {
-        go: Arc::new(AtomicBool::new(false)),
-    };
-    let spawner = scheduler.job_spawner();
-    let traits = JobTraits {
-        priority: JobPriority::Normal,
-        blocking: true,
-    };
-    for _ in 0..places {
-        spawner.spawn_job(
-            Box::new(Holder {
-                go: Arc::clone(&held.go),
-            }),
-            traits,
-        )?;
-    }
-    Ok(held)
+/// The declarations of a module of the tests, made by `declare` on an empty set.
+pub fn declaring(
+    declare: impl FnOnce(&mut ModuleDeclarations),
+) -> Result<ModuleDeclarations, EngineError> {
+    let mut declared = ModuleDeclarations::new();
+    declare(&mut declared);
+    Ok(declared)
 }

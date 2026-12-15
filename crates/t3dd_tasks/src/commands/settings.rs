@@ -14,14 +14,15 @@ use core::ops::RangeInclusive;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{HostKind, KIB, MIB, NanoDuration};
+use t3dd_command::settings::bounds::JOB_WAIT_MAX_MS_MOST;
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
 use t3dd_settings::fact_names::{
     CPU_ALLOWED_UNITS, CPU_LEVEL_RATIO, CPU_LEVELS, CPU_OCCUPIED_UNITS, CPU_QUOTA, HOST_KIND, OS,
 };
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
-    Settings, SettingsBuilder, SettingsError,
+    CombinationError, FactView, FieldIndex, SettingSetDecl, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
@@ -242,7 +243,7 @@ fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
 /// The service workers retained: the count the view gives, written or derived, or else the
 /// rule on the plan `plan` gives, asked only then.
 fn service_retained<'p>(view: &FactView<'_>, plan: impl FnOnce() -> &'p WorkerPlan) -> u32 {
-    resolved_count(view, "task.service_workers")
+    resolved_count(view, TaskSettings::SERVICE_WORKERS_NAME)
         .unwrap_or_else(|| service_workers_within(plan().service))
 }
 
@@ -315,7 +316,7 @@ fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
     let plan = core::cell::OnceCell::new();
     let plan = || plan.get_or_init(|| plan_of_facts(view));
     let service = service_retained(view, plan);
-    let frame = resolved_count(view, "task.frame_workers")
+    let frame = resolved_count(view, TaskSettings::FRAME_WORKERS_NAME)
         .unwrap_or_else(|| frame_workers_within(plan().frame, service));
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
@@ -375,11 +376,6 @@ pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 
         .saturating_add(KEPT_PLACES)
 }
 
-/// The participants a rule of a reserve reads besides its own settings.
-const MAX_PARTICIPANTS: &str = "task.max_participants";
-/// The attached threads a rule of a reserve reads besides its own settings.
-const ATTACHED_PARTICIPANTS_MAX: &str = "task.attached_participants_max";
-
 /// The participants the reserves count, as the view gives them: `task.max_participants` and
 /// `task.attached_participants_max` resolved. Where the view has no setting (a view of facts
 /// alone, in a test), the fewest participants and the default of the attached threads: the
@@ -388,12 +384,12 @@ fn reserved_of(view: &FactView<'_>) -> u32 {
     reserve_participants(
         whole_setting(
             view,
-            MAX_PARTICIPANTS,
+            TaskSettings::MAX_PARTICIPANTS_NAME,
             *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
         whole_setting(
             view,
-            ATTACHED_PARTICIPANTS_MAX,
+            TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
             TaskSettings::ATTACHED_PARTICIPANTS_MAX_DEFAULT,
         ),
     )
@@ -415,8 +411,8 @@ fn per_participant(
 fn global_rule_of(view: &FactView<'_>) -> ReserveRule {
     reserve_of(
         view,
-        "task.global_queue_slots.per_participant",
-        "task.global_queue_slots.least",
+        TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_NAME,
+        TaskGlobalQueueSlotsSettings::LEAST_NAME,
         TaskGlobalQueueSlotsSettings::default().rule(),
     )
 }
@@ -443,8 +439,8 @@ fn boxed_slots_rule(view: &FactView<'_>) -> SettingValue {
 fn fixed_slots_rule(view: &FactView<'_>) -> SettingValue {
     let rule = reserve_of(
         view,
-        "task.fixed_task_slots.per_participant",
-        "task.fixed_task_slots.least",
+        TaskFixedTaskSlotsSettings::PER_PARTICIPANT_NAME,
+        TaskFixedTaskSlotsSettings::LEAST_NAME,
         TaskFixedTaskSlotsSettings::default().rule(),
     );
     per_participant(view, rule, TaskSettings::FIXED_TASK_SLOTS_RANGE)
@@ -454,8 +450,8 @@ fn fixed_slots_rule(view: &FactView<'_>) -> SettingValue {
 fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
     let rule = reserve_of(
         view,
-        "task.job_slots.per_participant",
-        "task.job_slots.least",
+        TaskJobSlotsSettings::PER_PARTICIPANT_NAME,
+        TaskJobSlotsSettings::LEAST_NAME,
         TaskJobSlotsSettings::default().rule(),
     );
     per_participant(view, rule, TaskSettings::JOB_SLOTS_RANGE)
@@ -471,7 +467,9 @@ pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
 /// plays images or not (`plays_images`; TM-1): `standard` on one level; with slower levels,
 /// `economy` for a host that plays no image, on every system — nothing then bounds the wait of
 /// a task of service, and no speed of image is to keep —; for a host that plays images, `idle`
-/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured).
+/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured). The
+/// class posed is this one lifted to `service_class_floor_of_system` (amendment 64): at least
+/// `economy` under the systems of Apple until the floor is lowered.
 pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
     if levels <= 1 {
         ThreadClass::Standard
@@ -479,6 +477,30 @@ pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool
         ThreadClass::Idle
     } else {
         ThreadClass::Economy
+    }
+}
+
+/// The lowest class of the service family on `system` (`ordonnanceur.md` amendment 64):
+/// `economy` under the systems of Apple, for every kind of host — their lowest class, the
+/// quality of service `background`, stays mostly on the efficiency cores, where the workers of
+/// service waited at least 600 s (the bound of the test) for a core on a loaded machine, and the
+/// tasks of the band `Service` wait for these workers alone —; `idle`, no floor, elsewhere:
+/// the schedulers of Linux, Android and Windows give a thread of the lowest class its share of
+/// the cores.
+pub(crate) fn service_class_floor_of_system(system: SystemKind) -> ThreadClass {
+    if matches!(system, SystemKind::MacOs | SystemKind::AppleMobile) {
+        ThreadClass::Economy
+    } else {
+        ThreadClass::Idle
+    }
+}
+
+/// The class the service family takes: `class`, lifted to `floor` when it is below it.
+pub(crate) fn lifted_to_floor(class: ThreadClass, floor: ThreadClass) -> ThreadClass {
+    if class.priority() < floor.priority() {
+        floor
+    } else {
+        class
     }
 }
 
@@ -505,6 +527,11 @@ fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
         plays_images(view),
     ))
     .to_value()
+}
+
+/// `task.service_class_floor`, on the facts.
+fn service_class_floor_setting_rule(view: &FactView<'_>) -> SettingValue {
+    ServiceClass::of(service_class_floor_of_system(system_of(view))).to_value()
 }
 
 /// Whether the service family steals in the bands of a frame on `topology`: its cores are
@@ -543,7 +570,7 @@ fn pin_rule(view: &FactView<'_>) -> SettingValue {
     let placement = topology_of_facts(view).map_or(Placement::Off, |topology| {
         placement_rule(system_of(view), &topology)
     });
-    PinWorkers::of(placement).to_value()
+    placement.to_value()
 }
 
 /// The spinning of a service worker before sleep with `levels` levels in use, in calibrated
@@ -557,17 +584,6 @@ pub(crate) fn service_spin_ratio(levels: u32) -> f64 {
 fn service_spin_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Float(service_spin_ratio(levels_in_use(view)))
 }
-
-/// The name of `task.throttle.level_ratio`.
-const LEVEL_RATIO: &str = "task.throttle.level_ratio";
-/// The name of `task.throttle.factor_margin`.
-const FACTOR_MARGIN: &str = "task.throttle.factor_margin";
-/// The name of `task.throttle.slowdown_factor`.
-const SLOWDOWN_FACTOR: &str = "task.throttle.slowdown_factor";
-/// The name of `task.throttle.release_factor`.
-const RELEASE_FACTOR: &str = "task.throttle.release_factor";
-/// The name of `task.topology.reread_interval_ms`.
-const REREAD_INTERVAL: &str = "task.topology.reread_interval_ms";
 
 /// An optional real as a value: empty for none.
 fn optional_float(value: Option<f64>) -> SettingValue {
@@ -587,10 +603,12 @@ fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `task.throttle.slowdown_factor`: the ratio of the levels times one plus the margin; empty
 /// when the ratio is.
 fn slowdown_factor_rule(view: &FactView<'_>) -> SettingValue {
-    let ratio = view.setting(LEVEL_RATIO).and_then(SettingValue::as_float);
+    let ratio = view
+        .setting(TaskThrottleSettings::LEVEL_RATIO_NAME)
+        .and_then(SettingValue::as_float);
     let margin = real_setting(
         view,
-        FACTOR_MARGIN,
+        TaskThrottleSettings::FACTOR_MARGIN_NAME,
         TaskThrottleSettings::FACTOR_MARGIN_DEFAULT,
     );
     optional_float(throttle_factor_rule(ratio, margin))
@@ -599,7 +617,7 @@ fn slowdown_factor_rule(view: &FactView<'_>) -> SettingValue {
 /// `task.throttle.release_factor`: halfway between 1 and the factor; empty when it is.
 fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
     let factor = view
-        .setting(SLOWDOWN_FACTOR)
+        .setting(TaskThrottleSettings::SLOWDOWN_FACTOR_NAME)
         .and_then(SettingValue::as_float);
     optional_float(release_factor_rule(factor))
 }
@@ -610,12 +628,12 @@ fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
 fn probe_age_rule(view: &FactView<'_>) -> SettingValue {
     let interval = whole_setting(
         view,
-        REREAD_INTERVAL,
+        TaskTopologySettings::REREAD_INTERVAL_MS_NAME,
         TaskTopologySettings::REREAD_INTERVAL_MS_DEFAULT,
     );
     let intervals = whole_setting(
         view,
-        "task.throttle.max_probe_age_intervals",
+        TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_NAME,
         TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_DEFAULT,
     );
     SettingValue::Unsigned(probe_age_rule_ms(u64::from(interval), intervals))
@@ -633,7 +651,8 @@ fn probe_value(authored: bool, value: Option<f64>) -> ProbeValue {
 
 // ----- the closed choices ------------------------------------------------------------------
 
-/// The class of the service family (`task.service_class`).
+/// A class of the service family: the choices of `task.service_class` and of its floor
+/// `task.service_class_floor`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
 #[reflect(name = "task.service_class_choice")]
 pub enum ServiceClass {
@@ -737,43 +756,6 @@ pub enum ServiceHelps {
     Steal,
 }
 
-/// How the frame workers are placed (`task.pin_workers`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.pin_workers_choice")]
-pub enum PinWorkers {
-    /// Not placed.
-    #[default]
-    Off,
-    /// On the units of the fast levels.
-    Level,
-    /// The same preference, soft.
-    LevelSoft,
-    /// One core per worker.
-    Core,
-}
-
-impl PinWorkers {
-    /// The choice of `placement`.
-    fn of(placement: Placement) -> Self {
-        match placement {
-            Placement::Off => Self::Off,
-            Placement::Level => Self::Level,
-            Placement::LevelSoft => Self::LevelSoft,
-            Placement::Core => Self::Core,
-        }
-    }
-
-    /// The placement.
-    pub fn placement(self) -> Placement {
-        match self {
-            Self::Off => Placement::Off,
-            Self::Level => Placement::Level,
-            Self::LevelSoft => Placement::LevelSoft,
-            Self::Core => Placement::Core,
-        }
-    }
-}
-
 /// A rule the scheduler applies, or turned off (`task.tail_fast_only`, `task.perf_hint`,
 /// `task.throttle.probe`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
@@ -793,51 +775,6 @@ impl AutoOff {
             Self::Off => Choice::Off,
         }
     }
-}
-
-/// A rule the scheduler applies, or forced (`task.steal.domain_first`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.auto_on_off_choice")]
-pub enum AutoOnOff {
-    /// The scheduler's rule.
-    Auto,
-    /// Always.
-    On,
-    /// Never.
-    Off,
-}
-
-impl AutoOnOff {
-    /// The choice of the configuration.
-    fn choice(self) -> Choice {
-        match self {
-            Self::Auto => Choice::Auto,
-            Self::On => Choice::On,
-            Self::Off => Choice::Off,
-        }
-    }
-}
-
-/// How many sleepers a post wakes (`task.wake_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.wake_policy_choice")]
-pub enum WakeChoice {
-    /// One, and the one that finds work wakes the next.
-    Chain,
-    /// As many as the tasks posted, up to `task.wake_burst_ratio` of the family.
-    Burst,
-}
-
-/// When the frame workers take background steps (`task.frame_helps_background`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.frame_helps_background_choice")]
-pub enum FrameHelps {
-    /// Never.
-    Never,
-    /// Only while no track simulates.
-    LoadingOnly,
-    /// Whenever no run of a frame band is open.
-    BetweenRuns,
 }
 
 /// The class a refused real-time sound thread falls back to
@@ -923,24 +860,24 @@ impl EditorClass {
 /// The settings of the domain `task`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.settings", version = 1, default)]
-#[settings(domain = "task", group = none, check = task_valid)]
+#[settings(domain = "task", group = none, check = task_valid, outweighs = task_outweighs)]
 pub struct TaskSettings {
     /// The workers of the frame family; 0: the calling thread alone.
     #[reflect(range(0..=4095), unit = "count(workers)")]
-    #[setting(default = derived(frame_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*", "task.service_workers"]),
+    #[setting(default = derived(frame_workers_rule, reads = [CPU_LEVELS, CPU_ALLOWED_UNITS, CPU_QUOTA, CPU_OCCUPIED_UNITS, "task.rule.*", TaskSettings::SERVICE_WORKERS_NAME]),
               origin = "fact: cpu.levels", sources = "project, platform, user, session", writer = author)]
     pub frame_workers: u32,
 
     /// The workers of the service family; 0: the service runs on the caller between two images.
     #[reflect(range(0..=4095), unit = "count(workers)")]
-    #[setting(default = derived(service_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*"]),
+    #[setting(default = derived(service_workers_rule, reads = [CPU_LEVELS, CPU_ALLOWED_UNITS, CPU_QUOTA, CPU_OCCUPIED_UNITS, "task.rule.*"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author)]
     pub service_workers: u32,
 
     /// The workers that may ever exist: the most hardware threads of every level, at least
     /// one more than the frame workers, and at least the workers of the two families.
     #[reflect(range(2..=4096), unit = "count(participants)")]
-    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers"]),
+    #[setting(default = derived(participants_max_rule, reads = [CPU_LEVELS, TaskSettings::FRAME_WORKERS_NAME, TaskSettings::SERVICE_WORKERS_NAME]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
@@ -959,7 +896,7 @@ pub struct TaskSettings {
     /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
     /// least `task.global_queue_slots.least`.
     #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(slots)")]
-    #[setting(default = derived(global_queue_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
+    #[setting(default = derived(global_queue_rule, reads = [TaskSettings::MAX_PARTICIPANTS_NAME, TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME, "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the global queues are made at start"))]
     pub global_queue_slots: u32,
@@ -968,14 +905,14 @@ pub struct TaskSettings {
     /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
     /// least `task.fixed_task_slots.least`.
     #[reflect(range(FIXED_TASK_SLOTS_LEAST..=4194304), unit = "count(tasks)")]
-    #[setting(default = derived(fixed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.fixed_task_slots.*"]),
+    #[setting(default = derived(fixed_slots_rule, reads = [TaskSettings::MAX_PARTICIPANTS_NAME, TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME, "task.fixed_task_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
     pub fixed_task_slots: u32,
 
     /// The boxed tasks in flight: the rule of the global queues, within their range.
     #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(tasks)")]
-    #[setting(default = derived(boxed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
+    #[setting(default = derived(boxed_slots_rule, reads = [TaskSettings::MAX_PARTICIPANTS_NAME, TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME, "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of boxed tasks is made at start"))]
     pub boxed_task_slots: u32,
@@ -984,7 +921,7 @@ pub struct TaskSettings {
     /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
     /// least `task.job_slots.least`.
     #[reflect(range(JOB_SLOTS_LEAST..=JOB_SLOTS_MOST), unit = "count(jobs)")]
-    #[setting(default = derived(job_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.job_slots.*"]),
+    #[setting(default = derived(job_slots_rule, reads = [TaskSettings::MAX_PARTICIPANTS_NAME, TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME, "task.job_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the places of the jobs are made at start"))]
     pub job_slots: u32,
@@ -1009,22 +946,35 @@ pub struct TaskSettings {
 
     /// The class of the service family: with slower levels, economy for a host that plays no
     /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
-    /// standard on one level.
-    #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels", "host.kind"]),
+    /// standard on one level. Lifted to `task.service_class_floor` when it is below it: the write
+    /// then answers `setting.masked`, naming the floor.
+    #[setting(default = derived(service_class_setting_rule, reads = [OS, CPU_LEVELS, HOST_KIND]),
               origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
               sources = "project, platform", writer = author)]
     pub service_class: ServiceClass,
 
+    /// The lowest class the service family takes, whatever `task.service_class` says: economy
+    /// under macOS and the mobile systems of Apple, for every kind of host, where the lowest
+    /// class of the system stays mostly on the efficiency cores — the workers of service waited
+    /// at least 600 s (the bound of the test) there for a core on a loaded machine, and the
+    /// tasks of service with them —; idle, no
+    /// floor, elsewhere. Lowered to idle, the class idle reaches the threads again (the
+    /// remeasure of TM-1). Written above the class set, it answers `setting.outweighs`.
+    #[setting(default = derived(service_class_floor_setting_rule, reads = [OS]),
+              origin = "reasoning: the quality of service background of the systems of Apple stays mostly on the efficiency cores (The Eclectic Light Company, What is Quality of Service, 2025) and has no scheduling guarantees (jmmv, Darwin's QoS service classes and performance, 2019; Bazel then took utility); under load, system resources may be reallocated away from the lower priority work (Apple, Energy Efficiency Guide, Prioritize Work with Quality of Service Classes); threads of low priority waited from a minute to never (Mozilla bug 1883040), and four workers of service at background waited at least 600 s (the bound of the test) on the machine of measure; the schedulers of Linux and Windows give the lowest class its share",
+              sources = "project, platform", writer = author)]
+    pub service_class_floor: ServiceClass,
+
     /// Whether the service family steals in the bands of a frame: where its cores are fast.
-    #[setting(default = derived(service_helps_rule, reads = ["cpu.levels", "task.rule.fast_level_min_capacity"]),
+    #[setting(default = derived(service_helps_rule, reads = [CPU_LEVELS, TaskRuleSettings::FAST_LEVEL_MIN_CAPACITY_NAME]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
     pub service_helps_frame: ServiceHelps,
 
     /// How the frame workers are placed: off under macOS and on one level, by level under Linux
     /// with capacities, soft under Windows; taken at the next rest of each worker.
-    #[setting(default = derived(pin_rule, reads = ["os", "cpu.levels"]),
+    #[setting(default = derived(pin_rule, reads = [OS, CPU_LEVELS]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
-    pub pin_workers: PinWorkers,
+    pub pin_workers: Placement,
 
     /// The class of the frame workers; taken at the next rest of each thread.
     #[setting(default = FrameClass::Critical, machine = none,
@@ -1047,6 +997,31 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub timekeeper_class: DedicatedClass,
 
+    /// The class of the waited workers, which play the work a person waits for: the steps of the
+    /// commands declared `interactive`, and the work of the engine marked so (a module switched
+    /// on, its graphs, an application of `task.*`); taken at the next wake of each.
+    #[setting(default = DedicatedClass::Standard, machine = none,
+              origin = "reasoning: the normal class, which the system neither holds back nor raises above the images, for the work whose result the user waits for (maintainer, 2026-12-09); prompt if TM-14 (bench/ordonnanceur, waited part, standard against prompt) finds standard too slow",
+              sources = "project", writer = author)]
+    pub waited_class: DedicatedClass,
+
+    /// The waited workers of the service family, apart from its other workers: each holds a
+    /// place of participant of its own, reserved at the start beside those of
+    /// `task.max_participants`; 0 runs the work a person waits for on the workers of service.
+    #[reflect(range(0..=4095), unit = "count(workers)")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: one thread at a class that is not held back is enough for a write a person waits for; when it is held, the workers of service take the work",
+              sources = "project", writer = author)]
+    pub waited_workers: u32,
+
+    /// The time a job a person waits for spends on the waited workers before its next steps go
+    /// back to the workers of service, until its end; read at each step.
+    #[reflect(range(1..=JOB_WAIT_MAX_MS_MOST), unit = "ms")]
+    #[setting(default = 2_000, machine = none,
+              origin = "measure: the largest write of persist (commandes.md 3.4.1), 256 files of 1 MiB in 1.29 s on the machine of measure, taken one and a half times and rounded up to the thousand; provisional until TM-15, to measure again on each machine",
+              sources = "project", writer = author)]
+    pub waited_job_budget_ms: u32,
+
     /// The cap of the spinning before sleep, a fraction of the period of the image aimed at.
     #[reflect(range(0.0..=0.0625), unit = "ratio")]
     #[setting(default = 1.0 / 256.0, machine = none,
@@ -1055,10 +1030,10 @@ pub struct TaskSettings {
     pub spin_before_sleep_max_fraction: f64,
 
     /// How many sleepers a post wakes.
-    #[setting(default = WakeChoice::Chain, machine = none,
+    #[setting(default = WakePolicy::Chain, machine = none,
               origin = "measure: prep-ordonnanceur B, commit 51bdf39: burst within the noise",
               sources = "platform", writer = author)]
-    pub wake_policy: WakeChoice,
+    pub wake_policy: WakePolicy,
 
     /// The part of a family a burst wakes at most.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
@@ -1161,10 +1136,10 @@ pub struct TaskSettings {
     pub step_overruns_before_demotion: u32,
 
     /// When the frame workers take background steps.
-    #[setting(default = FrameHelps::BetweenRuns, machine = none,
+    #[setting(default = FrameHelpsBackground::BetweenRuns, machine = none,
               origin = "to_measure: bench/ordonnanceur, background",
               sources = "project, platform", writer = author)]
-    pub frame_helps_background: FrameHelps,
+    pub frame_helps_background: FrameHelpsBackground,
 
     /// The places of the queue of a participant, a power of two.
     #[reflect(range(64..=65536), unit = "count(slots)")]
@@ -1254,6 +1229,24 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     )
 }
 
+/// Which setting `task.*` acts in place of the value of `field` (REG-14,
+/// `docs/design/reglages.md`, amendment 45): `task.service_class_floor` for a
+/// `task.service_class` below it, which the scheduler lifts to the floor (`lifted_to_floor`,
+/// the one rule, amendment 64); nothing for any other field, nor for a class at or above its
+/// floor.
+fn task_outweighs(set: &dyn SettingSetValue, field: FieldIndex) -> Option<FieldIndex> {
+    let (class, floor) = (
+        TaskSettings::SERVICE_CLASS.field,
+        TaskSettings::SERVICE_CLASS_FLOOR.field,
+    );
+    if field != class {
+        return None;
+    }
+    let read = |field| ServiceClass::from_value(&set.read(field)).ok();
+    let (written, lowest) = (read(class)?.class(), read(floor)?.class());
+    (lifted_to_floor(written, lowest) != written).then_some(floor)
+}
+
 /// The combinations of the settings `task.*` (REG-6), written once: the check of the set in
 /// the registry and the check of a configuration written by hand (`Scheduler::start`,
 /// `Scheduler::apply`) both call them. A value absent is not judged here.
@@ -1262,7 +1255,7 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 pub(crate) fn local_queue_valid(slots: Option<u64>) -> Result<(), CombinationError> {
     if slots.is_some_and(|slots| !slots.is_power_of_two()) {
         return Err(CombinationError {
-            settings: &["task.local_queue_slots"],
+            settings: &[TaskSettings::LOCAL_QUEUE_SLOTS_NAME],
             reason: "the queue of a participant holds a power of two of places",
         });
     }
@@ -1279,7 +1272,10 @@ pub(crate) fn frame_workers_valid(
         && frame >= participants
     {
         return Err(CombinationError {
-            settings: &["task.frame_workers", "task.max_participants"],
+            settings: &[
+                TaskSettings::FRAME_WORKERS_NAME,
+                TaskSettings::MAX_PARTICIPANTS_NAME,
+            ],
             reason: "the frame workers stay below the places of participant",
         });
     }
@@ -1299,9 +1295,9 @@ pub(crate) fn workers_valid(
     {
         return Err(CombinationError {
             settings: &[
-                "task.frame_workers",
-                "task.service_workers",
-                "task.max_participants",
+                TaskSettings::FRAME_WORKERS_NAME,
+                TaskSettings::SERVICE_WORKERS_NAME,
+                TaskSettings::MAX_PARTICIPANTS_NAME,
             ],
             reason: "the workers of the two families hold within the places of participant",
         });
@@ -1402,8 +1398,9 @@ pub const JOB_SLOTS_LEAST: u32 = 16;
 pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
-/// past them, the attached threads and the two places kept (`KEPT_PLACES`): that of the
-/// conductor's player and that of the timekeeper. What names a place in a word holds it.
+/// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
+/// the attached threads and the two places kept (`KEPT_PLACES`): that of the conductor's player
+/// and that of the timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1415,7 +1412,10 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     } else {
         frame + service
     };
-    workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64 + KEPT_PLACES as u64
+    workers
+        + *TaskSettings::WAITED_WORKERS_RANGE.end() as u64
+        + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
+        + KEPT_PLACES as u64
 };
 
 /// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
@@ -1577,7 +1577,7 @@ pub struct TaskSpinSettings {
 pub struct TaskServiceSettings {
     /// The blocking tasks the service family runs at once.
     #[reflect(range(1..=4096), unit = "count(tasks)")]
-    #[setting(default = derived(blocking_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*"]),
+    #[setting(default = derived(blocking_rule, reads = [CPU_LEVELS, CPU_ALLOWED_UNITS, CPU_QUOTA, CPU_OCCUPIED_UNITS, "task.rule.*"]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
     pub max_blocking: u32,
 
@@ -1588,6 +1588,18 @@ pub struct TaskServiceSettings {
               origin = "reasoning: the inherited slack suffices until the bench of rest shows better",
               sources = "platform", writer = author)]
     pub timer_slack_us: u32,
+
+    /// The longest the start of the scheduler waits for its workers of service to make what
+    /// they keep — the ring of the journal, the arena, the cache of the graphs — before they
+    /// pose their class, then for its waited workers to come into their turns, within the same
+    /// bound, so that the first work a person waits for finds one of them; past it, the start
+    /// goes on and says so once to the journal. 0 waits for none.
+    #[reflect(range(0..=10000), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "measure: commit a637bde98, Apple M2 Max (macOS), a temporary instrumentation of the birth of the workers of service run by cargo test -p t3dd_tasks (40 starts of 4 workers of service, 200 births each time), from the spawn to what they keep: machine loaded by other work (load 76 to 104) median 0.09 ms, worst 0.80 ms; 24 more busy loops (load 126) median 0.07 ms, worst 7.2 ms; the default holds more than ten times the worst; the wait for the waited workers to come into their turns, within the same bound (ordonnanceur.md amendment 56): a temporary test on branch lot/lancement-travail-attendu at 0136c608e, 40 whole starts of one worker of service at economy and one waited worker, load 54 to 110: median 3.1 ms, worst 13.3 ms; 24 more busy loops (load 72 to 110): median 2.4 ms, worst 4.5 ms — the whole start, both waits included, under the default",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the start waits once"))]
+    pub start_wait_ms: u32,
 }
 
 /// The settings of the domain `task.spin_before_sleep_ratio`.
@@ -1604,7 +1616,7 @@ pub struct TaskSpinRatioSettings {
 
     /// The spinning of a service worker before sleep, in calibrated wakes: 0 with slower levels.
     #[reflect(range(0.0..=16.0), unit = "none")]
-    #[setting(default = derived(service_spin_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(service_spin_rule, reads = [CPU_LEVELS]),
               origin = "measure: prep-ordonnanceur B, commit 51bdf39: service latency p50 at worst 13.1 us",
               sources = "platform", writer = author)]
     pub service: f64,
@@ -1823,10 +1835,10 @@ pub struct TaskBackgroundSettings {
 pub struct TaskStealSettings {
     /// Whether a thief steals in its domain of cache first: the scheduler's rule (two domains
     /// or more, workers placed), or forced.
-    #[setting(default = AutoOnOff::Auto, machine = none,
+    #[setting(default = Choice::Auto, machine = none,
               origin = "to_measure: bench/ordonnanceur, domains; the rule reads the domains at run time",
               sources = "project, platform", writer = author)]
-    pub domain_first: AutoOnOff,
+    pub domain_first: Choice,
 }
 
 /// The settings of the domain `task.perf_hint`.
@@ -1876,8 +1888,8 @@ pub(crate) fn wake_fill_valid(
     {
         return Err(CombinationError {
             settings: &[
-                "task.perf_hint.wake_fill_fraction",
-                "task.perf_hint.queue_slots",
+                TaskPerfHintSettings::WAKE_FILL_FRACTION_NAME,
+                TaskPerfHintSettings::QUEUE_SLOTS_NAME,
             ],
             reason: "the fill that wakes the owner of the session is one place of its queue at least",
         });
@@ -1929,7 +1941,7 @@ pub struct TaskThrottleSettings {
 
     /// The ratio of the probe to its reference past which it is slow; empty: blocked.
     #[reflect(range(1.1..=100.0), unit = "none")]
-    #[setting(default = derived(slowdown_factor_rule, reads = ["task.throttle.level_ratio", "task.throttle.factor_margin"]),
+    #[setting(default = derived(slowdown_factor_rule, reads = [TaskThrottleSettings::LEVEL_RATIO_NAME, TaskThrottleSettings::FACTOR_MARGIN_NAME]),
               origin = "to_measure: remeasure of A5 calm, false alarms in six cases",
               sources = "platform", writer = author)]
     pub slowdown_factor: Option<f64>,
@@ -1944,7 +1956,7 @@ pub struct TaskThrottleSettings {
     /// The ratio of the fastest level of cores to the slowest; empty: unmeasured, the probe is
     /// blocked.
     #[reflect(range(1.0..=50.0), unit = "none")]
-    #[setting(default = derived(level_ratio_setting_rule, reads = ["cpu.levels", "cpu.level_ratio"]),
+    #[setting(default = derived(level_ratio_setting_rule, reads = [CPU_LEVELS, CPU_LEVEL_RATIO]),
               origin = "fact: cpu.level_ratio", sources = "platform", writer = author)]
     pub level_ratio: Option<f64>,
 
@@ -1980,7 +1992,7 @@ pub struct TaskThrottleSettings {
 
     /// The threshold of return, under the factor; empty when the factor is.
     #[reflect(range(1.0..=100.0), unit = "none")]
-    #[setting(default = derived(release_factor_setting_rule, reads = ["task.throttle.slowdown_factor"]),
+    #[setting(default = derived(release_factor_setting_rule, reads = [TaskThrottleSettings::SLOWDOWN_FACTOR_NAME]),
               origin = "reasoning: halfway between 1 and the factor",
               sources = "platform", writer = author)]
     pub release_factor: Option<f64>,
@@ -1995,7 +2007,7 @@ pub struct TaskThrottleSettings {
     /// Past this age of the last probe, the fact `cpu.throttled` is absent:
     /// `task.throttle.max_probe_age_intervals` intervals of rereading.
     #[reflect(range(1000..=3600000), unit = "ms")]
-    #[setting(default = derived(probe_age_rule, reads = ["task.topology.reread_interval_ms", "task.throttle.max_probe_age_intervals"]),
+    #[setting(default = derived(probe_age_rule, reads = [TaskTopologySettings::REREAD_INTERVAL_MS_NAME, TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_NAME]),
               origin = "reasoning: the intervals of rereading task.throttle.max_probe_age_intervals counts", sources = "platform", writer = author)]
     pub max_probe_age_ms: u32,
 
@@ -2074,7 +2086,10 @@ pub(crate) fn factors_valid(
         && release >= slowdown
     {
         return Err(CombinationError {
-            settings: &[RELEASE_FACTOR, SLOWDOWN_FACTOR],
+            settings: &[
+                TaskThrottleSettings::RELEASE_FACTOR_NAME,
+                TaskThrottleSettings::SLOWDOWN_FACTOR_NAME,
+            ],
             reason: "the threshold of return must stay under the factor of the probe",
         });
     }
@@ -2085,7 +2100,7 @@ pub(crate) fn factors_valid(
 pub(crate) fn interrupt_valid(factor: Option<f64>) -> Result<(), CombinationError> {
     if factor.is_some_and(|factor| factor <= 1.0) {
         return Err(CombinationError {
-            settings: &["task.throttle.level_interrupt_factor"],
+            settings: &[TaskThrottleSettings::LEVEL_INTERRUPT_FACTOR_NAME],
             reason: "an interrupted loop lasts strictly more than the duration expected",
         });
     }
@@ -2097,7 +2112,7 @@ pub(crate) fn interrupt_valid(factor: Option<f64>) -> Result<(), CombinationErro
 pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), CombinationError> {
     if runs.is_some_and(|runs| runs.is_multiple_of(u64::from(t3dd_base::noise::MEDIAN_HALVES))) {
         return Err(CombinationError {
-            settings: &["task.throttle.calibration_runs"],
+            settings: &[TaskThrottleSettings::CALIBRATION_RUNS_NAME],
             reason: "the runs of a length are an odd count, so that their median is a duration measured",
         });
     }
@@ -2111,7 +2126,7 @@ pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), Combinatio
 pub(crate) fn iterations_valid(least: u32, most: u32) -> Result<(), CombinationError> {
     if least > most {
         return Err(CombinationError {
-            settings: &["task.throttle.probe_iterations"],
+            settings: &[TaskThrottleSettings::PROBE_ITERATIONS_NAME],
             reason: "the least length of the loop of the probe is no longer than the most",
         });
     }
@@ -2224,7 +2239,7 @@ pub(crate) fn reread_interval_valid(interval_ns: Option<u64>) -> Result<(), Comb
     let least = NanoDuration::from_millis(REREAD_INTERVAL_LEAST_MS).0;
     if interval_ns.is_some_and(|ns| ns != 0 && ns < least) {
         return Err(CombinationError {
-            settings: &[REREAD_INTERVAL],
+            settings: &[TaskTopologySettings::REREAD_INTERVAL_MS_NAME],
             reason: REREAD_INTERVAL_REASON,
         });
     }
@@ -2422,9 +2437,10 @@ impl TaskSettingSets {
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
     /// itself, on the topology it reads, otherwise. `task.service_class` reaches it as the
-    /// registry resolved it, authored or not: its rule reads the fact `host.kind`. What is
-    /// not a setting of this crate (`memory.arena.*`, the facts `clock.resolution_ns` and
-    /// `host.kind`, the period of the image, `job.max_running`) is left as `config` holds it.
+    /// registry resolved it, authored or not — its rule reads the fact `host.kind` —, lifted to
+    /// `task.service_class_floor`. What is not a setting of this crate (`memory.arena.*`, the
+    /// facts `clock.resolution_ns` and `host.kind`, the period of the image, `job.max_running`)
+    /// is left as `config` holds it.
     pub fn apply_to(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
         *config = self.config(authored, OtherDomains::of(config));
     }
@@ -2432,7 +2448,8 @@ impl TaskSettingSets {
     /// The configuration of these values, none written by an author, the values of the other
     /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
     /// No registry resolved the class of service: the scheduler takes the rule of its host
-    /// (`service_class_of_host`), the one the setting derives.
+    /// (`service_class_of_host`, lifted to `service_class_floor_of_system`), the ones the settings
+    /// derive.
     pub(crate) fn defaults_config(&self) -> SchedulerConfig {
         SchedulerConfig {
             service_class: None,
@@ -2445,33 +2462,58 @@ impl TaskSettingSets {
     fn config(&self, authored: &dyn Fn(&str) -> bool, other: OtherDomains) -> SchedulerConfig {
         let task = &self.task;
         SchedulerConfig {
-            frame_workers: count(authored("task.frame_workers"), task.frame_workers),
-            service_workers: count(authored("task.service_workers"), task.service_workers),
+            frame_workers: count(
+                authored(TaskSettings::FRAME_WORKERS_NAME),
+                task.frame_workers,
+            ),
+            service_workers: count(
+                authored(TaskSettings::SERVICE_WORKERS_NAME),
+                task.service_workers,
+            ),
             max_blocking: count(
-                authored("task.service.max_blocking"),
+                authored(TaskServiceSettings::MAX_BLOCKING_NAME),
                 self.service.max_blocking,
             ),
-            max_participants: count(authored("task.max_participants"), task.max_participants),
+            max_participants: count(
+                authored(TaskSettings::MAX_PARTICIPANTS_NAME),
+                task.max_participants,
+            ),
             attached_participants_max: task.attached_participants_max,
             worker_rules: self.rule.rules(),
-            global_queue_slots: count(authored("task.global_queue_slots"), task.global_queue_slots),
+            global_queue_slots: count(
+                authored(TaskSettings::GLOBAL_QUEUE_SLOTS_NAME),
+                task.global_queue_slots,
+            ),
             global_queue_rule: self.global_queue_slots.rule(),
-            fixed_task_slots: count(authored("task.fixed_task_slots"), task.fixed_task_slots),
+            fixed_task_slots: count(
+                authored(TaskSettings::FIXED_TASK_SLOTS_NAME),
+                task.fixed_task_slots,
+            ),
             fixed_task_rule: self.fixed_task_slots.rule(),
-            boxed_task_slots: count(authored("task.boxed_task_slots"), task.boxed_task_slots),
-            pin_workers: authored_or(authored("task.pin_workers"), task.pin_workers.placement()),
+            boxed_task_slots: count(
+                authored(TaskSettings::BOXED_TASK_SLOTS_NAME),
+                task.boxed_task_slots,
+            ),
+            pin_workers: authored_or(authored(TaskSettings::PIN_WORKERS_NAME), task.pin_workers),
             local_queue_slots: task.local_queue_slots,
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
             timekeeper_class: task.timekeeper_class.class(),
-            // The class the registry resolved, authored or not.
-            service_class: Some(task.service_class.class()),
+            waited_workers: task.waited_workers,
+            waited_class: task.waited_class.class(),
+            waited_job_budget_ms: task.waited_job_budget_ms,
+            // The class the registry resolved, authored or not, lifted to its floor
+            // (amendment 64).
+            service_class: Some(lifted_to_floor(
+                task.service_class.class(),
+                task.service_class_floor.class(),
+            )),
             dedicated_class: self.dedicated_class.link.class(),
             peripheral_class: self.dedicated_class.peripheral.class(),
             peripheral_clock_class: self.dedicated_class.peripheral_clock.class(),
             realtime_audio_fallback_class: task.realtime_audio_fallback_class.class(),
-            service_helps_frame: if authored("task.service_helps_frame") {
+            service_helps_frame: if authored(TaskSettings::SERVICE_HELPS_FRAME_NAME) {
                 match task.service_helps_frame {
                     ServiceHelps::Steal => Choice::On,
                     ServiceHelps::Never => Choice::Off,
@@ -2480,10 +2522,10 @@ impl TaskSettingSets {
                 Choice::Auto
             },
             tail_fast_only: task.tail_fast_only.choice(),
-            steal_domain_first: self.steal.domain_first.choice(),
+            steal_domain_first: self.steal.domain_first,
             spin_ratio_frame: self.spin_ratio.frame,
             spin_ratio_service: authored_or(
-                authored("task.spin_before_sleep_ratio.service"),
+                authored(TaskSpinRatioSettings::SERVICE_NAME),
                 self.spin_ratio.service,
             ),
             spin_max_fraction: task.spin_before_sleep_max_fraction,
@@ -2491,21 +2533,15 @@ impl TaskSettingSets {
             spin_max_dispersion: self.spin_calibration.max_dispersion,
             spin_fallback_percentile: self.spin_calibration.fallback_percentile,
             spin_calibration_max: millis(self.spin_calibration.max_ms),
+            service_start_wait: millis(self.service.start_wait_ms),
             spins_before_yield: task.spins_before_yield,
-            wake_policy: match task.wake_policy {
-                WakeChoice::Chain => WakePolicy::Chain,
-                WakeChoice::Burst => WakePolicy::Burst,
-            },
+            wake_policy: task.wake_policy,
             wake_burst_ratio: task.wake_burst_ratio,
             max_searching_ratio: task.max_searching_ratio,
             steal_retries: task.steal_retries,
             batch_budget_fraction: task.batch_budget_fraction,
             background_step_budget_fraction: task.background_step_budget_fraction,
-            frame_helps_background: match task.frame_helps_background {
-                FrameHelps::Never => FrameHelpsBackground::Never,
-                FrameHelps::LoadingOnly => FrameHelpsBackground::LoadingOnly,
-                FrameHelps::BetweenRuns => FrameHelpsBackground::BetweenRuns,
-            },
+            frame_helps_background: task.frame_helps_background,
             counters: task.counters,
             overflow_report_interval: millis(task.overflow_report_interval_ms),
             stack_bytes_frame: bytes(self.stack.frame),
@@ -2538,7 +2574,7 @@ impl TaskSettingSets {
             },
             priming_max_entries: self.priming.max_entries,
             jobs: JobConfig {
-                job_slots: count(authored("task.job_slots"), task.job_slots),
+                job_slots: count(authored(TaskSettings::JOB_SLOTS_NAME), task.job_slots),
                 job_slots_rule: self.job_slots.rule(),
                 command_places: other.command_places,
                 step_overruns_before_demotion: task.step_overruns_before_demotion,
@@ -2565,17 +2601,26 @@ impl TaskSettingSets {
             least_iterations,
             min_resolution_multiple: throttle.min_resolution_multiple,
             calibration_runs: throttle.calibration_runs,
-            slowdown_factor: probe_value(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor),
-            release_factor: probe_value(authored(RELEASE_FACTOR), throttle.release_factor),
+            slowdown_factor: probe_value(
+                authored(TaskThrottleSettings::SLOWDOWN_FACTOR_NAME),
+                throttle.slowdown_factor,
+            ),
+            release_factor: probe_value(
+                authored(TaskThrottleSettings::RELEASE_FACTOR_NAME),
+                throttle.release_factor,
+            ),
             factor_margin: throttle.factor_margin,
-            level_ratio: probe_value(authored(LEVEL_RATIO), throttle.level_ratio),
+            level_ratio: probe_value(
+                authored(TaskThrottleSettings::LEVEL_RATIO_NAME),
+                throttle.level_ratio,
+            ),
             level_calibration: millis(throttle.level_calibration_ms),
             level_interrupt_factor: throttle.level_interrupt_factor,
             level_least_durations: throttle.level_least_durations,
             noise: self.noise.rule(),
             confirmations: throttle.confirmations,
             max_probe_age: authored_or(
-                authored("task.throttle.max_probe_age_ms"),
+                authored(TaskThrottleSettings::MAX_PROBE_AGE_MS_NAME),
                 millis(throttle.max_probe_age_ms),
             ),
             max_probe_age_intervals: throttle.max_probe_age_intervals,
@@ -2629,10 +2674,7 @@ mod tests {
 
     fn level(name: &str, available: u32, max: u32) -> CpuLevel {
         CpuLevel {
-            name: match t3dd_base::NameKey::new(name) {
-                Ok(key) => key,
-                Err(error) => panic!("{name}: {error:?}"),
-            },
+            name: t3dd_base::test_support::name_key(name),
             available,
             max,
             l1d_bytes: 0,
@@ -2774,6 +2816,116 @@ mod tests {
         }
     }
 
+    /// The floor of the class of service (amendment 64): `economy` under the systems of Apple,
+    /// for every kind of host and a kind unknown; `idle`, no floor, on every other system.
+    /// Fault seen failing: the floor `idle` everywhere.
+    #[test]
+    fn the_floor_of_the_service_class_follows_the_system() {
+        let floors = [
+            ("macos", ServiceClass::Economy),
+            ("ios", ServiceClass::Economy),
+            ("linux", ServiceClass::Idle),
+            ("android", ServiceClass::Idle),
+            ("windows", ServiceClass::Idle),
+            ("web", ServiceClass::Idle),
+        ];
+        for (os, floor) in floors {
+            let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], os);
+            assert_eq!(
+                service_class_floor_setting_rule(&FactView::of_facts(&unknown, READS)),
+                floor.to_value(),
+                "{os}, kind unknown"
+            );
+            for host in HostKind::ALL {
+                let given = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                assert_eq!(
+                    service_class_floor_setting_rule(&FactView::of_facts(&given, READS)),
+                    floor.to_value(),
+                    "{os}, {host:?}"
+                );
+            }
+        }
+    }
+
+    /// The class of service reaches the scheduler lifted to its floor, never lowered by it: the
+    /// class `idle` written under a floor `economy` gives `economy`; a class at or above the
+    /// floor is kept; the floor lowered to `idle` lets `idle` through. Fault seen failing: the
+    /// class resolved passed without its floor.
+    #[test]
+    fn the_class_of_service_reaches_the_scheduler_lifted_to_its_floor() {
+        let lifted = |class: ServiceClass, floor: ServiceClass| {
+            let mut sets = TaskSettingSets::default();
+            sets.task.service_class = class;
+            sets.task.service_class_floor = floor;
+            sets.config(&|_| true, OtherDomains::before_the_facade())
+                .service_class
+        };
+        assert_eq!(
+            lifted(ServiceClass::Idle, ServiceClass::Economy),
+            Some(ThreadClass::Economy)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Standard, ServiceClass::Economy),
+            Some(ThreadClass::Standard)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Idle, ServiceClass::Idle),
+            Some(ThreadClass::Idle)
+        );
+        assert_eq!(
+            lifted(ServiceClass::Economy, ServiceClass::Prompt),
+            Some(ThreadClass::Prompt)
+        );
+    }
+
+    /// The floor outweighs a class of service below it, and only then (`reglages.md`
+    /// amendment 45): `idle` under `economy` names the floor; a class at or above it, the floor
+    /// itself and any other field name nothing. Fault seen failing: the rule that named the floor
+    /// for a class equal to it.
+    #[test]
+    fn the_floor_outweighs_a_class_below_it() {
+        let outweighed = |class: ServiceClass, floor: ServiceClass, field: FieldIndex| {
+            let set = TaskSettings {
+                service_class: class,
+                service_class_floor: floor,
+                ..TaskSettings::default()
+            };
+            task_outweighs(&set, field)
+        };
+        let (class, floor) = (
+            TaskSettings::SERVICE_CLASS.field,
+            TaskSettings::SERVICE_CLASS_FLOOR.field,
+        );
+        assert_eq!(
+            outweighed(ServiceClass::Idle, ServiceClass::Economy, class),
+            Some(floor)
+        );
+        assert_eq!(
+            outweighed(ServiceClass::Economy, ServiceClass::Prompt, class),
+            Some(floor)
+        );
+        for (written, lowest) in [
+            (ServiceClass::Economy, ServiceClass::Economy),
+            (ServiceClass::Standard, ServiceClass::Economy),
+            (ServiceClass::Idle, ServiceClass::Idle),
+        ] {
+            assert_eq!(outweighed(written, lowest, class), None, "{written:?}");
+        }
+        assert_eq!(
+            outweighed(ServiceClass::Idle, ServiceClass::Economy, floor),
+            None
+        );
+        assert_eq!(
+            outweighed(
+                ServiceClass::Idle,
+                ServiceClass::Economy,
+                TaskSettings::FRAME_WORKERS.field
+            ),
+            None
+        );
+    }
+
     #[test]
     fn level_ratio_rule_reads_the_measure_on_levels_without_capacity() {
         let one = facts(vec![level("all", 8, 8)], "linux");
@@ -2832,9 +2984,9 @@ mod tests {
             panic!("more workers than places is refused");
         };
         for key in [
-            "task.frame_workers",
-            "task.service_workers",
-            "task.max_participants",
+            TaskSettings::FRAME_WORKERS_NAME,
+            TaskSettings::SERVICE_WORKERS_NAME,
+            TaskSettings::MAX_PARTICIPANTS_NAME,
         ] {
             assert!(refused.settings.contains(&key), "{key}");
         }
@@ -3001,27 +3153,21 @@ mod tests {
     /// the registry resolved (`rules_in`), not the declared defaults.
     #[test]
     fn the_rules_in_a_registry_are_those_it_resolved() {
-        use t3dd_settings::{
-            EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingsBuilder,
-        };
+        use t3dd_settings::SettingsBuilder;
+        use t3dd_settings::test_support::project_file;
 
-        let origin = |layer: FileLayer, path: &str| FileOrigin {
-            layer,
-            path: Box::from(path),
-            content: t3dd_collections::ContentHash::of(path.as_bytes()),
-        };
         let mut builder =
             SettingsBuilder::new(&[], HostKind::Game, t3dd_base::HostProfile::Development);
         if let Err(error) = super::super::declare_sets(&mut builder) {
             panic!("the sets are taken: {error}");
         }
         let written = *TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
-        let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "project.toml"));
-        project.push_value(
+        let project = project_file(
             builder.decl_index(),
-            "task.rule.frame_min_share",
-            EntryValue::Value(SettingValue::Float(written)),
-            FilePosition { line: 1, column: 1 },
+            &[(
+                TaskRuleSettings::FRAME_MIN_SHARE_NAME,
+                SettingValue::Float(written),
+            )],
         );
         builder.add_source_file(project);
         let registry = match builder.freeze() {

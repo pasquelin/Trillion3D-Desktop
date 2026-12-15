@@ -6,6 +6,7 @@
 
 use core::any::Any;
 
+use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
@@ -15,6 +16,8 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsEntry, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
+use super::activity::OutputBoard;
+use super::consumers::{ConsumerEntry, FeedScratch, LateChannel, LateFiller};
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
     SettingsRoute, exchange_room, reserve_total,
@@ -23,6 +26,9 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
+use crate::commands::MainServiceCounts;
+use crate::interp::DisplayInstant;
+use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
@@ -78,6 +84,10 @@ pub struct TrackLot {
     /// The state of the boundary of the track: the table of its commands, the history of its
     /// documents, the hook of its boundary, and what node 1 read of its settings.
     pub boundary: TrackBoundary,
+    /// The resume of a run of publications the conductor repaired (`frame.md` amendment 21
+    /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
+    /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
+    pub(crate) resume: Option<PublishCursor>,
 }
 
 impl TrackLot {
@@ -108,13 +118,14 @@ impl TrackLot {
             wait_retry: false,
             service: ServiceLoad::default(),
             boundary,
+            resume: None,
         }
     }
 
     /// Whether the track asks for its lot of service, for any reason.
     #[inline]
     pub(crate) fn asks_service(&self) -> bool {
-        self.wants_service || self.wait_retry
+        asks_service(self.wants_service, self.wait_retry)
     }
 
     /// The track of the lot.
@@ -133,6 +144,12 @@ impl TrackLot {
     #[inline]
     pub(crate) fn notify(&self) -> bool {
         self.notify
+    }
+
+    /// Whether the lot carries the resume of a run of publications: what the tests read.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn carries_resume(&self) -> bool {
+        self.resume.is_some()
     }
 
     /// Sets what the next lot is, and whether its end wakes the conductor.
@@ -184,6 +201,13 @@ pub struct ServiceLoad {
     /// The ring node S6 reserved for the reload: put in place once the slots of the ring
     /// before are home.
     pub new_ring: Option<FrameRing>,
+    /// The free slots of the track, lent by its ring to a lot of service whose demand carries the
+    /// trim where memory given back returns to the system (`FrameRing::lend_free`): node S5 gives
+    /// back the room of their lanes above their need, on the worker; the conductor takes them
+    /// back on the return. Empty in every other lot; without room, but after a lot that trimmed
+    /// while the ring grew (`FrameRing::take_back_lent`): the list keeps its room then, never
+    /// given back on the thread of the conductor, until the next lot that trims takes it.
+    pub trim_slots: Vec<FrameSlot>,
     /// The mode of authority the world waits for, as node S6 read it.
     pub authority_waiting: Option<AuthorityCheck>,
     /// The costs of the propagation measured on this machine: given to each track born in the
@@ -259,12 +283,14 @@ pub struct MainServiceLoad {
     pub modules_due: Option<Nanos>,
     /// The hook of the service lot: the swap of the game code, between two steps.
     pub hook: Option<ServiceHook>,
-    /// The swaps of the game code the hook made (for `frame.status`).
-    pub swaps: u64,
-    /// The swaps of the game code that failed (for `frame.status`).
-    pub swaps_failed: u64,
-    /// The swaps whose pause or photo passed its cap (for `frame.status`).
-    pub swaps_overran: u64,
+    /// The board of the outputs of the conductor, lent to the modules installed in the lot
+    /// (`ServiceContext::output`, `frame.md` amendment 24 point 4).
+    pub output: Option<OutputBoard>,
+    /// The counts of the main service, read by `frame.status`: the swaps of the game code the
+    /// hook made, failed or let pass their cap, written by the hook; the lots whose node S2
+    /// ended past the budget, what the last one took up to node S2 and the readings of the
+    /// budget, written by nodes S1 and S2.
+    pub counts: MainServiceCounts,
     /// The entries of the settings service that come from no command, as the facade gives
     /// them (`ServiceSource::settings_entries`): node S1 pushes them; one the full queue
     /// refuses waits for the next lot.
@@ -278,14 +304,6 @@ pub struct MainServiceLoad {
     /// When the lot began, as node S1 read it, and its budget: the nominal step of the main
     /// track divided by `frame.service.budget_fraction`.
     pub budget: LotBudget,
-    /// What the lot took up to the end of node S2, in nanoseconds, at its last lot (for
-    /// `frame.status`).
-    pub s2_ns: u64,
-    /// The lots whose node S2 ended past the budget of the lot (read by `frame.status`).
-    pub overran: u64,
-    /// The times node S1 read the budget of the lot again in the copies of the main track: at
-    /// the first lot, then only after a version was applied to them (read by `frame.status`).
-    pub budget_reads: u64,
     /// The nominal step the budget was last read for, in nanoseconds: another step reads it
     /// again.
     pub(crate) budget_step_ns: u64,
@@ -293,6 +311,10 @@ pub struct MainServiceLoad {
     /// clock that began, changed or ended in the series, as node S2 read them: the conductor
     /// follows them for the next lot of service of the track. Empty in general.
     pub(crate) clock_waits: Vec<(TrackId, ClockWaits)>,
+    /// The tracks the conductor removed since the last lot of the main track, in exchange for its
+    /// own list when the lot leaves: node S2 takes their values out of the registry of the
+    /// settings (`track_removed`) before any birth, and leaves it empty (`frame.md` amendment 46).
+    pub(crate) removed: Vec<TrackId>,
 }
 
 /// The budget of a lot of service: when it began and how long it may last.
@@ -327,18 +349,15 @@ impl MainServiceLoad {
             due: ServiceDue(None),
             modules_due: None,
             hook: None,
-            swaps: 0,
-            swaps_failed: 0,
-            swaps_overran: 0,
+            output: None,
+            counts: MainServiceCounts::default(),
             entries: Vec::new(),
             entries_spare: Vec::new(),
             reloaded: Vec::with_capacity(reloads_for(tracks)),
             budget: LotBudget::default(),
-            s2_ns: 0,
-            overran: 0,
-            budget_reads: 0,
             budget_step_ns: 0,
             clock_waits: Vec::with_capacity(tracks),
+            removed: Vec::with_capacity(tracks),
         }
     }
 
@@ -346,23 +365,25 @@ impl MainServiceLoad {
     /// the steady state.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         self.route.reserve_for(owners);
-        BesideRoute {
-            returned: &mut self.returned,
-            first_unplanned: &mut self.first_unplanned,
-            reloaded: &mut self.reloaded,
-            clock_waits: &mut self.clock_waits,
-        }
-        .reserve_for(owners, tracks);
+        self.beside_route().reserve_for(owners, tracks);
     }
 
     /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
     /// a track or a stage was added meanwhile. No allocation.
     pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
         self.route.exchange_room(&mut spare.route);
-        exchange_room(&mut self.returned, &mut spare.returned);
-        exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
-        exchange_room(&mut self.reloaded, &mut spare.reloaded);
-        exchange_room(&mut self.clock_waits, &mut spare.clock_waits);
+        self.beside_route().exchange_room(spare.beside_route());
+    }
+
+    /// Its lists beside its route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
+        BesideRoute {
+            returned: &mut self.returned,
+            first_unplanned: &mut self.first_unplanned,
+            reloaded: &mut self.reloaded,
+            clock_waits: &mut self.clock_waits,
+            removed: &mut self.removed,
+        }
     }
 }
 
@@ -374,6 +395,7 @@ struct BesideRoute<'a> {
     first_unplanned: &'a mut Vec<TickIndex>,
     reloaded: &'a mut Vec<SettingsEntry>,
     clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
+    removed: &'a mut Vec<TrackId>,
 }
 
 impl BesideRoute<'_> {
@@ -383,7 +405,25 @@ impl BesideRoute<'_> {
         reserve_total(self.first_unplanned, owners);
         reserve_total(self.reloaded, reloads_for(tracks));
         reserve_total(self.clock_waits, tracks);
+        reserve_total(self.removed, tracks);
     }
+
+    /// Takes the room of `other`'s lists in exchange for its own, list by list. No allocation.
+    fn exchange_room(self, other: BesideRoute<'_>) {
+        exchange_room(self.returned, other.returned);
+        exchange_room(self.first_unplanned, other.first_unplanned);
+        exchange_room(self.reloaded, other.reloaded);
+        exchange_room(self.clock_waits, other.clock_waits);
+        exchange_room(self.removed, other.removed);
+    }
+}
+
+/// Whether a track asks for its lot of service, for any reason: it wants it
+/// (`TrackLot::wants_service`), or it is asked again once its retry is due
+/// (`TrackLot::wait_retry`). The one rule of the lot and of what the conductor reads of it.
+#[inline]
+pub(crate) const fn asks_service(wants_service: bool, wait_retry: bool) -> bool {
+    wants_service || wait_retry
 }
 
 /// The room of a list of the rings and clocks said reloaded, for `tracks` tracks: each of the
@@ -402,6 +442,7 @@ pub(crate) struct SpareOwnerLists {
     first_unplanned: Vec<TickIndex>,
     reloaded: Vec<SettingsEntry>,
     clock_waits: Vec<(TrackId, ClockWaits)>,
+    removed: Vec<TrackId>,
 }
 
 impl SpareOwnerLists {
@@ -409,19 +450,25 @@ impl SpareOwnerLists {
     /// list left smaller from an exchange (always empty) is replaced here.
     pub(crate) fn reserve_for(&mut self, owners: usize, tracks: usize) {
         reserve_total(&mut self.route, owners);
+        self.beside_route().reserve_for(owners, tracks);
+    }
+
+    /// Its lists beside the route.
+    fn beside_route(&mut self) -> BesideRoute<'_> {
         BesideRoute {
             returned: &mut self.returned,
             first_unplanned: &mut self.first_unplanned,
             reloaded: &mut self.reloaded,
             clock_waits: &mut self.clock_waits,
+            removed: &mut self.removed,
         }
-        .reserve_for(owners, tracks);
     }
 }
 
 /// The owned input of the lots of an output stage: the slots the image took, the instant it
-/// shows, the stage's mailbox, list of returns and copies of the settings of its scope, and
-/// what the image reports on its return.
+/// shows, the stage's mailbox, list of returns and copies of the settings of its scope, the
+/// consumers of its slots and the channel it presents late, and what the image reports on its
+/// return.
 pub struct ImageInput {
     notify: bool,
     output: OutputId,
@@ -441,16 +488,27 @@ pub struct ImageInput {
     pub copies: PublishedCopies,
     /// The time the graphics card spent on the image, when the stage knows it (P2).
     pub gpu_ns: Option<u64>,
+    /// The consumers of the slots of the stage, in the order of their inscription, the list
+    /// reserved when the stage is added (`frame.md` amendment 55 point 2 (b)).
+    pub(crate) consumers: Vec<ConsumerEntry>,
+    /// The most consumers the stage holds (`frame.consumers.max_per_stage` when it was added).
+    pub(crate) consumers_most: usize,
+    /// What the head node of the image hands the consumers, reserved off the image.
+    pub(crate) feed: FeedScratch,
+    /// The channel presented late of this image, and the one of the image before: what its
+    /// version is moved by (`frame.md` amendment 55 point 4).
+    pub(crate) late: LateChannel,
 }
 
 impl ImageInput {
     /// The input of the images of `output`, with its copies, a mailbox of `mailbox_slots`
-    /// places, a list of returns of twice as many, and room for `slots` slots taken.
+    /// places, a list of returns of twice as many, room for `slots` slots taken, for
+    /// `consumers` consumers of its slots and for `late` records presented late.
     pub(crate) fn new(
         output: OutputId,
         copies: PublishedCopies,
         mailbox_slots: usize,
-        slots: usize,
+        (slots, consumers, late): (usize, usize, (MemoryAccount, usize)),
     ) -> Self {
         Self {
             notify: true,
@@ -463,7 +521,48 @@ impl ImageInput {
             returns: SettingsReturns::new(mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT)),
             copies,
             gpu_ns: None,
+            consumers: Vec::with_capacity(consumers),
+            consumers_most: consumers,
+            feed: FeedScratch::new(slots),
+            late: LateChannel::new(late),
         }
+    }
+
+    /// The channel presented late of this image, emptied at its start: the stage fills it with a
+    /// record per entity presented late before it feeds its consumers (`feed_consumers`). It holds
+    /// its reserve (`frame.consumers.late_reserve`) and no more: a record past it is refused,
+    /// lost for this image and counted, said (`frame.late_overflow`) when the image is home, and
+    /// the reserve grows before the next image. Nothing grows in the image.
+    #[inline]
+    pub fn late_mut(&mut self) -> LateFiller<'_> {
+        self.late.filler()
+    }
+
+    /// Feeds each consumer of the slots of the stage, in the order of their inscription, once
+    /// per image, slots or not (`frame.md` amendment 55 point 3): what the head node of the image
+    /// calls after `apply_settings`, once `instant`, the instant the image shows, is computed, and
+    /// before any node that plans the image. For each slot taken, of a track a consumer follows
+    /// and that its key did not take yet, the families it wants are exchanged against empty ones
+    /// of its reserve, without a copy; a reserve short lends the slot for the call. Never waits,
+    /// never allocates; without a consumer, one read of a length.
+    pub fn feed_consumers(&mut self, instant: DisplayInstant) -> FeedReport {
+        self.feed.throw_left();
+        if self.consumers.is_empty() {
+            return FeedReport::default();
+        }
+        self.late.follow();
+        let image = self.image;
+        let late = &self.late;
+        let mut report = FeedReport::default();
+        for entry in &mut self.consumers {
+            entry.feed(
+                &mut self.taken,
+                &mut self.feed,
+                (image, instant, late),
+                &mut report,
+            );
+        }
+        report
     }
 
     /// The stage of the image.
@@ -485,6 +584,7 @@ impl ImageInput {
         self.notify = notify;
         self.applied = 0;
         self.gpu_ns = None;
+        self.late.restart();
     }
 
     /// The buffers the image applied.

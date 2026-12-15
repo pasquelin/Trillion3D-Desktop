@@ -28,13 +28,17 @@
 mod copies;
 mod cuts;
 mod indirect;
+mod no_adapter;
+mod opening;
 mod readback;
 mod residency;
 mod retire;
 mod service;
-mod surface;
+pub(crate) mod surface;
 mod timelines;
 
+pub use no_adapter::NO_ADAPTER_AT_THE_FLOOR;
+pub use opening::{auto_adapter, open_auto_device};
 pub use service::service_point;
 
 use core::cell::Cell;
@@ -42,8 +46,8 @@ use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::Fnv;
 use t3dd_collections::{NameId, intern};
-use t3dd_reflect::shape::Fnv;
 
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;
@@ -83,6 +87,10 @@ pub enum ConformanceCase {
     /// Uploads of several sizes, each slice marked with its own byte, each copied into its own
     /// place: no slice overlaps another.
     UploadSlices,
+    /// A new ring switched to, its first slice at its start; then the ring in use switched to
+    /// while a slice of it is taken: refused by its name, the region kept open at its position,
+    /// both slices counted and arriving.
+    SwitchToTheRingInUse,
     /// A buffer filled whole with a word whose four bytes are alike: every word holds it.
     OneByteFill,
     /// A narrow texture written by a copy of rows, read back whole: each row at its step.
@@ -143,12 +151,13 @@ pub enum ConformanceCase {
 
 impl ConformanceCase {
     /// Fixed (structure): every case, in the order the suite plays them.
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::BufferCopy,
         Self::TextureCopy,
         Self::BufferFill,
         Self::TextureClear,
         Self::UploadSlices,
+        Self::SwitchToTheRingInUse,
         Self::OneByteFill,
         Self::NarrowTextureReadWhole,
         Self::PackedLastRow,
@@ -180,6 +189,7 @@ impl ConformanceCase {
             Self::BufferFill => "a_fill_writes_every_word",
             Self::TextureClear => "a_clear_writes_its_colour",
             Self::UploadSlices => "upload_slices_never_overlap_on_every_backend",
+            Self::SwitchToTheRingInUse => "a_switch_to_the_ring_in_use_is_refused",
             Self::OneByteFill => "a_fill_of_one_byte_value_writes_every_word",
             Self::NarrowTextureReadWhole => "a_narrow_texture_is_read_back_whole",
             Self::PackedLastRow => "a_packed_last_row_reaches_the_texture",
@@ -231,6 +241,7 @@ impl ConformanceCase {
             Self::BufferFill => copies::buffer_fill(stage),
             Self::TextureClear => copies::texture_clear(stage),
             Self::UploadSlices => copies::upload_slices(stage),
+            Self::SwitchToTheRingInUse => copies::switch_to_the_ring_in_use(stage),
             Self::OneByteFill => copies::one_byte_fill(stage),
             Self::NarrowTextureReadWhole => copies::narrow_texture_read_whole(stage),
             Self::PackedLastRow => copies::packed_last_row(stage),
@@ -361,7 +372,11 @@ pub fn play_against_reference(
 
 /// A device of the reference backend, on the one adapter of its realization, with the default
 /// options.
-fn open_reference() -> Result<GpuDevice, GpuError> {
+///
+/// # Errors
+///
+/// The refusal of the backend, of the system or of the opening.
+pub fn open_reference() -> Result<GpuDevice, GpuError> {
     let backend = (REFERENCE_REALIZATION.make)(&BackendOptions::default())?;
     GpuSystem::new(backend, None)?.open(REFERENCE_ADAPTER, &DeviceOptions::default())
 }
@@ -486,18 +501,7 @@ impl<'d> Stage<'d> {
         format: TextureFormat,
         usage: TextureUsage,
     ) -> Result<TextureId, CaseFailure> {
-        let desc = TextureDesc {
-            width,
-            height,
-            mips: 1,
-            layers: 1,
-            samples: 1,
-            format,
-            usage,
-            kind: MemoryKind::Device,
-            account: self.account,
-            name: self.name,
-        };
+        let desc = TextureDesc::one_level([width, height], format, usage, self.account, self.name);
         let texture = self
             .device
             .create_texture(&desc, None)

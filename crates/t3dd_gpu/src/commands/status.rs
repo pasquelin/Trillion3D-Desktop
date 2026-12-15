@@ -12,8 +12,8 @@ use t3dd_module::ServiceRequester;
 use t3dd_reflect::{Reflect, Reflected};
 
 use crate::backend::objects::NativeQueue;
-use crate::commands::MODULE_NAME;
 use crate::device::GpuDevice;
+use crate::image_gate::devices_kept;
 use crate::memory::heap::TrimReport;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -32,10 +32,18 @@ const STATE_OFF: &str = "off";
 /// Fixed (format): what `gpu.status` says of a module that waits for an adapter.
 pub(crate) const STATE_BLOCKED: &str = "blocked";
 /// Fixed (format): why a host opens no device.
-const OFF_DETAIL: &str = "gpu.headless is none: no device in a host without a window";
+const OFF_DETAIL: &str = t3dd_base::joined_text!(
+    crate::GpuSettings::HEADLESS_NAME,
+    " is none: no device in a host without a window"
+);
+
 /// Fixed (format): why the state of the module reaches no device once the module that owned it
 /// is gone: what `gpu.status` says then, and what the commands of the device refuse with.
-pub(crate) const CLOSED_DETAIL: &str = "the device of the module gpu is closed";
+pub(crate) const CLOSED_DETAIL: &str = t3dd_base::joined_text!(
+    "the device of the module ",
+    crate::MODULE_NAME.0,
+    " is closed"
+);
 /// Fixed (format): what `gpu.status` says of a fact `os.version` absent.
 const OS_VERSION_ABSENT: &str = "absent";
 /// Fixed (format): the verdict of an adapter at the floor, and under it.
@@ -56,10 +64,12 @@ pub(crate) enum CapabilityState {
     Blocked,
 }
 
+t3dd_base::define_choice_table!(pub(crate) CapabilityState { Taken, Forced, Blocked });
+
 impl CapabilityState {
-    /// Its name, as `gpu.capability.*` write it.
+    /// Its name, as `gpu.capability.*` write it: the name of its rank in the reflection.
     pub(crate) fn name(self) -> &'static str {
-        <Self as Reflected>::TYPE_DESC.variants[self as usize].name
+        <Self as Reflected>::TYPE_DESC.variants[self.rank()].name
     }
 }
 
@@ -127,6 +137,35 @@ pub(crate) struct GpuStatus {
     pub(crate) pools: PoolsStatus,
     /// The table of the native objects of the realization, read on it at the call.
     pub(crate) native_table: NativeTableStatus,
+    /// The gate of the image of the device, read on it at the call.
+    pub(crate) image_gate: ImageGateStatus,
+    /// The devices of this process kept until its end, their watcher having stopped waiting for
+    /// a task of an image that did not leave the gate; read at the call, with or without a
+    /// device.
+    pub(crate) devices_kept: u64,
+}
+
+/// The gate of the image of the device, as `gpu.status` says it: read when the command is
+/// called, a snapshot.
+#[t3dd_command::command_result]
+#[reflect(name = "gpu.image_gate_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ImageGateStatus {
+    /// Whether the gate is closed: the device ends, no task of an image enters.
+    pub(crate) closed: bool,
+    /// The tasks of an image inside the gate now, each holding the device.
+    pub(crate) inside: u32,
+    /// The closings whose wait for the tasks inside passed `gpu.device.image_exit_warn_ms`.
+    pub(crate) late_image_exits: u64,
+    /// The closings whose wait passed `gpu.device.close_wait_ms`: the device kept until the end
+    /// of the process.
+    pub(crate) image_exits_abandoned: u64,
+    /// The lists of tapes left by a fault of a node, emptied back to their case by the next
+    /// image.
+    pub(crate) image_tapes_recovered: u64,
+    /// The lends of a list refused because a list of another output was lent
+    /// (`gpu.usage_mismatch`): a fault of construction, the image ended without the card.
+    pub(crate) lends_refused: u64,
 }
 
 /// The table of the native objects of the realization, as `gpu.status` says it: read when the
@@ -224,6 +263,7 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         spent_slots: table.spent_slots,
         reached_epoch: table.reached_epoch,
     };
+    status.image_gate = device.gate.reading();
     status
 }
 
@@ -559,7 +599,7 @@ pub(crate) enum NoDevice {
 /// The resources of the module `gpu`, for the registry of the types of its world: its state.
 /// The module declares them; the facade passes them to that registry before it freezes it.
 pub(crate) static GPU_RESOURCES: ResourceSet = ResourceSet {
-    module: MODULE_NAME,
+    module: crate::MODULE_NAME.0,
     resources: &[GpuState::DECL],
     events: &[],
 };
@@ -609,6 +649,8 @@ impl GpuState {
                 watch: WatchStatus::default(),
                 pools: PoolsStatus::default(),
                 native_table: NativeTableStatus::default(),
+                image_gate: ImageGateStatus::default(),
+                devices_kept: 0,
             },
             adapters: AdapterList {
                 adapters: adapter_entries(system, device),
@@ -637,11 +679,11 @@ impl GpuState {
     }
 
     /// What `gpu.status` answers now: the copy written at the last change, what waits on its
-    /// views read on the device (0 without it). A copy that says `open` whose device is closed,
+    /// views read on the device (0 without it), and the devices of the process kept. A copy that says `open` whose device is closed,
     /// the module that owned it gone, gives the form of a state without a device instead: `off`,
     /// and why; any other copy is given as it is.
     pub(crate) fn status_now(&self) -> GpuStatus {
-        match self.device() {
+        let mut status = match self.device() {
             Ok(device) => live_status(self.status.clone(), &device),
             Err(NoDevice::Closed) if self.status.state == STATE_OPEN => GpuStatus {
                 state: STATE_OFF.to_owned(),
@@ -650,7 +692,9 @@ impl GpuState {
                 ..GpuStatus::default()
             },
             Err(_) => self.status.clone(),
-        }
+        };
+        status.devices_kept = devices_kept();
+        status
     }
 
     /// Asks a new reading of the adapters: its number.

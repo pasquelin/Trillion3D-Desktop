@@ -1,0 +1,819 @@
+//! The gate of the image (`docs/design/gpu.md` amendment 47): the one way a task of an image
+//! holds the device, and the four nodes of the card a graph of an image places.
+//!
+//! **The gate.** One atomic word per device: its bit 31 says the gate closed, its other bits
+//! count the tasks inside. A task enters by `fetch_add(Acquire)`, and only then raises its weak
+//! reference to the device; it leaves by letting its strong reference go, then by
+//! `fetch_sub(Release)`. The watcher of the device, on every end of the device, closes the gate
+//! (`fetch_or(AcqRel)`) and waits until the word says "closed, nobody inside", read in
+//! `Acquire`, before it writes its end and lets the device go. Every operation on the word is a
+//! read-modify-write of one atomic, so they lie in one total order: an entry placed before the
+//! closing is counted in the word the watcher reads after it, and waited for; an entry placed
+//! after it sees the bit and leaves before it raises anything. The device therefore never ends
+//! on a worker of the image. A task that never leaves (a worker frozen by a fault) is waited for
+//! `gpu.device.close_wait_ms` at most: the watcher then keeps the device until the end of the
+//! process (`KeptDevices`), so that it never ends on that worker either.
+//!
+//! **The nodes of the card.** The list of the tapes of an image goes from node to node through
+//! the case of the tapes of its output (`ImageTapesSlot`, a queue of one place), and each kept
+//! tape comes back to the place of the rank of the node that added it: a node that records
+//! takes the list, adds its tapes, puts it back; then `LendTapesTask` lends it to the device,
+//! `NativeEncodeTask` encodes, `SubmitTask` submits, and `TakeBackTapesTask` takes it back,
+//! empties it and puts it back. Nothing here waits, locks or allocates once built: every place
+//! is reserved at the construction, off the image.
+
+use core::num::NonZeroUsize;
+use core::ops::Deref;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::{Arc, OnceLock, Weak};
+use std::thread::{self, Thread};
+use std::time::Instant;
+
+use t3dd_collections::BoundedQueue;
+use t3dd_journal::journal;
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler, TaskContext, TaskFault};
+
+use crate::backend::DeviceOptions;
+use crate::commands::status::ImageGateStatus;
+use crate::device::GpuDevice;
+use crate::encode::{ImageTape, ImageTapes};
+use crate::model::error::GpuError;
+use crate::module::GPU_CHANNEL;
+use crate::retire::widen;
+use crate::tape::kept::KeptTape;
+
+/// Fixed (structure): the bit of the word of the gate that says it closed; the bits under it
+/// count the tasks inside, far more than a process runs threads.
+const CLOSED: u32 = 1 << 31;
+
+/// The gate of the image of one device: made at its opening, held by the device, by its watcher
+/// and by every `ImageAccess`.
+pub(crate) struct ImageGate {
+    /// Bit 31: closed; the others: the tasks inside.
+    word: AtomicU32,
+    /// The device, weakly: set by the first `image_access`, the device then in its `Arc`.
+    device: OnceLock<Weak<GpuDevice>>,
+    /// The thread of the watcher, which the last task to leave a closed gate wakes: set as the
+    /// watcher starts.
+    watcher: OnceLock<Thread>,
+    /// The number of the device in its module (the index of its watcher): the group of its
+    /// images.
+    group: AtomicU32,
+    /// `gpu.device.image_exit_warn_ms`: the wait past which a task late to leave is said.
+    exit_warn_ms: AtomicU32,
+    /// `gpu.device.kept_max`: the places of the box of the devices kept, read at the first
+    /// abandon of the process.
+    kept_max: AtomicU32,
+    /// `gpu.device.close_wait_ms` at the opening: the wait past which a task that does not leave
+    /// makes the watcher keep the device.
+    close_wait_ms: u32,
+    /// The watcher stopped waiting for a task that did not leave: whoever lets the device go
+    /// keeps it instead.
+    abandoned: AtomicBool,
+    /// The closings whose wait passed `exit_warn_ms`, since the opening.
+    late_image_exits: AtomicU64,
+    /// The closings the watcher stopped waiting for, the device kept.
+    image_exits_abandoned: AtomicU64,
+    /// The lists of tapes found left by a fault of a node and emptied back to their case.
+    image_tapes_recovered: AtomicU64,
+    /// The lends refused for a list lent already (`gpu.usage_mismatch`): a fault of
+    /// construction.
+    lends_refused: AtomicU64,
+    /// The device kept until the end of the process that this one, kept as well, holds: the
+    /// oldest of the box of the devices kept, taken out when the box was full. Set once.
+    holds_kept: OnceLock<Arc<GpuDevice>>,
+}
+
+impl ImageGate {
+    /// The gate of a device opened with `options`: open, nobody inside.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` for a value of `gpu.device.*` outside its declaration.
+    pub(crate) fn new(options: &DeviceOptions) -> Result<Self, GpuError> {
+        let watch = &options.watch;
+        Ok(Self {
+            word: AtomicU32::new(0),
+            device: OnceLock::new(),
+            watcher: OnceLock::new(),
+            group: AtomicU32::new(0),
+            exit_warn_ms: AtomicU32::new(watch.image_exit_warn_ms()?),
+            kept_max: AtomicU32::new(watch.kept_max()?),
+            close_wait_ms: watch.close_wait_ms()?,
+            abandoned: AtomicBool::new(false),
+            late_image_exits: AtomicU64::new(0),
+            image_exits_abandoned: AtomicU64::new(0),
+            image_tapes_recovered: AtomicU64::new(0),
+            lends_refused: AtomicU64::new(0),
+            holds_kept: OnceLock::new(),
+        })
+    }
+
+    /// Notes the number of the device in its module, the group of its images: before its
+    /// watcher starts, so before any access is given.
+    pub(crate) fn note_group(&self, index: u32) {
+        // Relaxed: read by `ImageAccess::group`, off the image, after the access is given, which
+        // `running()` (`SeqCst`) orders after the start of the watcher.
+        self.group.store(index, Ordering::Relaxed);
+    }
+
+    /// Notes the watcher as it starts: the thread the last task to leave wakes.
+    pub(crate) fn note_watcher(&self) {
+        // Never taken: one watcher per device.
+        let _ = self.watcher.set(thread::current());
+    }
+
+    /// Takes a change of `gpu.device.image_exit_warn_ms` (at the next closing) or of
+    /// `gpu.device.kept_max` (at the first abandon).
+    pub(crate) fn set_limits(&self, exit_warn_ms: u32, kept_max: u32) {
+        // Relaxed: values of settings, read alone by the watcher as it closes.
+        self.exit_warn_ms.store(exit_warn_ms, Ordering::Relaxed);
+        self.kept_max.store(kept_max, Ordering::Relaxed);
+    }
+
+    /// Closes the gate and waits until no task is inside, on the thread of the watcher, before
+    /// it writes its end: by sleeps of `gpu.device.image_exit_warn_ms` at most, woken by the last
+    /// task to leave. Past that delay the wait is said once and counted; past
+    /// `gpu.device.close_wait_ms` from the closing, the watcher stops waiting, and whoever lets
+    /// the device go keeps it (`let_go`).
+    pub(crate) fn close_and_empty(&self) {
+        self.word.fetch_or(CLOSED, Ordering::AcqRel);
+        let closed_at = Instant::now();
+        let abandon = Duration::from_millis(u64::from(self.close_wait_ms));
+        let mut said = false;
+        loop {
+            // Acquire: synchronizes with the `Release` of each exit, so that every strong
+            // reference a task let go dropped before what the watcher does next.
+            if self.word.load(Ordering::Acquire) == CLOSED {
+                return;
+            }
+            let waited = closed_at.elapsed();
+            if waited >= abandon {
+                self.abandoned.store(true, Ordering::SeqCst);
+                let count = self.image_exits_abandoned.fetch_add(1, Ordering::Relaxed) + 1;
+                journal!(
+                    error,
+                    GPU_CHANNEL,
+                    t3dd_base::joined_text!(
+                        "a task of an image did not leave the gate within ",
+                        crate::GpuDeviceSettings::CLOSE_WAIT_MS_NAME,
+                        " ({} ms): the device is kept until the end of the process ({} closings abandoned)"
+                    ),
+                    self.close_wait_ms,
+                    count
+                );
+                return;
+            }
+            // Relaxed: a value of a setting.
+            let warn_ms = self.exit_warn_ms.load(Ordering::Relaxed);
+            let warn_after = Duration::from_millis(u64::from(warn_ms));
+            if !said && waited >= warn_after {
+                said = true;
+                let count = self.late_image_exits.fetch_add(1, Ordering::Relaxed) + 1;
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "a task of an image is still in the gate {} ms after the closing of its device ({} late closings)",
+                    warn_ms,
+                    count
+                );
+            }
+            let next = if said {
+                warn_after
+            } else {
+                warn_after.saturating_sub(waited)
+            };
+            thread::park_timeout(next.min(abandon.saturating_sub(waited)));
+        }
+    }
+
+    /// Lets `device` go off the image: kept until the end of the process when its watcher
+    /// stopped waiting for a task inside the gate, which would otherwise end it on its worker.
+    pub(crate) fn let_go(&self, device: Arc<GpuDevice>) {
+        if self.abandoned.load(Ordering::SeqCst) {
+            keep_device(device, self.kept_max.load(Ordering::Relaxed));
+        } else {
+            drop(device);
+        }
+    }
+
+    /// What `image_gate` of `gpu.status` says now.
+    pub(crate) fn reading(&self) -> ImageGateStatus {
+        // Relaxed: counts shown, never a proof.
+        let word = self.word.load(Ordering::Relaxed);
+        ImageGateStatus {
+            closed: word & CLOSED != 0,
+            inside: word & !CLOSED,
+            late_image_exits: self.late_image_exits.load(Ordering::Relaxed),
+            image_exits_abandoned: self.image_exits_abandoned.load(Ordering::Relaxed),
+            image_tapes_recovered: self.image_tapes_recovered.load(Ordering::Relaxed),
+            lends_refused: self.lends_refused.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// The devices whose watcher stopped waiting for a task of an image, kept until the end of the
+/// process: `gpu.device.kept_max` places, made at the first abandon, each the head of a chain of
+/// devices kept (`holds_kept`).
+static KEPT_DEVICES: OnceLock<BoundedQueue<Arc<GpuDevice>>> = OnceLock::new();
+
+/// The devices kept until the end of the process, since its start: `devices_kept` of
+/// `gpu.status`.
+static DEVICES_KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// Keeps `device` until the end of the process, never dropped: in the box of `places` places,
+/// made at the first call. The box full, the oldest device kept is taken out and held by
+/// `device` (at the end of its chain, `holds_kept`), which then takes its place: every device
+/// kept stays held by the static, through the chains, and nothing is allocated at the fault.
+pub(crate) fn keep_device(device: Arc<GpuDevice>, places: u32) {
+    let kept = KEPT_DEVICES.get_or_init(|| {
+        BoundedQueue::new(NonZeroUsize::new(widen(places)).unwrap_or(NonZeroUsize::MIN))
+    });
+    let mut device = device;
+    loop {
+        match kept.push(device) {
+            Ok(()) => break,
+            Err(back) => {
+                if let Some(oldest) = kept.pop() {
+                    hold_at_the_end(&back, oldest);
+                }
+                device = back;
+            }
+        }
+    }
+    DEVICES_KEPT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Makes `holder`, or the last device of its chain, hold `held`: never dropped.
+fn hold_at_the_end(holder: &Arc<GpuDevice>, held: Arc<GpuDevice>) {
+    let mut held = held;
+    loop {
+        let mut end = holder;
+        while let Some(next) = end.gate.holds_kept.get() {
+            end = next;
+        }
+        // Taken meanwhile by another keeping: walk again to the new end.
+        match end.gate.holds_kept.set(held) {
+            Ok(()) => return,
+            Err(back) => held = back,
+        }
+    }
+}
+
+/// For the tests: the places of the box of the devices kept, 0 before the first abandon.
+#[cfg(test)]
+pub(crate) fn kept_places() -> usize {
+    KEPT_DEVICES.get().map_or(0, BoundedQueue::capacity)
+}
+
+/// The devices kept until the end of the process.
+pub(crate) fn devices_kept() -> u64 {
+    // Relaxed: a count shown.
+    DEVICES_KEPT.load(Ordering::Relaxed)
+}
+
+/// The access of the graph of an image to its device: its gate, through which alone a task of
+/// the image holds the device. It does not keep the device alive.
+#[derive(Clone)]
+pub struct ImageAccess {
+    gate: Arc<ImageGate>,
+}
+
+impl core::fmt::Debug for ImageAccess {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImageAccess").finish_non_exhaustive()
+    }
+}
+
+impl ImageAccess {
+    /// Enters the gate for one task of the image: the device held until the use drops.
+    /// `None` when the gate is closed (the device ends) or the device is gone. Four atomic
+    /// operations with the leaving, no wait, no allocation.
+    #[inline]
+    pub fn enter(&self) -> Option<ImageUse<'_>> {
+        let gate = &*self.gate;
+        let before = gate.word.fetch_add(1, Ordering::Acquire);
+        // Made before anything is raised: it leaves the gate on every return below.
+        let exit = GateExit(gate);
+        if before & CLOSED != 0 {
+            return None;
+        }
+        let device = gate.device.get()?.upgrade()?;
+        Some(ImageUse {
+            device,
+            _exit: exit,
+        })
+    }
+
+    /// The group of the images of the device: its number in its module. Two outputs of one
+    /// group never have two images out.
+    pub fn group(&self) -> u32 {
+        // Relaxed: set before the access is given.
+        self.gate.group.load(Ordering::Relaxed)
+    }
+
+    /// Whether `other` names the device of this gate.
+    pub fn same_device(&self, other: &Weak<GpuDevice>) -> bool {
+        self.gate
+            .device
+            .get()
+            .is_some_and(|device| Weak::ptr_eq(device, other))
+    }
+
+    /// The gate, for the nodes and the tests of the crate.
+    pub(crate) fn gate(&self) -> &ImageGate {
+        &self.gate
+    }
+}
+
+/// The device held by one task of the image, in its gate: it leaves the gate as it drops, panic
+/// included, its strong reference let go first.
+pub struct ImageUse<'a> {
+    /// Declared first: dropped before the exit.
+    device: Arc<GpuDevice>,
+    _exit: GateExit<'a>,
+}
+
+impl Deref for ImageUse<'_> {
+    type Target = GpuDevice;
+
+    #[inline]
+    fn deref(&self) -> &GpuDevice {
+        &self.device
+    }
+}
+
+impl core::fmt::Debug for ImageUse<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImageUse").finish_non_exhaustive()
+    }
+}
+
+/// The leaving of the gate: its drop counts the task out, after the strong reference fell, and
+/// wakes the watcher when it was the last of a closed gate.
+struct GateExit<'a>(&'a ImageGate);
+
+impl Drop for GateExit<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        // Release: the reference let go before is seen by the watcher's `Acquire`.
+        if self.0.word.fetch_sub(1, Ordering::Release) == CLOSED | 1
+            && let Some(watcher) = self.0.watcher.get()
+        {
+            watcher.unpark();
+        }
+    }
+}
+
+impl GpuDevice {
+    /// The gate of the image of this device, given to whoever builds the graph of an image, off
+    /// the image: the nodes of the card are made through it. A use of it never keeps the device
+    /// alive past a task.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.device_unwatched` when the watcher of the device does not run: not started
+    /// (`start_watch_on` for a device opened outside the module), or ended as the device closes.
+    pub fn image_access(self: &Arc<Self>) -> Result<ImageAccess, GpuError> {
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        if self.watch.withheld() {
+            return Err(GpuError::DeviceUnwatched {
+                why: "a test withholds its watcher",
+            });
+        }
+        if !self.watch.running() {
+            return Err(GpuError::DeviceUnwatched {
+                why: "its watcher does not run",
+            });
+        }
+        // The first sets it; the device is the same for every call.
+        let _ = self.gate.device.set(Arc::downgrade(self));
+        Ok(ImageAccess {
+            gate: Arc::clone(&self.gate),
+        })
+    }
+
+    /// Makes the gate of the image refuse this device as a device without a watcher
+    /// (`gpu.device_unwatched`), `on`, or take it again: the hook of a test that plays a device
+    /// whose watcher does not run, without stopping the watcher of a device of a module
+    /// (`gpu.md` amendment 50; under the option of the tests only, absent otherwise).
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    pub fn withhold_watch_for_tests(&self, on: bool) {
+        self.watch.withhold(on);
+    }
+
+    /// Starts the watcher of a device opened outside the module (a bench, a tool, the aid of
+    /// the tests) on a dedicated thread of `scheduler`, then readies its gate; its images take a
+    /// group of their own, which no device of a module shares. Its owner runs its
+    /// images only by waiting for their end, and lets the device go on its own thread after the
+    /// last one returned: no task of an image is then inside the gate. Once only; a second call
+    /// does nothing. Off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.device_unwatched` when the scheduler refused the thread of the watcher.
+    pub fn start_watch_on(self: &Arc<Self>, scheduler: &Scheduler) -> Result<(), GpuError> {
+        let group =
+            OUTSIDE_GROUP | (NEXT_OUTSIDE_GROUP.fetch_add(1, Ordering::Relaxed) & !OUTSIDE_GROUP);
+        self.start_watch(group, |spec, _index, body| {
+            scheduler.spawn_dedicated(spec, body)
+        })
+        .map_err(|_| GpuError::DeviceUnwatched {
+            why: "the scheduler refused the thread of its watcher",
+        })?;
+        self.image_access().map(drop)
+    }
+}
+
+/// Fixed (structure): the bit of the group of the images of a device opened outside a module;
+/// a module numbers its devices from 0, under it, so that no group is shared.
+const OUTSIDE_GROUP: u32 = 1 << 31;
+
+/// The next number of a device opened outside a module, under `OUTSIDE_GROUP`.
+static NEXT_OUTSIDE_GROUP: AtomicU32 = AtomicU32::new(0);
+
+/// What the last image of an output said of its tapes, read by whoever built its graph when the
+/// image returns (`ImageTapesSlot::last_outcome`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ImageTapesOutcome {
+    /// No image ran yet.
+    NoImageYet,
+    /// The list was lent; the image ended before it was taken back (a fault of a node).
+    Lent,
+    /// The list was taken back after the submission: the ordinary end.
+    TakenBack,
+    /// A list of another output was lent already: a fault of construction, counted
+    /// (`gpu.usage_mismatch`); the image ended without an encoding.
+    LendRefused,
+    /// The gate was closed, the device ending: the image ended without the card.
+    DeviceEnded,
+    /// The list was not in its case: lost after a fault of a node; the output is to rebuild.
+    NoList,
+}
+
+t3dd_base::define_choice_table!(pub(crate) ImageTapesOutcome {
+    NoImageYet,
+    Lent,
+    TakenBack,
+    LendRefused,
+    DeviceEnded,
+    NoList
+} read byte);
+
+/// The case of the tapes of one output, shared by its nodes and named by its list.
+pub(crate) struct SlotShared {
+    /// The list of the tapes of the image, between two nodes: one place.
+    list: BoundedQueue<ImageTapes>,
+    /// The kept tapes, one place per rank of a node that keeps one.
+    kept: Box<[BoundedQueue<KeptTape>]>,
+    /// Per place of the list, the rank of the kept tape `push_kept` placed there, plus one; 0
+    /// for none.
+    ranks: Box<[AtomicU32]>,
+    /// The last `ImageTapesOutcome`, by its value.
+    outcome: AtomicU8,
+    /// The gate of its device, whose counts it raises.
+    access: ImageAccess,
+}
+
+impl SlotShared {
+    /// Writes the outcome of the image.
+    fn say(&self, outcome: ImageTapesOutcome) {
+        // Relaxed: read after the image returned, which the end of the run orders.
+        self.outcome.store(outcome.byte(), Ordering::Relaxed);
+    }
+
+    /// Empties `tapes`, a list of this case: each recorded tape dropped, each kept tape given
+    /// back to the place of its rank; its waits set back to none.
+    fn empty(&self, tapes: &mut ImageTapes) {
+        for (place, tape) in tapes.drain_placed() {
+            let rank = self.ranks.get(place).map_or(0, |at| {
+                // A load first: most places hold a recorded tape, whose rank is already 0.
+                let rank = at.load(Ordering::Relaxed);
+                if rank != 0 {
+                    at.store(0, Ordering::Relaxed);
+                }
+                rank
+            });
+            if let ImageTape::Kept(kept) = tape
+                && let Some(home) = rank
+                    .checked_sub(1)
+                    .and_then(|rank| self.kept.get(widen(rank)))
+            {
+                // One place per rank, and a rank adds one kept tape per image: never full;
+                // otherwise the tape drops.
+                let _ = home.push(kept);
+            }
+        }
+    }
+
+    /// Puts `tapes` back in the case; the case full (a fault of construction), empties it and
+    /// lets it go.
+    fn put(&self, tapes: ImageTapes) {
+        if let Err(mut tapes) = self.list.push(tapes) {
+            self.empty(&mut tapes);
+        }
+    }
+
+    /// Empties `tapes` and puts it back in the case, for the next image.
+    fn give_back(&self, mut tapes: ImageTapes) {
+        self.empty(&mut tapes);
+        self.put(tapes);
+    }
+
+    /// Takes back from `device` the list of this case left lent by a fault of an image before,
+    /// empties it, counted; `None` when the device holds no list of this case.
+    fn take_back_left(self: &Arc<Self>, device: &GpuDevice) -> Option<ImageTapes> {
+        let mut left = device.take_back_image_tapes_of(self)?;
+        self.empty(&mut left);
+        self.count_recovered();
+        Some(left)
+    }
+
+    /// Counts a list found left by a fault and emptied back.
+    fn count_recovered(&self) {
+        self.access
+            .gate()
+            .image_tapes_recovered
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Forgets the ranks of the first `places` places of the list: its tapes drained by their
+    /// owner rather than by the case.
+    pub(crate) fn forget_places(&self, places: usize) {
+        for rank in self.ranks.iter().take(places) {
+            rank.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The way back of a list to its case: posed once in the list by `ImageTapesSlot::new`. Weak:
+/// the list lies in its case, which would otherwise hold itself alive.
+#[derive(Clone)]
+pub(crate) struct TapesHome(Weak<SlotShared>);
+
+impl TapesHome {
+    /// The case, while it lives.
+    pub(crate) fn case(&self) -> Option<Arc<SlotShared>> {
+        self.0.upgrade()
+    }
+
+    /// Whether this is the way back to `case`.
+    pub(crate) fn is(&self, case: &Arc<SlotShared>) -> bool {
+        core::ptr::eq(self.0.as_ptr(), Arc::as_ptr(case))
+    }
+}
+
+impl core::fmt::Debug for TapesHome {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TapesHome").finish_non_exhaustive()
+    }
+}
+
+/// The case of the tapes of one output, held by its graph: the list of the tapes of its image
+/// between two nodes, and the kept tapes of its nodes, one place per rank of a node that keeps
+/// one. Its list knows its way back here. The case drops with its last clone, its list and its
+/// kept tapes with it.
+#[derive(Clone)]
+pub struct ImageTapesSlot {
+    shared: Arc<SlotShared>,
+}
+
+impl core::fmt::Debug for ImageTapesSlot {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ImageTapesSlot")
+            .field("kept_places", &self.shared.kept.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl ImageTapesSlot {
+    /// The case of an output of the device of `access`, with `kept_places` ranks of nodes that
+    /// keep a tape, and its list made now (`GpuDevice::new_image_tapes`): off the image.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.device_unwatched` when the gate is closed: the device ends.
+    pub fn new(access: &ImageAccess, kept_places: u32) -> Result<Self, GpuError> {
+        let device = access.enter().ok_or(GpuError::DeviceUnwatched {
+            why: "its gate is closed, the device ending",
+        })?;
+        let mut tapes = device.new_image_tapes();
+        let ranks = (0..tapes.places()).map(|_| AtomicU32::new(0)).collect();
+        let shared = Arc::new(SlotShared {
+            list: BoundedQueue::new(NonZeroUsize::MIN),
+            kept: (0..kept_places)
+                .map(|_| BoundedQueue::new(NonZeroUsize::MIN))
+                .collect(),
+            ranks,
+            outcome: AtomicU8::new(ImageTapesOutcome::NoImageYet.byte()),
+            access: access.clone(),
+        });
+        tapes.set_home(TapesHome(Arc::downgrade(&shared)));
+        shared.put(tapes);
+        Ok(Self { shared })
+    }
+
+    /// Takes the list, for a node that records after the first one of the image; `None` when
+    /// another node holds it, or it was lost.
+    pub fn take(&self) -> Option<ImageTapes> {
+        self.shared.list.pop()
+    }
+
+    /// Takes the list for the first node of the image that touches it: a list found full, left
+    /// by a fault of a node before the lend, is emptied first (its kept tapes back at their
+    /// ranks), counted; a list still lent to the device, left by a fault of a node after the
+    /// lend, is taken back through the gate, emptied and counted the same. `None` when the list
+    /// is lost, or the gate closed with the list lent.
+    pub fn take_for_new_image(&self) -> Option<ImageTapes> {
+        let shared = &self.shared;
+        let Some(mut tapes) = shared.list.pop() else {
+            // The fault path alone: the ordinary image finds its list in the case.
+            let device = shared.access.enter()?;
+            return shared.take_back_left(&device);
+        };
+        if !tapes.is_empty() {
+            shared.empty(&mut tapes);
+            shared.count_recovered();
+        }
+        Some(tapes)
+    }
+
+    /// Puts the list back, for the next node. A list of another case is not taken here: it goes
+    /// back to its own case, so that its output keeps it; a list without a living case is let go.
+    pub fn put(&self, tapes: ImageTapes) {
+        if tapes.home().is_some_and(|home| home.is(&self.shared)) {
+            self.shared.put(tapes);
+        } else if let Some(home) = tapes.home().and_then(TapesHome::case) {
+            home.put(tapes);
+        }
+    }
+
+    /// Adds `kept`, the kept tape of the node of rank `rank`, at the end of `tapes`: it comes
+    /// back to that rank once the list is emptied, for the node to take again at the next image
+    /// (`take_kept`) rather than record it again.
+    ///
+    /// # Errors
+    ///
+    /// The tape itself when the list is full, when `rank` is past the places of the case, or
+    /// when `tapes` is not the list of this case.
+    pub fn push_kept(
+        &self,
+        tapes: &mut ImageTapes,
+        rank: u32,
+        kept: KeptTape,
+    ) -> Result<(), KeptTape> {
+        let mine = tapes.home().is_some_and(|home| home.is(&self.shared));
+        if !mine || widen(rank) >= self.shared.kept.len() {
+            return Err(kept);
+        }
+        let place = tapes.push_kept(kept)?;
+        if let Some(at) = self.shared.ranks.get(place) {
+            at.store(rank.saturating_add(1), Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// Takes the kept tape of the node of rank `rank`, given back by the last image.
+    pub fn take_kept(&self, rank: u32) -> Option<KeptTape> {
+        self.shared.kept.get(widen(rank))?.pop()
+    }
+
+    /// What the last image of the output said of its tapes.
+    pub fn last_outcome(&self) -> ImageTapesOutcome {
+        let value = self.shared.outcome.load(Ordering::Relaxed);
+        ImageTapesOutcome::from_byte(value).unwrap_or(ImageTapesOutcome::NoImageYet)
+    }
+}
+
+/// The node that lends the list of the image to the device, after the nodes that record and
+/// before `NativeEncodeTask`, exclusive. A list of its own output left lent by a fault of an
+/// image before is taken back first; a list lent whose case is gone is let go. Its list refused
+/// (a list of another living output lent), the gate closed, or no list in its case: the image
+/// ends here (`ExclusiveOutcome::EndRun`), without the card, and the case says why.
+#[derive(Debug)]
+pub struct LendTapesTask {
+    node: TapesNode,
+}
+
+impl LendTapesTask {
+    /// The node of the lend of the output of `slot`, on the device of `access`: off the image.
+    pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
+        Self {
+            node: TapesNode::new(access, slot),
+        }
+    }
+}
+
+/// What a node of the list of the image holds, the lend's and the taking back's alike: the device
+/// and the case of its output.
+#[derive(Debug)]
+struct TapesNode {
+    access: ImageAccess,
+    slot: ImageTapesSlot,
+}
+
+impl TapesNode {
+    /// The node of the output of `slot`, on the device of `access`.
+    fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
+        Self {
+            access: access.clone(),
+            slot: slot.clone(),
+        }
+    }
+
+    /// The case of the output and the device entered; `None` once the device ended, which the
+    /// case then says (`DeviceEnded`): the image ends there.
+    fn enter(&self) -> Option<(&Arc<SlotShared>, ImageUse<'_>)> {
+        let case = &self.slot.shared;
+        match self.access.enter() {
+            Some(device) => Some((case, device)),
+            None => {
+                case.say(ImageTapesOutcome::DeviceEnded);
+                None
+            }
+        }
+    }
+}
+
+impl ExclusiveTask for LendTapesTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let Some((case, device)) = self.node.enter() else {
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        // Its case empty, its one list may be still lent: an image of it before ended by a
+        // fault, as one image of an output runs at a time. Looked for only then: the ordinary
+        // image never borrows the lent list.
+        let tapes = case.list.pop().or_else(|| case.take_back_left(&device));
+        let Some(tapes) = tapes else {
+            case.say(ImageTapesOutcome::NoList);
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        // A list lent whose case is gone is taken by nobody else: let go, then lend.
+        let lent = device.lend_image_tapes(tapes).or_else(|tapes| {
+            match device.take_back_orphan_image_tapes() {
+                Some(orphan) => {
+                    drop(orphan);
+                    device.lend_image_tapes(tapes)
+                }
+                None => Err(tapes),
+            }
+        });
+        match lent {
+            Ok(()) => {
+                case.say(ImageTapesOutcome::Lent);
+                Ok(ExclusiveOutcome::Continue)
+            }
+            Err(tapes) => {
+                case.give_back(tapes);
+                self.node
+                    .access
+                    .gate()
+                    .lends_refused
+                    .fetch_add(1, Ordering::Relaxed);
+                case.say(ImageTapesOutcome::LendRefused);
+                Ok(ExclusiveOutcome::EndRun)
+            }
+        }
+    }
+}
+
+/// The node that takes the list of the image back after `SubmitTask`, exclusive: emptied (its
+/// kept tapes back at their ranks) and put back in its case for the next image.
+#[derive(Debug)]
+pub struct TakeBackTapesTask {
+    node: TapesNode,
+}
+
+impl TakeBackTapesTask {
+    /// The node of the taking back of the output of `slot`, on the device of `access`: off the
+    /// image.
+    pub fn new(access: &ImageAccess, slot: &ImageTapesSlot) -> Self {
+        Self {
+            node: TapesNode::new(access, slot),
+        }
+    }
+}
+
+impl ExclusiveTask for TakeBackTapesTask {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let Some((case, device)) = self.node.enter() else {
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        let Some(tapes) = device.take_back_image_tapes_of(case) else {
+            case.say(ImageTapesOutcome::NoList);
+            return Ok(ExclusiveOutcome::EndRun);
+        };
+        case.give_back(tapes);
+        case.say(ImageTapesOutcome::TakenBack);
+        Ok(ExclusiveOutcome::Continue)
+    }
+}

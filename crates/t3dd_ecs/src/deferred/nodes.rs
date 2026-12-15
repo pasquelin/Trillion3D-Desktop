@@ -14,7 +14,6 @@ use core::any::Any;
 use core::ops::Range;
 use core::sync::atomic::Ordering;
 
-use t3dd_base::ModuleName;
 use t3dd_tasks::{
     AccessKey, AccessSet, BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec,
     NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
@@ -27,9 +26,6 @@ use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::registry::ComponentKey;
 use crate::registry::error::{EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
-
-/// The module the nodes of the world belong to.
-const MODULE: ModuleName = ModuleName("ecs");
 
 /// A point of application in the graph of a step: after the systems of `simulate`, or after
 /// the reactions of `react` (`frame.md` §3.7).
@@ -104,7 +100,7 @@ pub fn apply_nodes(
     let stamp = types.stamp();
     let mut plan_node = NodeSpec::new(
         plan,
-        MODULE,
+        crate::MODULE_NAME,
         NodeKind::Exclusive(Box::new(PlanNode {
             world,
             authority,
@@ -123,7 +119,7 @@ pub fn apply_nodes(
     });
     let mut entities_node = NodeSpec::new(
         entities,
-        MODULE,
+        crate::MODULE_NAME,
         NodeKind::Exclusive(Box::new(EntitiesNode { world })),
     );
     entities_node.origin = NodeOrigin::Template;
@@ -178,7 +174,7 @@ fn store_nodes(
         .keys()
         .filter(|key| types.decl(*key).is_ok_and(|decl| decl.has_column()))
         .map(|key| {
-            let mut node = NodeSpec::new(name, MODULE, make(key));
+            let mut node = NodeSpec::new(name, crate::MODULE_NAME, make(key));
             node.access = AccessSet::new().write(store_access(key));
             node.origin = NodeOrigin::Template;
             node
@@ -187,8 +183,13 @@ fn store_nodes(
 }
 
 /// The world of the owned input of a run, checked against the world the node was compiled
-/// for.
-fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, TaskFault> {
+/// for, then entered inside a step at the version of the node: its own (the base of the step
+/// plus its rank).
+fn entered_world<'a>(
+    input: &'a mut dyn RunInput,
+    world: WorldId,
+    ctx: &TaskContext<'_>,
+) -> Result<&'a mut World, TaskFault> {
     let found = input
         .as_any_mut()
         .downcast_mut::<World>()
@@ -199,6 +200,11 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
         return Err(TaskFault {
             code: codes::RUN_WRONG_WORLD,
         });
+    }
+    if found.step().is_some() {
+        found
+            .enter_node(WorldVersion(ctx.version()))
+            .map_err(EcsError::fault)?;
     }
     Ok(found)
 }
@@ -215,17 +221,6 @@ fn bind_share(
     take: fn(&mut StorageBinding) -> StorageShare,
 ) -> Result<StorageShare, BindError> {
     Ok(take(StorageBinding::for_node(binding, world, stamp)?))
-}
-
-/// The version an exclusive node of a step changes the world at: its own (the base of the
-/// step plus its rank) inside a step.
-fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
-    if world.step().is_some() {
-        world
-            .enter_node(WorldVersion(ctx.version()))
-            .map_err(EcsError::fault)?;
-    }
-    Ok(())
 }
 
 /// The node of plan.
@@ -249,8 +244,7 @@ impl ExclusiveTask for PlanNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.plan_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }
@@ -276,8 +270,7 @@ impl ExclusiveTask for EntitiesNode {
         ctx: &TaskContext<'_>,
         input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        let world = world_of(input, self.world)?;
-        enter(world, ctx)?;
+        let world = entered_world(input, self.world, ctx)?;
         world.finish_application().map_err(EcsError::fault)?;
         Ok(ExclusiveOutcome::Continue)
     }

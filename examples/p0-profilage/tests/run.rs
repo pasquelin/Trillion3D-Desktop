@@ -18,9 +18,7 @@ use t3dd_profiling::{
 /// The example, built by Cargo for these tests.
 const EXAMPLE: &str = env!("CARGO_BIN_EXE_p0-profilage");
 
-/// Exit status of a command line the example does not understand.
-// Restates `EXIT_USAGE` of src/main.rs: an integration test cannot import from a binary.
-const EXIT_USAGE: i32 = 2;
+use t3dd_base::exit_status;
 
 /// A frame duration no run of these tests may wait out: far longer than a process takes
 /// to start and to end on the slowest machine, so that a run which waited it out cannot
@@ -87,7 +85,7 @@ fn a_run_prints_its_result_as_one_line_of_json() -> TestResult {
     let expected = format!(
         "{{\"example\":\"p0-profilage\",\"instrumentation\":{INSTRUMENTED},{tracy},\
          \"profiler_connected\":false,\"frames\":3,\"frame_micros\":0,\"workers\":1,\
-         \"work_steps\":10,\"wait_for_profiler_ms\":0}}\n"
+         \"work_steps\":10,\"wait_for_profiler_ms\":0,\"profiler_poll_ms\":10}}\n"
     );
     assert!(output.status.success(), "{:?}", output.status);
     assert_eq!(String::from_utf8(output.stdout)?, expected);
@@ -170,11 +168,13 @@ fn help_lists_every_option_with_its_default() -> TestResult {
         "--workers <n>",
         "--work-steps <n>",
         "--wait-for-profiler-ms <n>",
+        "--profiler-poll-ms <n>",
         "[default: 300]",
         "[default: 16667]",
         "[default: 2]",
         "[default: 200000]",
         "[default: 0]",
+        "[default: 10]",
     ] {
         assert!(
             help.contains(expected),
@@ -189,7 +189,7 @@ fn a_command_line_that_is_not_understood_is_refused() -> TestResult {
     let _exclusive = one_run_at_a_time();
     let output = run_example(&["--speed", "7"])?;
     let message = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(EXIT_USAGE));
+    assert_eq!(output.status.code(), Some(i32::from(exit_status::USAGE)));
     assert!(
         output.stdout.is_empty(),
         "no result is printed for a refused command line"

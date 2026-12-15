@@ -2,6 +2,7 @@
 //! glyph and a small chevron; the menu is the one floating list, its lines ticked for the choices
 //! that turn on and off.
 
+use super::button::PRESSING_KEYS;
 use super::menu::{Level, Lines, Menu};
 use super::surface::Surface;
 use super::{
@@ -109,7 +110,7 @@ fn bridge(anchor: Rect, frame: Rect) -> Rect {
 pub(super) fn opens_at(event: Event<'_>, rect: Rect) -> bool {
     match event {
         Event::Down(point, _) => rect.contains(point),
-        Event::Key(Key::Enter | Key::Space, _) => true,
+        Event::Key(key, _) => PRESSING_KEYS.contains(&key),
         _ => false,
     }
 }
@@ -270,7 +271,7 @@ impl MenuButton {
     /// Opens the menu under the button at `rect` at the press on it (not at its release), or at
     /// Enter or Space.
     fn open(&mut self, event: Event<'_>, rect: Rect) -> Intent {
-        if !self.button.disabled && opens_at(event, rect) {
+        if !self.button.disabled() && opens_at(event, rect) {
             self.button.event(event, rect);
             self.button.event(Event::FocusLost, rect);
             self.menu.open_under(rect, None);
@@ -329,7 +330,7 @@ impl MenuButton {
                 let over = rect.contains(point);
                 if open {
                     self.pointer_on_button(over, grace);
-                } else if over && !self.button.disabled {
+                } else if over && !self.button.disabled() {
                     self.menu.open_under(rect, None);
                     self.opened(Opening::Pointer);
                     return Intent::Opened;
@@ -375,6 +376,9 @@ impl MenuButton {
     }
 
     /// Where the line `index` of its open menu of `lines` lies in its surface, `size` large.
+    // An aid of the self-test of the editor, behind its feature alone, without the barrier of the
+    // debug assertions: the self-test plays in `--release`, and none but it reads its aids.
+    #[cfg(feature = "self-test")]
     pub fn line_rect(
         &self,
         look: &Look,
@@ -446,7 +450,7 @@ impl MenuButton {
         rect: Rect,
         (icon, label): (Option<Icon>, &str),
     ) {
-        let raised = !self.button.disabled && (self.button.lit() || self.menu.is_open());
+        let raised = !self.button.disabled() && (self.button.lit() || self.menu.is_open());
         let ink = if raised {
             let ground = mix(look.chassis, look.elevated, look.ghost_hover);
             paint::rounded(canvas, rect, look.radius_middle, Some(ground), None);
@@ -479,19 +483,12 @@ impl MenuButton {
     ) {
         let side = look.glyph_small;
         let chevron = rect.right() - look.button_padding - side;
-        let ink = look.faded(ink, self.button.disabled);
+        let ink = look.faded(ink, self.button.disabled());
         let style = look.button_style;
         let mut left = rect.x + look.button_padding;
         if let Some(icon) = icon {
             let glyph = look.glyph_row;
-            text.icon(
-                canvas,
-                icon,
-                left,
-                rect.y + (rect.h - glyph) / HALVES,
-                glyph,
-                ink,
-            );
+            text.icon(canvas, icon, left, rect.centred_y(glyph), glyph, ink);
             left += glyph + look.gap / HALVES;
         }
         let top = text.centred(style, rect.y, rect.h);
@@ -504,12 +501,12 @@ impl MenuButton {
             (chevron - look.gap / HALVES - left).max(0),
             Cut::End,
         );
-        let ink = look.faded(look.muted, self.button.disabled);
+        let ink = look.faded(look.muted, self.button.disabled());
         text.icon(
             canvas,
             Icon::ChevronDown,
             chevron,
-            rect.y + (rect.h - side) / HALVES,
+            rect.centred_y(side),
             side,
             ink,
         );

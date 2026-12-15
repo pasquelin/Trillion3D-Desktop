@@ -69,12 +69,13 @@ pub struct CoverageReport {
     /// The games.
     #[reflect(untrusted)]
     pub games: Vec<String>,
-    /// What the point of the game said: `not run`, and why, until the game and the tool `t3dd`
-    /// exist in the workspace.
+    /// What the point of the games said: `not run`, and why, until the game and the tool `t3dd`
+    /// exist in the workspace; then `read`, and for each game the settings it declares, its
+    /// defaults to measure and the constants its declarations name.
     #[reflect(untrusted)]
     pub game_said: String,
     /// The constants of a default or a bound of a setting that no declaration read names, while
-    /// the declarations of the games are not read: `<key> (<kind>) <- <path> (<file>:<line>)`.
+    /// the declarations of every set are not given: `<key> (<kind>) <- <path> (<file>:<line>)`.
     #[reflect(untrusted)]
     pub unverified_setting_constants: Vec<String>,
     /// The file of the dated report written, relative to the root of the repository; empty
@@ -132,16 +133,20 @@ pub mod commands {
     /// Runs the test `settings_coverage` of `t3dd_settings` alone with `--ignored` (every
     /// declaration complete, every default within its bounds on every profile of host and every
     /// synthetic machine); then `setting.coverage.check` on each game checked (`game`, or the
-    /// games of `dev.crate_graph.game_workspaces`), without a window, through the tool `t3dd`,
-    /// said not run until a game and the tool exist; then joins the constants of a default or a
+    /// games of `dev.crate_graph.game_workspaces`), through the tool `t3dd`: the game, built for
+    /// development, launched without a window in folders of its own, called until it answers
+    /// within `dev.settings_coverage.game_wait_ms`, then stopped and its folders removed; said
+    /// not run until a game and the tool exist; then joins the constants of a default or a
     /// bound of a setting that `dev.hardcoded.check` lists to the constants the declarations
-    /// name, and checks that no two keys of numeric build settings give the same variable;
+    /// name, those of the games once read, and checks that no two keys of numeric build
+    /// settings give the same variable;
     /// then, when `write_report` (the setting `dev.settings_coverage.write_report`) asks for
     /// it, writes the report in `dev.settings_coverage.report_dir` (a folder ignored by git),
     /// never over one that exists (`unavailable`, reason `result_exists`); the result holds
     /// what the report holds. Each point is the event `dev.settings_coverage.step_done`. Fails
     /// with `dev.settings_coverage.incomplete` when the coverage is not whole: the test failed
-    /// or did not run, a path names two constants listed, or two keys give one variable.
+    /// or did not run, a game was not read or declares a setting incomplete, a path names two
+    /// constants listed, or two keys give one variable.
     #[command(name = "dev.settings_coverage.check", effect = persist, phase = immediate,
               scope = global, errors(INCOMPLETE, PROJECT_FILE_INVALID),
               example(args = r#"{"report_dir": "/tmp/coverage/<date>/"}"#))]
@@ -161,7 +166,7 @@ pub mod commands {
                 registry,
                 invocation,
                 &topics::COVERAGE_STEP_DONE,
-                [point, outcome],
+                [point, coverage::POINTS, outcome],
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
@@ -176,7 +181,7 @@ pub mod commands {
         // A point not run says so: never passed.
         let point = coverage::announced(
             GAME_POINT,
-            games_point(&root, &games),
+            games_point(&root, &games, &held, &mut io::stderr()),
             coverage::GamePoint::outcome,
             &done,
         )
@@ -197,8 +202,18 @@ pub mod commands {
                         .iter()
                         .map(coverage::NamedConstant::bound),
                 )
+                .chain(
+                    point
+                        .declarations_named()
+                        .unwrap_or_default()
+                        .iter()
+                        .cloned(),
+                )
                 .collect();
-            coverage::constants_point(&found.setting_constants, &named, point.declarations_named())
+            // The games read give the sets their hosts register, not every set of every host:
+            // the join stays unverified, without a failure, until the declarations of every set
+            // are given (`core-LT6`; commandes.md, amendment 99, point 22 (f)).
+            coverage::constants_point(&found.setting_constants, &named, None)
         });
         let unverified = coverage::announced(CONSTANTS_POINT, constants, |_| outcome(true), &done)
             .map_err(|error| incomplete(&error))?;
@@ -263,9 +278,10 @@ pub mod commands {
 mod tests {
     use super::CoverageArgs;
     use super::commands::{games_checked, not_whole};
-    use crate::settings::{PROJECT_FILE, Session, resolve};
+    use crate::settings::{Session, resolve};
     use crate::settings_coverage::TEST_NAME;
     use crate::test_support::TemporaryDirectory;
+    use t3dd_settings::PROJECT_FILE;
 
     /// The result holds what the report holds, so that a call that writes none loses nothing.
     #[test]
@@ -321,11 +337,11 @@ mod tests {
     /// may change.
     #[test]
     fn the_games_checked_follow_the_games_of_the_workspace() -> crate::error::Result<()> {
-        let root = TemporaryDirectory::create("coverage-games")?;
+        let root = TemporaryDirectory::create("coverage-games");
         root.write(
             PROJECT_FILE,
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.crate_graph.game_workspaces\" = [\"examples/other\"]\n",
-        )?;
+        );
         let resolved =
             resolve(root.path(), &Session::new()).map_err(|error| crate::error::Error::Failed {
                 message: error.to_string(),

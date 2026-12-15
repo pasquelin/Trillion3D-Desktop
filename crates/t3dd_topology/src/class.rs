@@ -26,18 +26,17 @@ pub enum ThreadClass {
     RealtimeAudio,
 }
 
-impl ThreadClass {
-    /// Fixed (structure): every class, in the order of their declaration.
-    pub const ALL: [ThreadClass; 7] = [
-        Self::Critical,
-        Self::Prompt,
-        Self::Standard,
-        Self::Economy,
-        Self::Idle,
-        Self::FixedRealtime,
-        Self::RealtimeAudio,
-    ];
+t3dd_base::define_choice_table!(ThreadClass {
+    Critical,
+    Prompt,
+    Standard,
+    Economy,
+    Idle,
+    FixedRealtime,
+    RealtimeAudio
+} read byte);
 
+impl ThreadClass {
     /// The name of the class, as the settings write it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -52,41 +51,42 @@ impl ThreadClass {
     }
 
     /// The order of the classes of the system, from `Idle` (0) to `Critical` (4); the two
-    /// classes outside the system's classes rank above them.
-    /// A `match` without a joker: a class added fails to build here (a test keeps it in
-    /// accord with the table `BY_RANK` of the tests).
-    pub const fn rank(self) -> u8 {
+    /// classes outside the system's classes come above them. Not its rank (`rank`, the order
+    /// its variants are written, what is stored of it). A `match` without a joker: a class
+    /// added fails to build here (a test keeps it in accord with the table `BY_PRIORITY` of
+    /// the tests).
+    pub const fn priority(self) -> u8 {
         match self {
-            Self::Idle => IDLE_RANK,
-            Self::Economy => ECONOMY_RANK,
-            Self::Standard => STANDARD_RANK,
-            Self::Prompt => PROMPT_RANK,
-            Self::Critical => CRITICAL_RANK,
-            Self::FixedRealtime => FIXED_REALTIME_RANK,
-            Self::RealtimeAudio => REALTIME_AUDIO_RANK,
+            Self::Idle => IDLE_PRIORITY,
+            Self::Economy => ECONOMY_PRIORITY,
+            Self::Standard => STANDARD_PRIORITY,
+            Self::Prompt => PROMPT_PRIORITY,
+            Self::Critical => CRITICAL_PRIORITY,
+            Self::FixedRealtime => FIXED_REALTIME_PRIORITY,
+            Self::RealtimeAudio => REALTIME_AUDIO_PRIORITY,
         }
     }
 }
 
-/// Fixed (structure): the rank of `Idle`, the lowest.
-const IDLE_RANK: u8 = 0;
-/// Fixed (structure): the rank of `Economy`.
-const ECONOMY_RANK: u8 = 1;
-/// Fixed (structure): the rank of `Standard`.
-const STANDARD_RANK: u8 = 2;
-/// Fixed (structure): the rank of `Prompt`.
-const PROMPT_RANK: u8 = 3;
-/// Fixed (structure): the rank of `Critical`, the highest class of the system.
-const CRITICAL_RANK: u8 = 4;
-/// Fixed (structure): the rank of `FixedRealtime`, above the classes of the system.
-const FIXED_REALTIME_RANK: u8 = 5;
-/// Fixed (structure): the rank of `RealtimeAudio`, the highest.
-const REALTIME_AUDIO_RANK: u8 = 6;
+/// Fixed (structure): the priority of `Idle`, the lowest.
+const IDLE_PRIORITY: u8 = 0;
+/// Fixed (structure): the priority of `Economy`.
+const ECONOMY_PRIORITY: u8 = 1;
+/// Fixed (structure): the priority of `Standard`.
+const STANDARD_PRIORITY: u8 = 2;
+/// Fixed (structure): the priority of `Prompt`.
+const PROMPT_PRIORITY: u8 = 3;
+/// Fixed (structure): the priority of `Critical`, the highest class of the system.
+const CRITICAL_PRIORITY: u8 = 4;
+/// Fixed (structure): the priority of `FixedRealtime`, above the classes of the system.
+const FIXED_REALTIME_PRIORITY: u8 = 5;
+/// Fixed (structure): the priority of `RealtimeAudio`, the highest.
+const REALTIME_AUDIO_PRIORITY: u8 = 6;
 
-/// Fixed (structure): every class from the lowest to the highest, the order `rank` gives:
+/// Fixed (structure): every class from the lowest to the highest, the order `priority` gives:
 /// the five classes of the system from `Idle` to `Critical`, then the two outside them.
 #[cfg(test)]
-const BY_RANK: [ThreadClass; ThreadClass::ALL.len()] = [
+const BY_PRIORITY: [ThreadClass; ThreadClass::ALL.len()] = [
     ThreadClass::Idle,
     ThreadClass::Economy,
     ThreadClass::Standard,
@@ -193,6 +193,15 @@ pub fn current_thread_class() -> ReadBack {
     crate::system::current_class()
 }
 
+/// Makes, on the calling thread, what the read back of its class keeps there, as its first pose
+/// would: the same first read, once per thread (amendment 54 of the scheduler). A thread that
+/// must have made what it keeps before a given moment — a worker, before it says it is
+/// provisioned — calls it then; otherwise its first pose does it, before the class changes.
+/// Off the frame.
+pub fn ready_class_read_back() {
+    crate::system::ready_class_read_back();
+}
+
 /// The second sign of a bridled process (§3.25 point 3): the class the main thread reads
 /// at start, lower than `Critical` (the class the system gives the main thread), says the
 /// process was started bridled (`utility` under a cap of class). Read on the Apple systems
@@ -211,7 +220,7 @@ pub(crate) fn main_thread_says_throttled_on(apple: bool, read_back: ReadBack) ->
     }
     match read_back {
         ReadBack::Exact(class) | ReadBack::Differs(class) => {
-            Some(class.rank() < ThreadClass::Critical.rank())
+            Some(class.priority() < ThreadClass::Critical.priority())
         }
         ReadBack::NotReadable => None,
     }
@@ -222,14 +231,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classes_are_named_and_ranked() {
-        let mut ranks: Vec<u8> = ThreadClass::ALL.iter().map(|c| c.rank()).collect();
-        ranks.sort_unstable();
-        ranks.dedup();
-        assert_eq!(ranks.len(), ThreadClass::ALL.len());
-        // The `match` of `rank` in accord with the order of the classes.
-        for (at, class) in BY_RANK.iter().enumerate() {
-            assert_eq!(usize::from(class.rank()), at, "{class:?}");
+    fn classes_are_named_and_ordered() {
+        let mut priorities: Vec<u8> = ThreadClass::ALL.iter().map(|c| c.priority()).collect();
+        priorities.sort_unstable();
+        priorities.dedup();
+        assert_eq!(priorities.len(), ThreadClass::ALL.len());
+        // The `match` of `priority` in accord with the order of the classes.
+        for (at, class) in BY_PRIORITY.iter().enumerate() {
+            assert_eq!(usize::from(class.priority()), at, "{class:?}");
+        }
+        // The priority is not the rank: each class keeps its priority, written out here, so
+        // that the table written by rank never moves it.
+        assert_eq!(
+            ThreadClass::ALL.map(ThreadClass::priority),
+            [4, 3, 2, 1, 0, 5, 6]
+        );
+        for class in ThreadClass::ALL {
+            assert_eq!(ThreadClass::from_rank(class.rank()), Some(class));
         }
         assert_eq!(ThreadClass::Economy.name(), "economy");
         assert_eq!(ClassRefusal::NotPermitted.name(), "not_permitted");

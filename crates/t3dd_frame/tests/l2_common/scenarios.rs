@@ -4,10 +4,10 @@
 
 use std::sync::Arc;
 
+use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TrackId};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId, TrackClockSettings};
 
-use super::settings::key;
 use super::{ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, locked};
 
 /// The stages of a try with long images, under a track at 120 Hz: for the tests in simulated
@@ -58,8 +58,11 @@ pub fn long_stages(stages: Stages) -> LongStages {
         }
     };
     let settings = FrameSettings {
-        max_pending_ticks: Some(64),
-        max_backlog_ticks: Some(256),
+        track_clock: TrackClockSettings {
+            max_pending_ticks: Some(64),
+            max_backlog_ticks: Some(256),
+            ..defaults.track_clock
+        },
         pipeline_slots: asked,
         ..defaults
     };
@@ -76,15 +79,15 @@ pub fn long_stages(stages: Stages) -> LongStages {
         Stages::SecondLong => (&quick, Some(&long)),
     };
     let declared_first = (stages == Stages::MasterDeclaredSecond).then(|| {
-        let graph = rig.install(image_graph(&rig.scheduler, &quick));
-        rig.add_stage(key("wall"), TestStage::new(graph, 144, start))
+        let graph = image_graph(&rig.scheduler, &quick);
+        rig.add_stage(name_key("wall"), TestStage::new(graph, 144, start))
     });
-    let graph = rig.install(image_graph(&rig.scheduler, first));
+    let graph = image_graph(&rig.scheduler, first);
     let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
     let wall = declared_first.or_else(|| {
         second.map(|images| {
-            let graph = rig.install(image_graph(&rig.scheduler, images));
-            rig.add_stage(key("wall"), TestStage::new(graph, 60, start))
+            let graph = image_graph(&rig.scheduler, images);
+            rig.add_stage(name_key("wall"), TestStage::new(graph, 60, start))
         })
     });
     if stages == Stages::MasterDeclaredSecond {
@@ -140,13 +143,13 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
     let start = rig.conductor.time();
     let quick = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &quick));
+    let graph = image_graph(&rig.scheduler, &quick);
     rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
     let long = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &long));
+    let graph = image_graph(&rig.scheduler, &long);
     let mut recording = TestStage::new(graph, 60, start);
     recording.every_step = true;
-    let recorder = rig.add_stage(key("recording"), recording);
+    let recorder = rig.add_stage(name_key("recording"), recording);
     let limit = rig
         .conductor
         .tracks()
@@ -155,7 +158,7 @@ pub fn recorded(settings: &FrameSettings) -> Recorded {
     let Some(limit) = limit else {
         panic!("the track");
     };
-    if let Some(asked) = settings.max_pending_ticks {
+    if let Some(asked) = settings.track_clock.max_pending_ticks {
         assert_eq!(limit, asked, "the limit asked is the one in force");
     }
     Recorded {
@@ -208,7 +211,7 @@ pub fn many_tracks(tracks: u16) -> ManyTracks {
     }
     let start = rig.conductor.time();
     let images = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let graph = image_graph(&rig.scheduler, &images);
     let mut stage = TestStage::new(graph, 240, start);
     stage.catch_up = true;
     let output = rig.add_stage(MAIN_OUTPUT, stage);

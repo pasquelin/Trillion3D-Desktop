@@ -14,7 +14,7 @@ use t3dd_base::{
 use crate::decl::{CommandId, PlayArgs};
 use crate::error::CommandError;
 use crate::ids::{CallOrigin, InvocationId, SourceId};
-use crate::settings::defaults;
+use crate::settings::{defaults, names};
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
 /// sequence.
@@ -161,8 +161,9 @@ impl PlayStamp {
     }
 }
 
-/// What a late action does (`command.play.late_policy`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// What a late action does (`command.play.late_policy`): the type the setting holds.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "command.late_policy_choice")]
 pub enum LatePolicy {
     /// Applied at the current step, `late_by` in the envelope (the default).
     #[default]
@@ -170,6 +171,8 @@ pub enum LatePolicy {
     /// Dropped: reserved to P9, with redundant sending.
     Drop,
 }
+
+t3dd_base::define_choice_table!(LatePolicy { ApplyNow, Drop } read);
 
 /// The bounds of node 1 for one track: `command.play.*`, read by node 1 in the version of
 /// settings applied to its world, and handed in `BoundaryInput`.
@@ -354,25 +357,25 @@ impl PlayLimits {
     pub fn out_of_range(&self) -> Option<String> {
         [
             (
-                "command.play.max_per_tick",
+                names::COMMAND_PLAY_MAX_PER_TICK,
                 self.max_per_tick,
                 PLAY_MAX_PER_TICK_LEAST,
                 PLAY_MAX_PER_TICK_MOST,
             ),
             (
-                "command.play.max_players",
+                names::COMMAND_PLAY_MAX_PLAYERS,
                 self.max_players,
                 PLAY_MAX_PLAYERS_LEAST,
                 PLAY_MAX_PLAYERS_MOST,
             ),
             (
-                "command.play.pending_capacity",
+                names::COMMAND_PLAY_PENDING_CAPACITY,
                 self.pending_capacity,
                 PLAY_PENDING_CAPACITY_LEAST,
                 PLAY_PENDING_CAPACITY_MOST,
             ),
             (
-                "command.play.seq_sources_per_player",
+                names::COMMAND_PLAY_SEQ_SOURCES_PER_PLAYER,
                 self.seq_sources_per_player,
                 PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
                 PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
@@ -794,21 +797,17 @@ pub(crate) struct PublishedPlayers {
     /// The revision of the table published last; written by node 1 only.
     revision: core::sync::atomic::AtomicU64,
     issued: core::sync::atomic::AtomicU32,
-    removed: Box<[core::sync::atomic::AtomicU64]>,
+    removed: t3dd_collections::AtomicBitSet,
 }
-
-/// Bits in a word of the published players.
-const WORD_BITS: u32 = u64::BITS;
 
 impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {
-        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(usize::MAX);
         Self {
             revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
-            removed: (0..words)
-                .map(|_| core::sync::atomic::AtomicU64::new(0))
-                .collect(),
+            removed: t3dd_collections::AtomicBitSet::with_capacity(crate::boundary::index_of(
+                max_players,
+            )),
         }
     }
 
@@ -832,15 +831,11 @@ impl PublishedPlayers {
         self.issued
             .store(table.next_id().to_raw(), Ordering::Release);
         for row in table.rows() {
-            let raw = row.id.to_raw();
-            let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
-            if let Some(slot) = self.removed.get(word) {
-                let bit = 1_u64 << (raw % WORD_BITS);
-                if row.removed {
-                    slot.fetch_or(bit, Ordering::Relaxed);
-                } else {
-                    slot.fetch_and(!bit, Ordering::Relaxed);
-                }
+            let number = crate::boundary::index_of(row.id.to_raw());
+            if row.removed {
+                self.removed.raise(number, Ordering::Relaxed);
+            } else {
+                self.removed.lower(number, Ordering::Relaxed);
             }
         }
     }
@@ -859,12 +854,10 @@ impl PublishedPlayers {
         if raw >= self.issued.load(Ordering::Acquire) {
             return PlayerKnown::Unknown;
         }
-        let word = usize::try_from(raw / WORD_BITS).unwrap_or(usize::MAX);
-        let removed = self
+        if self
             .removed
-            .get(word)
-            .is_some_and(|slot| slot.load(Ordering::Relaxed) & (1 << (raw % WORD_BITS)) != 0);
-        if removed {
+            .is_up(crate::boundary::index_of(raw), Ordering::Relaxed)
+        {
             PlayerKnown::Removed
         } else {
             PlayerKnown::Known

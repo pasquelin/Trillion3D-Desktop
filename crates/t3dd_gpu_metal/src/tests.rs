@@ -10,17 +10,22 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
+use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AccessMask, AdapterChoice, BackendOptions, BackgroundSubmit, BlockReason, BufferDesc, BufferId,
-    BufferRange, BufferRef, BufferTexels, BufferUsage, ColorAttachment, CommandTape, CreateRequest,
-    DeviceObject, DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuSystem, HeapDesc,
-    LoadAction, MemoryKind, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
-    ObjectBackend, PassHeader, PassRecorder, PassRegion, PathState, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, RegionOutcome, Released, RenderPassDesc, ResourceDesc,
-    ResourceState, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut, Technique,
-    TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage, WaitOutcome,
+    AccessMask, BackgroundSubmit, BlockReason, BufferCopy, BufferDesc, BufferId, BufferRange,
+    BufferRef, BufferTexels, BufferUsage, COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE,
+    COPY_WITHOUT_SOURCE_USE, ColorAttachment, CommandTape, CreateRequest, DeviceObject,
+    DeviceOptions, EncodeReport, GpuDevice, GpuError, GpuHandleSettings, GpuPoolSettings,
+    HandleKind, HandleWord, HeapDesc, LoadAction, MemoryKind, NativePlacement, NativeQueue,
+    NativeSlot, NativeWait, NotYet, OUTSIDE_ITS_RESOURCE, ObjectBackend, PassHeader, PassRecorder,
+    PassRegion, PathState, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    RegionOutcome, Released, RenderPassDesc, ResourceDesc, ResourceState,
+    SKIPPED_OUTSIDE_ITS_RESOURCE, SkipReason, StageMask, StoreAction, SubmitBackend, SyncCut,
+    Technique, TextureCopy, TextureDesc, TextureFormat, TextureId, TextureRegion, TextureUsage,
+    WaitOutcome,
 };
 
 use t3dd_metal_bridge as bridge;
@@ -35,8 +40,6 @@ use crate::table::{BufferShape, Found, Native};
 #[cfg(debug_assertions)]
 mod stop_in_slices;
 
-/// How long a step waits for the card.
-pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 /// The texels of the textures: a row of 16 bytes in `rgba8_unorm`.
 const EXTENT: [u32; 2] = [4, 4];
 /// The bytes of a row of the textures.
@@ -51,9 +54,9 @@ const READ_SLOT_BYTES: u64 = 4096;
 const FIRST: ([f32; 4], [u8; 4]) = ([1.0, 0.0, 1.0, 1.0], [255, 0, 255, 255]);
 /// The colour of a second clear.
 const SECOND: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
-/// The deadline of a wait a cut or a wake from another thread ends: a minute, far past what
-/// the test allows the end to take.
-const CUT_DEADLINE: Duration = Duration::from_secs(60);
+/// The deadline of a wait a cut or a wake from another thread ends: the bound of a wait of a
+/// test (`TEST_WAIT_LIMIT`), far past what the test allows the end to take.
+const CUT_DEADLINE: Duration = TEST_WAIT_LIMIT;
 /// The deadline of a wait for a value never submitted.
 const SHORT_DEADLINE: Duration = Duration::from_millis(20);
 /// How soon a notification ends a wait, its scheduling included: far before its deadline.
@@ -70,14 +73,14 @@ const AFTER_COLOUR: SyncCut = SyncCut::Stages {
     before: StageMask::COLOR_OUTPUT,
     after: StageMask::COPY,
     before_access: AccessMask::COLOR_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 /// The copies written made visible to the copies that follow.
 pub(crate) const AFTER_COPY: SyncCut = SyncCut::Stages {
     before: StageMask::COPY,
     after: StageMask::COPY,
     before_access: AccessMask::COPY_WRITE,
-    after_access: AccessMask(AccessMask::COPY_READ.0 | AccessMask::COPY_WRITE.0),
+    after_access: AccessMask::COPY_READ.with(AccessMask::COPY_WRITE),
 };
 
 /// `chosen`, the adapter `auto` chose, or `None` when no adapter of this machine meets the floor,
@@ -87,10 +90,10 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
     match chosen {
         Ok(chosen) => Some(chosen),
         Err(GpuError::NoUsableAdapter { .. }) => {
-            eprintln!("skipped: no adapter of this machine meets the floor");
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
             None
         }
-        Err(error) => panic!("an adapter of Metal is chosen: {error:?}"),
+        Err(error) => panic!("the adapters of Metal are listed and one is chosen: {error:?}"),
     }
 }
 
@@ -98,10 +101,7 @@ fn skipped_without_card<T>(chosen: Result<T, GpuError>) -> Option<T> {
 /// "skipped", on a machine without an adapter at the floor, and for Metal 4 asked of an adapter
 /// that does not take it: a test of both paths then plays Metal 3 alone.
 pub(crate) fn open(options: &DeviceOptions) -> Option<GpuDevice> {
-    let mut system = (crate::REALIZATION.make)(&BackendOptions::default())
-        .and_then(|backend| GpuSystem::new(backend, None))
-        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
-    let adapter = skipped_without_card(system.choose(AdapterChoice::Auto, false, None))?;
+    let (mut system, adapter) = skipped_without_card(auto_adapter(&crate::REALIZATION))?;
     let takes_metal4 = || {
         system.adapters().iter().any(|listed| {
             listed.id == adapter && listed.driver.api == t3dd_gpu::GpuApiLevel::Metal4
@@ -123,9 +123,9 @@ pub(crate) fn metal(device: &GpuDevice) -> &MetalDevice {
         .unwrap_or_else(|| panic!("the realization is Metal"))
 }
 
-/// Waits until the card reached `value` on `role` of `device`, at most [`PATIENCE`].
+/// Waits until the card reached `value` on `role` of `device`, at most [`TEST_WAIT_LIMIT`].
 pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while device.completed(role) < value {
         assert!(
             Instant::now() < deadline,
@@ -135,12 +135,18 @@ pub(crate) fn reach(device: &GpuDevice, role: QueueRole, value: u64) {
     }
 }
 
-/// Service points of `device` until `done`, at most [`PATIENCE`]; past it, the test fails on
-/// `what`.
-pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
+/// Passes of `pass` (a service point of a device, of its memory) until `done`, a pass before each
+/// look, at most [`TEST_WAIT_LIMIT`]; past it, the test fails on `what`. A loop of its own: the
+/// tests of the crate are built also under the profile `bridge-alloc`, where
+/// `t3dd_base::test_support::until_within` (behind the debug assertions) is not there.
+pub(crate) fn served_until<R>(
+    mut pass: impl FnMut() -> R,
+    what: &str,
+    mut done: impl FnMut() -> bool,
+) {
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
-        let _ = device.serve_objects();
+        let _ = pass();
         if done() {
             return;
         }
@@ -150,14 +156,14 @@ pub(crate) fn serve_until(device: &GpuDevice, what: &str, mut done: impl FnMut()
 }
 
 /// `tapes` submitted in the background on `role` after `waits`, a service point while the pools
-/// of the background run short, at most [`PATIENCE`]: the value of the submission.
+/// of the background run short, at most [`TEST_WAIT_LIMIT`]: the value of the submission.
 fn submit_in_background(
     device: &GpuDevice,
     role: QueueRole,
     tapes: &[&CommandTape],
     waits: &[t3dd_gpu::TimelinePoint],
 ) -> u64 {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let submitted = loop {
         match device.submit_background(role, tapes, waits, None) {
             Err(GpuError::PoolExhausted { .. }) if Instant::now() < deadline => {
@@ -173,14 +179,14 @@ fn submit_in_background(
     point.value
 }
 
-/// What `ticket` of `ring` gives once its writer is done, at most [`PATIENCE`], and the bytes
+/// What `ticket` of `ring` gives once its writer is done, at most [`TEST_WAIT_LIMIT`], and the bytes
 /// it read.
 pub(crate) fn read_ticket(
     device: &GpuDevice,
     ring: &ReadbackRing,
     mut ticket: ReadTicket,
 ) -> (ReadOutcome, Vec<u8>) {
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     loop {
         let mut read = Vec::new();
         let outcome = ring.try_take(device, ticket, &mut |bytes| read = bytes.to_vec());
@@ -217,18 +223,7 @@ pub(crate) fn name() -> NameId {
 
 /// The description of a texture of [`EXTENT`] in `format` for `usage`.
 fn texture_desc(format: TextureFormat, usage: TextureUsage) -> TextureDesc {
-    TextureDesc {
-        width: EXTENT[0],
-        height: EXTENT[1],
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format,
-        usage,
-        kind: MemoryKind::Device,
-        account: account(),
-        name: name(),
-    }
+    TextureDesc::one_level(EXTENT, format, usage, account(), name())
 }
 
 /// Fixed (structure): the cores of the machine the images of the tests run on.
@@ -314,15 +309,19 @@ impl Card {
 
     /// Service points until every object made is resident.
     fn settle(&self) {
-        serve_until(&self.device, "the objects become resident", || {
-            self.textures
-                .iter()
-                .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
-                && self
-                    .buffers
+        served_until(
+            || self.device.serve_objects(),
+            "the objects become resident",
+            || {
+                self.textures
                     .iter()
-                    .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+                    .all(|texture| self.device.texture_state(*texture) == ResourceState::Ready)
+                    && self
+                        .buffers
+                        .iter()
+                        .all(|buffer| self.device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
     }
 
     /// A render pass on `colors`, with nothing in it.
@@ -450,22 +449,19 @@ fn readback_slots_start_on_the_texture_copy_step() {
     // The step of the rows of a reading, as the recording computes it from the public limits:
     // the least common multiple of the step of the slices of the upload ring and of the step of
     // the rows of a copy of texels, each one at least.
-    let (upload, rows) = (
-        u64::from(limits.upload_align_bytes.max(1)),
-        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
-    );
-    let (mut divisor, mut rest) = (upload, rows);
-    while rest != 0 {
-        (divisor, rest) = (rest, divisor % rest);
-    }
-    let row = texel.next_multiple_of(upload / divisor * rows);
+    let row = texel.next_multiple_of(t3dd_math::integer::steps_multiple(
+        limits.upload_align_bytes.max(1),
+        limits.copy_row_pitch_align_bytes.max(1),
+    ));
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)
         .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-    serve_until(&card.device, "the ring becomes resident", || {
-        ring.is_ready(&card.device)
-    });
+    served_until(
+        || card.device.serve_objects(),
+        "the ring becomes resident",
+        || ring.is_ready(&card.device),
+    );
     let clear = card.render(&[ColorAttachment {
         target: TextureRegion::corner(texture),
         load: LoadAction::Clear(FIRST.0),
@@ -621,7 +617,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     };
     let report = card.encode_alone(|pass| pass.copy_texture(&copy));
     assert!(
-        report.skipped[SkipReason::Faulty as usize] == 1
+        report.skipped[SkipReason::Faulty.rank()] == 1
             && matches!(report.first_skip, Some(GpuError::OutOfBounds { .. })),
         "{report:?}"
     );
@@ -737,7 +733,7 @@ fn a_copy_into_a_part_of_a_texture_checks_its_rows_first() {
             extent: part,
         };
         let report = card.encode_alone(|pass| pass.copy_texture(&copy));
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{report:?}");
         report.first_skip
     };
     // A range one byte short of its last row.
@@ -853,14 +849,14 @@ fn a_copy_of_rows_into_a_depth_texture_is_a_blocked_path() {
         report
     };
     let blocked = |report: &EncodeReport, named: &str| {
-        report.skipped[SkipReason::PathBlocked as usize] == 1
+        report.skipped[SkipReason::PathBlocked.rank()] == 1
             && matches!(
                 report.first_skip,
                 Some(GpuError::PathBlocked { capability, .. }) if capability == named
             )
     };
     let faulty = |report: &EncodeReport| {
-        report.skipped[SkipReason::Faulty as usize] == 1
+        report.skipped[SkipReason::Faulty.rank()] == 1
             && matches!(report.first_skip, Some(GpuError::UsageMismatch { .. }))
     };
     // Every fault checked first: a path blocked only once the copy is right.
@@ -912,7 +908,7 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
         // The slot was never written: given up, free for the next read.
         let ticket = ticket.unwrap_or_else(|| panic!("a read of a texture is recorded"));
         assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
-        assert_eq!(report.skipped[SkipReason::Faulty as usize], 1, "{report:?}");
+        assert_eq!(report.skipped[SkipReason::Faulty.rank()], 1, "{report:?}");
         report.first_skip
     };
     let past = [EXTENT[0] + 1, EXTENT[1]];
@@ -922,15 +918,158 @@ fn a_read_of_a_texture_says_its_faults_in_the_order_of_the_reference() {
         "the region first: {outside:?}"
     );
     let unused = first_fault(unreadable, EXTENT);
-    assert!(
-        matches!(unused, Some(GpuError::UsageMismatch { .. })),
-        "the use before the format: {unused:?}"
+    assert_eq!(
+        unused,
+        Some(COPY_WITHOUT_SOURCE_USE),
+        "the use before the format, as the reference says it"
     );
     let other = first_fault(readable, EXTENT);
     assert!(
         matches!(other, Some(GpuError::InvalidDescription { .. })),
         "the format: {other:?}"
     );
+}
+
+/// A handle of a buffer read where its command names a texture, and a handle of a texture read
+/// where it names a buffer, are each skipped at fault by the refusal of the reference, a range or
+/// a place outside its resource (`OUTSIDE_ITS_RESOURCE`); each read as its command names it
+/// holds. Fault seen failing: a misuse of the layer in its own words (`gpu.usage_mismatch`), as
+/// Metal answered before `docs/design/gpu.md` amendment 56 line 2 bis.
+#[test]
+fn a_handle_of_another_sort_is_refused_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let buffer = card.buffer(BufferUsage::COPY_SOURCE);
+    let texture = card.texture(TextureFormat::Rgba8Unorm, TextureUsage::COPY_SOURCE);
+    card.settle();
+    let word = |kind, raw: t3dd_base::RawHandle| HandleWord {
+        kind,
+        index: raw.index(),
+        generation: raw.generation().get(),
+    };
+    let of_buffer = word(HandleKind::Buffer, buffer.raw());
+    let of_texture = word(HandleKind::Texture, texture.raw());
+    let metal = metal(&card.device);
+    let handles = card.device.handles();
+    assert_eq!(
+        metal.other_sort_refusals(&handles, of_buffer, of_texture),
+        [Some(SKIPPED_OUTSIDE_ITS_RESOURCE); 2],
+        "a buffer where a texture is named, then a texture where a buffer is named"
+    );
+    assert_eq!(
+        metal.other_sort_refusals(&handles, of_texture, of_buffer),
+        [None; 2],
+        "each handle read as its command names it"
+    );
+}
+
+/// A read back of a buffer without `COPY_SOURCE` is skipped at fault by the refusal of the
+/// reference, checked before the boundary; the same read of a buffer that may be copied from is
+/// encoded. Fault seen failing: the read handed to the boundary unchecked, which skipped it too
+/// but said its fault in its own words, after the case was taken, not in the order of the
+/// reference.
+#[test]
+fn a_read_of_a_buffer_without_copy_source_is_skipped_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    let readable = card.buffer(BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION));
+    card.settle();
+    let read = |buffer: BufferId| {
+        let mut ticket = None;
+        let report = card.encode_alone(|pass| {
+            ticket = pass
+                .read_back(
+                    &card.ring,
+                    ReadSource::Buffer(BufferRange {
+                        buffer: BufferRef::Buffer(buffer),
+                        offset: 0,
+                        bytes: BUFFER_BYTES,
+                    }),
+                )
+                .ok();
+        });
+        let ticket = ticket.unwrap_or_else(|| panic!("a read of a buffer is recorded"));
+        assert_eq!(card.ring.abandon(&card.device, ticket), Ok(()));
+        report
+    };
+    let refused = read(unreadable);
+    assert_eq!(refused.skipped[SkipReason::Faulty.rank()], 1, "{refused:?}");
+    assert_eq!(refused.first_skip, Some(COPY_WITHOUT_SOURCE_USE));
+    let encoded = read(readable);
+    assert_eq!(encoded.first_skip, None, "{encoded:?}");
+    assert_eq!(encoded.commands, 1, "{encoded:?}");
+}
+
+/// A copy between buffers is checked before the boundary, by the checks of the reference and in
+/// its order: the range read inside its buffer, the range written inside its buffer, the use of
+/// the source, the use of the destination, the two ranges apart in one buffer; each refused by
+/// the refusal of the reference, a copy that holds encoded. Fault seen failing: the copy handed
+/// to the boundary unchecked, its faults said in the boundary's own words.
+#[test]
+fn a_copy_between_buffers_is_refused_as_on_the_reference() {
+    let Some(mut card) = Card::open() else {
+        return;
+    };
+    let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+    let unreadable = card.buffer(BufferUsage::COPY_DESTINATION);
+    let unwritable = card.buffer(BufferUsage::COPY_SOURCE);
+    let either = card.buffer(both);
+    let other = card.buffer(both);
+    card.settle();
+    let half = BUFFER_BYTES / 2;
+    let copy = |from: BufferId, offset: u64, bytes: u64, (to, to_offset): (BufferId, u64)| {
+        card.encode_alone(|pass| {
+            pass.copy_buffer(&BufferCopy {
+                from: BufferRange {
+                    buffer: BufferRef::Buffer(from),
+                    offset,
+                    bytes,
+                },
+                to,
+                to_offset,
+            });
+        })
+    };
+    let refusals = [
+        // The range read first, before any use.
+        (
+            copy(unreadable, half, BUFFER_BYTES, (unwritable, 0)),
+            OUTSIDE_ITS_RESOURCE,
+        ),
+        // The range written, before any use.
+        (
+            copy(unreadable, 0, half, (unwritable, half + 1)),
+            OUTSIDE_ITS_RESOURCE,
+        ),
+        // The source, before the destination.
+        (
+            copy(unreadable, 0, half, (unwritable, 0)),
+            COPY_WITHOUT_SOURCE_USE,
+        ),
+        (
+            copy(either, 0, half, (unwritable, 0)),
+            COPY_WITHOUT_DESTINATION_USE,
+        ),
+        (copy(either, 0, half, (either, half / 2)), COPY_OVERLAPPING),
+    ];
+    for (at, (report, refusal)) in refusals.iter().enumerate() {
+        assert_eq!(
+            report.skipped[SkipReason::Faulty.rank()],
+            1,
+            "{at}: {report:?}"
+        );
+        assert_eq!(report.first_skip, Some(*refusal), "{at}");
+    }
+    for apart in [
+        copy(either, 0, half, (either, half)),
+        copy(either, 0, half, (other, half)),
+    ] {
+        assert_eq!(apart.first_skip, None, "{apart:?}");
+        assert_eq!(apart.commands, 1, "{apart:?}");
+    }
 }
 
 #[test]
@@ -954,12 +1093,11 @@ fn rings_let_go_keep_their_rank_until_their_buffer_is_given_back() {
     }
     assert!(released > 0, "a ring is made");
     // Their buffers given back by the service points, their ranks are free again.
-    let deadline = Instant::now() + PATIENCE;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffers are given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffers are given back",
+        || metal.rings.pending() == 0,
+    );
     assert!(metal.create_readback_ring(1, READ_SLOT_BYTES).is_ok());
 }
 
@@ -1066,42 +1204,6 @@ fn a_switch_back_to_a_retired_ring_is_refused() {
     assert!(metal.upload_write(0, 1, &mut |_| {}).is_ok());
 }
 
-/// `a_switch_to_the_ring_in_use_is_refused` (`docs/design/gpu.md` amendment 25 line 3): the ring
-/// in use is never switched to, refused by `gpu.usage_mismatch` with nothing changed: a next slice
-/// is still taken from it. Fault seen failing: the refusal taken out, the ring retired and
-/// published retired, the next slice refused.
-#[test]
-fn a_switch_to_the_ring_in_use_is_refused() {
-    let Some(device) = open(&DeviceOptions::default()) else {
-        return;
-    };
-    let metal = metal(&device);
-    let regions = u64::try_from(metal.upload_regions.get()).unwrap_or(u64::MAX);
-    let desc = buffer_desc(
-        regions * READ_SLOT_BYTES,
-        MemoryKind::Upload,
-        BufferUsage::COPY_SOURCE,
-    );
-    let ring = metal
-        .create(&CreateRequest::Buffer {
-            desc: &desc,
-            at: None,
-            upload_ring: true,
-        })
-        .unwrap_or_else(|error| panic!("an upload ring: {error:?}"));
-    assert_eq!(metal.switch_upload_ring(ring), Ok(RegionOutcome::Opened));
-    assert_eq!(metal.open_upload_region(0, None), Ok(RegionOutcome::Opened));
-    assert_eq!(metal.upload_write(0, 16, &mut |_| {}), Ok(0));
-    assert_eq!(
-        metal.switch_upload_ring(ring),
-        Err(GpuError::UsageMismatch {
-            what: "a switch to the upload ring in use"
-        })
-    );
-    let next = metal.upload_write(0, 16, &mut |_| {});
-    assert!(next.is_ok_and(|offset| offset > 0), "{next:?}");
-}
-
 /// `a_heap_footprint_is_what_metal_makes` (`docs/design/gpu.md` amendment 21 line 8 (d), amendment
 /// 25 line 1), through the layer: for heaps of one byte, a page less one, a page more one and
 /// 64 MiB more one, the footprint is the bytes Metal made, the budget takes them and gets them back
@@ -1129,9 +1231,11 @@ fn a_heap_footprint_is_what_metal_makes() {
         assert_eq!(made, Some(footprint.bytes), "{bytes} bytes asked");
         assert_eq!(device.memory_status().taken_bytes, before + footprint.bytes);
         assert_eq!(device.destroy(DeviceObject::Heap(heap)), Ok(()));
-        serve_until(&device, "the heap is given back", || {
-            device.resource(DeviceObject::Heap(heap)).is_none()
-        });
+        served_until(
+            || device.serve_objects(),
+            "the heap is given back",
+            || device.resource(DeviceObject::Heap(heap)).is_none(),
+        );
         assert_eq!(device.memory_status().taken_bytes, before, "given back");
     }
     assert_eq!(device.memory_report().heaps_past_footprint, 0);
@@ -1308,7 +1412,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         scope.spawn(|| {
             let _ = said.send(metal.release(heap));
         });
-        let released = heard.recv_timeout(PATIENCE);
+        let released = heard.recv_timeout(TEST_WAIT_LIMIT);
         // The placement ends: a release that waited for it ends too.
         drop(placing);
         released
@@ -1316,12 +1420,11 @@ fn a_heap_retire_never_waits_for_a_placement() {
     assert_eq!(released, Ok(Err(NotYet)), "the release comes again at once");
     drop(held);
     // The placement ended, the heap is given back at a service point.
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(heap) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the heap is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the heap is given back",
+        || metal.release(heap) == Ok(Released::Gone),
+    );
 }
 
 #[test]
@@ -1359,7 +1462,7 @@ fn a_placement_into_a_full_table_names_its_kind() {
         Some(GpuError::TableFull {
             table: "buffers",
             capacity: buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         })
     );
 }
@@ -1377,12 +1480,11 @@ fn a_release_waits_for_the_retirement_the_boundary_took() {
     assert!(matches!(metal.objects().find(slot), Found::Live(_)));
     metal.objects().end_marking(slot, false);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
 }
 
 /// Releases `slot`, retired, at service points until it is gone: the slot of the boundary it
@@ -1396,12 +1498,11 @@ fn release_to_the_end(metal: &MetalDevice, slot: NativeSlot) -> bridge::NativeSl
     };
     drop(held);
     assert_eq!(metal.retire(slot), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.release(slot) != Ok(Released::Gone) {
-        assert!(Instant::now() < deadline, "the object is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the object is given back",
+        || metal.release(slot) == Ok(Released::Gone),
+    );
     native
 }
 
@@ -1450,12 +1551,11 @@ fn an_object_the_boundary_gave_back_already_is_gone() {
     assert_eq!(metal.rings.pending(), 1);
     // Retired, it is given back at a service point, and nothing is left held back.
     assert_eq!(metal.bridge().retire(live), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
-    while metal.rings.pending() != 0 {
-        assert!(Instant::now() < deadline, "the buffer is given back");
-        let _ = metal.service();
-        std::thread::yield_now();
-    }
+    served_until(
+        || metal.service(),
+        "the buffer is given back",
+        || metal.rings.pending() == 0,
+    );
 }
 
 #[test]
@@ -1505,7 +1605,7 @@ fn refusals_say_what_only_their_caller_knows() {
         Some(GpuError::TableFull {
             table: "textures",
             capacity: textures,
-            setting: "gpu.objects.max_textures",
+            setting: GpuHandleSettings::MAX_TEXTURES_NAME,
         })
     );
 }
@@ -1542,7 +1642,7 @@ fn a_refusal_without_its_caller_names_no_value() {
         GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: metal.pools_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         }
     );
     assert_eq!(
@@ -1619,7 +1719,7 @@ fn a_wait_is_reached_at_once_and_times_out_never_before_its_deadline() {
     let queue = device.queues().native(QueueRole::Main);
     let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
     reach(&device, QueueRole::Main, value);
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let reached = metal.wait_any(&[NativeWait { queue, value }], NanoDuration(0));
     assert_eq!(
         reached,
@@ -1660,7 +1760,7 @@ fn posed_from_another_thread(
             let outcome = metal.wait_any(armed, long);
             (outcome, Instant::now())
         });
-        let in_the_box = Instant::now() + PATIENCE;
+        let in_the_box = Instant::now() + TEST_WAIT_LIMIT;
         while !metal.watch.is_waiting() {
             assert!(Instant::now() < in_the_box, "the watch thread waits");
             std::thread::yield_now();
@@ -1777,7 +1877,7 @@ fn a_second_waiter_arms_then_the_bound_thread_takes_its_notification() {
     }];
     let short = NanoDuration::from_duration(SHORT_DEADLINE);
     // This thread sleeps once, and is the bound one: a wake left by the opening is taken first.
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while watch.wait_any(metal, &after, short) != WaitOutcome::TimedOut {
         assert!(Instant::now() < deadline, "the bound thread sleeps");
     }
@@ -1855,7 +1955,7 @@ fn metal_watch_wakes_on_first_queue() {
         },
     ];
     let watch = &metal.watch;
-    let deadline = NanoDuration::from_duration(PATIENCE);
+    let deadline = NanoDuration::from_duration(TEST_WAIT_LIMIT);
     let ready = Barrier::new(2);
     let (ended, posed, value) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
@@ -1870,7 +1970,7 @@ fn metal_watch_wakes_on_first_queue() {
         });
         ready.wait();
         // The value is submitted once the notification of the copy queue is armed.
-        let armed_by = Instant::now() + PATIENCE;
+        let armed_by = Instant::now() + TEST_WAIT_LIMIT;
         while watch.armed_at(copy) != Some(next_copy) {
             assert!(Instant::now() < armed_by, "the copy queue is armed");
             std::thread::yield_now();
@@ -2002,10 +2102,14 @@ fn background_wait_on_its_own_queue_begins_with_a_cut() {
                 .create_buffer(&buffer_desc(BUFFER_BYTES, MemoryKind::Device, both), None)
                 .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
         });
-        serve_until(&device, "the buffers become resident", || {
-            made.iter()
-                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                made.iter()
+                    .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
         let value = submit_in_background(&device, QueueRole::Main, &[], &[]);
         let mut pass = device
             .begin_copy(&PassHeader::on(2, role, PassRegion::without()))
@@ -2069,7 +2173,7 @@ fn export_after_a_fresh_ring_is_read_whole() {
             .device
             .create_readback_ring(1, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a fresh ring: {error:?}"));
-        let deadline = Instant::now() + PATIENCE;
+        let deadline = Instant::now() + TEST_WAIT_LIMIT;
         while !ring.is_ready(&card.device) {
             assert!(Instant::now() < deadline, "the ring becomes ready");
             waited += 1;
@@ -2137,9 +2241,11 @@ fn a_cut_owed_orders_the_next_image() {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || device.buffer_state(filled) == ResourceState::Ready && ring.is_ready(&device),
+        );
         let mut images = images(&device);
         let head_cuts = || {
             metal(&device)
@@ -2248,12 +2354,16 @@ impl Folded {
         let ring = device
             .create_readback_ring(READ_SLOTS, READ_SLOT_BYTES)
             .unwrap_or_else(|error| panic!("a ring of reading back: {error:?}"));
-        serve_until(&device, "the objects become resident", || {
-            [shared, source, small]
-                .iter()
-                .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
-                && ring.is_ready(&device)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the objects become resident",
+            || {
+                [shared, source, small]
+                    .iter()
+                    .all(|texture| device.texture_state(*texture) == ResourceState::Ready)
+                    && ring.is_ready(&device)
+            },
+        );
         let images = images(&device);
         Some(Self {
             device,
@@ -2546,7 +2656,7 @@ fn a_background_round_allocates_nothing() {
     reach(&card.device, QueueRole::Main, point.value);
     assert_eq!(counted.count_total, 0, "the allocations of a round");
     // The reading of the round, its case taken by `read_slot`.
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     let mut ticket = ticket;
     let taken = loop {
         let mut outcome = None;
@@ -2632,7 +2742,7 @@ fn metal_memory_says_what_the_card_holds() {
         "held: {before} before, {made} after"
     );
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while device.serve_objects().released == 0 {
         assert!(Instant::now() < deadline, "the buffer is given back");
         std::thread::yield_now();
@@ -2719,10 +2829,14 @@ fn the_native_table_follows_the_epochs() {
         .unwrap_or_else(|error| panic!("a buffer: {error:?}"));
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
     let mut reached = None;
-    serve_until(&device, "the epoch reached rises past a retirement", || {
-        reached = device.native_table().reached_epoch;
-        reached.is_some_and(|reached| reached > epoch)
-    });
+    served_until(
+        || device.serve_objects(),
+        "the epoch reached rises past a retirement",
+        || {
+            reached = device.native_table().reached_epoch;
+            reached.is_some_and(|reached| reached > epoch)
+        },
+    );
     // No service point since that reading: the boundary is still at its epoch.
     assert_eq!(
         reached,
@@ -2749,4 +2863,24 @@ fn a_refused_service_point_leaves_its_resources_to_the_next() {
         "the next one that serves says them"
     );
     assert_eq!(awaiting.load(Ordering::SeqCst), 0, "said once");
+}
+
+/// `the_realization_says_which_display_it_drives` (`docs/design/gpu.md` amendment 50): under
+/// macOS, the device answers through the layer what the boundary asks the system, display by
+/// display, rather than leaving the answer to the displays of the listing, empty under Metal: a key
+/// no display has and the null display are driven by none. Fault seen failing: the realization
+/// that says nothing (`None`, the layer finding no display listed).
+#[test]
+#[cfg(target_os = "macos")]
+fn the_realization_says_which_display_it_drives() {
+    let Some(device) = open(&DeviceOptions::default()) else {
+        return;
+    };
+    for key in [0, u64::MAX] {
+        assert_eq!(
+            device.drives_display(t3dd_base::DisplayKey(key)),
+            Some(false),
+            "the display {key}"
+        );
+    }
 }

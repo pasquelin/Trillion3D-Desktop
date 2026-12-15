@@ -33,7 +33,7 @@ use super::tile::draw_picture_line;
 use super::{Event, Intent, Key, Look, Rect, TileSpec, paint};
 use crate::canvas::{Canvas, Pixel};
 use crate::icons::Icon;
-use crate::numbers::{HALVES, PERMILLE, TWICE};
+use crate::numbers::{PERMILLE, TWICE, centred_in};
 use crate::text::{Cut, Text};
 
 /// A line of a list.
@@ -241,13 +241,7 @@ impl View {
     /// cut there, neither drawn over the edge of the list nor found under the pointer: the one
     /// bound of the drawing, the press and the move.
     fn shown(&self, look: &Look) -> Rect {
-        let pad = look.menu_padding;
-        Rect::new(
-            self.rect.x,
-            self.rect.y + pad,
-            self.rect.w,
-            (self.rect.h - TWICE * pad).max(0),
-        )
+        self.rect.inset_y(look.menu_padding)
     }
 
     /// A list at `rect` that does not scroll (a submenu).
@@ -633,6 +627,13 @@ impl Menu {
 
     /// Where the line `index` of the list of `lines` lies in its surface, `size` large, if it is
     /// seen there (the self-test points at it).
+    // An aid of the self-test of the editor, behind its feature alone, without the barrier of the
+    // debug assertions: the self-test plays in `--release`, and none but it reads its aids.
+    #[cfg(any(
+        test,
+        all(feature = "test-support", debug_assertions),
+        feature = "self-test"
+    ))]
     pub fn line_rect(
         &self,
         look: &Look,
@@ -758,8 +759,7 @@ impl Menu {
                 content = row.bottom() + pad;
             }
         }
-        let most = (content - rect.h).max(0);
-        let mut offset = self.scroll.offset.clamp(0, most);
+        let mut offset = super::scroll::bounded(self.scroll.offset, content, rect.h);
         if let Some((top, bottom)) = lit_span {
             if top < offset {
                 offset = top;
@@ -769,7 +769,7 @@ impl Menu {
         }
         View {
             rect,
-            offset: offset.clamp(0, most),
+            offset: super::scroll::bounded(offset, content, rect.h),
             content,
         }
     }
@@ -1194,7 +1194,7 @@ fn draw_entry(
         MenuEntry::Separator => {
             let width = row.w * look.menu_rule_share / PERMILLE;
             canvas.fill(
-                row.x + (row.w - width) / HALVES,
+                row.centred_x(width),
                 row.y + look.menu_padding,
                 width,
                 look.edge,
@@ -1252,15 +1252,15 @@ fn draw_line(
     };
     let ink = look.faded(ink, item.disabled);
     let mut x = row.x + look.field_padding;
-    let glyph_top = row.y + (row.h - look.glyph_row) / HALVES;
+    let glyph_top = row.centred_y(look.glyph_row);
     if columns.ticks {
         if item.tick == Some(true) {
             let side = look.glyph_small;
             text.icon(
                 canvas,
                 Icon::Check,
-                x + (look.glyph_row - side) / HALVES,
-                row.y + (row.h - side) / HALVES,
+                centred_in(x, look.glyph_row, side),
+                row.centred_y(side),
                 side,
                 ink,
             );

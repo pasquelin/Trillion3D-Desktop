@@ -159,7 +159,7 @@ pub(super) fn use_after_destroy(stage: &mut Stage<'_>) -> Result<CaseOutcome, Ca
     let value = stage.submit(QueueRole::Main, batch, &[])?;
     stage.reach(QueueRole::Main, value)?;
     holds(
-        report.skipped[SkipReason::UseAfterDestroy as usize] == 1,
+        report.skipped[SkipReason::UseAfterDestroy.rank()] == 1,
         "a command naming a buffer destroyed is skipped and counted",
     )?;
     let bytes = stage.read(ticket, BUFFER_BYTES)?;

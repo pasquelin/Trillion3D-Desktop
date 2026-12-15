@@ -7,7 +7,7 @@
 
 use core::sync::atomic::Ordering;
 
-use super::take::helper_takes_after_post;
+use super::take::{cap_has_room, helper_takes_after_post, wake_for_waited_token};
 use super::{Family, Occupant, Shared, TaskError, unpark_participant};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, Posted, TaskKind, TaskPayload, TaskTraits};
@@ -104,7 +104,49 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Band(Band::Service | Band::Deferred) | Shelf::Blocking(_) => {
             notify(shared, Family::Service, start);
         }
+        Shelf::Waited | Shelf::WaitedUncapped => {
+            wake_for_waited(shared, start, shelf == Shelf::Waited);
+        }
+        Shelf::Indivisible => {
+            // A worker of service takes it at once; without any, an attached participant takes it
+            // between two runs only: woken now when no run is open, by the close of the last run
+            // otherwise. The token pushed, a barrier, then the look at the runs, as the close has
+            // between its write and its look.
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if super::take::indivisible_takeable(shared) {
+                notify(shared, Family::Service, start);
+            }
+        }
     }
+}
+
+/// A token went onto `shelf`, one of the two shelves of the waited steps, or into its list of
+/// resumes (P1): its count goes up (P2), then, when `wake`, who takes it is woken (P3 to P5).
+/// Only a waited worker that posts again the step it just played leaves `wake` off: it looks at
+/// the shelves itself next, before any sleep, counted free again (amendment 42 point 5 (h), (P)).
+pub(crate) fn waited_posted(shared: &Shared, shelf: Shelf, start: usize, wake: bool) {
+    // P2. `SeqCst`: the write a take reads at T3 and T4, and a sleep (S) in its last look.
+    shared.waited_count(shelf).fetch_add(1, Ordering::SeqCst);
+    if wake {
+        notify_shelf(shared, shelf, start, false);
+    }
+}
+
+/// P3 to P5 of the post of a waited step (amendment 42 point 5 (h)): a barrier, then the free
+/// waited workers read, and the cap when the step holds a place of it (`capped`). No place under
+/// the cap for such a step: nobody is woken — the release of a place wakes (R). Otherwise a
+/// waited worker free: one asleep is woken, one that searches sees the token in its take (T3) or
+/// in the last look of its sleep (S); none free: a sleeper of service, as for a blocking task
+/// before the amendment.
+fn wake_for_waited(shared: &Shared, start: usize, capped: bool) {
+    // P3. The count of P2 before the reads below, as T2 orders T1 before T3 and T4.
+    core::sync::atomic::fence(Ordering::SeqCst);
+    // P4.
+    if capped && !cap_has_room(shared) {
+        return;
+    }
+    // P5.
+    wake_for_waited_token(shared, start);
 }
 
 /// Where a reference of a task went (`route`).
@@ -142,9 +184,9 @@ pub(crate) fn route(
             // Its own queue from inside a task only: a launcher may never come back to it
             // (amendment 25 point 16).
             if matches!(poster, Poster::Participant(_))
-                && slot.queues[band.index()].push(task).is_ok()
+                && slot.queues[band.rank()].push(task).is_ok()
             {
-                shared.band_masks[band.index()].insert_owned(place);
+                shared.band_masks[band.rank()].insert_owned(place);
                 if wake
                     || !matches!(
                         slot.occupant(),
@@ -174,18 +216,56 @@ pub(crate) fn route(
                 }
                 return Route::Refused;
             }
-            let start = match poster {
-                Poster::Participant(place) | Poster::Launcher(place) => place,
-                // Spread over the sleepers: by the slot of the reserve, or of the graph.
-                Poster::Outside => task
-                    .pool_slot()
-                    .or_else(|| task.graph_work().map(|graph| graph.slot()))
-                    .map_or(0, |slot| slot as usize),
-            };
-            notify_shelf(shared, shelf, start, false);
+            notify_shelf(shared, shelf, start_of(poster, task), false);
             Route::Queued
         }
     }
+}
+
+/// Where the wake of a task posted by `poster` on a global shelf starts: the poster's place;
+/// from outside, spread over the sleepers by the slot of the reserve, or of the graph.
+#[inline]
+fn start_of(poster: Poster, task: TaskRef) -> usize {
+    match poster {
+        Poster::Participant(place) | Poster::Launcher(place) => place,
+        Poster::Outside => task
+            .pool_slot()
+            .or_else(|| task.graph_work().map(|graph| graph.slot()))
+            .map_or(0, |slot| slot as usize),
+    }
+}
+
+/// The shelf of the waited steps of work a person waits for, `blocking` as its traits say, while
+/// a waited worker lives (amendment 51 point 4): under the cap of the blocking tasks only
+/// when it blocks and the service family has workers — without them nothing holds a place of
+/// that cap (amendment 42 point 5 (d)). The one rule of the steps of a job and of the tasks of
+/// the reserve; `None` while no waited worker lives.
+#[inline]
+pub(crate) fn waited_shelf(shared: &Shared, blocking: bool) -> Option<Shelf> {
+    if shared.waited_live.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    Some(Shelf::waited(
+        blocking && shared.family_size(Family::Service) > 0,
+    ))
+}
+
+/// Puts a task a person waits for (`TaskTraits::waited`) on a shelf of the waited steps — the
+/// one under the cap of the blocking tasks when it blocks, the other otherwise —, when a waited
+/// worker lives (amendment 42 point 5 (b), (f)) and the shelf has room: P1, then its count and
+/// the wake of who takes it (P2 to P5, `waited_posted`). Whether it went there; otherwise the
+/// caller routes it as its traits say, never refused for this shelf. Read only for a task posted
+/// `waited`: nothing more for the others.
+#[inline]
+fn post_waited(shared: &Shared, task: TaskRef, blocking: bool, poster: Poster) -> bool {
+    let Some(shelf) = waited_shelf(shared, blocking) else {
+        return false;
+    };
+    if shared.globals.push(shelf, task).is_err() {
+        return false;
+    }
+    waited_posted(shared, shelf, start_of(poster, task), true);
+    true
 }
 
 /// Posts the reference of a task of a graph in `band` (§3.6, §3.7), by the rules of `route`.
@@ -220,7 +300,7 @@ pub(crate) fn push_to_inbox(shared: &Shared, place: usize, bits: u64, band: Band
     else {
         return Inboxed::Gone;
     };
-    let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.index())) else {
+    let Some(queue) = inbox.as_ref().and_then(|queues| queues.get(band.rank())) else {
         return Inboxed::Gone;
     };
     if queue.push(bits).is_ok() {
@@ -254,6 +334,19 @@ pub(crate) fn post(
             return Err(TaskError::BlockingWithoutWorker);
         }
     }
+    let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
+    // A person waits for it: the waited workers, never a thread that plays images.
+    if traits.waited
+        && !band.is_frame()
+        && post_waited(
+            shared,
+            TaskRef::pooled(posted.slot),
+            traits.blocking,
+            poster,
+        )
+    {
+        return Ok(Placed::Queued(posted));
+    }
     // With `task.frame_helps_background = never`, background work of the frame family goes
     // to the background of service (amendment 6, point 8).
     let frame_helps = shared
@@ -261,7 +354,6 @@ pub(crate) fn post(
         .frame_helps_background
         .load(Ordering::Relaxed);
     let shelf = shelf_of(band, traits, frame_helps);
-    let posted = shared.pool.put(task).map_err(|_| TaskError::PoolFull)?;
     match route(
         shared,
         TaskRef::pooled(posted.slot),
@@ -343,6 +435,7 @@ mod tests {
         let frame_family = TaskTraits {
             blocking: false,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         assert_eq!(
             shelf_of(Band::Deferred, frame_family, true),
@@ -359,6 +452,7 @@ mod tests {
         let blocking = TaskTraits {
             blocking: true,
             family: Some(Family::Frame),
+            ..TaskTraits::default()
         };
         assert_eq!(
             shelf_of(Band::Deferred, blocking, false),

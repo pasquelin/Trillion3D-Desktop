@@ -6,7 +6,7 @@
 use t3dd_base::RawHandle;
 use t3dd_command::CommandError;
 
-use crate::backend::surface::PresentMode;
+use crate::backend::surface::PresentModes;
 use crate::commands::read::gpu_refusal;
 use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
@@ -74,16 +74,15 @@ fn last_output(device: &GpuDevice, handle: &str) -> Result<TextureId, CommandErr
     Ok(output)
 }
 
-/// The names of the modes of the mask `modes`.
-fn mode_names(modes: u8) -> Vec<String> {
-    PresentMode::ALL
-        .iter()
-        .filter(|mode| modes & mode.bit() != 0)
+/// The names of the modes of `modes`.
+fn mode_names(modes: PresentModes) -> Vec<String> {
+    modes
+        .members()
         .map(|mode| mode.as_str().to_owned())
         .collect()
 }
 
-#[t3dd_command::command_set(module = "gpu")]
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         CommandError, ControlCtx, JobCtx, JobStep, NoArgs, ObserveCtx, Plan, Prepared,
@@ -93,7 +92,7 @@ mod set {
     use crate::commands::memory::{ResourceSort, handle_text, observe_device};
     use crate::commands::read::{
         HANDLE_ARG_MAX_BYTES, PATH_ARG_MAX_BYTES, PngExported, device_of_job, export_path,
-        export_png, hand_the_device,
+        export_png, hand_the_device, png_export_plan,
     };
     use crate::surface::table::AcquireBound;
 
@@ -371,15 +370,10 @@ mod set {
         args: &SurfaceExportArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let path = export_path(&args.path)?;
-        Ok(Plan {
-            summary: format!(
-                "the last image {} presented would be written as a PNG file at {}; a file present there kept in the common store of copies",
-                args.surface,
-                path.to_text()
-            ),
-            ..Plan::default()
-        })
+        png_export_plan(
+            format_args!("the last image {} presented", args.surface),
+            &args.path,
+        )
     }
 }
 
@@ -391,7 +385,7 @@ mod tests {
 
     use super::*;
     use crate::backend::DeviceOptions;
-    use crate::backend::surface::SurfaceDesc;
+    use crate::backend::surface::{PresentMode, SurfaceDesc};
     use crate::commands::read::{deadline_of, texture_png};
     use crate::memory::kinds::DeviceObject;
     use crate::model::error::codes;
@@ -475,6 +469,12 @@ mod tests {
             code_of(last_output(&device, "texture:0v1")),
             Some(t3dd_command::codes::INVALID_ARGUMENTS)
         );
-        assert_eq!(mode_names(0b1001), ["fifo", "immediate"]);
+        assert_eq!(
+            mode_names(PresentModes::of(&[
+                PresentMode::Immediate,
+                PresentMode::Fifo
+            ])),
+            ["fifo", "immediate"]
+        );
     }
 }

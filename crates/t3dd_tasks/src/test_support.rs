@@ -3,15 +3,15 @@
 //! docs/design/ordonnanceur.md amendment 40 points 1 and 2, amendment 41 point 4; core.md
 //! amendment 39 point 1): the configuration and the scheduler of the tests, the scheduler without
 //! workers, the port of end that keeps what comes back, the exclusive node of a closure and the
-//! one that finishes, a graph compiled, bound and installed, and the threads without the
-//! timekeeper, each written once.
+//! one that finishes, the parallel nodes that do nothing, always panic or panic as they bind, a
+//! graph compiled, bound and installed, and the threads without the timekeeper, each written once.
 //!
 //! Exception (1) of the rule, named by ordonnanceur.md amendment 40 point 1: the module is
 //! declared under `cfg(any(test, feature = "test-support"))` alone, and
 //! [`SchedulerConfig::for_tests`] with the constants it reads has only that condition, because
-//! the tests of `t3dd_gpu_metal` will build their configuration by it under the profile
-//! `bridge-alloc`, which turns the debug assertions off to count the allocations, once they
-//! build the graph of the images themselves (docs/design/gpu.md amendment 34 line 4). Every other
+//! the tests of `t3dd_gpu_metal` build their configuration by it under the profile
+//! `bridge-alloc`, which turns the debug assertions off to count the allocations, as they build
+//! the graph of the images themselves (docs/design/gpu.md amendment 34 line 4). Every other
 //! aid lives in `aids`, declared under the two barriers of the rule, and is re-exported here.
 
 use crate::{Count, SchedulerConfig, TaskSettings};
@@ -33,10 +33,11 @@ const TEST_ARENA_BYTES: usize = 64 << 10;
 
 // Exception (1) of the rule (ordonnanceur.md amendment 40 point 1): under the barrier of the
 // module alone, for the profile `bridge-alloc`, without debug assertions, under which the tests
-// of `t3dd_gpu_metal` will build their scheduler by it (gpu.md amendment 34 line 4).
+// of `t3dd_gpu_metal` build their scheduler by it (gpu.md amendment 34 line 4).
 impl SchedulerConfig {
     /// The configuration of a scheduler of the tests: the speed probe off, `frame` workers of
-    /// frame and `service` of service, as many places as they and one more thread take (never
+    /// frame and `service` of service and no waited worker (`task.waited_workers`, a test of
+    /// the waited workers asks them), as many places as they and one more thread take (never
     /// fewer than the lowest bound of `task.max_participants`), small stacks and arenas. A test
     /// that needs another field changes it on the value given back. The places of participant
     /// never grow once the scheduler started: a test that grows a family in play foresees its
@@ -45,6 +46,7 @@ impl SchedulerConfig {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(frame),
             service_workers: Count::Set(service),
+            waited_workers: 0,
             max_participants: Count::Set(
                 frame
                     .saturating_add(service)

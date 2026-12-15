@@ -42,10 +42,11 @@ use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::index_of;
 use crate::entity::world::{
-    World, WorldCells, changes_bits, link_records, relocate_moved, replaces_held, step_archetype,
-    step_companions,
+    World, WorldCells, arrive_adding, changes_bits, link_records, relocate_moved, replaces_held,
+    step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
+use crate::held::BYTE_BITS;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
@@ -54,9 +55,6 @@ use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap};
 use crate::storage::{Change, RefTally, ReplaySource, SinkParts, StoreOp, ValueAt};
-
-/// Fixed (math): the bits of a byte, by which the room of a set of bits is counted in bytes.
-const BYTE_BITS: usize = u8::BITS as usize;
 
 /// One insertion, as the plan reads it.
 #[derive(Clone, Copy)]
@@ -115,22 +113,42 @@ impl ApplyReport {
 /// The entities that changed place in the application being made, for the observers of the
 /// structure that ask for them (docs/design/ecs.md amendment 27 point 12): moved to another
 /// archetype or group, or into the row of an entity that left. Written only once an observer
-/// asked: a world where none asks writes no entry, and pays one test of a flag per move.
+/// asked: a world where none asks writes no entry, and pays one test of a flag per move. The
+/// keeper of the hierarchy, which every world holds, asks only while its table holds a node
+/// (`keeper_rests`): a world without a tree writes no entry either.
 #[derive(Default)]
 pub(crate) struct MovedEntities {
-    asked: bool,
+    /// The observers registered that ask.
+    askers: u32,
+    /// Whether the keeper of the hierarchy, one of the askers, asks nothing for now.
+    keeper_resting: bool,
+    /// Whether a move writes its entity: some asker does not rest.
+    writing: bool,
     entities: Vec<EntityHandle>,
 }
 
 impl MovedEntities {
     /// An observer asks for the list: from now on each move writes its entity.
     pub(crate) fn ask(&mut self) {
-        self.asked = true;
+        self.askers = self.askers.saturating_add(1);
+        self.follow_askers();
+    }
+
+    /// The keeper of the hierarchy rests (its table holds no node) or asks again: a move writes
+    /// its entity while some other asker asks, or the keeper does.
+    pub(crate) fn keeper_rests(&mut self, resting: bool) {
+        self.keeper_resting = resting;
+        self.follow_askers();
+    }
+
+    /// Whether a move writes its entity, from the askers.
+    fn follow_askers(&mut self) {
+        self.writing = self.askers > u32::from(self.keeper_resting);
     }
 
     /// `entity` changed place, written when an observer asks.
     pub(crate) fn note(&mut self, entity: EntityHandle) {
-        if self.asked {
+        if self.writing {
             self.entities.push(entity);
         }
     }
@@ -243,6 +261,16 @@ pub(crate) struct ApplyState {
     /// The companions a creation adds (amendment 27 point 15), with the declaration of the
     /// type that asks.
     companions: Vec<(&'static ComponentDecl, ComponentKey)>,
+    /// The dense types of a creation, companions included, sorted: the set its archetype is
+    /// reached by at once (docs/design/ecs.md amendment 54).
+    adding: Vec<ComponentKey>,
+    /// The types a creation gives, one bit per type, only while it is read: a type given twice
+    /// is refused when it is read (amendment 54). Empty between two creations.
+    given: BitSet,
+    /// The walks of the types of a creation in search of a type given twice, counted for the
+    /// tests only.
+    #[cfg(test)]
+    double_walks: u64,
     /// The queues of companions the plan filled in the lane of the block being planned, and
     /// those it made there: named in the lane at the end of the block, for the application to
     /// empty them.
@@ -264,9 +292,17 @@ pub(crate) struct ApplyState {
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
-/// (`World::rekey`): a place for the steps of each store, by new key, and the set of the
-/// stores touched when the one the world has is too small.
-pub(crate) type ApplyRoom = (Vec<Vec<StoreOp>>, Option<BitSet>);
+/// (`World::rekey`): a place for the steps of each store, by new key, and each set of bits or
+/// list by type the world has too small.
+pub(crate) struct ApplyRoom {
+    ops: Vec<Vec<StoreOp>>,
+    /// The set of the stores touched.
+    touched: Option<BitSet>,
+    /// The set of the types a creation gives.
+    given: Option<BitSet>,
+    /// The list of the queues of companions a block fills, a place per type.
+    filled: Option<Vec<ComponentKey>>,
+}
 
 impl ApplyState {
     /// The room its lists need for `types` types at new keys, made by the first phase of
@@ -277,21 +313,36 @@ impl ApplyState {
         if self.ops.is_empty() {
             return None;
         }
-        let touched = (self.touched_set.capacity() < types).then(|| BitSet::with_capacity(types));
-        Some(((0..types).map(|_| Vec::new()).collect(), touched))
+        let room = |set: &BitSet| (set.capacity() < types).then(|| BitSet::with_capacity(types));
+        Some(ApplyRoom {
+            ops: (0..types).map(|_| Vec::new()).collect(),
+            touched: room(&self.touched_set),
+            given: room(&self.given),
+            filled: (self.filled.keys.capacity() < types).then(|| Vec::with_capacity(types)),
+        })
     }
 
     /// Follows the new keys of `map`, in the second phase of `World::rekey`: the steps of each
     /// store, empty out of an application, take the place of their type at its new key in the
-    /// room `room_for` made, and the set of the stores touched takes the one made beside, if
-    /// any. The first application after it finds for each store the room it had, and
-    /// allocates nothing more than before. Only exchanges: nothing that can fail, nothing
-    /// allocated.
+    /// room `room_for` made, and each set of bits by type takes the one made beside, if any.
+    /// The first application after it finds for each store the room it had, and allocates
+    /// nothing more than before. Only exchanges: nothing that can fail, nothing allocated.
     pub(crate) fn rekey(&mut self, map: &KeyMap, room: ApplyRoom) {
-        let (ops, touched) = room;
+        let ApplyRoom {
+            ops,
+            touched,
+            given,
+            filled,
+        } = room;
         map.take_components(&mut self.ops, ops);
         if let Some(touched) = touched {
             self.touched_set = touched;
+        }
+        if let Some(given) = given {
+            self.given = given;
+        }
+        if let Some(filled) = filled {
+            self.filled.keys = filled;
         }
     }
 
@@ -338,11 +389,13 @@ impl ApplyState {
             bytes(&self.to_columns),
             bytes(&self.asking),
             bytes(&self.companions),
+            bytes(&self.adding),
             bytes(&self.filled.keys),
             bytes(&self.applied),
             // One bit per entry of each set of bits.
             self.doomed.capacity() / BYTE_BITS,
             self.touched_set.capacity() / BYTE_BITS,
+            self.given.capacity() / BYTE_BITS,
         ];
         let total = lists
             .iter()
@@ -371,10 +424,12 @@ impl ApplyState {
         self.occupied_links = Vec::new();
         self.occupied_keyed = Vec::new();
         self.doomed = BitSet::default();
+        self.given = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
         self.asking = Vec::new();
         self.companions = Vec::new();
+        self.adding = Vec::new();
         self.filled.keys = Vec::new();
         self.applied = Vec::new();
         held
@@ -496,6 +551,24 @@ fn created(op: Op) -> Option<(u32, u32, bool)> {
 /// The queue of one type of a lane, held in exclusive mode while a replay reads it.
 type HeldQueue<'a> = AtomicRefMut<'a, Option<Box<dyn ValueQueue>>>;
 
+/// The queue of `key` among `values`, kept borrowed in `held` under `owner`: borrowed again only
+/// when the owner changes, so that a run of values of one owner borrows once.
+fn held_queue<'h, 'v: 'h, O: Copy + PartialEq>(
+    held: &'h mut Option<(O, HeldQueue<'v>)>,
+    owner: O,
+    values: &'v [crate::deferred::lanes::ValueCell],
+    key: ComponentKey,
+) -> Result<&'h mut dyn ValueQueue, EcsError> {
+    if held.as_ref().map(|(current, _)| *current) != Some(owner) {
+        *held = None;
+        let cell = values.get(key.index()).ok_or(EcsError::UnknownType)?;
+        *held = Some((owner, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
+    }
+    held.as_mut()
+        .and_then(|(_, queue)| queue.as_deref_mut())
+        .ok_or(EcsError::NoComponent)
+}
+
 /// What an inline replay reads: the lane being applied.
 struct LaneSource<'l> {
     lane: &'l Lane,
@@ -506,20 +579,7 @@ struct LaneSource<'l> {
 impl<'l> LaneSource<'l> {
     /// The queue of `key`, held; its pending entities were replaced when its block was planned.
     fn queue(&mut self, key: ComponentKey) -> Result<&mut dyn ValueQueue, EcsError> {
-        let current = self.held.as_ref().map(|(held, _)| *held);
-        if current != Some(key) {
-            self.held = None;
-            let cell = self
-                .lane
-                .values
-                .get(key.index())
-                .ok_or(EcsError::UnknownType)?;
-            self.held = Some((key, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
-        }
-        self.held
-            .as_mut()
-            .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)
+        held_queue(&mut self.held, key, &self.lane.values, key)
     }
 }
 
@@ -638,6 +698,9 @@ impl World {
         }
         if apply.touched_set.capacity() < types {
             apply.touched_set = BitSet::with_capacity(types);
+        }
+        if apply.given.capacity() < types {
+            apply.given = BitSet::with_capacity(types);
         }
         // A place per type: the queues of companions a block fills name each type once. A
         // list with that room already is left as it is.
@@ -865,19 +928,7 @@ impl<'s> NodeSource<'s> {
     /// block was planned.
     fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
         let lane = self.lane(at)?;
-        let current = self.held.as_ref().map(|(held, _)| *held);
-        if current != Some((at.writer, at.lane)) {
-            self.held = None;
-            let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
-            self.held = Some((
-                (at.writer, at.lane),
-                cell.try_borrow_mut().map_err(|_| EcsError::Busy)?,
-            ));
-        }
-        self.held
-            .as_mut()
-            .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)
+        held_queue(&mut self.held, (at.writer, at.lane), &lane.values, key)
     }
 }
 
@@ -1057,7 +1108,7 @@ impl Planner<'_> {
                 {
                     t3dd_journal::journal!(
                         warn,
-                        "ecs",
+                        crate::CHANNEL,
                         "ecs.reserved_kept: a handle reserved by a stopped plan could not be given back"
                     );
                 }
@@ -1249,8 +1300,9 @@ impl Planner<'_> {
         self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
         t3dd_journal::journal!(
             warn,
-            "ecs",
-            "world.value_refused: a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
+            crate::CHANNEL,
+            line = crate::deferred::VALUE_REFUSED_LINE,
+            "a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
         );
     }
 
@@ -1328,8 +1380,9 @@ impl Planner<'_> {
             self.refused();
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "world.authority_refused: a change of an entity of another machine was refused"
+                crate::CHANNEL,
+                line = crate::deferred::AUTHORITY_REFUSED_LINE,
+                "a change of an entity of another machine was refused"
             );
         }
         Ok(foreign)
@@ -1503,7 +1556,7 @@ impl Planner<'_> {
                     return Ok(());
                 }
                 let items = item_range(cx.items, items, count)?;
-                if !self.create(cx, handle, items, false)? {
+                if self.gives_a_type_twice(items) || !self.create(cx, handle, items, false)? {
                     self.entities.release(handle)?;
                     self.refused();
                 }
@@ -1522,6 +1575,8 @@ impl Planner<'_> {
                 };
                 let kept = self.keeps(cx.system, record);
                 let items = item_range(cx.items, items, count)?;
+                // The model judged once for all its copies.
+                let twice = kept && self.gives_a_type_twice(items);
                 for at in 0..n {
                     let handle =
                         resolved(cx.pending, pending_handle_of(pending.saturating_add(at)));
@@ -1529,7 +1584,7 @@ impl Planner<'_> {
                         self.refused();
                         continue;
                     }
-                    if !kept || !self.create(cx, handle, items, true)? {
+                    if !kept || twice || !self.create(cx, handle, items, true)? {
                         self.entities.release(handle)?;
                         if kept {
                             self.refused();
@@ -1665,10 +1720,13 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let mut archetype = EMPTY_ARCHETYPE;
         let mut group = 0;
         let mut identity = None;
+        // A stable identity held already: counted and said with the creation, once nothing can
+        // fail any more, so that a creation refused or failed says nothing of it.
+        let mut identity_held = false;
         self.st.asking.clear();
+        self.st.adding.clear();
         for item in items {
             let decl = cells.types.decl(item.key)?;
             if decl.relation.is_some() {
@@ -1686,14 +1744,7 @@ impl Planner<'_> {
                 match id {
                     Some(id) if self.index.find(id).is_some() => {
                         // The entity is born without it: the change refused is the identity.
-                        self.refused();
-                        self.st.counters.identities_refused =
-                            self.st.counters.identities_refused.saturating_add(1);
-                        t3dd_journal::journal!(
-                            warn,
-                            "ecs",
-                            "world.identity_refused: a stable identity already held was not given to a new entity"
-                        );
+                        identity_held = true;
                         continue;
                     }
                     Some(id) => identity = Some(id),
@@ -1701,46 +1752,37 @@ impl Planner<'_> {
                 }
             }
             if decl.in_archetype() {
-                let to = step_archetype(
-                    cells,
-                    self.rules,
-                    &mut self.change,
-                    &mut self.graph,
-                    archetype,
-                    item.key,
-                    true,
-                )?;
-                if to == archetype {
-                    // The same type twice in one creation.
-                    return Ok(false);
-                }
-                archetype = to;
+                self.st.adding.push(item.key);
                 if decl.group_key {
                     group = self.group_value(cx, item.key, item.index)?;
                 }
             }
         }
         // The companion of each type given that has one, when the creation gives none: in the
-        // same row, by the edge kept (amendment 27 point 15). Nothing walked for a creation
-        // without such a type.
+        // same row (amendment 27 point 15); the archetype of every type reached at once, none
+        // made between (amendment 54).
         self.st.companions.clear();
-        if !self.st.asking.is_empty() {
-            let ApplyState {
-                asking, companions, ..
-            } = &mut *self.st;
-            archetype = step_companions(
-                cells,
-                self.rules,
-                &mut self.change,
-                &mut self.graph,
-                archetype,
+        let ApplyState {
+            asking,
+            companions,
+            adding,
+            ..
+        } = &mut *self.st;
+        let archetype = arrive_adding(
+            cells,
+            self.rules,
+            &mut self.change,
+            &mut self.graph,
+            EMPTY_ARCHETYPE,
+            adding,
+            (
                 asking.iter().map(|&asked| Ok(asked)),
-                |_, companion, decl| {
+                |_: &mut Change<'_>, companion, decl| {
                     companions.push((decl, companion));
                     Ok(())
                 },
-            )?;
-        }
+            ),
+        )?;
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -1806,8 +1848,38 @@ impl Planner<'_> {
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
         self.record(handle, None, StructureKind::Create);
+        if identity_held {
+            self.refused();
+            self.st.counters.identities_refused =
+                self.st.counters.identities_refused.saturating_add(1);
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                line = crate::deferred::IDENTITY_REFUSED_LINE,
+                "a stable identity already held was not given to a new entity"
+            );
+        }
         self.st.report.created = self.st.report.created.saturating_add(1);
         Ok(true)
+    }
+
+    /// Whether the values `items` of one creation give a type twice, dense or keyed: each type
+    /// read noted by its bit until the first met again, then only the bits read taken off, so
+    /// that the walk costs what the creation gives, never the count of the types of the world.
+    fn gives_a_type_twice(&mut self, items: &[Item]) -> bool {
+        #[cfg(test)]
+        {
+            self.st.double_walks += 1;
+        }
+        let given = &mut self.st.given;
+        let read = items
+            .iter()
+            .position(|item| !given.insert(item.key.index()))
+            .unwrap_or(items.len());
+        for item in items.iter().take(read) {
+            given.remove(item.key.index());
+        }
+        read < items.len()
     }
 
     /// Copies the columns of `archetype` into the scratch of the destination (`to`) or of the
@@ -1932,8 +2004,9 @@ impl Planner<'_> {
                 self.refused();
                 t3dd_journal::journal!(
                     warn,
-                    "ecs",
-                    "world.identity_refused: a stable identity already held was not added"
+                    crate::CHANNEL,
+                    line = crate::deferred::IDENTITY_REFUSED_LINE,
+                    "a stable identity already held was not added"
                 );
                 return Ok(());
             }
@@ -2003,36 +2076,24 @@ impl Planner<'_> {
             self.change.touch(&[key]);
             return Ok(());
         }
-        let mut to = step_archetype(
+        // The companion, when the entity has none: in the same move, to the same archetype of
+        // arrival, none made between (amendments 27 point 15 and 54). One test of a field for a
+        // type without one.
+        let companion = cells.missing_companion(&self.graph, location.archetype, key, decl)?;
+        let to = step_archetype_adding(
             cells,
             self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
-            key,
-            true,
+            (key, companion),
         )?;
-        // The companion, when the entity has none: in the same move, by the edge kept
-        // (amendment 27 point 15). One test of a field for a type without one.
-        let companion = match cells.companion_of(key, decl) {
-            Some(companion) if !self.graph.get(to)?.has(companion) => Some(companion),
-            _ => None,
-        };
         let mut companion_value = None;
-        if let Some(companion) = companion {
-            to = step_archetype(
-                cells,
-                self.rules,
-                &mut self.change,
-                &mut self.graph,
-                to,
-                companion,
-                true,
-            )?;
-            if cells.stores.has_store(companion) {
-                let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
-                companion_value = Some((companion, value));
-            }
+        if let Some(companion) = companion
+            && cells.stores.has_store(companion)
+        {
+            let value = queue_companion(cx, cells, decl, companion, &mut self.st.filled)?;
+            companion_value = Some((companion, value));
         }
         let group = if self.graph.get(to)?.group_key() == Some(key) {
             self.group_value(cx, key, index)?
@@ -3154,11 +3215,7 @@ mod store_walk_tests {
 
             impl Component for $name {
                 const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<$name>()
-                    .with_relation(RelationDecl {
-                        targets: RelationTargets::Many,
-                        on_target_destroyed: $rule,
-                        ordered: false,
-                    });
+                    .with_relation(RelationDecl::unordered(RelationTargets::Many, $rule));
             }
         };
     }
@@ -3367,6 +3424,35 @@ mod tests {
         Ok((world, writers))
     }
 
+    /// A creation of many copies of one model is judged once for a type given twice, whatever
+    /// its count of copies; each single creation once. The set of the types given is empty
+    /// between two creations: only the bits read are taken off (docs/design/ecs.md amendment
+    /// 54).
+    #[test]
+    fn a_model_of_many_copies_is_judged_once() -> Result<(), EcsError> {
+        const COPIES: u32 = 16;
+        let (mut world, writers) = plan_world(1)?;
+        let writer = *writers.first().ok_or(EcsError::NoSuchRow)?;
+        let walks = world.apply.double_walks;
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            deferred.create_n(
+                &mut ReflectedValues(&[(Spot::DECL, &Spot(1.0)), (Mark::DECL, &Mark(2))]),
+                COPIES,
+            );
+            deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(3.0))]));
+            deferred.create(&mut ReflectedValues(&[
+                (Mark::DECL, &Mark(4)),
+                (Mark::DECL, &Mark(5)),
+            ]));
+        })?;
+        let report = world.write_queued_now()?;
+        assert_eq!((report.created, report.refused), (COPIES + 1, 1));
+        assert_eq!(world.apply.double_walks - walks, 3);
+        assert!(world.apply.given.is_empty());
+        Ok(())
+    }
+
     /// A round of `writer` that records one creation.
     fn create_one(world: &mut World, writer: WriterId) -> Result<(), EcsError> {
         world.begin_writes(writer, 1)?;
@@ -3446,10 +3532,7 @@ mod tests {
     /// left open, written.
     fn four_rounds_in_a_step(start: u64) -> Result<(World, Vec<WriterId>), EcsError> {
         let (mut world, writers) = plan_world(4)?;
-        world.open_step_untimed(crate::change::VersionRange {
-            start: crate::change::WorldVersion(start),
-            end: crate::change::WorldVersion(start + 8),
-        })?;
+        world.open_step_untimed(crate::test_support::step_versions(start, 8))?;
         world.enter_node(crate::change::WorldVersion(start + 6))?;
         left_open(&mut world, writers[0])?;
         create_one(&mut world, writers[1])?;
@@ -3842,10 +3925,12 @@ mod tests {
         state.to_columns.reserve(N);
         state.asking.reserve(N);
         state.companions.reserve(N);
+        state.adding.reserve(N);
         state.filled.keys.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
+        state.given = BitSet::with_capacity(8 * N);
         // Every list it keeps is counted, each at least `N` entries of its own size.
         let handle = size_of::<EntityHandle>();
         let key = size_of::<ComponentKey>();
@@ -3862,9 +3947,9 @@ mod tests {
                 + 2 * key
                 + size_of::<(ComponentKey, &ComponentDecl)>()
                 + size_of::<(&ComponentDecl, ComponentKey)>()
-                + key
+                + 2 * key
                 + size_of::<u32>()
-                + 2);
+                + 3);
         let held = state.held();
         assert!(
             held >= u64::try_from(least).unwrap_or(u64::MAX),

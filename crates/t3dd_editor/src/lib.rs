@@ -41,9 +41,18 @@ mod documents;
 // The windows of the editor: the modules, a new document, the licences.
 #[cfg(target_os = "macos")]
 mod editor_windows;
+// The host of the engine the editor opens, on its thread, and the window's link to it.
+#[cfg(target_os = "macos")]
+mod engine_host;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]
 mod engine_settings;
+// Where a value of the window of settings is kept: its level, the target chosen, the gesture.
+#[cfg(target_os = "macos")]
+mod settings_target;
+// Where the value of a line of the window of settings comes from, and what holds it.
+#[cfg(target_os = "macos")]
+mod settings_origin;
 // The journal of the events, written when `--events-log` asks it.
 #[cfg(target_os = "macos")]
 mod events_log;
@@ -93,7 +102,9 @@ mod sample_data;
 // The menu of a right click on a row of the tree of the scene.
 #[cfg(target_os = "macos")]
 mod scene_menu;
-#[cfg(target_os = "macos")]
+// The self-test (`--self-test`): only in a build that turns on the feature `self-test`, never in
+// the editor shipped.
+#[cfg(all(target_os = "macos", feature = "self-test"))]
 mod selftest;
 #[cfg(target_os = "macos")]
 mod session;

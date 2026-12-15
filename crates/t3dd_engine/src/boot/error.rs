@@ -9,6 +9,10 @@ pub use t3dd_base::EngineError;
 use t3dd_base::{MessageTemplate, error_codes};
 use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
+use t3dd_settings::commands::FileSettings;
+use t3dd_settings::fact_names;
+
+use crate::settings::memory::MemorySettings;
 
 error_codes! {
     /// An argument of the launch the facade does not read, or reads wrong.
@@ -37,11 +41,20 @@ error_codes! {
     /// A warning, not a refusal: seeded tables were made before the start put the seed of the
     /// tables, each with a seed of its own. Said once per process, by the host that put it.
     pub HASH_SEED_LATE = "engine.hash_seed_late";
+    /// The thread of the conductor, made when a loop of the system takes the main thread, ended
+    /// on a panic: the loop was asked to leave, and the host stopped as the panic unwound.
+    pub CONDUCTOR_PANICKED = "engine.conductor_panicked";
+    /// The main track of the host is held already: by its conductor, by the facade, or by the
+    /// opener given before (`docs/design/core.md` amendment 68 point 11).
+    pub MAIN_TRACK_HELD = "engine.main_track_held";
+    /// The program holds the main track and has not opened it with its waker yet, or has closed
+    /// it since (the message says which): no server starts then (amendment 68 point 6 (i)).
+    pub MAIN_TRACK_NOT_OPEN = "engine.main_track_not_open";
 }
 
 /// The template of a refusal of the start: its text is made, its hint says what to do.
 macro_rules! refusal {
-    ($name:ident, $hint:literal) => {
+    ($name:ident, $hint:expr) => {
         static $name: MessageTemplate =
             MessageTemplate::checked("{what}", &["what"], Some($hint), None);
     };
@@ -62,16 +75,36 @@ refusal!(
 refusal!(PROJECT, "give a folder that exists with --project <folder>");
 refusal!(
     FILE,
-    "correct the file at the place said, or set setting.strict_files to false"
+    t3dd_base::joined_text!(
+        "correct the file at the place said, or set ",
+        FileSettings::STRICT_FILES_NAME,
+        " to false"
+    )
 );
 refusal!(FACT, "write a fact `name=value`, as `--fact` takes it");
 refusal!(FREEZE, "correct the setting or the declaration named");
 refusal!(PART, "correct the setting the refusal names");
 refusal!(
     MEMORY,
-    "give the process more memory, or set the fact memory.allowed_bytes on a machine that has it"
+    t3dd_base::joined_text!(
+        "give the process more memory, or set the fact ",
+        fact_names::MEMORY_ALLOWED_BYTES,
+        " on a machine that has it"
+    )
 );
 refusal!(SCHEDULER, "correct the setting of the scheduler named");
+refusal!(
+    HELD,
+    "start the host without a conductor with MainTrackHolder::Program, and take the opener once"
+);
+refusal!(
+    NOT_OPEN,
+    "open the main track and set its waker (ProgramTrackOpener::open) before starting a server"
+);
+refusal!(
+    CLOSED,
+    "start every server while the main track is open, before the program closes it"
+);
 refusal!(
     RUNNING,
     "stop the host that runs before starting another in the same process"
@@ -156,7 +189,9 @@ pub fn memory_too_small(allowed: u64, lowest: u64) -> EngineError {
         MEMORY_TOO_SMALL,
         &MEMORY,
         format!(
-            "the fact memory.allowed_bytes is {allowed} bytes, under the lowest bound of memory.budget_bytes, {lowest} bytes"
+            "the fact {fact} is {allowed} bytes, under the lowest bound of {budget}, {lowest} bytes",
+            fact = fact_names::MEMORY_ALLOWED_BYTES,
+            budget = MemorySettings::BUDGET_BYTES_NAME,
         ),
     )
 }
@@ -180,6 +215,37 @@ pub fn host_already_running(hold: &JournalError) -> EngineError {
         other => format!("the waker of the journal is not held: {other}"),
     };
     refused(HOST_ALREADY_RUNNING, &RUNNING, text)
+}
+
+/// The main track held already: by the conductor of the host, by its facade, or by the opener
+/// given before.
+pub fn main_track_held() -> EngineError {
+    refused(
+        MAIN_TRACK_HELD,
+        &HELD,
+        String::from(
+            "the main track of this host is held already: by its conductor, by the facade, or by the opener given before",
+        ),
+    )
+}
+
+/// The main track held by the program, not open with its waker yet.
+pub fn main_track_not_open() -> EngineError {
+    refused(
+        MAIN_TRACK_NOT_OPEN,
+        &NOT_OPEN,
+        String::from("the program holds the main track and has not opened it with its waker yet"),
+    )
+}
+
+/// The main track held by the program, closed since it was opened: the code of a track not open,
+/// its own message and hint.
+pub fn main_track_closed() -> EngineError {
+    refused(
+        MAIN_TRACK_NOT_OPEN,
+        &CLOSED,
+        String::from("the program holds the main track and has closed it: no server starts now"),
+    )
 }
 
 /// The text a program writes on its standard error: the code, the message, the hint.

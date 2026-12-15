@@ -11,6 +11,7 @@ use core::sync::atomic::Ordering;
 use std::borrow::Cow;
 
 use serde_json::Value;
+use t3dd_base::TrackId;
 use t3dd_reflect::{Reflect, ValueToSerde, value_as};
 
 use crate::codes;
@@ -23,7 +24,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::history::OpenDocuments;
 use crate::ids::{BatchId, StepGroup, StepScope};
 use crate::registry::Registry;
-use crate::settings::LiveSettings;
+use crate::settings::{LiveSettings, names};
 
 /// The name of the call by name, unwrapped by the gate.
 pub const CALL_BY_NAME: &str = "command.call";
@@ -36,6 +37,87 @@ const STEP_KEY: &str = "$step";
 
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
+
+/// The field of the arguments of `command.call` that carries the key of request
+/// ([`CallByNameArgs::request_key`]): what a host that reads it before the gate names.
+pub const CALL_BY_NAME_KEY_FIELD: &str = "request_key";
+
+/// The field of the arguments of `command.call` that carries the wait for a job
+/// ([`CallByNameArgs::wait_ms`]): what [`call_by_name_wait_ms`] reads before the gate.
+pub(crate) const CALL_BY_NAME_WAIT_FIELD: &str = "wait_ms";
+
+/// The wait a call of `name` with the arguments `args` asks through the arguments of
+/// `command.call` (its field `wait_ms`): 0 for any other command, or arguments without it. What a
+/// host reads before the gate, off every lock, to bound a call again joined under its key of
+/// request (docs/design/commandes.md, amendment 59 point 5 (c), amendment 62): that field alone
+/// is read, no tree of values is made and no name is copied. Written once, for every host.
+pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
+    if name != CALL_BY_NAME {
+        return 0;
+    }
+    serde_json::from_str::<AskedWait>(args)
+        .ok()
+        .and_then(|asked| asked.0)
+        .map_or(0, t3dd_base::noise::saturated_u32_of)
+}
+
+/// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
+/// skipped, no tree of values is made, and no name is copied.
+struct AskedWait(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for AskedWait {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(AskedWaitVisitor)
+    }
+}
+
+/// Reads [`AskedWait`] from the object of the arguments.
+struct AskedWaitVisitor;
+
+impl<'de> serde::de::Visitor<'de> for AskedWaitVisitor {
+    type Value = AskedWait;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the arguments of command.call, an object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AskedWait, A::Error> {
+        let mut wait = None;
+        while let Some(WaitField(found)) = map.next_key()? {
+            if found {
+                wait = map.next_value::<Option<u64>>()?;
+            } else {
+                map.next_value::<serde::de::IgnoredAny>()?;
+            }
+        }
+        Ok(AskedWait(wait))
+    }
+}
+
+/// A name of a field of the arguments of `command.call`: whether it is
+/// `CALL_BY_NAME_WAIT_FIELD`, compared where it is read, never copied.
+struct WaitField(bool);
+
+impl<'de> serde::Deserialize<'de> for WaitField {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_identifier(WaitFieldVisitor)
+    }
+}
+
+/// Reads [`WaitField`].
+struct WaitFieldVisitor;
+
+impl serde::de::Visitor<'_> for WaitFieldVisitor {
+    type Value = WaitField;
+
+    fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str("the name of a field")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<WaitField, E> {
+        Ok(WaitField(name == CALL_BY_NAME_WAIT_FIELD))
+    }
+}
 
 /// The arguments of `command.call`.
 #[crate::command_args]
@@ -212,7 +294,7 @@ pub(crate) fn nested_args_in_schema(decl: &'static CommandDecl, schema: &mut Val
     if let Some(Value::Object(field)) = slot {
         field.remove("minLength");
         field.remove("maxLength");
-        field.remove("x-t3dd-kind");
+        field.remove(crate::schema::VALUE_KIND_MARK);
         field.insert("type".to_owned(), Value::from("object"));
     }
 }
@@ -246,7 +328,7 @@ impl Registry {
         let mut refused = |error: CommandError| {
             let mut envelope = Box::new(Envelope::new(
                 source.next_invocation(),
-                request.track.unwrap_or(crate::gate::MAIN_TRACK),
+                request.track.unwrap_or(TrackId::MAIN),
                 source.origin,
                 source.author,
             ));
@@ -270,6 +352,7 @@ impl Registry {
                 read.as_ref()
             }
             crate::gate::CallArgs::Value(value) => value.as_ref(),
+            crate::gate::CallArgs::Lent(value) => *value,
         };
         let inner = match named_call(args) {
             Ok(inner) => inner,
@@ -321,7 +404,7 @@ fn two_keys() -> CommandError {
 fn at_request_key(error: CommandError) -> CommandError {
     let mut field = t3dd_base::FieldPath::EMPTY;
     let rank = <CallByNameArgs as t3dd_reflect::Reflected>::TYPE_DESC
-        .field_rank("request_key")
+        .field_rank(CALL_BY_NAME_KEY_FIELD)
         .and_then(|rank| u32::try_from(rank).ok());
     if let Some(rank) = rank {
         // One step from the value as a whole always fits.
@@ -340,7 +423,7 @@ pub(crate) fn check_batch(
     if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
         return Err(CommandError::new(
             codes::LIMIT_EXCEEDED,
-            t3dd_base::message!("a batch holds at most command.batch_max_steps steps"; hint_command = "setting.get"),
+            t3dd_base::message!("a batch holds at most {setting} steps", setting = names::COMMAND_BATCH_MAX_STEPS; hint_command = "setting.get"),
         ));
     }
     let mut confirm = false;
@@ -359,9 +442,15 @@ fn check_step(
     grants: Grants,
     atomic: bool,
 ) -> Result<bool, CommandError> {
-    let id = registry
-        .find(&step.name)
-        .ok_or_else(|| registry.unknown(&step.name))?;
+    let Some(id) = registry.find(&step.name) else {
+        // A command a provider outside the host inscribed is a job, whatever its class: never a
+        // step (docs/design/commandes.md, amendment 87 point B5).
+        #[cfg(feature = "federation")]
+        if registry.find_federated_call(&step.name).is_some() {
+            return Err(not_a_step(&step.name));
+        }
+        return Err(registry.unknown(&step.name));
+    };
     let decl = registry
         .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
@@ -392,24 +481,24 @@ fn check_step(
         || decl.play == PlayKind::Input
         || decl.name == RUN_BATCH
     {
-        return Err(built(
-            codes::INVALID_ARGUMENTS,
-            format!(
-                "{} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread",
-                decl.name
-            ),
-        ));
+        return Err(not_a_step(decl.name));
     }
     let confirm = registry.admit(id, decl, grants, true)?;
-    registry.check_available(
-        decl,
-        crate::gate::MAIN_TRACK,
-        crate::ids::InvocationId::NONE,
-    )?;
+    registry.check_available(decl, TrackId::MAIN, crate::ids::InvocationId::NONE)?;
     if !step.args.contains(STEP_KEY) {
         crate::gate::read_args(decl, &step.args)?;
     }
     Ok(confirm)
+}
+
+/// The refusal of the command `name` as a step of a batch.
+fn not_a_step(name: &str) -> CommandError {
+    built(
+        codes::INVALID_ARGUMENTS,
+        format!(
+            "{name} cannot be a step of a batch: a batch applies at one boundary, undoes what it applied when atomic, and holds no job, write of files, external call, game action, confirmation, global command or command played at once on the caller's thread"
+        ),
+    )
 }
 
 /// An error of a step, said with its number.
@@ -527,6 +616,8 @@ fn run_step(
         spawned: None,
         dry_run: false,
         prepared: None,
+        grants: ctx.site.grants,
+        ending: crate::context::EndingSlot::Closed,
     };
     let applied = match decl.entry {
         Entry::Observe(handler) => handler(

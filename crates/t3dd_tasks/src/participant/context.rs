@@ -109,7 +109,8 @@ impl<'t> TaskContext<'t> {
         crate::timer::disarm_timer(self.shared, timer, Some(self.participant))
     }
 
-    /// Changes the period of a timer from a task, as `Scheduler::retime_timer` does.
+    /// Changes the period of a timer from a task, as `Scheduler::retime_timer` does: whether it
+    /// is armed; refused once the stop is written.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         crate::timer::retime_timer(self.shared, timer, period, Some(self.participant))
     }
@@ -216,7 +217,7 @@ mod tests {
             .state
             .running
             .load(Ordering::Acquire);
-        usize::from(running) == ctx.band.index() + 1
+        usize::from(running) == ctx.band.rank() + 1
     }
 
     fn note_running(ctx: &TaskContext<'_>, _: TaskPayload) {

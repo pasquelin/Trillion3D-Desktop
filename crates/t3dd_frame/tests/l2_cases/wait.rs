@@ -78,7 +78,10 @@ fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
         };
         assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
         let text = error.to_string();
-        assert!(text.contains("frame.wait.helper_slice_ms"), "{text}");
+        assert!(
+            text.contains(FrameWaitSettings::HELPER_SLICE_MS_NAME),
+            "{text}"
+        );
         assert!(
             text.contains(&format!("{} to {}", slices.start(), slices.end())),
             "{text}"
@@ -237,13 +240,17 @@ fn wake_before_wait_returns_at_once() {
             Box::new(helper),
         ];
         for mut waiter in waiters {
-            let far = clock.now().saturating_add(NanoDuration(30_000 * MS));
+            let far_in = NanoDuration(30_000 * MS);
+            let far = clock.now().saturating_add(far_in);
             waiter.wake_handle().wake();
             let started = Instant::now();
             assert_eq!(waiter.wait_until(None), WakeCause::Woken);
             waiter.wake_handle().wake();
             assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
-            assert!(started.elapsed() < Duration::from_secs(10));
+            assert!(
+                started.elapsed() < Duration::from_nanos(far_in.0),
+                "woken before the deadline"
+            );
             assert_eq!(waiter.precision().samples, 0, "no wake at a deadline");
         }
     });

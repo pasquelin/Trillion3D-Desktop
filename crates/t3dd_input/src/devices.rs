@@ -55,84 +55,61 @@ impl AttachedDevice {
     }
 }
 
-/// Fixed (format): what a device is; its number is written in the description of a slot.
-#[repr(u8)]
+/// Fixed (format): what a device is; its rank is written in the description of a slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DeviceKind {
     /// A keyboard.
-    Keyboard = 0,
+    Keyboard,
     /// A mouse or a touchpad that moves a pointer.
-    Mouse = 1,
+    Mouse,
     /// A gamepad.
-    Gamepad = 2,
+    Gamepad,
     /// A touch surface.
-    Touch = 3,
+    Touch,
     /// A device of the injection by command: it plays any kind.
-    Injected = 4,
+    Injected,
 }
 
-impl DeviceKind {
-    /// Every kind, in the order of their numbers.
-    pub(crate) const ALL: &[Self] = &[
-        Self::Keyboard,
-        Self::Mouse,
-        Self::Gamepad,
-        Self::Touch,
-        Self::Injected,
-    ];
+t3dd_base::define_choice_table!(pub(crate) DeviceKind {
+    Keyboard,
+    Mouse,
+    Gamepad,
+    Touch,
+    Injected
+} read byte);
 
-    /// The kind of its number.
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            0 => Some(Self::Keyboard),
-            1 => Some(Self::Mouse),
-            2 => Some(Self::Gamepad),
-            3 => Some(Self::Touch),
-            4 => Some(Self::Injected),
-            _ => None,
-        }
-    }
-}
-
-/// Fixed (format): the path a device is read by; its number is written in the description of
-/// a slot.
-#[repr(u8)]
+/// Fixed (format): the path a device is read by; its rank is written in the description of a
+/// slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InputPath {
     /// The events of the window system, on the main thread.
-    WindowEvents = 0,
+    WindowEvents,
     /// The raw input of the system, on its own thread.
-    RawInput = 1,
+    RawInput,
     /// gilrs, on the thread of the gamepads.
-    Gilrs = 2,
+    Gilrs,
     /// XInput, read by the thread of the raw input.
-    XInput = 3,
+    XInput,
     /// GameInput, the gamepads of Windows, read by the thread of the raw input.
-    GameInput = 4,
+    GameInput,
     /// GameController, through its handlers on the main queue.
-    GameController = 5,
+    GameController,
     /// The injection by command.
-    Injection = 6,
+    Injection,
     /// The kit of a console: the name of its path is the one its producer's maker gives.
-    Platform = 7,
+    Platform,
 }
 
-impl InputPath {
-    /// The path of its number.
-    pub const fn from_number(number: u8) -> Option<Self> {
-        match number {
-            0 => Some(Self::WindowEvents),
-            1 => Some(Self::RawInput),
-            2 => Some(Self::Gilrs),
-            3 => Some(Self::XInput),
-            4 => Some(Self::GameInput),
-            5 => Some(Self::GameController),
-            6 => Some(Self::Injection),
-            7 => Some(Self::Platform),
-            _ => None,
-        }
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) InputPath {
+    WindowEvents,
+    RawInput,
+    Gilrs,
+    XInput,
+    GameInput,
+    GameController,
+    Injection,
+    Platform
+} read byte);
 
 /// What is said of a device when it is attached.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -157,8 +134,9 @@ const DESCRIPTION_BYTES: usize = core::mem::size_of::<u64>();
 impl DeviceDescription {
     fn to_word(self) -> u64 {
         let mut bytes = [0; DESCRIPTION_BYTES];
-        bytes[0] = self.kind as u8;
-        bytes[1] = self.path as u8;
+        // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`).
+        bytes[0] = self.kind.byte();
+        bytes[1] = self.path.byte();
         bytes[2] = self.producer.number();
         bytes[NAME_AT..].copy_from_slice(&self.name.raw().to_le_bytes());
         u64::from_le_bytes(bytes)
@@ -169,52 +147,51 @@ impl DeviceDescription {
         let mut name = [0; DESCRIPTION_BYTES - NAME_AT];
         name.copy_from_slice(&bytes[NAME_AT..]);
         Some(Self {
-            kind: DeviceKind::from_number(bytes[0])?,
-            path: InputPath::from_number(bytes[1])?,
+            kind: DeviceKind::from_byte(bytes[0])?,
+            path: InputPath::from_byte(bytes[1])?,
             producer: ProducerKind::from_number(bytes[2]),
             name: NameId::from_raw(u32::from_le_bytes(name))?,
         })
     }
 }
 
-/// Fixed (format): the state of a slot; its number is written in the word of the slot.
-#[repr(u8)]
+/// Fixed (format): the state of a slot; its rank is written in the word of the slot.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum DeviceState {
     /// No device: a producer may take it.
-    Free = 0,
+    Free,
     /// Taken by a producer that writes its description; not yet present.
-    Claiming = 1,
+    Claiming,
     /// A device present: counted.
-    Attached = 2,
+    Attached,
     /// Its producer saw it leave and wrote its detach record; waits for the boundary.
-    Detached = 3,
+    Detached,
 }
 
-impl DeviceState {
-    const fn from_number(number: u64) -> Self {
-        match number {
-            1 => Self::Claiming,
-            2 => Self::Attached,
-            3 => Self::Detached,
-            _ => Self::Free,
-        }
-    }
-}
+t3dd_base::define_choice_table!(pub(crate) DeviceState {
+    Free,
+    Claiming,
+    Attached,
+    Detached
+} read);
 
 /// Fixed (format): the bits of the state in the word of a slot; the generation is above.
 const STATE_BITS: u32 = 8;
 
 /// A word of a slot: its state and its generation.
 fn slot_word(state: DeviceState, generation: NonZeroU32) -> u64 {
-    u64::from(state as u8) | (u64::from(generation.get()) << STATE_BITS)
+    // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`), the bits of the state.
+    state.rank() as u64 | (u64::from(generation.get()) << STATE_BITS)
 }
 
 /// The state and the generation of a word of a slot.
 fn split_word(word: u64) -> (DeviceState, NonZeroU32) {
     let generation = u32::try_from(word >> STATE_BITS).unwrap_or(1);
     (
-        DeviceState::from_number(word & ((1 << STATE_BITS) - 1)),
+        usize::try_from(word & ((1 << STATE_BITS) - 1))
+            .ok()
+            .and_then(DeviceState::from_rank)
+            .unwrap_or(DeviceState::Free),
         NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN),
     )
 }
@@ -521,6 +498,7 @@ fn same_compact_generation(generation: NonZeroU32, compact: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use core::num::NonZeroU16;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_collections::intern;
 
@@ -528,10 +506,9 @@ mod tests {
 
     use super::{
         DeviceDescription, DeviceKind, DeviceRefusal, DeviceState, DeviceTable, InputPath,
-        next_generation, slot_word, view_of,
+        next_generation, slot_word, split_word, view_of,
     };
     use crate::producer::ProducerKind;
-    use crate::test_support::Outcome;
 
     fn pad() -> Outcome<DeviceDescription> {
         Ok(DeviceDescription {
@@ -578,6 +555,36 @@ mod tests {
         Ok(())
     }
 
+    /// The numbers of a kind of device in a description and of a state in the word of a slot,
+    /// formats: written out, and read back.
+    #[test]
+    fn every_kind_and_state_keeps_its_number() {
+        let kinds = [
+            (DeviceKind::Keyboard, 0),
+            (DeviceKind::Mouse, 1),
+            (DeviceKind::Gamepad, 2),
+            (DeviceKind::Touch, 3),
+            (DeviceKind::Injected, 4),
+        ];
+        for (kind, number) in kinds {
+            assert_eq!(kind.rank(), number);
+            assert_eq!(DeviceKind::from_rank(number), Some(kind));
+        }
+        assert_eq!(DeviceKind::from_rank(kinds.len()), None);
+        let states = [
+            (DeviceState::Free, 0),
+            (DeviceState::Claiming, 1),
+            (DeviceState::Attached, 2),
+            (DeviceState::Detached, 3),
+        ];
+        for (state, number) in states {
+            assert_eq!(state.rank(), number);
+            assert_eq!(split_word(slot_word(state, NonZeroU32::MIN)).0, state);
+        }
+        // A byte no state has reads as a free slot.
+        assert_eq!(split_word(0xFF).0, DeviceState::Free);
+    }
+
     #[test]
     fn every_path_keeps_its_number_in_a_description() -> Outcome {
         // The order of the design (§4): the number of a path is its place in it.
@@ -591,17 +598,16 @@ mod tests {
             InputPath::Injection,
             InputPath::Platform,
         ];
-        for (number, path) in (0_u8..).zip(paths) {
-            assert_eq!(path as u8, number);
-            assert_eq!(InputPath::from_number(number), Some(path));
+        for (number, path) in (0_usize..).zip(paths) {
+            assert_eq!(path.rank(), number);
+            assert_eq!(InputPath::from_rank(number), Some(path));
             let description = DeviceDescription { path, ..pad()? };
             assert_eq!(
                 DeviceDescription::from_word(description.to_word()),
                 Some(description)
             );
         }
-        let past = u8::try_from(paths.len())?;
-        assert_eq!(InputPath::from_number(past), None);
+        assert_eq!(InputPath::from_rank(paths.len()), None);
         Ok(())
     }
 

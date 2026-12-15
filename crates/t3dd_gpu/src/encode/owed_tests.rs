@@ -3,12 +3,14 @@
 //! of a head cut it receives, per native queue, and the sorts they hold back.
 
 use core::sync::atomic::AtomicU8;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use crate::test_images::TestImages;
 
 use super::tests::{
-    at_the_case_floor, blocks_of, buffer, copy_on, copy_pass, every_queue_folded, fill_word,
+    at_the_case_floor, blocks_of, buffer, copy_on, copy_tape, every_queue_folded, fill_word,
     images, kept_back, lend, lend_all, marks_of, read_word, refused_images, run_waiting,
     taken_back, tape_on, word_of, words,
 };
@@ -30,10 +32,6 @@ use crate::tape::format::{
 };
 use crate::tape::recorder::PassRecorder;
 use crate::tape::recorder::{PassHeader, PassRegion};
-
-/// Fixed (test): the longest a thread of a test waits for another at a meeting point; a meeting
-/// missed fails the test instead of holding it.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 /// A cut from the copies to the stages `after`.
 const fn cut_to(after: StageMask) -> SyncCut {
@@ -178,7 +176,7 @@ fn set_owed_stop(device: &GpuDevice, hook: Option<OwedStopHook>) {
 }
 
 /// A meeting point of two threads of a test: one stops at it and waits to be let go, the other
-/// waits for it to stop, then lets it go. Never past `PATIENCE`.
+/// waits for it to stop, then lets it go. Never past `TEST_WAIT_LIMIT`.
 struct Meeting {
     state: AtomicU8,
 }
@@ -204,11 +202,12 @@ impl Meeting {
 
     /// Waits until the state is `state`.
     fn wait_for(&self, state: u8) {
-        let deadline = Instant::now() + PATIENCE;
-        while self.state.load(Ordering::SeqCst) != state {
-            assert!(Instant::now() < deadline, "a meeting missed");
-            std::thread::yield_now();
-        }
+        assert!(
+            until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                self.state.load(Ordering::SeqCst) == state
+            }),
+            "a meeting missed"
+        );
     }
 
     /// Stops here until let go.
@@ -261,13 +260,9 @@ fn leased_fill(device: &GpuDevice, buffer: BufferId) -> (ImageTape, BackgroundRe
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
     let header = PassHeader::main(40, leased.pass_region());
-    let mut pass = device
-        .begin_copy(&header)
-        .unwrap_or_else(|error| panic!("a pass: {error}"));
-    pass.fill_buffer(word_of(buffer), 40);
-    let tape = pass
-        .finish()
-        .unwrap_or_else(|error| panic!("a tape: {error}"));
+    let tape = copy_tape(device, &header, |pass| {
+        pass.fill_buffer(word_of(buffer), 40);
+    });
     (ImageTape::Recorded(tape), leased)
 }
 
@@ -1156,7 +1151,7 @@ fn a_background_batch_pays_the_cut_owed() {
 /// A kept tape of the main queue that copies the word of `from` into `to`, then cuts towards the
 /// copies, its form made.
 fn kept_owing(device: &GpuDevice, from: BufferId, to: BufferId) -> ImageTape {
-    let copy = copy_pass(device, |pass| {
+    let copy = tape_on(device, QueueRole::Main, 1, |pass| {
         pass.copy_buffer(&BufferCopy {
             from: word_of(from),
             to,

@@ -37,20 +37,14 @@ pub enum HostKind {
     Server,
 }
 
+crate::define_choice_table!(HostKind {
+    Game,
+    Editor,
+    Tool,
+    Server
+});
+
 impl HostKind {
-    /// Fixed (structure): every host.
-    pub const ALL: [HostKind; 4] = [Self::Game, Self::Editor, Self::Tool, Self::Server];
-
-    /// The bit of the host in a `HostSet`.
-    const fn bit(self) -> u8 {
-        match self {
-            Self::Game => 1,
-            Self::Editor => 1 << 1,
-            Self::Tool => 1 << 2,
-            Self::Server => 1 << 3,
-        }
-    }
-
     /// The text form, as in the `hosts` of a manifest.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -110,6 +104,64 @@ impl fmt::Display for HostProfile {
     }
 }
 
+/// Whether a module is on at launch, by profile, as its manifest says (`initial-state`, which
+/// every module gives: it has no default): what the catalogue of the modules reads, what the
+/// generated list writes, and what gives each key of `module.*.initial_state` its default.
+/// True: on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct InitialState {
+    /// In a host of development, and in a host without window.
+    pub development: bool,
+    /// In a game built for players.
+    pub shipped: bool,
+}
+
+impl InitialState {
+    /// Whether the module is on at the launch of a host of `profile`: a host without window
+    /// takes the state of development.
+    pub const fn for_profile(self, profile: HostProfile) -> bool {
+        match profile {
+            HostProfile::Development | HostProfile::Headless => self.development,
+            HostProfile::ShippedGame => self.shipped,
+        }
+    }
+}
+
+/// Fixed (format): the bytes of each part of a load fingerprint, as the generated list writes
+/// them.
+pub const FINGERPRINT_PART_BYTES: usize = 16;
+
+/// The load fingerprint of a module (`docs/design/core.md` §3.16 point 5): three parts,
+/// compared one by one, which the generated list of the modules computes for each, so that a
+/// module rebuilt with another compiler, other options or another catalogue entry is refused
+/// with a readable reason before it is loaded in its place.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct LoadFingerprint {
+    /// From the whole version text of the compiler.
+    pub toolchain: [u8; FINGERPRINT_PART_BYTES],
+    /// From the target and the features the module's crate is built with.
+    pub build_options: [u8; FINGERPRINT_PART_BYTES],
+    /// From the entry of the module in the catalogue of the modules: its name, crate, version,
+    /// hosts, platforms, domains, requirements, provided types, needed facts, and whether it
+    /// reloads.
+    pub api_catalog: [u8; FINGERPRINT_PART_BYTES],
+}
+
+impl LoadFingerprint {
+    /// The name of the first part that differs between `self` and `other`, in the order of
+    /// the fields; `None` when they are equal.
+    pub fn first_difference(&self, other: &Self) -> Option<&'static str> {
+        [
+            ("toolchain", self.toolchain == other.toolchain),
+            ("build_options", self.build_options == other.build_options),
+            ("api_catalog", self.api_catalog == other.api_catalog),
+        ]
+        .into_iter()
+        .find(|(_, same)| !same)
+        .map(|(name, _)| name)
+    }
+}
+
 /// Which output of the preparation of a game a build is (DEC-113), given by the two features
 /// it is built with: what the build mark of a game writes and what a host says of itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
@@ -155,42 +207,10 @@ impl fmt::Display for ShippedOutput {
     }
 }
 
-/// A set of hosts, a bit per `HostKind`: the `hosts` of the manifest of a module.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct HostSet(u8);
-
-impl HostSet {
-    /// Fixed (structure): no host.
-    pub const EMPTY: Self = Self(0);
-
-    /// The set of `hosts`.
-    pub const fn of(hosts: &[HostKind]) -> Self {
-        let mut bits = 0;
-        let mut at = 0;
-        while at < hosts.len() {
-            bits |= hosts[at].bit();
-            at += 1;
-        }
-        Self(bits)
-    }
-
-    /// Whether `host` is in the set.
-    #[inline]
-    pub const fn contains(self, host: HostKind) -> bool {
-        self.0 & host.bit() != 0
-    }
-
-    /// The set with `host` added.
-    #[inline]
-    pub const fn with(self, host: HostKind) -> Self {
-        Self(self.0 | host.bit())
-    }
-
-    /// Whether the set holds no host.
-    #[inline]
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
+crate::define_flags! {
+    /// A set of hosts, a bit per `HostKind`: the `hosts` of the manifest of a module.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub struct HostSet(u8) of HostKind;
 }
 
 /// One entry of the directory of every module of the engine. The directory is
@@ -214,16 +234,36 @@ mod tests {
     use crate::error::codes;
     use crate::test_support::{Outcome, check_keyword_list};
 
+    /// A host of development and a host without window read the state of development; a game
+    /// built for players reads the shipped one.
+    #[test]
+    fn initial_state_reads_by_profile() {
+        let link = InitialState {
+            development: true,
+            shipped: false,
+        };
+        assert!(link.for_profile(HostProfile::Development));
+        assert!(link.for_profile(HostProfile::Headless));
+        assert!(!link.for_profile(HostProfile::ShippedGame));
+        let shipped_only = InitialState {
+            development: false,
+            shipped: true,
+        };
+        assert!(!shipped_only.for_profile(HostProfile::Development));
+        assert!(!shipped_only.for_profile(HostProfile::Headless));
+        assert!(shipped_only.for_profile(HostProfile::ShippedGame));
+    }
+
     #[test]
     fn host_set_holds_its_hosts() {
         const CLIENT: HostSet = HostSet::of(&[HostKind::Game, HostKind::Editor]);
         assert!(CLIENT.contains(HostKind::Game) && CLIENT.contains(HostKind::Editor));
         assert!(!CLIENT.contains(HostKind::Server) && !CLIENT.contains(HostKind::Tool));
         assert!(CLIENT.with(HostKind::Server).contains(HostKind::Server));
-        assert!(HostSet::EMPTY.is_empty() && !CLIENT.is_empty());
+        assert!(HostSet::NONE.is_empty() && !CLIENT.is_empty());
         assert_eq!(
             HostSet::of(&HostKind::ALL),
-            HostSet::EMPTY
+            HostSet::NONE
                 .with(HostKind::Game)
                 .with(HostKind::Editor)
                 .with(HostKind::Tool)
@@ -232,7 +272,7 @@ mod tests {
         let scene = KnownModule {
             name: ModuleName("scene"),
             extra_domains: &[],
-            hosts: HostSet::of(&HostKind::ALL),
+            hosts: HostSet::ALL,
         };
         assert_eq!(scene.name.to_string(), "scene");
         assert!(scene.hosts.contains(HostKind::Server));
@@ -295,24 +335,24 @@ mod tests {
     #[test]
     fn host_lists_are_whole() -> Outcome {
         check_keyword_list(
+            HostKind::Game,
             &HostKind::ALL,
-            4,
             |host| match host {
-                HostKind::Game => 0,
-                HostKind::Editor => 1,
-                HostKind::Tool => 2,
-                HostKind::Server => 3,
+                HostKind::Game => Some(HostKind::Editor),
+                HostKind::Editor => Some(HostKind::Tool),
+                HostKind::Tool => Some(HostKind::Server),
+                HostKind::Server => None,
             },
             HostKind::as_str,
             HostKind::parse("client"),
         )?;
         check_keyword_list(
+            HostProfile::Development,
             &HostProfile::ALL,
-            3,
             |profile| match profile {
-                HostProfile::Development => 0,
-                HostProfile::ShippedGame => 1,
-                HostProfile::Headless => 2,
+                HostProfile::Development => Some(HostProfile::ShippedGame),
+                HostProfile::ShippedGame => Some(HostProfile::Headless),
+                HostProfile::Headless => None,
             },
             HostProfile::as_str,
             HostProfile::parse("shipped"),

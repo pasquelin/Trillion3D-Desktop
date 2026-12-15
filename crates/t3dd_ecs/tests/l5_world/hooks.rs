@@ -4,8 +4,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use t3dd_base::test_support::Outcome;
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::{DeferredRecord, IndexFate, RecordCheck, RecordKind, RecordVerdict};
 use t3dd_ecs::{
     Authority, AuthorityCheck, Component, DetachedColumn, EntityHandle, MachineId, Predicted,
@@ -16,7 +17,7 @@ use t3dd_reflect::Reflect;
 use crate::apply::deferred_world;
 use crate::script::Keys;
 use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, layout, type_key,
+    Aims, Bundle, CHUNK_SIZES, Holds, PartOf, Position, Velocity, layout, type_key,
 };
 
 /// An entity of the machine `owner`, predicted here or not, with aims.
@@ -201,7 +202,7 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
         lanes: 2,
         backwards: true,
     };
-    let play = |check: Option<Counting>| -> Result<_, Box<dyn std::error::Error>> {
+    let play = |check: Option<Counting>| -> Outcome<_> {
         let (mut world, census, writers) = deferred_world(CHUNK_SIZES[0], 2, 2)?;
         let keys = Keys::of(&world)?;
         world.set_record_check(check.map(|check| Box::new(check) as Box<dyn RecordCheck>));
@@ -350,7 +351,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     assert!(matches!(
         World::new(&crate::support::types()?, &rules),
         Err(t3dd_ecs::EcsError::RulesOutOfRange {
-            setting: "ecs.log.max_bytes",
+            setting: t3dd_ecs::settings::EcsLogSettings::MAX_BYTES_NAME,
             ..
         })
     ));
@@ -362,10 +363,7 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     let writer = world.add_writer(SystemId(t3dd_tasks::NodeRank(1)))?;
     world.set_lanes(1)?;
     let old_reader = world.status()?.version;
-    let step = |base: u64| VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + 4),
-    };
+    let step = |base: u64| t3dd_ecs::test_support::step_versions(base, 4);
     world.open_step(step(10), crate::track::next(&world))?;
     world.enter_node(WorldVersion(11))?;
     // 10⁵ creations, then their 10⁵ destructions: 200 000 records, three times the bound.

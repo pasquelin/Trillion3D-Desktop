@@ -18,12 +18,14 @@ use crate::command::Action;
 use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language};
 use crate::session::Editor;
 use crate::theme;
+use crate::ui::Rect;
+use t3dd_base::noise::saturated_u32;
 use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
-    Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Rect, Surface, Tool, ToolHost,
-    ToolIntent, ToolItem, ToolList, Toolbar, write_number,
+    Event, Lay, Level, Look, MenuButton, MenuEntry, MenuItem, Surface, Tool, ToolHost, ToolIntent,
+    ToolItem, ToolList, Toolbar, write_number,
 };
 
 /// The two bars: the column of tools, and the bar beside it.
@@ -33,17 +35,8 @@ pub(crate) enum Bar {
     Row,
 }
 
-impl Bar {
-    /// Fixed (structure): its place or its count, in the group above.
-    pub(crate) const ALL: [Self; 2] = [Self::Column, Self::Row];
-
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::Column => 0,
-            Self::Row => 1,
-        }
-    }
-}
+// Its place, or their count, in the group above.
+t3dd_base::define_choice_table!(pub(crate) Bar { Column, Row });
 
 /// What the bars know of the editor: whether the tool that moves is armed, the entity chosen, if
 /// one is, whether the scene is the document in front, the speed of the camera, in metres a
@@ -62,8 +55,8 @@ impl Held {
     /// What `editor` holds.
     pub(crate) fn of(editor: &Editor) -> Self {
         Self {
-            moving: editor.moving,
-            chosen: editor.chosen,
+            moving: editor.kept().moving,
+            chosen: editor.kept().chosen,
             in_front: editor.history.in_front(),
             speed: editor.camera.speed(),
             refused: editor.edits_refused(),
@@ -180,7 +173,7 @@ fn column(chosen: bool) -> &'static [Slot] {
 /// The items of the column at most, of the bar, and the room for either.
 const COLUMN_ITEMS: usize = COLUMN_CHOSEN.len();
 /// Fixed (structure): its place or its count, in the group above.
-const ROW_ITEMS: usize = 13;
+pub(crate) const ROW_ITEMS: usize = 13;
 const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
     COLUMN_ITEMS
 } else {
@@ -190,8 +183,10 @@ const ITEMS_MOST: usize = if COLUMN_ITEMS > ROW_ITEMS {
 /// tool that moves.
 pub(crate) const ADD_SHAPE: usize = 0;
 /// Fixed (structure): its place or its count, in the group above.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const CHOOSE: usize = 4;
 /// Fixed (structure): its place or its count, in the group above.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const MOVE: usize = 6;
 
 /// In the column, an entity `chosen` or not: the menu of the views of the engine, at its foot.
@@ -496,6 +491,54 @@ fn line(label: &str, tick: Option<bool>, disabled: bool) -> MenuEntry<'_> {
         disabled,
         ..MenuItem::new(label)
     })
+}
+
+/// What the editor keeps of the lists of the bar over the view (docs/design/editeur.md, amendment
+/// 16, point 1, line 6): the mode, and the line of each list of numbers but the speeds (the
+/// camera's, by its own command), none while it shows its setting's default. Written by
+/// `editor.view_tool.set` alone; the bar shows a copy ([`ViewTools::follow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct ViewChoices {
+    mode: usize,
+    lines: [Option<usize>; NUMBER_LISTS],
+}
+
+impl ViewChoices {
+    /// The list `item` of the row bar (its rank among the items of the bar) on its line `line`;
+    /// whether the list keeps a choice there (the mode, a list of numbers but the speeds, a line
+    /// it has).
+    pub(crate) fn set(&mut self, item: usize, line: usize) -> bool {
+        let Some(count) = Self::lines_of(item) else {
+            return false;
+        };
+        let fits = line < count;
+        if fits {
+            match NUMBERS.iter().position(|at| *at == item) {
+                Some(list) => self.lines[list] = Some(line),
+                None => self.mode = line,
+            }
+        }
+        fits
+    }
+
+    /// How many lines the list `item` of the row bar keeps a choice among: the mode, a list of
+    /// numbers but the speeds (the camera's); none for an item that keeps no line.
+    pub(crate) fn lines_of(item: usize) -> Option<usize> {
+        if item == MODE {
+            return Some(MODES.len());
+        }
+        let list = NUMBERS
+            .iter()
+            .position(|at| *at == item)
+            .filter(|list| *list != SPEED_LIST)?;
+        let chart = theme::chart();
+        Some(match list {
+            FIELD_LIST => chart.fields_of_view.len(),
+            GRID_LIST => chart.grid_steps.len(),
+            ANGLE_LIST => chart.angle_steps.len(),
+            _ => chart.scale_steps.len(),
+        })
+    }
 }
 
 /// What the lists chose (the list of the surface, greyed, chooses nothing: [`SURFACE_SHOWN`]).
@@ -810,7 +853,7 @@ impl ViewTools {
         let laid_chosen = held.chosen.is_some();
         if bar == Bar::Column && laid_chosen != self.laid_chosen {
             self.laid_chosen = laid_chosen;
-            self.bars[Bar::Column.index()].close();
+            self.bars[Bar::Column.rank()].close();
         }
         let Self {
             bars,
@@ -824,32 +867,37 @@ impl ViewTools {
         let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         let (items, count) = lines.items(bar, held, *keep);
-        let at = frames[bar.index()].map_or((0, 0), |frame| (frame.x, frame.y));
-        with(&mut bars[bar.index()], &items[..count], at)
+        let at = frames[bar.rank()].map_or((0, 0), |frame| (frame.x, frame.y));
+        with(&mut bars[bar.rank()], &items[..count], at)
     }
 
     /// The instant of the clock a submenu of the list open of the bar `bar` waited for opens at,
     /// if one waits.
     #[cfg(all(test, debug_assertions))]
     pub(crate) fn due(&self, bar: Bar) -> Option<u64> {
-        self.bars[bar.index()].due()
+        self.bars[bar.rank()].due()
     }
 
     /// Whether the list open of the bar `bar`, if any, was asked for by a click or the keys: only
     /// then does it take the keys.
     pub(crate) fn asked(&self, bar: Bar) -> bool {
-        self.bars[bar.index()].asked()
+        self.bars[bar.rank()].asked()
     }
 
     /// The buttons of the items of the bar `bar` and their lists: what the window gives the clock
     /// to, and the pointer over the surface of the list open.
     pub(crate) fn menus_mut(&mut self, bar: Bar) -> impl Iterator<Item = &mut MenuButton> {
-        self.bars[bar.index()].menus_mut()
+        self.bars[bar.rank()].menus_mut()
+    }
+
+    /// What is seen of the bar `bar`: its item open, lit, pressed ([`Toolbar::face`]).
+    pub(crate) fn face(&self, bar: Bar) -> t3dd_controls::widgets::ToolbarFace {
+        self.bars[bar.rank()].face()
     }
 
     /// The frame of the bar `bar` where it was last drawn, if it was.
     pub(crate) fn frame(&self, bar: Bar) -> Option<Rect> {
-        self.frames[bar.index()]
+        self.frames[bar.rank()]
     }
 
     /// Takes `event` of the main window for the bar `bar`: what it asks of the editor.
@@ -1076,10 +1124,10 @@ impl ViewTools {
         let (line, speed) = speed_word.of(held.speed, language, &words.speeds.choices);
         let lines = Lines::new(words, chosen.with_speed(line), (language, speed));
         for bar in Bar::ALL {
-            if let Some(frame) = frames[bar.index()] {
+            if let Some(frame) = frames[bar.rank()] {
                 let (items, count) = lines.items(bar, held, *keep);
-                let drawn = (&mut *canvas, &mut shadows[bar.index()]);
-                bars[bar.index()].draw(drawn, (text, look), (frame.x, frame.y), &items[..count]);
+                let drawn = (&mut *canvas, &mut shadows[bar.rank()]);
+                bars[bar.rank()].draw(drawn, (text, look), (frame.x, frame.y), &items[..count]);
             }
         }
     }
@@ -1099,13 +1147,13 @@ impl ViewTools {
         }
         let column_at = (view.x + inset, view.y + inset);
         // A view too low for the column wraps it into a second column, within its inset.
-        self.bars[Bar::Column.index()].wrap_at(Some(view.h - crate::numbers::TWICE * inset));
+        self.bars[Bar::Column.rank()].wrap_at(Some(view.h - crate::numbers::TWICE * inset));
         let (column_w, column_h) = self.with(Bar::Column, state, |toolbar, items, _| {
             toolbar.size((text, look), items)
         });
         let fits = column_h <= view.h - crate::numbers::TWICE * inset
             && column_w <= view.w - crate::numbers::TWICE * inset;
-        self.frames[Bar::Column.index()] =
+        self.frames[Bar::Column.rank()] =
             fits.then(|| Rect::new(column_at.0, column_at.1, column_w, column_h));
         let row_at = (column_at.0 + column_w + inset, column_at.1);
         let room = view.right() - inset - row_at.0;
@@ -1127,7 +1175,7 @@ impl ViewTools {
             let _ = self.event(Bar::Row, Event::FocusLost, (text, look), state);
         }
         let row_fits = fits && row_w <= room && row_h <= view.h - crate::numbers::TWICE * inset;
-        self.frames[Bar::Row.index()] =
+        self.frames[Bar::Row.rank()] =
             row_fits.then(|| Rect::new(row_at.0, row_at.1, row_w, row_h));
     }
 
@@ -1165,9 +1213,9 @@ impl ViewTools {
             (Bar::Column, ToolIntent::Chosen(ADD_SHAPE, 0)) => {
                 by_rule(Action::CreateBox, Action::CreateBox)
             }
+            // What the lists keep is the editor's: by its command, the bar showing it after.
             (Bar::Row, ToolIntent::Chosen(MODE, line)) => {
-                self.chosen.mode = line;
-                ToolAsk::None
+                ToolAsk::Play(Action::ViewTool(saturated_u32(MODE), saturated_u32(line)))
             }
             // The speed is the camera's: its command sets it.
             (Bar::Row, ToolIntent::Chosen(SPEED, line)) => self
@@ -1178,11 +1226,8 @@ impl ViewTools {
                 .map_or(ToolAsk::None, |speed| {
                     ToolAsk::Play(Action::CameraSpeed(*speed as f32))
                 }),
-            (Bar::Row, ToolIntent::Chosen(item, line)) => {
-                if let Some(list) = NUMBERS.iter().position(|at| *at == item) {
-                    self.chosen.numbers[list] = line;
-                }
-                ToolAsk::None
+            (Bar::Row, ToolIntent::Chosen(item, line)) if NUMBERS.contains(&item) => {
+                ToolAsk::Play(Action::ViewTool(saturated_u32(item), saturated_u32(line)))
             }
             _ => ToolAsk::None,
         }
@@ -1208,6 +1253,7 @@ impl ViewTools {
 
     /// The line of the list of the speeds that has the camera's `speed`, if one does, as the bar
     /// shows it in `language`: looked for again only when either changed.
+    #[cfg(feature = "self-test")]
     pub(crate) fn speed_line(&mut self, speed: f32, language: Language) -> Option<usize> {
         self.speed_word
             .of(speed, language, &self.words.speeds.choices)
@@ -1266,6 +1312,20 @@ impl ViewTools {
             .get(self.chosen.numbers[list])
             .copied()
             .unwrap_or(start)
+    }
+
+    /// Shows what the editor keeps of the lists (`kept`, after a boundary): whether it changed.
+    pub(crate) fn follow(&mut self, kept: &ViewChoices) -> bool {
+        let mut chosen = self.chosen;
+        chosen.mode = kept.mode;
+        for (list, line) in kept.lines.iter().enumerate() {
+            if let Some(line) = line {
+                chosen.numbers[list] = *line;
+            }
+        }
+        let changed = (chosen.mode, chosen.numbers) != (self.chosen.mode, self.chosen.numbers);
+        self.chosen = chosen;
+        changed
     }
 
     /// The step of the grid chosen in the bar, in metres: the finest cells the floor draws.
@@ -1505,7 +1565,16 @@ mod tests {
         assert_eq!(tools.grid_step(), theme::chart().grid_step);
         for (line, step) in theme::chart().grid_steps.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[GRID_LIST], line);
-            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            let (item, at) = (saturated_u32(NUMBERS[GRID_LIST]), saturated_u32(line));
+            assert_eq!(
+                tools.chose(Bar::Row, chose, BARE),
+                ToolAsk::Play(Action::ViewTool(item, at)),
+                "asked of its command"
+            );
+            // The command keeps it; the bar shows what is kept.
+            let mut kept = ViewChoices::default();
+            assert!(kept.set(NUMBERS[GRID_LIST], line));
+            tools.follow(&kept);
             assert_eq!(tools.grid_step(), *step, "line {line}");
         }
     }
@@ -1517,7 +1586,16 @@ mod tests {
         assert!((degrees(&tools) - theme::chart().field_of_view_degrees).abs() < 1e-3);
         for (line, field) in theme::chart().fields_of_view.iter().enumerate() {
             let chose = ToolIntent::Chosen(NUMBERS[FIELD_LIST], line);
-            assert_eq!(tools.chose(Bar::Row, chose, BARE), ToolAsk::None);
+            let (item, at) = (saturated_u32(NUMBERS[FIELD_LIST]), saturated_u32(line));
+            assert_eq!(
+                tools.chose(Bar::Row, chose, BARE),
+                ToolAsk::Play(Action::ViewTool(item, at)),
+                "asked of its command"
+            );
+            // The command keeps it; the bar shows what is kept.
+            let mut kept = ViewChoices::default();
+            assert!(kept.set(NUMBERS[FIELD_LIST], line));
+            tools.follow(&kept);
             assert!((degrees(&tools) - field).abs() < 1e-3, "line {line}");
         }
     }
@@ -1885,6 +1963,51 @@ mod tests {
         assert_eq!(views[0], line("Rayons X", Some(false), true));
     }
 
+    /// The fault: the editor told whether the bars changed from what it guessed of them (the item
+    /// under the pointer, the lists asked), and missed a list opened by the hover of another item
+    /// while one was open. What is seen is read from the bar itself: a move along the same item
+    /// changes nothing of it; a move to another item, its list open, changes it.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn the_face_of_a_bar_says_a_move_to_another_item_and_not_one_along_the_same() {
+        use crate::test_kit::text;
+        use t3dd_controls::widgets::Mods;
+        use t3dd_controls::widgets::test_kit::click;
+        let (text, look) = (text(1.0), crate::test_kit::look(1.0));
+        let setup = (&text, &look);
+        let mut tools = bars();
+        let bare = (BARE, Language::French);
+        let Some(button) = tools.item_rect(Bar::Column, setup, bare, views(false)) else {
+            panic!("the menu of the views is laid");
+        };
+        for event in click(button.middle()) {
+            tools.event(Bar::Column, event, setup, bare);
+        }
+        tools.event(
+            Bar::Column,
+            Event::Move(button.middle(), Mods::NONE),
+            setup,
+            bare,
+        );
+        let open = tools.face(Bar::Column);
+        assert_eq!(open.open, Some(views(false)), "the list of the views open");
+        // Along the same item: the same face.
+        let along = (button.x as f32 + 2.0, button.y as f32 + 2.0);
+        tools.event(Bar::Column, Event::Move(along, Mods::NONE), setup, bare);
+        assert_eq!(tools.face(Bar::Column), open);
+        // To another item: another face.
+        let other = (0..views(false))
+            .find_map(|index| tools.item_rect(Bar::Column, setup, bare, index))
+            .unwrap_or(button);
+        let (x, y) = other.middle();
+        tools.event(Bar::Column, Event::Move((x, y), Mods::NONE), setup, bare);
+        assert_ne!(
+            tools.face(Bar::Column),
+            open,
+            "another item under the pointer"
+        );
+    }
+
     // It reads an aid of the tests of the controls, held only with the debug assertions.
     #[cfg(debug_assertions)]
     #[test]
@@ -1927,8 +2050,8 @@ mod tests {
     fn a_family_of_the_views_opens_its_submenu_at_the_right_of_its_line_and_a_view_greyed_is_not_chosen()
      {
         use crate::test_kit::text;
+        use t3dd_controls::widgets::Mods;
         use t3dd_controls::widgets::test_kit::click;
-        use t3dd_controls::widgets::{Mods, Rect};
         let (text, look) = (text(1.0), crate::test_kit::look(1.0));
         let (setup, state) = ((&text, &look), (BARE, Language::French));
         let work = Rect::new(0, 0, 4000, 4000);

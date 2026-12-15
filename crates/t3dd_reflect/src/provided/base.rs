@@ -1,10 +1,10 @@
 //! The types of the foundation: names, identities, handles, rates, time codes, the time of
-//! the engine, the keys of names, color spaces and units of light; and the coordinates of a
-//! cell.
+//! the engine, the keys of names and color spaces; and the coordinates of a cell. The unit of
+//! light, a closed choice, is reflected with the others (`choice`).
 
 use t3dd_base::{
-    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
-    TickIndex, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, Rate, RawHandle, StableId, TickIndex,
+    Timecode, TimecodeFormat,
 };
 use t3dd_collections::NameId;
 
@@ -99,6 +99,7 @@ macro_rules! reflect_u64_wrapper {
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::Composite;
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
+                core::any::TypeId::of::<Self>(),
                 $name,
                 PROVIDED_TYPE_VERSION,
                 $fields,
@@ -172,6 +173,7 @@ fn boxed_timecode_format() -> Box<dyn Reflect> {
 impl Reflected for TimecodeFormat {
     const VALUE_KIND: ValueKind = ValueKind::TimecodeFormat;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::structure(
+        core::any::TypeId::of::<Self>(),
         "base.timecode_format",
         PROVIDED_TYPE_VERSION,
         TIMECODE_FORMAT_FIELDS,
@@ -223,7 +225,12 @@ impl Reflect for TimecodeFormat {
 /// not a key refuses. It has no starting value: an empty key is not a key.
 impl Reflected for NameKey {
     const VALUE_KIND: ValueKind = ValueKind::Text;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque("base.name_key", ValueKind::Text, None);
+    const TYPE_DESC: &'static TypeDesc = &TypeDesc::opaque(
+        core::any::TypeId::of::<Self>(),
+        "base.name_key",
+        ValueKind::Text,
+        None,
+    );
 
     fn from_reflected(value: &dyn Reflect) -> Option<Self> {
         name_key_of(value).ok()
@@ -262,85 +269,12 @@ impl Reflect for NameKey {
     }
 }
 
-/// Fixed (structure): the variants of `PhotometricUnit`, named by the text of each unit, at its
-/// rank in `PhotometricUnit::ALL`.
-const PHOTOMETRIC_UNIT_VARIANTS: &[VariantDesc] = &[
-    VariantDesc::unit(PhotometricUnit::ALL[0].as_str()),
-    VariantDesc::unit(PhotometricUnit::ALL[1].as_str()),
-    VariantDesc::unit(PhotometricUnit::ALL[2].as_str()),
-    VariantDesc::unit(PhotometricUnit::ALL[3].as_str()),
-    VariantDesc::unit(PhotometricUnit::ALL[4].as_str()),
-];
-
-// One variant per unit of light: a unit added to the foundation stops the compilation here.
-const _: () = assert!(PHOTOMETRIC_UNIT_VARIANTS.len() == PhotometricUnit::ALL.len());
-
-/// The starting unit of light: the first of the list, only what an item is made with
-/// before its value is read.
-fn photometric_unit_first() -> Box<dyn Reflect> {
-    Box::new(PhotometricUnit::ALL[0])
-}
-
 /// A value of a foundation enumeration made from `value`: the variant of `table` at the rank a
 /// `ChosenVariant` gives, or a copy of `value` when it is one.
-fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Option<T> {
+pub(super) fn chosen_or_copied<T: Reflect + Copy>(value: &dyn Reflect, table: &[T]) -> Option<T> {
     match value_as::<ChosenVariant>(value) {
         Some(chosen) => table.get(chosen.rank).copied(),
         None => value_as::<T>(value).copied(),
-    }
-}
-
-/// A unit of light: an enumeration of its units, written by their texts (`lm`, `cd`…).
-impl Reflected for PhotometricUnit {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
-        "base.photometric_unit",
-        PROVIDED_TYPE_VERSION,
-        PHOTOMETRIC_UNIT_VARIANTS,
-        Some(photometric_unit_first),
-    );
-
-    fn starting() -> Option<Self> {
-        Some(PhotometricUnit::ALL[0])
-    }
-
-    /// From a unit, or from the rank of one chosen by its text.
-    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-        chosen_or_copied(value, &PhotometricUnit::ALL)
-    }
-}
-
-impl Reflect for PhotometricUnit {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
-        None
-    }
-
-    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
-        None
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        Ok(())
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-
-    fn variant_rank(&self) -> Option<usize> {
-        PhotometricUnit::ALL.iter().position(|unit| unit == self)
-    }
-
-    fn select_variant(&mut self, rank: usize) -> Result<(), ReflectError> {
-        *self = *PhotometricUnit::ALL
-            .get(rank)
-            .ok_or(ReflectError::NoSuchField)?;
-        Ok(())
     }
 }
 
@@ -389,6 +323,7 @@ fn color_space_first() -> Box<dyn Reflect> {
 impl Reflected for ColorSpace {
     const VALUE_KIND: ValueKind = ValueKind::Composite;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::enumeration(
+        core::any::TypeId::of::<Self>(),
         "base.color_space",
         PROVIDED_TYPE_VERSION,
         COLOR_SPACE_VARIANTS,

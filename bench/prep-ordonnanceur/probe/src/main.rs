@@ -16,11 +16,17 @@
 //! The whole process counts its allocations (`stats_alloc`): every count is of the process,
 //! all its threads together.
 
+mod candidates;
 mod count;
+mod fields;
+mod mixes;
 mod participants;
+mod percentiles;
 mod placement;
 mod platform;
 mod pools;
+// The options the command gives the probe, one file for both.
+mod probe_options;
 mod queues;
 mod stats;
 mod stealing;
@@ -28,7 +34,6 @@ mod throttle;
 mod topology;
 mod wake;
 
-use serde_json::{Value, json};
 use stats_alloc::{INSTRUMENTED_SYSTEM, StatsAlloc};
 use std::process::ExitCode;
 
@@ -39,47 +44,30 @@ static GLOBAL: &StatsAlloc<std::alloc::System> = &INSTRUMENTED_SYSTEM;
 fn main() -> ExitCode {
     stats::start_clock();
     let words: Vec<String> = std::env::args().skip(1).collect();
-    match run(&words) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("prep-ordonnanceur-probe: {error}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run(&words))
 }
 
 fn run(words: &[String]) -> Result<(), String> {
-    if words.first().map(String::as_str) == Some("--describe") {
-        println!("{}", describe());
+    if words.first().map(String::as_str) == Some(bench_runner::DESCRIBE_OPTION) {
+        // What this build was compiled for: the bench's command checks it before measuring.
+        println!("{}", bench_runner::build_description());
         return Ok(());
     }
     let args = bench_runner::arguments::Args::parse(words.iter().cloned())?;
     let output = args.text("output")?;
     let result = match args.mode() {
-        "placement" => placement::run(&args)?,
-        "wake" => wake::run(&args)?,
-        "calibrate" => wake::calibrate(&args)?,
-        "burn" => wake::burn(&args)?,
-        "queues" => queues::run(&args)?,
-        "stealing" => stealing::run(&args)?,
-        "throttle" => throttle::run(&args)?,
-        "pools" => pools::run(&args)?,
-        "topology" => topology::run(&args)?,
-        "energy" => platform::energy(),
-        other => return Err(format!("unknown part '{other}'")),
+        fields::PLACEMENT => placement::run(&args)?,
+        fields::WAKE => wake::run(&args)?,
+        fields::CALIBRATE => wake::calibrate(&args)?,
+        fields::BURN => wake::burn(&args)?,
+        fields::QUEUES => queues::run(&args)?,
+        fields::STEALING => stealing::run(&args)?,
+        fields::THROTTLE => throttle::run(&args)?,
+        fields::POOLS => pools::run(&args)?,
+        fields::TOPOLOGY => topology::run(&args)?,
+        fields::ENERGY => platform::energy(),
+        other => return Err(bench_runner::unknown(fields::PART, other)),
     };
     args.finish()?;
     bench_runner::write_json(std::path::Path::new(&output), &result)
-}
-
-/// What this build was compiled for: the bench's command checks it before measuring.
-fn describe() -> Value {
-    json!({
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "debug_assertions": cfg!(debug_assertions),
-    })
 }

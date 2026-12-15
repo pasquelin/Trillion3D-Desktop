@@ -17,6 +17,7 @@ use t3dd_base::EngineError;
 use t3dd_collections::{ContentHash, ContentHasher};
 
 use crate::build_mark::{DESCRIPTIONS_CRATE, DESCRIPTIONS_OPTION};
+use crate::catalog::{push_line, strs};
 use crate::programs::output_invalid;
 
 /// The kind of crate of the foundation (`[package.metadata.t3dd] kind`).
@@ -154,17 +155,6 @@ impl PackageIndex {
     }
 }
 
-/// Writes `parts` to `out`, separated by commas, then ends the line.
-fn push_joined<'a>(out: &mut String, parts: impl IntoIterator<Item = &'a String>) {
-    for (rank, part) in parts.into_iter().enumerate() {
-        if rank > 0 {
-            out.push(',');
-        }
-        out.push_str(part);
-    }
-    out.push('\n');
-}
-
 /// The texts of a list of Cargo's description.
 fn texts(list: &Value) -> Vec<String> {
     list.as_array()
@@ -208,6 +198,10 @@ pub(crate) struct ResolvedGraph {
     /// version, its features and its links; never a path, so that it is the same on every
     /// machine.
     pub hash: ContentHash,
+    /// The packages the game links directly, by their places in `linked`.
+    direct: Vec<usize>,
+    /// What each package of `linked` links, by places in `linked`.
+    links: Vec<Vec<usize>>,
 }
 
 /// One package of the tree, as `name@version`, its features and what it links.
@@ -284,6 +278,21 @@ impl ResolvedGraph {
         let mut hasher = ContentHasher::new();
         let mut linked = Vec::with_capacity(nodes.len());
         let mut root_features = Vec::new();
+        // The places of the linked packages, in the order of their labels: what a link names
+        // is found by halves.
+        let labels: Vec<String> = nodes
+            .keys()
+            .filter(|label| **label != root)
+            .cloned()
+            .collect();
+        let places = |names: &BTreeSet<String>| -> Vec<usize> {
+            names
+                .iter()
+                .filter_map(|label| labels.binary_search(label).ok())
+                .collect()
+        };
+        let mut direct = Vec::new();
+        let mut links = Vec::with_capacity(labels.len());
         // One buffer for the text of every package: `label`, its features, its links, a line
         // each.
         let mut text = String::new();
@@ -292,13 +301,15 @@ impl ResolvedGraph {
             text.clear();
             text.push_str(&label);
             text.push('\n');
-            push_joined(&mut text, &node.features);
-            push_joined(&mut text, &node.links);
+            push_line(&mut text, strs(&node.features));
+            push_line(&mut text, node.links.iter().map(String::as_str));
             hasher.update(text.as_bytes());
             if label == root {
                 root_features = node.features;
+                direct = places(&node.links);
                 continue;
             }
+            links.push(places(&node.links));
             let kind = index.kinds.get(&label).cloned().unwrap_or_default();
             linked.push(LinkedPackage {
                 // Only what this build of the game links directly can be named by its code: a
@@ -319,6 +330,8 @@ impl ResolvedGraph {
             root_features,
             linked,
             hash: hasher.finish(),
+            direct,
+            links,
         })
     }
 
@@ -327,6 +340,37 @@ impl ResolvedGraph {
         self.linked
             .iter()
             .filter_map(|package| Some((package.module.as_deref()?, package)))
+    }
+
+    /// The names of the modules the build links once the game no longer depends directly on
+    /// the packages `cut` says, in the order of their names: those still reached from the
+    /// game through the links Cargo resolved. With nothing cut, every module the build
+    /// links, those of [`ResolvedGraph::modules`]: the one count of the modules of a build,
+    /// for its mark, the proof of a binary and the commands that would take a dependency
+    /// away. Finding the package of a module of the build, for its entry in the list, goes
+    /// through [`ResolvedGraph::modules`], which lists the same packages.
+    pub fn modules_reached(&self, cut: &dyn Fn(&LinkedPackage) -> bool) -> Vec<&str> {
+        let mut reached = vec![false; self.linked.len()];
+        let mut pending: Vec<usize> = self
+            .direct
+            .iter()
+            .copied()
+            .filter(|&at| !cut(&self.linked[at]))
+            .collect();
+        while let Some(at) = pending.pop() {
+            if !std::mem::replace(&mut reached[at], true) {
+                pending.extend(self.links[at].iter().copied());
+            }
+        }
+        let mut modules: Vec<&str> = self
+            .linked
+            .iter()
+            .zip(reached)
+            .filter_map(|(package, reached)| reached.then_some(package.module.as_deref()?))
+            .collect();
+        modules.sort_unstable();
+        modules.dedup();
+        modules
     }
 
     /// Whether a crate of the foundation is built with its option `option`.
@@ -352,9 +396,10 @@ impl ResolvedGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_base::test_support::Outcome;
 
     #[test]
-    fn graph_reads_the_tree_of_the_build() -> Result<(), Box<dyn std::error::Error>> {
+    fn graph_reads_the_tree_of_the_build() -> Outcome {
         let description: Value = serde_json::from_str(
             r#"{
               "packages": [

@@ -7,6 +7,7 @@ use core::num::NonZeroU32;
 
 use t3dd_base::{MS_PER_SECOND, noise::real};
 use t3dd_reflect::Reflect;
+use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
 use t3dd_settings::{FactView, SettingValue, Settings};
 
 use crate::model::error::GpuError;
@@ -28,12 +29,8 @@ pub(crate) const HISTORY_IMAGES_HIGHEST: u32 = 1_048_576;
 /// the default of that ceiling; read by the rule alone, and gone once the ceiling is declared.
 pub const HISTORY_RATE_UNTIL_CEILING: u32 = 1_000;
 
-/// Fixed (format): the fact of the highest rate of the displays read, in hertz.
-const DISPLAY_MAX_REFRESH: &str = "display.max_refresh_hz";
 /// Fixed (format): the setting of the ceiling of the rate of the images, in hertz.
 const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
-/// Fixed (format): the history in milliseconds, which the rule of the images reads.
-const HISTORY_MS: &str = "gpu.timing.history_ms";
 
 /// The settings `gpu.timing.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -54,8 +51,8 @@ pub struct GpuTimingSettings {
     /// taken at its creation; full, the oldest time is replaced and counted.
     #[reflect(range(HISTORY_IMAGES_LOWEST..=HISTORY_IMAGES_HIGHEST), unit = "count(images)")]
     #[setting(default = derived(history_images_setting_rule,
-                                reads = ["display.max_refresh_hz", "frame.history.image_rate_ceiling_hz",
-                                         "gpu.timing.history_ms"]),
+                                reads = [DISPLAY_MAX_REFRESH_HZ, IMAGE_RATE_CEILING,
+                                         GpuTimingSettings::HISTORY_MS_NAME]),
               origin = "reasoning: the history in milliseconds at the highest rate the images may take, never a rate assumed",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(resource("surface"), reason = "a surface takes the size of its history at its creation and keeps it"))]
@@ -114,11 +111,11 @@ fn rate_of(view: &FactView<'_>, name: &str) -> Option<f64> {
 /// `HISTORY_RATE_UNTIL_CEILING`. `gpu.timing.history_ms` absent, its default.
 pub(crate) fn history_images_rule(view: &FactView<'_>) -> u32 {
     let history_ms = view
-        .setting(HISTORY_MS)
+        .setting(GpuTimingSettings::HISTORY_MS_NAME)
         .and_then(SettingValue::as_unsigned)
         .and_then(|ms| u32::try_from(ms).ok())
         .unwrap_or(GpuTimingSettings::HISTORY_MS_DEFAULT);
-    let rate = rate_of(view, DISPLAY_MAX_REFRESH)
+    let rate = rate_of(view, DISPLAY_MAX_REFRESH_HZ)
         .or_else(|| rate_of(view, IMAGE_RATE_CEILING))
         .unwrap_or(f64::from(HISTORY_RATE_UNTIL_CEILING));
     history_images_of(history_ms, rate)
@@ -136,13 +133,17 @@ mod tests {
     use super::*;
 
     /// What the rule reads, as facts: the names no set declares read so.
-    const READS: &[&str] = &[DISPLAY_MAX_REFRESH, IMAGE_RATE_CEILING, HISTORY_MS];
+    const READS: &[&str] = &[
+        DISPLAY_MAX_REFRESH_HZ,
+        IMAGE_RATE_CEILING,
+        GpuTimingSettings::HISTORY_MS_NAME,
+    ];
 
     #[test]
     fn history_images_follows_the_fact_then_the_bound() {
         // The fact published: two seconds at 240 Hz.
         let mut facts = FactSet::new();
-        facts.set(DISPLAY_MAX_REFRESH, FactValue::Float(240.0));
+        facts.set(DISPLAY_MAX_REFRESH_HZ, FactValue::Float(240.0));
         facts.set(IMAGE_RATE_CEILING, FactValue::Unsigned(4_000));
         assert_eq!(history_images_rule(&FactView::of_facts(&facts, READS)), 480);
         // The fact absent, the ceiling given at 4 000: the history follows it.

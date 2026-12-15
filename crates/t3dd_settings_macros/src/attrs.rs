@@ -35,6 +35,7 @@ pub(crate) struct SetAttrs {
     pub(crate) domain: Option<LitStr>,
     pub(crate) group: Option<GroupAttr>,
     pub(crate) check: Option<Path>,
+    pub(crate) outweighs: Option<Path>,
 }
 
 /// How the default of a setting is made.
@@ -46,8 +47,49 @@ pub(crate) enum DefaultAttr {
         development: Box<Expr>,
         shipped: Box<Expr>,
     },
-    /// `derived(rule, reads = ["fact", "setting"])`.
-    Derived { rule: Path, reads: Vec<LitStr> },
+    /// `derived(rule, reads = ["fact", Set::SETTING_NAME])`.
+    Derived { rule: Path, reads: Vec<ReadAttr> },
+}
+
+/// One read of a derived default: a name written, a family among them (`task.rule.*`), or the
+/// path of the constant that holds a name, so that a name declared elsewhere is not written
+/// again (`t3dd_settings::fact_names::CPU_LEVELS`, `TaskSettings::FRAME_WORKERS_NAME`).
+pub(crate) enum ReadAttr {
+    /// A name or a family, written.
+    Text(LitStr),
+    /// The constant that holds a name.
+    Named(Path),
+}
+
+impl quote::ToTokens for ReadAttr {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        match self {
+            Self::Text(text) => text.to_tokens(tokens),
+            Self::Named(path) => path.to_tokens(tokens),
+        }
+    }
+}
+
+impl Parse for ReadAttr {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.peek(LitStr) {
+            return input.parse().map(Self::Text);
+        }
+        let path: Path = input.parse()?;
+        // The declaration is written outside the impl of the set: `Self` names nothing there.
+        if path
+            .segments
+            .first()
+            .is_some_and(|first| first.ident == "Self")
+        {
+            return Err(syn::Error::new_spanned(
+                &path,
+                "a read cannot be named through `Self`, which the declaration does not see: \
+                 write `TypeName::FIELD_NAME`",
+            ));
+        }
+        Ok(Self::Named(path))
+    }
 }
 
 /// Where a default comes from: the prefix of `origin = "…: …"`.
@@ -76,6 +118,7 @@ impl OriginKind {
 /// A source a setting admits a value from, besides its default.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceWord {
+    AllProjects,
     Project,
     Platform,
     Scene,
@@ -86,6 +129,7 @@ pub(crate) enum SourceWord {
 impl SourceWord {
     /// Every source that may be written in `sources`, with its name.
     pub(crate) const WORDS: Words<Self> = &[
+        ("all_projects", Self::AllProjects),
         ("project", Self::Project),
         ("platform", Self::Platform),
         ("scene", Self::Scene),
@@ -310,7 +354,7 @@ fn by_host(content: ParseStream) -> syn::Result<DefaultAttr> {
     }
 }
 
-/// Reads `rule, reads = ["…", …]`, one read at least.
+/// Reads `rule, reads = ["…", PATH, …]`, one read at least.
 fn derived(content: ParseStream) -> syn::Result<DefaultAttr> {
     let rule: Path = content.parse()?;
     content.parse::<Token![,]>()?;
@@ -318,11 +362,17 @@ fn derived(content: ParseStream) -> syn::Result<DefaultAttr> {
     if key != "reads" {
         return Err(syn::Error::new(
             key.span(),
-            "a derived default says what it reads: `derived(rule, reads = [\"fact\", …])`",
+            "a derived default says what it reads: `derived(rule, reads = [\"fact\", …])`, a \
+             name written or the path of the constant that holds it",
         ));
     }
     content.parse::<Token![=]>()?;
-    let reads = text_list(content)?;
+    let list;
+    syn::bracketed!(list in content);
+    let reads: Vec<ReadAttr> = list
+        .parse_terminated(ReadAttr::parse, Token![,])?
+        .into_iter()
+        .collect();
     content.parse::<Option<Token![,]>>()?;
     if !content.is_empty() {
         return Err(content.error("a derived default takes its rule and `reads`, nothing more"));
@@ -522,8 +572,10 @@ impl SetAttrs {
                     set_once(&mut read.group, group_value(&meta)?, &meta)
                 } else if meta.path.is_ident("check") {
                     set_once(&mut read.check, meta.value()?.parse()?, &meta)
+                } else if meta.path.is_ident("outweighs") {
+                    set_once(&mut read.outweighs, meta.value()?.parse()?, &meta)
                 } else {
-                    Err(meta.error("a set takes `domain`, `group` and `check`"))
+                    Err(meta.error("a set takes `domain`, `group`, `check` and `outweighs`"))
                 }
             })?;
         }

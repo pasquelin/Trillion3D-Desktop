@@ -17,12 +17,19 @@
 //! # Dimensions
 //!
 //! The dimensions of the crate's types are constants of the crate. [`AXES`], [`VEC4_AXES`],
-//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`] and [`FRUSTUM_PLANES`]
-//! are the lengths of the arrays its public signatures take or give; [`AFFINE_COLUMNS`],
-//! [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine transform and the terms of
-//! a plane and of a sphere, for a crate that writes these forms as arrays; and, in [`draw`],
+//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`], [`FRUSTUM_PLANES`],
+//! [`RECT_PARTS`] and [`PAIR_PARTS`] are the lengths of the arrays its public signatures take or
+//! give; [`AFFINE_COLUMNS`], [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine
+//! transform and the terms of a plane and of a sphere, for a crate that writes these forms as
+//! arrays; and, in [`draw`],
 //! [`draw::BLOCK_WORDS`] is the length of the block [`draw::block`] gives. Another crate that
 //! writes such an array reads them, never the number.
+//!
+//! # Rectangles of the plane
+//!
+//! [`Rect`] is the one rectangle in `f64` of the engine, from a top-left corner, `top` going
+//! down: the frames of a window the boundary with the system reads and writes, and the plans
+//! that place them, in points. Its parts, as an array, are `[f64; RECT_PARTS]`.
 //!
 //! # Positions of the world
 //!
@@ -59,27 +66,50 @@
 //!
 //! [`draw`] is the one random generator of the engine: Philox 4×32 with ten rounds, a pure
 //! function of a key and a counter, on integers only, so the same bits everywhere.
+//!
+//! # Floats of 16 bits
+//!
+//! [`half`] is the one conversion of the engine between a float of 32 bits and the bits of a float
+//! of 16 bits, rounded as a graphics card rounds: on integers only, so the same bits everywhere.
+//!
+//! # Whole numbers
+//!
+//! [`integer`] holds the arithmetic of whole numbers the crates share: the least common multiple
+//! of two sizes, on which an alignment that suits both is built, checked or of two 32-bit steps.
+//!
+//! # Directions, triangles and double precision
+//!
+//! [`octahedral`] is the one code of a unit direction on two whole numbers (normals, tangents,
+//! the axis of a cone); [`triangle`] gives the normal and the area of a triangle; [`double`] holds
+//! the operations on points and directions of three floats of 64 bits, as arrays.
 
 mod aligned;
 pub mod color;
+pub mod double;
 pub mod draw;
 mod fixed;
+pub mod half;
+pub mod integer;
 pub mod lanes;
+pub mod octahedral;
 mod packed;
 pub mod projection;
+mod rect;
 mod stored;
 #[cfg(test)]
 mod test_values;
 pub mod transcendental;
+pub mod triangle;
 mod volume;
 mod world;
 
 pub use aligned::{Affine, Vec3A};
 pub use fixed::{
-    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PLANE_TERMS,
-    QUAT_PARTS, SPHERE_TERMS, VEC4_AXES,
+    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, HALF, HALF_WIDE, MAT3_TERMS, MAT4_TERMS,
+    PAIR_PARTS, PLANE_TERMS, QUAT_PARTS, RECT_PARTS, SPHERE_TERMS, TRIANGLE_CORNERS, VEC4_AXES,
 };
 pub use lanes::SeriesLengthError;
+pub use rect::Rect;
 pub use stored::{Mat3, Mat4, Quat, ScaleRotation, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
 pub use world::{WorldAffine, WorldPosition, camera_relative};

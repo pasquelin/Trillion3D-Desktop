@@ -67,7 +67,7 @@ mod derived_type_compiles {}
 ///         .with_flags(FieldFlags::TRUSTED),
 ///     FieldDesc::of::<Option<String>>("file").with_flags(FieldFlags::PATH),
 ///     FieldDesc::of::<Vec<String>>("given")
-///         .with_flags(FieldFlags::UNTRUSTED.union(FieldFlags::PATH))
+///         .with_flags(FieldFlags::UNTRUSTED.with(FieldFlags::PATH))
 ///         .without_flags(FieldFlags::SAVED),
 ///     FieldDesc::of::<String>("plain"),
 /// ];
@@ -80,7 +80,7 @@ mod derived_type_compiles {}
 ///
 /// let file = &Source::TYPE_DESC.variants[1].fields[0];
 /// let by_hand =
-///     FieldDesc::of::<String>("0").with_flags(FieldFlags::PATH.union(FieldFlags::TRUSTED));
+///     FieldDesc::of::<String>("0").with_flags(FieldFlags::PATH.with(FieldFlags::TRUSTED));
 /// assert_eq!(file.flags, by_hand.flags);
 /// ```
 mod derived_flags_equal_handwritten {}
@@ -237,6 +237,64 @@ mod derived_flags_equal_handwritten {}
 ///     struct Tag {
 ///         #[reflect(length(LEAST..=MOST))]
 ///         text: String,
+///     }
+/// }
+///
+/// mod flattened_field_with_a_description_refused {
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.counts")]
+///     struct Counts {
+///         hits: u64,
+///     }
+///
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report {
+///         #[reflect(flatten)]
+///         counts: Counts,
+///     }
+/// }
+///
+/// mod flattened_and_skipped_refused {
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.counts")]
+///     struct Counts {
+///         hits: u64,
+///     }
+///
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report {
+///         #[reflect(skip)]
+///         counts: Counts,
+///     }
+/// }
+///
+/// mod flattened_field_by_rank_refused {
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.counts")]
+///     struct Counts {
+///         hits: u64,
+///     }
+///
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.report")]
+///     struct Report(Counts);
+/// }
+///
+/// mod flattened_field_of_a_variant_refused {
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.counts")]
+///     struct Counts {
+///         hits: u64,
+///     }
+///
+///     #[derive(Default, t3dd_reflect::Reflect)]
+///     #[reflect(name = "demo.event")]
+///     enum Event {
+///         #[default]
+///         Quiet,
+///         Counted { counts: Counts },
 ///     }
 /// }
 /// ```
@@ -759,6 +817,191 @@ mod named_length_in_reverse_refused {
     //! struct Tag {
     //!     #[reflect(length(LEAST..=MOST))]
     //!     text: String,
+    //! }
+    //! ```
+}
+
+mod flattened_field_with_a_description_refused {
+    //! A flattened field described by another key than `default`: the fields of its type
+    //! describe themselves (docs/design/ecs.md, amendment 66):
+    //!
+    //! ```compile_fail
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(flatten, rename = "tally")]
+    //!     counts: Counts,
+    //! }
+    //! ```
+}
+
+mod flattened_and_skipped_refused {
+    //! A field both flattened and skipped:
+    //!
+    //! ```compile_fail
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(skip, flatten)]
+    //!     counts: Counts,
+    //! }
+    //! ```
+}
+
+mod flattened_field_by_rank_refused {
+    //! A field by rank flattened: the fields of its type keep their names, which a structure of
+    //! fields by rank has none of:
+    //!
+    //! ```compile_fail
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report(#[reflect(flatten)] Counts);
+    //! ```
+}
+
+mod flattened_field_of_a_variant_refused {
+    //! A field of a variant flattened:
+    //!
+    //! ```compile_fail
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.event")]
+    //! enum Event {
+    //!     #[default]
+    //!     Quiet,
+    //!     Counted {
+    //!         #[reflect(flatten)]
+    //!         counts: Counts,
+    //!     },
+    //! }
+    //! ```
+}
+
+mod flattened_name_taken_by_the_owner_refused {
+    //! A field of the owner named as a field flattened into it, refused at compile time, where
+    //! the fields of the type flattened are known:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     hits: u32,
+    //!     #[reflect(flatten)]
+    //!     counts: Counts,
+    //! }
+    //! ```
+}
+
+mod flattened_former_name_taken_by_the_owner_refused {
+    //! A former name of a field of the owner that is the name of a field flattened into it:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(alias("hits"))]
+    //!     total: u32,
+    //!     #[reflect(flatten)]
+    //!     counts: Counts,
+    //! }
+    //! ```
+}
+
+mod two_flattened_fields_sharing_a_name_refused {
+    //! Two flattened fields whose types share a name, here as a former name:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.counts")]
+    //! struct Counts {
+    //!     hits: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.timing")]
+    //! struct Timing {
+    //!     #[reflect(alias("hits"))]
+    //!     took_ns: u64,
+    //! }
+    //!
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(flatten)]
+    //!     counts: Counts,
+    //!     #[reflect(flatten)]
+    //!     timing: Timing,
+    //! }
+    //! ```
+}
+
+mod flattened_value_read_whole_refused {
+    //! A field flattened whose type is not a structure of named fields:
+    //!
+    //! ```compile_fail,E0080
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.report")]
+    //! struct Report {
+    //!     #[reflect(flatten)]
+    //!     hits: u64,
+    //! }
+    //! ```
+}
+
+mod flattened_time_code_format_of_another_kind_refused {
+    //! A time code whose format a field flattened beside it names, but that field holds no
+    //! format: refused at compile time, where the fields of the type flattened are known:
+    //!
+    //! ```compile_fail,E0080
+    //! # use t3dd_base::Timecode;
+    //! #[derive(Default, t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.timing")]
+    //! struct Timing {
+    //!     format: u32,
+    //! }
+    //!
+    //! #[derive(t3dd_reflect::Reflect)]
+    //! #[reflect(name = "demo.clip")]
+    //! struct Clip {
+    //!     #[reflect(timecode(format_field = "format"))]
+    //!     start: Timecode,
+    //!     #[reflect(flatten)]
+    //!     timing: Timing,
     //! }
     //! ```
 }

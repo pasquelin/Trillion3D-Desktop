@@ -366,11 +366,48 @@ pub struct EngineStopResult {
     pub asked: bool,
 }
 
-/// The words of an event of the foundation.
-#[t3dd_command::command_result]
-#[reflect(name = "engine.event_words", default)]
+/// The longest name of a track: a name of the engine, whose length a byte holds.
+const TRACK_NAME_MAX_BYTES: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
+
+/// The arguments of `world.track.open`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.track_open_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct EngineEventWords {
-    /// The words.
-    pub words: Vec<u64>,
+pub struct TrackOpenArgs {
+    /// The steps per second of the track, within the bounds of `frame.sim.rate_hz`: `60`, or
+    /// `24000/1001`. When absent, the rate of the main track.
+    pub rate_hz: Option<t3dd_base::Rate>,
+    /// The name its settings are resolved under, which no living track holds. When absent, no
+    /// name.
+    #[reflect(length(1..=TRACK_NAME_MAX_BYTES))]
+    pub name: Option<String>,
+}
+
+/// The result of `world.track.open`.
+#[t3dd_command::command_result]
+#[reflect(name = "world.track_open_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackOpenResult {
+    /// The number of this birth among the births asked since the start: the event
+    /// `world.track.opened` that says it born, or refused, carries it first.
+    pub ticket: u64,
+}
+
+/// The arguments of `world.track.close`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.track_close_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackCloseArgs {
+    /// The track to remove, as `world.track.opened` and `frame.status` number it.
+    pub track: u16,
+}
+
+/// The result of `world.track.close`.
+#[t3dd_command::command_result]
+#[reflect(name = "world.track_close_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TrackCloseResult {
+    /// Whether the removal was asked by this call; false when it was asked already and not
+    /// taken yet.
+    pub asked: bool,
 }

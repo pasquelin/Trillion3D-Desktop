@@ -12,8 +12,6 @@
 
 #[path = "common/mix.rs"]
 mod mix;
-#[path = "common/read_value.rs"]
-mod read_value;
 
 use std::fmt::Write as _;
 use std::sync::{Arc, RwLock};
@@ -25,17 +23,16 @@ use t3dd_ecs::test_support::give;
 use t3dd_ecs::{
     AppliedFrom, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
     ComponentSet, EcsError, EntityHandle, IdentityKeys, StructureKind, StructureObserver,
-    StructureRecord, TypeRegistry, World, WriterId,
+    StructureRecord, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use mix::mix;
-use read_value::read;
+use t3dd_ecs::test_support::reflected;
 
-/// The result of a test that may fail on an error.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// The fingerprints of reference: `step name fingerprint` on each line, `#` before a note.
 const REFERENCE: &str = include_str!("l5_architectures/reference.txt");
@@ -160,9 +157,7 @@ impl StructureObserver for Census {
 /// A world of the module `orbit`, on a machine of a cache of 128 KiB and pages of 4 KiB,
 /// its census, and the writer of its one system.
 fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ORBIT_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&ORBIT_TYPES])?;
     let rules = t3dd_ecs::test_support::test_rules();
     let mut world = World::new(&types, &rules)?;
     let census = Census::default();
@@ -236,8 +231,10 @@ fn play_step(
 ) -> Result<(), EcsError> {
     next.clear();
     for &entity in live {
-        let (orbit, place, glow) =
-            moved(read::<Orbit>(world, entity)?, read::<Glow>(world, entity)?);
+        let (orbit, place, glow) = moved(
+            reflected::<Orbit>(world, entity)?,
+            reflected::<Glow>(world, entity)?,
+        );
         next.push((entity, (glow.level >= DIM).then_some((orbit, place, glow))));
     }
     let seed = u64::from(world.random().draw(0, TickIndex(step), 0)[0]);

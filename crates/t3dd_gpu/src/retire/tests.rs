@@ -10,14 +10,15 @@ use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
     NativeWait, NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote,
 };
 use crate::backend::submit::{
-    BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId, SlotRead,
-    SubmitBackend, WaitOutcome,
+    BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, KeptStale, NativeBatch, ReadRingId,
+    SlotRead, SubmitBackend, WaitOutcome,
 };
 use crate::backend::surface::{
     ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
@@ -41,9 +42,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{
-    CapabilityProfile, GpuCapabilities, least_common_multiple, widen_limit,
-};
+use crate::model::capability::{CapabilityProfile, GpuCapabilities, step_of_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -122,9 +121,9 @@ pub(crate) fn device_with_uploads_on_texel_steps(
     options: &DeviceOptions,
 ) -> GpuDevice {
     let mut profile = texel_steps_profile(steps);
-    let upload = least_common_multiple(
-        widen_limit(profile.limits.upload_align_bytes),
-        widen_limit(profile.limits.buffer_to_texture_align_bytes),
+    let upload = steps_multiple(
+        step_of_limit(profile.limits.upload_align_bytes),
+        step_of_limit(profile.limits.buffer_to_texture_align_bytes),
     );
     profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)
@@ -216,6 +215,12 @@ pub(crate) const RING_NOT_MADE: u8 = 1;
 pub(crate) const RING_NOT_SWITCHED: u8 = 2;
 /// Fixed (test): a `Probe` refuses the footprint of a buffer of upload memory.
 pub(crate) const RING_NOT_MEASURED: u8 = 3;
+/// Fixed (test): a `Probe` answers `Opened` to a switch to the ring in use, which its realization
+/// refused: a realization that breaks its contract, taking that ring for a new one.
+pub(crate) const RING_IN_USE_OPENED: u8 = 4;
+/// Fixed (test): a `Probe` answers `Opened` to a switch to the ring in use once, as
+/// [`RING_IN_USE_OPENED`], then refuses every switch, as [`RING_NOT_SWITCHED`].
+pub(crate) const RING_IN_USE_OPENED_THEN_NOT_SWITCHED: u8 = 5;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -699,36 +704,37 @@ impl SurfaceBackend for CountedSurface {
     }
 }
 
+/// A device of the reference backend opened with `options` on the probe `probe` makes around a
+/// counter, and that counter.
+fn device_counting(
+    options: &DeviceOptions,
+    probe: impl FnOnce(Arc<AtomicU32>) -> Probe,
+) -> (GpuDevice, Arc<AtomicU32>) {
+    let counter = Arc::new(AtomicU32::new(0));
+    let device = device_on(Box::new(probe(Arc::clone(&counter))), options);
+    (device, counter)
+}
+
 /// A device of the reference backend opened with `options` whose surfaces are changed as
 /// `surfaces` says, and the count of the calls its surfaces receive.
 pub(crate) fn device_probing_surfaces(
     surfaces: SurfaceProbe,
     options: &DeviceOptions,
 ) -> (GpuDevice, Arc<AtomicU32>) {
-    let calls = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            surfaces,
-            surface_calls: Arc::clone(&calls),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, calls)
+    device_counting(options, |counter| Probe {
+        surfaces,
+        surface_calls: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend opened with `options`, and the count of the calls of
 /// `completed` it receives.
 pub(crate) fn device_counting_completed(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let calls = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            completed_calls: Arc::clone(&calls),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, calls)
+    device_counting(options, |counter| Probe {
+        completed_calls: counter,
+        ..Probe::forwarding()
+    })
 }
 
 impl ProbeDevice {
@@ -1038,7 +1044,28 @@ impl ObjectBackend for ProbeDevice {
                 object: "a switch of the upload ring the test refused",
             });
         }
-        self.inner.switch_upload_ring(ring)
+        let answer = self.inner.switch_upload_ring(ring);
+        let in_use = answer
+            == Err(GpuError::UsageMismatch {
+                what: "a switch to the upload ring in use",
+            });
+        if in_use && self.refuses_ring(RING_IN_USE_OPENED) {
+            return Ok(RegionOutcome::Opened);
+        }
+        if in_use
+            && let Some(step) = self.rings_refused
+            && step
+                .compare_exchange(
+                    RING_IN_USE_OPENED_THEN_NOT_SWITCHED,
+                    RING_NOT_SWITCHED,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+        {
+            return Ok(RegionOutcome::Opened);
+        }
+        answer
     }
 
     fn native_table(&self) -> NativeTableReading {
@@ -1113,15 +1140,10 @@ pub(crate) fn device_with_budget_in_pages(budget: &'static AtomicU64, page: u64)
 /// A device of the reference backend opened with `options`, and the count of the calls of
 /// `encode` it receives.
 pub(crate) fn device_counting_encodes(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let encodes = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            encodes: Arc::clone(&encodes),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, encodes)
+    device_counting(options, |counter| Probe {
+        encodes: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend opened with `options`, and the passes of the tapes its
@@ -1141,15 +1163,10 @@ pub(crate) fn device_noting_cuts(options: &DeviceOptions) -> (GpuDevice, Arc<Mut
 /// A device of the reference backend whose `ring_ready` says `false` the next times its count
 /// says, as a realization that makes a ring resident at a service point; the count.
 pub(crate) fn device_with_rings_unready(options: &DeviceOptions) -> (GpuDevice, Arc<AtomicU32>) {
-    let unready = Arc::new(AtomicU32::new(0));
-    let device = device_on(
-        Box::new(Probe {
-            rings_unready: Arc::clone(&unready),
-            ..Probe::forwarding()
-        }),
-        options,
-    );
-    (device, unready)
+    device_counting(options, |counter| Probe {
+        rings_unready: counter,
+        ..Probe::forwarding()
+    })
 }
 
 /// A device of the reference backend that carries no kept form: its `encode_kept` refuses,
@@ -1182,6 +1199,14 @@ pub(crate) fn ring_changes_refused_by(step: &'static AtomicU8) -> Probe {
         rings_refused: Some(step),
         ..Probe::forwarding()
     }
+}
+
+/// A device of [`ring_changes_refused_by`] `step`, opened with the default options.
+pub(crate) fn device_with_ring_changes_refused_by(step: &'static AtomicU8) -> GpuDevice {
+    device_on(
+        Box::new(ring_changes_refused_by(step)),
+        &DeviceOptions::default(),
+    )
 }
 
 /// The reference backend over one simulated adapter of Vulkan's column, whose devices stop a
@@ -1250,6 +1275,31 @@ pub(crate) fn reference(device: &GpuDevice) -> &ReferenceDevice {
         .realization()
         .downcast_ref()
         .unwrap_or_else(|| panic!("a device of the reference backend"))
+}
+
+/// Encodes `tapes` into a new batch of `kind` on the native queue `queue` of the reference
+/// realization of `device`: the batch and the report.
+pub(crate) fn encoded_on(
+    device: &GpuDevice,
+    queue: NativeQueue,
+    kind: BatchKind,
+    tapes: &[&crate::tape::recorder::CommandTape],
+) -> (NativeBatch, EncodeReport) {
+    let mut batch = NativeBatch::empty(kind, queue);
+    let report = reference(device).encode(tapes, &device.handles(), 0, HeadCuts::NONE, &mut batch);
+    (batch, report)
+}
+
+/// Submits `batch` alone on the native queue `queue` of the reference realization of `device`:
+/// the value it signals.
+pub(crate) fn submitted_on(
+    device: &GpuDevice,
+    queue: NativeQueue,
+    batch: NativeBatch,
+) -> Result<u64, crate::GpuError> {
+    let mut list = BatchList::with_capacity(1);
+    assert!(list.push(batch).is_ok());
+    reference(device).submit(queue, &mut list, &[])
 }
 
 /// The account of the objects of these tests.
@@ -1332,18 +1382,13 @@ pub(crate) fn buffer_with(device: &GpuDevice, bytes: u64, usage: BufferUsage) ->
 
 /// A texture of `side` × `side` texels.
 pub(crate) fn texture_desc(side: u32) -> TextureDesc {
-    TextureDesc {
-        width: side,
-        height: side,
-        mips: 1,
-        layers: 1,
-        samples: 1,
-        format: TextureFormat::Rgba8Unorm,
-        usage: TextureUsage::SHADER_READ,
-        kind: MemoryKind::Device,
-        account: test_account(),
-        name: test_name(),
-    }
+    TextureDesc::one_level(
+        [side, side],
+        TextureFormat::Rgba8Unorm,
+        TextureUsage::SHADER_READ,
+        test_account(),
+        test_name(),
+    )
 }
 
 /// Submits nothing on every native queue of `device`: the values each signals.
@@ -4024,17 +4069,17 @@ fn every_table_fills_to_its_own_bound() {
         Ok(())
     });
     assert_eq!(made, buffers_bound);
-    full(refused, "gpu.objects.max_buffers");
+    full(refused, crate::GpuHandleSettings::MAX_BUFFERS_NAME);
     let (made, refused) = fill(textures_bound, || {
         device.create_texture(&texture_desc(16), None).map(|_| ())
     });
     assert_eq!(made, textures_bound);
-    full(refused, "gpu.objects.max_textures");
+    full(refused, crate::GpuHandleSettings::MAX_TEXTURES_NAME);
     let blocks = device.memory_report().blocks;
     let heap = heap_desc(64 << 10);
     let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
     assert_eq!(made + blocks, heaps_bound);
-    full(refused, "gpu.objects.max_heaps");
+    full(refused, crate::GpuHandleSettings::MAX_HEAPS_NAME);
     let resource = ViewResource::Buffer(buffers[0]);
     let (made, refused) = fill(resource_slots, || {
         device
@@ -4045,12 +4090,12 @@ fn every_table_fills_to_its_own_bound() {
             .map(|_| ())
     });
     assert_eq!(made, resource_slots);
-    full(refused, "gpu.table.resource_slots");
+    full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
     let (made, refused) = fill(sampler_slots, || {
         device.create_sampler(&SamplerDesc::default()).map(|_| ())
     });
     assert_eq!(made, sampler_slots);
-    full(refused, "gpu.table.sampler_slots");
+    full(refused, crate::GpuTableSettings::SAMPLER_SLOTS_NAME);
 }
 
 #[test]
@@ -4557,6 +4602,8 @@ fn the_time_of_reading_a_name() {
     let (alone, alone_range) = run();
     let stop = AtomicBool::new(false);
     let (churned, churned_range) = std::thread::scope(|scope| {
+        // The churn stops as the guard falls, whatever way the test ends.
+        let churning = t3dd_base::test_support::Lift::releasing(&stop);
         scope.spawn(|| {
             while !stop.load(Ordering::Relaxed) {
                 let Ok(index) = slots.take() else {
@@ -4568,7 +4615,7 @@ fn the_time_of_reading_a_name() {
             }
         });
         let times = run();
-        stop.store(true, Ordering::Relaxed);
+        drop(churning);
         times
     });
     eprintln!(
@@ -4666,7 +4713,7 @@ fn the_tables_of_names_take_nothing_at_the_opening() {
         matches!(
             refused,
             GpuError::TableFull {
-                setting: "gpu.objects.max_buffers",
+                setting: crate::GpuHandleSettings::MAX_BUFFERS_NAME,
                 ..
             }
         ),

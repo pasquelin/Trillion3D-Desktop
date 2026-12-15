@@ -196,7 +196,12 @@ impl Package {
     /// feature and no dependency ([`Package::of_test`]).
     #[cfg(test)]
     pub fn member_of_test(root: &Path, folder: &str, name: &str) -> Self {
-        Self::of_test(name, root.join(folder).join("Cargo.toml"), &[], Vec::new())
+        Self::of_test(
+            name,
+            root.join(folder).join(crate::workspace::MANIFEST),
+            &[],
+            Vec::new(),
+        )
     }
 
     /// A package of the tests named `name`, its manifest at `manifest`, with `features` (each
@@ -492,8 +497,9 @@ mod tests {
             {"name": "cc", "kind": "build", "optional": false}
         ],
         "targets": [
-            {"kind": ["lib"], "src_path": "/w/crates/t3dd_sky/src/lib.rs"},
-            {"kind": ["custom-build"], "src_path": "/w/crates/t3dd_sky/build.rs"}
+            {"name": "t3dd_sky", "kind": ["lib"], "src_path": "/w/crates/t3dd_sky/src/lib.rs"},
+            {"name": "build-script-build", "kind": ["custom-build"],
+             "src_path": "/w/crates/t3dd_sky/build.rs"}
         ],
         "features": {"default": [], "metal": ["maths/simd", "dep:maths"]},
         "metadata": {"t3dd": {

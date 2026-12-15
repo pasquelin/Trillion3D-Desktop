@@ -16,6 +16,9 @@ use crate::registry::error::EcsError;
 use crate::settings::DEFAULT_TRACKING;
 use crate::storage::{ColumnBox, Switches, column_for};
 
+/// What reads the group value of a row from the value of its group key, behind `Any`.
+pub(crate) type GroupOf = fn(&dyn Any) -> Option<u128>;
+
 /// Where the rows of a type live.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Storage {
@@ -168,7 +171,7 @@ pub(crate) struct ComponentOps {
     /// A column outside any archetype.
     pub(crate) detached: fn() -> Box<dyn DetachedColumn>,
     /// The value of the group key, from a value of the type behind `Any`.
-    pub(crate) group_of: Option<fn(&dyn Any) -> Option<u128>>,
+    pub(crate) group_of: Option<GroupOf>,
     /// The type of the group key, to check it is the type itself.
     pub(crate) group_type: Option<fn() -> TypeId>,
     /// The key of order of a payload, for an ordered link.
@@ -291,6 +294,13 @@ impl ComponentDecl {
     /// With this role.
     pub const fn with_role(self, role: Role) -> Self {
         Self { role, ..self }
+    }
+
+    /// The same declaration of the same type of Rust under the description `desc`: a type
+    /// renamed in a reload of the code of the game, for the tests of `world.types.reload`.
+    #[cfg(test)]
+    pub(crate) const fn described_as(self, desc: &'static TypeDesc) -> Self {
+        Self { desc, ..self }
     }
 
     /// With a switch per row.

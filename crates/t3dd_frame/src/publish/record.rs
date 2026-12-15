@@ -46,7 +46,8 @@ pub const TRANSFORM_RECORD_ALIGN: usize = 16;
 #[repr(C, align(16))]
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct TransformRecord {
-    /// The dense index of the instance: the index of the entity.
+    /// The index of the entity in its world, without its generation; each consumer maps it to
+    /// its own places.
     pub instance: u32,
     /// The flags (`flags`).
     pub flags: u32,
@@ -58,8 +59,13 @@ pub struct TransformRecord {
     pub rotation: [f32; QUAT_PARTS],
     /// The scale on each axis.
     pub scale: [f32; AXES],
+    /// The word the format reserves: zero in every record a step publishes, never read by the
+    /// card; a consumer of the processor marks its own copies in it (`marked`).
     _reserved: u32,
 }
+
+/// Fixed (format): the value of the reserved word of a copy its consumer marked.
+const CONSUMER_MARK: u32 = 1;
 
 const _: () = assert!(size_of::<TransformRecord>() == TRANSFORM_RECORD_BYTES);
 const _: () = assert!(align_of::<TransformRecord>() == TRANSFORM_RECORD_ALIGN);
@@ -85,6 +91,49 @@ impl TransformRecord {
             scale: scale.to_array(),
             _reserved: 0,
         }
+    }
+
+    /// The same record, marked by its consumer in the word the format reserves: a copy kept by
+    /// the processor only, never handed to the card.
+    #[inline]
+    pub(crate) const fn marked(self) -> Self {
+        Self {
+            _reserved: CONSUMER_MARK,
+            ..self
+        }
+    }
+
+    /// Whether its consumer marked this copy (`marked`).
+    #[inline]
+    pub(crate) const fn is_marked(&self) -> bool {
+        self._reserved == CONSUMER_MARK
+    }
+
+    /// The record of what `instance` lost, said by `flags` alone (`VANISHED`, `LATE_OUT`,
+    /// `CPU_OUT`): the rest at zero, never read.
+    #[inline]
+    pub(crate) fn notice(instance: u32, flags: u32) -> Self {
+        Self {
+            instance,
+            flags,
+            ..Self::default()
+        }
+    }
+
+    /// Whether `other` holds the same bits, word for word, as the card reads them: a `NaN` equals
+    /// itself, `-0.0` differs from `0.0`.
+    #[inline]
+    pub(crate) fn same_bits(&self, other: &Self) -> bool {
+        fn same(a: &[f32], b: &[f32]) -> bool {
+            a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+        }
+        self.instance == other.instance
+            && self.flags == other.flags
+            && self._reserved == other._reserved
+            && same(&self.position_high, &other.position_high)
+            && same(&self.position_low, &other.position_low)
+            && same(&self.rotation, &other.rotation)
+            && same(&self.scale, &other.scale)
     }
 
     /// Whether the record carries every flag of `mask`.

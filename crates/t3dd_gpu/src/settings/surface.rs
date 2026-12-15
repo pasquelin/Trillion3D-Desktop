@@ -16,6 +16,7 @@ use crate::settings::timing::GpuTimingSettings;
 /// How the output image enters the acquired image (`gpu.surface.final_copy`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "gpu.final_copy_choice")]
+#[setting_choice(table, read, byte, crate)]
 pub enum FinalCopyChoice {
     /// What the caller says it will do (`SurfaceDesc::wants`), then `copy`, then `compose`,
     /// each tried once.
@@ -29,14 +30,11 @@ pub enum FinalCopyChoice {
     Direct,
 }
 
-impl FinalCopyChoice {
-    /// Fixed (structure): every choice, in the order of the variants.
-    pub(crate) const ALL: [Self; 4] = [Self::Auto, Self::Compose, Self::Copy, Self::Direct];
-}
-
-/// Setting default (gpu.surface.max): the windows the rule counts while no set declares
-/// `window.max`, a commented copy of the default `presentation.md` gives that setting; read by
-/// the rule alone.
+/// Setting default (gpu.surface.max): the windows the rule counts when it reads no `window.max`,
+/// a commented copy of the default `presentation.md` gives that setting. The setting is declared,
+/// by the window module (`t3dd_platform`), which this crate does not see: a host that carries no
+/// window module, and the registries of this crate's own tests, declare no `window.max`, and the
+/// rule counts this many. Read by the rule alone.
 pub const WINDOWS_UNTIL_DECLARED: u32 = 16;
 /// Setting default (gpu.surface.max): the surfaces a window takes, its own and one more, of a
 /// runtime or off screen (a headset shown in the window, a preview).
@@ -47,8 +45,10 @@ pub(crate) const SURFACE_MAX_LOWEST: u32 = 1;
 /// reserved at the opening.
 pub(crate) const SURFACE_MAX_HIGHEST: u32 = 1_024;
 
-/// Fixed (format): the key of the most windows, which the rule of `gpu.surface.max` reads.
-const WINDOW_MAX: &str = "window.max";
+/// Fixed (format): the key of the most windows, which the rules of `gpu.surface.max` and of the
+/// reserves of the tapes read: the module `window` declares it, which this crate does not see;
+/// the presentation, which sees both, checks at compile time that it is the name declared.
+pub const WINDOW_MAX: &str = "window.max";
 
 /// The settings `gpu.surface.*`.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -68,7 +68,7 @@ pub struct GpuSurfaceSettings {
     /// The surfaces a device holds at once: the records of its table, reserved at the opening;
     /// past it, a creation is refused (`gpu.table_full`).
     #[reflect(range(SURFACE_MAX_LOWEST..=SURFACE_MAX_HIGHEST), unit = "count(surfaces)")]
-    #[setting(default = derived(surface_max_setting_rule, reads = ["window.max"]),
+    #[setting(default = derived(surface_max_setting_rule, reads = [WINDOW_MAX]),
               origin = "reasoning: one surface per window, plus one of a runtime or off screen per window",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table of the surfaces is reserved at the opening"))]
@@ -84,8 +84,8 @@ pub(crate) fn surface_max_of(windows: u64) -> u32 {
         .clamp(SURFACE_MAX_LOWEST, SURFACE_MAX_HIGHEST)
 }
 
-/// `gpu.surface.max` on what the view reads: `window.max`, as a setting or, no set declaring it,
-/// as a fact; absent, `WINDOWS_UNTIL_DECLARED`.
+/// `gpu.surface.max` on what the view reads: `window.max`, as a setting or, no set of the host
+/// declaring it, as a fact; absent, `WINDOWS_UNTIL_DECLARED`.
 pub(crate) fn surface_max_rule(view: &FactView<'_>) -> u32 {
     let windows = view
         .setting(WINDOW_MAX)

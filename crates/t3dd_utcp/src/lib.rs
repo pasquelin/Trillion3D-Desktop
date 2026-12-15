@@ -16,6 +16,11 @@
 //!   and serves `GET /utcp` with it.
 //! - [`UtcpEndpoints`], [`HttpEndpoint`], [`TemplateSet`], [`Template`], [`ClientSystem`]: what
 //!   the manual offers and for which client, each value checked when it is made.
+//! - [`UtcpSettings`]: the settings `utcp.*` (`utcp.templates`, `utcp.cli.program`,
+//!   `utcp.cli.inherited_variables`), declared here; the tool `t3dd` inscribes the set and makes
+//!   the endpoints of a manual from its values.
+//! - [`refusal_of`]: an error of a command made from a template, its marks filled in one pass;
+//!   the tool `t3dd` makes its refusals with it.
 //!
 //! No crate of UTCP (DEC-061). The specification publishes no schema of its manual: ours,
 //! written from the pages of version 1.1, is `schema/manual-1.1.schema.json`, against which
@@ -30,7 +35,7 @@
 //!     "input_schema": {"type": "object", "properties": {}},
 //!     "result_schema": {"type": "object", "properties": {}}}]}"#;
 //! let endpoints =
-//!     UtcpEndpoints::new(TemplateSet::EMPTY.with(Template::Cli)).with_system(ClientSystem::Unix);
+//!     UtcpEndpoints::new(TemplateSet::NONE.with(Template::Cli)).with_system(ClientSystem::Unix);
 //! let manual = utcp_manual(catalog, &endpoints)?;
 //! let text = String::from_utf8_lossy(manual.as_bytes());
 //! assert!(text.contains(r#""command":"t3dd call session.info --args UTCP_ARG_args_UTCP_END""#));
@@ -40,16 +45,15 @@
 mod endpoints;
 mod manual;
 mod refusal;
-// The aids the tests share, behind two barriers: the option `test-support`, which only a
-// `[dev-dependencies]` asks, and the debug assertions, which no shipped build has.
-#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
-pub mod test_support;
+mod settings;
 
 pub use endpoints::{
     ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSet, UNIX_FOLDER_VARIABLES,
     UNIX_INHERITED_VARIABLES, UtcpEndpoints, WINDOWS_FOLDER_VARIABLES, WINDOWS_INHERITED_VARIABLES,
 };
 pub use manual::{STREAMED_COMMAND, TOKEN_VARIABLE, UTCP_VERSION, UtcpManual, utcp_manual};
+pub use refusal::refusal_of;
+pub use settings::{INHERITED_VARIABLES_MOST, PROGRAM_BYTES_MOST, TEMPLATES_MOST, UtcpSettings};
 
 #[cfg(test)]
 mod tests;

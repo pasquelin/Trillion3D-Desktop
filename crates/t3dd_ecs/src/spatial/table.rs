@@ -4,11 +4,9 @@
 //! of the structure edits without reading the world. A resource of the world, kept by the
 //! keeper at the points of application, read by the propagation.
 //!
-//! - **A slot** holds a node: its number, its depth, its entity, and where its row was when the
-//!   keeper last wrote it. The propagation checks that place against the entity of the row, one
-//!   read, and finds the entity by the table of the entities when its row moved since: never
-//!   wrong, only slower until the keeper writes the node again (amendment 27 point 12:
-//!   `ecs-L7c` follows the moves). The subtree of a node is the slots that follow it while they
+//! - **A slot** holds a node: its number, its depth, its entity, and where its row is, which the
+//!   keeper follows at every move of the entity (amendment 27 point 12): the propagation reads
+//!   the row there, never in the table of the entities. The subtree of a node is the slots that follow it while they
 //!   are deeper: neither rank nor end is written.
 //! - **A page** holds its slots at its start and its room at its end. A full page splits in two
 //!   halves, a page under `ecs.spatial.page_merge_fill` of its room gives its slots to a
@@ -30,17 +28,17 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::collections::BinaryHeap;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_alloc::{MemoryAccount, TrimReport};
+use t3dd_alloc::{MemoryAccount, TrimReport, TrimScope};
 
 use crate::entity::EntityHandle;
 use crate::entity::table::Location;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
-use crate::settings::SpatialRules;
+use crate::settings::EcsSpatialSettings;
 use crate::spatial::keeper::KeeperWork;
 use crate::spatial::placement::ParentFrame;
 use crate::spatial::propagate::{DirtyNodes, HeldRoom, StepWork};
-use crate::storage::Row;
+use crate::storage::{Row, as_index};
 
 /// Fixed (structure): no node, no page, no link.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -65,7 +63,7 @@ pub(crate) struct OwnedFrame {
 }
 
 /// Fixed (format): the deepest depth a slot holds, the greatest its field of 16 bits says.
-const DEEPEST: u16 = u16::MAX;
+pub(crate) const DEEPEST: u16 = u16::MAX;
 
 /// Fixed (structure): the factor the set of the dirty nodes grows by when the pages pass its
 /// room: by doubling, its making again stays amortised over the pages added.
@@ -174,7 +172,10 @@ pub struct PropagationCosts {
 }
 
 /// What the propagation and the table counted since the world was made: what a step and an
-/// application pay, read as numbers (`World::hierarchy_status`).
+/// application pay, read as numbers (`World::hierarchy_status`, and the command
+/// `world.hierarchy.status`).
+#[t3dd_command::command_result]
+#[reflect(name = "world.hierarchy_status_result", default)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct HierarchyStatus {
     /// The trees of the table: its roots.
@@ -242,6 +243,10 @@ pub(crate) struct PropagationCounters {
     pub(crate) depth_passes: AtomicU64,
     /// The parents read and widened for children computed, in both forms.
     pub(crate) parents_located: AtomicU64,
+    /// The lookups of the table of the entities the tasks made, for the tests: by depths, one
+    /// per parent named by a link; never in series, which reads the places in the slots.
+    #[cfg(test)]
+    pub(crate) entity_lookups: AtomicU64,
 }
 
 impl PropagationCounters {
@@ -263,8 +268,8 @@ pub(crate) struct TableProbes {
     pub(crate) slots_removed_read: u64,
 }
 
-/// The table of the hierarchy of a world: a resource of the module `spatial`, placed by
-/// `World::keep_hierarchy` with the observer that keeps it.
+/// The table of the hierarchy of a world: a resource of the module `spatial`, placed with the
+/// observer that keeps it by the creation of every world.
 #[derive(Debug)]
 pub struct HierarchyTable {
     /// Every page made: those of the order and those of the reserve.
@@ -301,7 +306,7 @@ pub struct HierarchyTable {
     pub(crate) costs: Option<PropagationCosts>,
     /// The rules of `ecs.spatial.*` the propagation and the keeper read, applied by
     /// `World::apply_spatial_rules`.
-    pub(crate) rules: SpatialRules,
+    pub(crate) rules: EcsSpatialSettings,
     /// The place among its siblings asked for the next attachment of an entity
     /// (`World::set_parent_now`).
     pub(crate) placing: Option<(EntityHandle, crate::spatial::links::ChildPlace)>,
@@ -342,6 +347,7 @@ pub struct HierarchyTable {
 
 /// The description of `HierarchyTable`: an opaque value.
 static HIERARCHY_TABLE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::opaque(
+    core::any::TypeId::of::<HierarchyTable>(),
     "spatial.hierarchy_table",
     t3dd_reflect::ValueKind::Composite,
     None,
@@ -352,10 +358,11 @@ impl Resource for HierarchyTable {
         &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC).with_trim(trim_table);
 }
 
-/// What the table gives back at `World::trim` (docs/design/ecs.md amendment 29 point 3).
-fn trim_table(value: &mut dyn core::any::Any, report: &mut TrimReport) {
+/// What the table gives back at `World::trim`, in the scope given (docs/design/ecs.md
+/// amendment 29 point 3).
+fn trim_table(value: &mut dyn core::any::Any, scope: TrimScope, report: &mut TrimReport) {
     if let Some(table) = value.downcast_mut::<HierarchyTable>() {
-        let given = table.trim();
+        let given = table.trim(scope);
         if given > 0 {
             report.record(HIERARCHY_ACCOUNT, u64::try_from(given).unwrap_or(u64::MAX));
         }
@@ -377,7 +384,7 @@ impl<'t> Iterator for SlotWalk<'t> {
             let page = self
                 .table
                 .pages
-                .get(index(*self.table.by_rank.get(self.rank)?))?;
+                .get(as_index(*self.table.by_rank.get(self.rank)?))?;
             if let Some(slot) = page.slots.get(self.position) {
                 let bit = self
                     .rank
@@ -411,7 +418,7 @@ impl HierarchyTable {
             depth_counts: Vec::new(),
             live_nodes: 0,
             costs: None,
-            rules: SpatialRules::default(),
+            rules: EcsSpatialSettings::default(),
             placing: None,
             links_refused: 0,
             deepest: DEEPEST,
@@ -449,7 +456,7 @@ impl HierarchyTable {
         entity: EntityHandle,
         fresh: &[(EntityHandle, Location)],
     ) -> Option<u32> {
-        let number = *self.number_of.get(index(entity.raw().index()))?;
+        let number = *self.number_of.get(as_index(entity.raw().index()))?;
         (self.entity_of(number, fresh) == Some(entity)).then_some(number)
     }
 
@@ -460,16 +467,18 @@ impl HierarchyTable {
         number: u32,
         fresh: &[(EntityHandle, Location)],
     ) -> Option<EntityHandle> {
-        let entry = self.nodes.get(index(number))?;
+        let entry = self.nodes.get(as_index(number))?;
         if entry.page == UNPLACED {
-            return fresh.get(index(entry.position)).map(|(entity, _)| *entity);
+            return fresh
+                .get(as_index(entry.position))
+                .map(|(entity, _)| *entity);
         }
         self.slot_of(number).map(|slot| slot.entity)
     }
 
     /// Records that `entity` is the node `number`, or none.
     pub(crate) fn set_number_of(&mut self, entity: EntityHandle, number: u32) {
-        let at = index(entity.raw().index());
+        let at = as_index(entity.raw().index());
         if self.number_of.len() <= at {
             self.number_of.resize(at.saturating_add(1), NONE);
         }
@@ -490,13 +499,13 @@ impl HierarchyTable {
 
     /// Frees the number of the node `number`, whose slot left the pages, and of its entity.
     pub(crate) fn free_number(&mut self, number: u32, entity: EntityHandle) {
-        let at = index(entity.raw().index());
+        let at = as_index(entity.raw().index());
         if let Some(slot) = self.number_of.get_mut(at)
             && *slot == number
         {
             *slot = NONE;
         }
-        if let Some(entry) = self.nodes.get_mut(index(number)) {
+        if let Some(entry) = self.nodes.get_mut(as_index(number)) {
             *entry = NodeEntry::FREE;
             self.free_numbers.push(Reverse(number));
         }
@@ -504,34 +513,34 @@ impl HierarchyTable {
 
     /// The slot of the node `number`.
     pub(crate) fn slot_of(&self, number: u32) -> Option<&Slot> {
-        let entry = self.nodes.get(index(number))?;
+        let entry = self.nodes.get(as_index(number))?;
         if !entry.is_placed() {
             return None;
         }
         self.pages
-            .get(index(entry.page))?
+            .get(as_index(entry.page))?
             .slots
-            .get(index(entry.position))
+            .get(as_index(entry.position))
     }
 
     /// The number of the parent of the node `number`; `NONE` for a root.
     pub(crate) fn parent_of(&self, number: u32) -> u32 {
         self.nodes
-            .get(index(number))
+            .get(as_index(number))
             .map_or(NONE, |entry| entry.parent)
     }
 
     /// The bit of the node `number` in the set of the dirty nodes.
     pub(crate) fn bit_of(&self, number: u32) -> Option<usize> {
-        let entry = self.nodes.get(index(number))?;
+        let entry = self.nodes.get(as_index(number))?;
         if !entry.is_placed() {
             return None;
         }
-        let rank = self.pages.get(index(entry.page))?.rank;
+        let rank = self.pages.get(as_index(entry.page))?.rank;
         Some(
-            index(rank)
+            as_index(rank)
                 .saturating_mul(self.room)
-                .saturating_add(index(entry.position)),
+                .saturating_add(as_index(entry.position)),
         )
     }
 
@@ -552,7 +561,7 @@ impl HierarchyTable {
     pub(crate) fn walks_up_to(&self, from: u32, ancestor: u32) -> (bool, u64) {
         let has_child = self
             .nodes
-            .get(index(ancestor))
+            .get(as_index(ancestor))
             .is_some_and(|entry| entry.first_child != NONE);
         if !has_child {
             return (false, 0);
@@ -607,7 +616,7 @@ impl HierarchyTable {
     /// The slots of the page `page`.
     fn page_len(&self, page: u32) -> usize {
         self.pages
-            .get(index(page))
+            .get(as_index(page))
             .map_or(0, |page| page.slots.len())
     }
 
@@ -620,11 +629,11 @@ impl HierarchyTable {
             slots_moved,
             ..
         } = self;
-        let Some(found) = pages.get(index(page)) else {
+        let Some(found) = pages.get(as_index(page)) else {
             return;
         };
         for (position, slot) in found.slots.iter().enumerate().skip(from) {
-            let Some(entry) = nodes.get_mut(index(slot.node)) else {
+            let Some(entry) = nodes.get_mut(as_index(slot.node)) else {
                 continue;
             };
             let position = u32::try_from(position).unwrap_or(NONE);
@@ -681,11 +690,11 @@ impl HierarchyTable {
                 u32::try_from(self.pages.len().saturating_sub(1)).unwrap_or(NONE)
             }
         };
-        let next = match self.pages.get(index(after)) {
+        let next = match self.pages.get(as_index(after)) {
             Some(found) => found.next,
             None => self.first_page,
         };
-        if let Some(made) = self.pages.get_mut(index(page)) {
+        if let Some(made) = self.pages.get_mut(as_index(page)) {
             if made.slots.capacity() < room {
                 made.slots.reserve_exact(room);
                 self.rooms = self.rooms.saturating_add(1);
@@ -694,11 +703,11 @@ impl HierarchyTable {
             made.next = next;
             made.live = true;
         }
-        match self.pages.get_mut(index(after)) {
+        match self.pages.get_mut(as_index(after)) {
             Some(before) => before.next = page,
             None => self.first_page = page,
         }
-        match self.pages.get_mut(index(next)) {
+        match self.pages.get_mut(as_index(next)) {
             Some(after_it) => after_it.previous = page,
             None => self.last_page = page,
         }
@@ -712,7 +721,7 @@ impl HierarchyTable {
 
     /// Takes the page `page`, empty, out of the order, into the reserve.
     fn unlink_page(&mut self, page: u32) {
-        let Some(found) = self.pages.get_mut(index(page)) else {
+        let Some(found) = self.pages.get_mut(as_index(page)) else {
             return;
         };
         if !found.live {
@@ -722,11 +731,11 @@ impl HierarchyTable {
         found.previous = NONE;
         found.next = NONE;
         found.live = false;
-        match self.pages.get_mut(index(previous)) {
+        match self.pages.get_mut(as_index(previous)) {
             Some(before) => before.next = next,
             None => self.first_page = next,
         }
-        match self.pages.get_mut(index(next)) {
+        match self.pages.get_mut(as_index(next)) {
             Some(after) => after.previous = previous,
             None => self.last_page = previous,
         }
@@ -737,13 +746,13 @@ impl HierarchyTable {
     /// Moves the slots of the page `from` to the end of the page `to`, or before the slots of
     /// `to` when `to_front`; `from` goes to the reserve.
     fn give_slots(&mut self, from: u32, to: u32, to_front: bool) {
-        let Some(found) = self.pages.get_mut(index(from)) else {
+        let Some(found) = self.pages.get_mut(as_index(from)) else {
             return;
         };
         let mut moved = core::mem::take(&mut found.slots);
         let count = moved.len();
         let mut start = 0_usize;
-        if let Some(target) = self.pages.get_mut(index(to)) {
+        if let Some(target) = self.pages.get_mut(as_index(to)) {
             start = target.slots.len();
             target.slots.extend_from_slice(&moved);
             if to_front {
@@ -752,7 +761,7 @@ impl HierarchyTable {
             }
         }
         moved.clear();
-        if let Some(found) = self.pages.get_mut(index(from)) {
+        if let Some(found) = self.pages.get_mut(as_index(from)) {
             found.slots = moved;
         }
         self.reseat(to, start);
@@ -763,7 +772,7 @@ impl HierarchyTable {
     /// `ecs.spatial.page_merge_fill` of its room gives its slots to a neighbour that has the
     /// room for them.
     fn settle(&mut self, page: u32) {
-        let Some(found) = self.pages.get(index(page)) else {
+        let Some(found) = self.pages.get(as_index(page)) else {
             return;
         };
         if !found.live {
@@ -796,7 +805,7 @@ impl HierarchyTable {
             let len = self.page_len(page);
             let (now, later) = rest.split_at(room.saturating_sub(len).min(rest.len()));
             if !now.is_empty() {
-                if let Some(found) = self.pages.get_mut(index(page)) {
+                if let Some(found) = self.pages.get_mut(as_index(page)) {
                     found.slots.extend_from_slice(now);
                 }
                 self.reseat(page, len);
@@ -815,7 +824,7 @@ impl HierarchyTable {
     /// split in two halves, the run in the half of its place; a run longer than half a page
     /// goes to pages of its own, the end of the page after it. `spill` is room of the keeper's.
     pub(crate) fn insert_after(&mut self, after: u32, run: &[Slot], spill: &mut Vec<Slot>) {
-        let Some(entry) = self.nodes.get(index(after)).copied() else {
+        let Some(entry) = self.nodes.get(as_index(after)).copied() else {
             return;
         };
         if !entry.is_placed() || run.is_empty() {
@@ -824,7 +833,7 @@ impl HierarchyTable {
         self.count_depths(run, true);
         self.insert_at(
             entry.page,
-            index(entry.position).saturating_add(1),
+            as_index(entry.position).saturating_add(1),
             run,
             spill,
         );
@@ -836,7 +845,7 @@ impl HierarchyTable {
         let len = self.page_len(page);
         let count = run.len();
         if len.saturating_add(count) <= room {
-            if let Some(found) = self.pages.get_mut(index(page)) {
+            if let Some(found) = self.pages.get_mut(as_index(page)) {
                 found.slots.extend_from_slice(run);
                 if let Some(moved) = found.slots.get_mut(at..) {
                     moved.rotate_right(count);
@@ -855,13 +864,13 @@ impl HierarchyTable {
             let second = self.page_after(page);
             let mut taken = self
                 .pages
-                .get_mut(index(second))
+                .get_mut(as_index(second))
                 .map(|found| core::mem::take(&mut found.slots))
                 .unwrap_or_default();
-            if let Some(found) = self.pages.get_mut(index(page)) {
+            if let Some(found) = self.pages.get_mut(as_index(page)) {
                 taken.extend(found.slots.drain(half..));
             }
-            if let Some(found) = self.pages.get_mut(index(second)) {
+            if let Some(found) = self.pages.get_mut(as_index(second)) {
                 found.slots = taken;
             }
             self.reseat(second, 0);
@@ -873,7 +882,7 @@ impl HierarchyTable {
             return;
         }
         spill.clear();
-        if let Some(found) = self.pages.get_mut(index(page)) {
+        if let Some(found) = self.pages.get_mut(as_index(page)) {
             spill.extend(found.slots.drain(at..));
         }
         let last = self.fill(page, run);
@@ -908,15 +917,15 @@ impl HierarchyTable {
     /// is a run already taken: the removals of an application go highest first, so that an
     /// ancestor takes its removed descendants with it (docs/design/ecs.md amendment 31 point 3).
     pub(crate) fn take_run_off(&mut self, number: u32, closing: &mut Vec<u32>) {
-        let Some(entry) = self.nodes.get(index(number)).copied() else {
+        let Some(entry) = self.nodes.get(as_index(number)).copied() else {
             return;
         };
         let Some(&root) = self.slot_of(number) else {
             return;
         };
-        let (mut page, mut position) = (entry.page, index(entry.position));
+        let (mut page, mut position) = (entry.page, as_index(entry.position));
         let mut first = true;
-        while let Some(found) = self.pages.get(index(page)) {
+        while let Some(found) = self.pages.get(as_index(page)) {
             let Some(&slot) = found.slots.get(position) else {
                 page = found.next;
                 position = 0;
@@ -932,7 +941,7 @@ impl HierarchyTable {
             }
             if !found.closing {
                 closing.push(page);
-                if let Some(found) = self.pages.get_mut(index(page)) {
+                if let Some(found) = self.pages.get_mut(as_index(page)) {
                     found.closing = true;
                 }
             }
@@ -948,13 +957,13 @@ impl HierarchyTable {
     pub(crate) fn close_pages(&mut self, closing: &mut Vec<u32>) {
         for &page in closing.iter() {
             let Self { pages, nodes, .. } = &mut *self;
-            let Some(found) = pages.get_mut(index(page)) else {
+            let Some(found) = pages.get_mut(as_index(page)) else {
                 continue;
             };
             found.closing = false;
             let live = |slot: &Slot| {
                 nodes
-                    .get(index(slot.node))
+                    .get(as_index(slot.node))
                     .is_some_and(|entry| entry.page == page)
             };
             let from = found
@@ -990,7 +999,7 @@ impl HierarchyTable {
     /// node without a descendant. The entries of the nodes taken keep their old place until the
     /// run is placed again.
     pub(crate) fn take_run(&mut self, number: u32, out: &mut Vec<Slot>) -> u16 {
-        let Some(entry) = self.nodes.get(index(number)).copied() else {
+        let Some(entry) = self.nodes.get(as_index(number)).copied() else {
             return 0;
         };
         let Some(&root) = self.slot_of(number) else {
@@ -998,11 +1007,11 @@ impl HierarchyTable {
         };
         let start = out.len();
         out.push(root);
-        let (first, at) = (entry.page, index(entry.position));
+        let (first, at) = (entry.page, as_index(entry.position));
         let mut height = 0_u16;
         let mut page = first;
         let mut position = at.saturating_add(1);
-        while let Some(found) = self.pages.get(index(page)) {
+        while let Some(found) = self.pages.get(as_index(page)) {
             match found.slots.get(position) {
                 Some(slot) if slot.depth > root.depth => {
                     out.push(*slot);
@@ -1018,25 +1027,25 @@ impl HierarchyTable {
         }
         // The run ends before the slot `position` of `page` (`NONE` past the last page).
         if page == first {
-            if let Some(found) = self.pages.get_mut(index(first)) {
+            if let Some(found) = self.pages.get_mut(as_index(first)) {
                 found.slots.drain(at..position);
             }
             self.reseat(first, at);
             self.settle(first);
         } else {
-            if let Some(found) = self.pages.get_mut(index(first)) {
+            if let Some(found) = self.pages.get_mut(as_index(first)) {
                 found.slots.truncate(at);
             }
             let mut between = self
                 .pages
-                .get(index(first))
+                .get(as_index(first))
                 .map_or(NONE, |found| found.next);
             while between != page && between != NONE {
                 let next = self
                     .pages
-                    .get(index(between))
+                    .get(as_index(between))
                     .map_or(NONE, |found| found.next);
-                if let Some(found) = self.pages.get_mut(index(between)) {
+                if let Some(found) = self.pages.get_mut(as_index(between)) {
                     found.slots.clear();
                 }
                 self.unlink_page(between);
@@ -1047,7 +1056,7 @@ impl HierarchyTable {
             // may give its slots to it, and weighed after.
             let touched = position > 0;
             if touched {
-                if let Some(found) = self.pages.get_mut(index(page)) {
+                if let Some(found) = self.pages.get_mut(as_index(page)) {
                     found.slots.drain(..position);
                 }
                 self.reseat(page, 0);
@@ -1063,7 +1072,7 @@ impl HierarchyTable {
 
     /// Writes the place of the row of the node `number`, its slot holding `entity`.
     pub(crate) fn set_row(&mut self, number: u32, entity: EntityHandle, location: Location) {
-        let Some(entry) = self.nodes.get(index(number)).copied() else {
+        let Some(entry) = self.nodes.get(as_index(number)).copied() else {
             return;
         };
         if !entry.is_placed() {
@@ -1071,8 +1080,8 @@ impl HierarchyTable {
         }
         if let Some(slot) = self
             .pages
-            .get_mut(index(entry.page))
-            .and_then(|page| page.slots.get_mut(index(entry.position)))
+            .get_mut(as_index(entry.page))
+            .and_then(|page| page.slots.get_mut(as_index(entry.position)))
             && slot.entity == entity
         {
             slot.archetype = location.archetype;
@@ -1088,7 +1097,7 @@ impl HierarchyTable {
         self.order_changed = false;
         self.by_rank.clear();
         let mut page = self.first_page;
-        while let Some(found) = self.pages.get_mut(index(page)) {
+        while let Some(found) = self.pages.get_mut(as_index(page)) {
             found.rank = u32::try_from(self.by_rank.len()).unwrap_or(NONE);
             self.by_rank.push(page);
             page = found.next;
@@ -1169,13 +1178,26 @@ impl HierarchyTable {
     }
 
     /// Gives back what the table holds past its need (docs/design/ecs.md amendment 29 point 3),
-    /// at `World::trim`, never at a point of application nor in a step: the pages of the
-    /// reserve past `ecs.spatial.spare_pages`, the lists of the keeper, the set of the dirty
-    /// nodes past the pages of the order, the parents and the chunks kept past the deepest
-    /// depth, the entries past the greatest live number, the lists of the plan past their need.
-    /// The bytes given back.
-    pub(crate) fn trim(&mut self) -> usize {
+    /// at `World::trim`, never at a point of application nor in a step, by the scope given
+    /// (amendment 29 point 15 (f)): in the scope of the blocks (`pools`), the pages of the
+    /// reserve past `ecs.spatial.spare_pages`; in the scope of the buffers, the lists of the
+    /// keeper, the set of the dirty nodes past the pages of the order, the parents and the
+    /// chunks kept past the deepest depth, the entries past the greatest live number, the lists
+    /// of the plan past their need. The bytes given back.
+    pub(crate) fn trim(&mut self, scope: TrimScope) -> usize {
         let before = self.counted.load(Ordering::Relaxed);
+        if scope.covers_pools() {
+            self.trim_pages();
+        }
+        if scope.covers_buffers() {
+            self.trim_buffers();
+        }
+        self.recount();
+        before.saturating_sub(self.counted.load(Ordering::Relaxed))
+    }
+
+    /// The pages of the reserve past `ecs.spatial.spare_pages` given back, their room with them.
+    fn trim_pages(&mut self) {
         let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
         if self.live_nodes == 0 {
             // No slot: every page is empty, in the reserve; `keep` pages that hold their room
@@ -1212,7 +1234,7 @@ impl HierarchyTable {
             // first keep it; a page an older trim left without room is not counted.
             let mut kept = 0_usize;
             for &page in self.spare.iter().rev() {
-                if let Some(found) = self.pages.get_mut(index(page))
+                if let Some(found) = self.pages.get_mut(as_index(page))
                     && found.slots.capacity() > 0
                 {
                     if kept < keep {
@@ -1229,6 +1251,13 @@ impl HierarchyTable {
             .iter()
             .filter(|page| page.slots.capacity() > 0)
             .count();
+        self.by_rank.shrink_to_fit();
+        self.spare.shrink_to_fit();
+    }
+
+    /// The room of the lists past their need given back: the entries past the greatest live
+    /// number, the lists of the keeper and of the plan, the work of the series.
+    fn trim_buffers(&mut self) {
         // The entries past the greatest live number, and the numbers free among them.
         while self.nodes.last().is_some_and(|entry| entry.page == NONE) {
             self.nodes.pop();
@@ -1244,8 +1273,6 @@ impl HierarchyTable {
         }
         self.number_of.shrink_to_fit();
         self.depth_counts.shrink_to_fit();
-        self.by_rank.shrink_to_fit();
-        self.spare.shrink_to_fit();
         let depths = usize::from(self.depth()).saturating_add(1);
         if let Ok(mut frames) = self.frames.try_borrow_mut() {
             frames.clear();
@@ -1262,8 +1289,6 @@ impl HierarchyTable {
                 step.trim(bits, work.plan_need());
             }
         }
-        self.recount();
-        before.saturating_sub(self.counted.load(Ordering::Relaxed))
     }
 
     /// The nodes of the live trees.
@@ -1324,8 +1349,11 @@ impl HierarchyTable {
         let mut children = vec![0_u32; self.nodes.len()];
         let (mut page, mut previous, mut rank) = (self.first_page, NONE, 0_usize);
         while page != NONE {
-            let found = self.pages.get(index(page)).ok_or("a page past the pages")?;
-            if !found.live || found.previous != previous || index(found.rank) != rank {
+            let found = self
+                .pages
+                .get(as_index(page))
+                .ok_or("a page past the pages")?;
+            if !found.live || found.previous != previous || as_index(found.rank) != rank {
                 return Err(format!("page {page}: its links or its rank"));
             }
             if self.by_rank.get(rank) != Some(&page) {
@@ -1335,8 +1363,8 @@ impl HierarchyTable {
                 return Err(format!("page {page}: {} slots", found.slots.len()));
             }
             for (position, slot) in found.slots.iter().enumerate() {
-                let entry = self.nodes.get(index(slot.node)).ok_or("a number past")?;
-                if (entry.page, index(entry.position)) != (page, position) {
+                let entry = self.nodes.get(as_index(slot.node)).ok_or("a number past")?;
+                if (entry.page, as_index(entry.position)) != (page, position) {
                     return Err(format!("node {}: its entry says another place", slot.node));
                 }
                 let depth = usize::from(slot.depth);
@@ -1351,11 +1379,11 @@ impl HierarchyTable {
                         slot.node
                     ));
                 }
-                if let Some(count) = children.get_mut(index(parent)) {
+                if let Some(count) = children.get_mut(as_index(parent)) {
                     *count += 1;
                 }
                 above.push(slot.node);
-                if self.number_of.get(index(slot.entity.raw().index())) != Some(&slot.node) {
+                if self.number_of.get(as_index(slot.entity.raw().index())) != Some(&slot.node) {
                     return Err(format!("node {}: its entity has another number", slot.node));
                 }
                 if counts.len() <= depth {
@@ -1385,7 +1413,7 @@ impl HierarchyTable {
             }
             let (mut child, mut before, mut seen) = (entry.first_child, NONE, 0_u32);
             while child != NONE {
-                let found = self.nodes.get(index(child)).ok_or("a child past")?;
+                let found = self.nodes.get(as_index(child)).ok_or("a child past")?;
                 if found.parent != number || found.previous != before {
                     return Err(format!(
                         "node {number}: its child {child} is not linked back"
@@ -1395,7 +1423,7 @@ impl HierarchyTable {
                 child = found.next;
                 seen += 1;
             }
-            if entry.last_child != before || children.get(index(number)) != Some(&seen) {
+            if entry.last_child != before || children.get(as_index(number)) != Some(&seen) {
                 return Err(format!("node {number}: its children"));
             }
             if entry.parent == NONE && entry.first_child == NONE {
@@ -1405,7 +1433,7 @@ impl HierarchyTable {
         for Reverse(free) in self.free_numbers.iter() {
             if self
                 .nodes
-                .get(index(*free))
+                .get(as_index(*free))
                 .is_some_and(|entry| entry.page != NONE)
             {
                 return Err(format!("number {free}: free and live"));
@@ -1420,7 +1448,7 @@ impl HierarchyTable {
             .iter()
             .filter(|&&page| {
                 self.pages
-                    .get(index(page))
+                    .get(as_index(page))
                     .is_some_and(|found| found.slots.capacity() > 0)
             })
             .count()
@@ -1429,7 +1457,7 @@ impl HierarchyTable {
     /// The address of the slots of the first page of the order in memory.
     pub(crate) fn first_page_slots(&self) -> Option<usize> {
         self.pages
-            .get(index(self.first_page))
+            .get(as_index(self.first_page))
             .map(|page| page.slots.as_ptr().addr())
     }
 
@@ -1440,11 +1468,6 @@ impl HierarchyTable {
             .map(|(_, slot)| (slot.entity, slot.depth, slot.node))
             .collect()
     }
-}
-
-/// A number or a position as an index.
-pub(crate) fn index(value: u32) -> usize {
-    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 impl Drop for HierarchyTable {

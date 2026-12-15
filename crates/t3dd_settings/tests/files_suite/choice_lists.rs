@@ -20,17 +20,6 @@ fn value_of(parsed: &ParsedSettingsFile, key: SettingKey) -> Option<&EntryValue>
         .map(|entry| &entry.value)
 }
 
-/// The known space named `text`, as a value.
-fn known(text: &str) -> SettingValue {
-    match ColorSpace::KNOWN
-        .iter()
-        .find(|space| space.known_text() == Some(text))
-    {
-        Some(space) => space.to_value(),
-        None => panic!("{text} is a known space"),
-    }
-}
-
 /// The values the files below give: `["beta", "gamma"]` and `["srgb", "acescg"]`.
 fn expected() -> [EntryValue; 2] {
     [
@@ -39,8 +28,8 @@ fn expected() -> [EntryValue; 2] {
             SettingValue::Choice(2),
         ]))),
         EntryValue::Value(SettingValue::List(Box::new([
-            known("srgb"),
-            known("acescg"),
+            ColorSpace::Srgb.to_value(),
+            ColorSpace::AcesCg.to_value(),
         ]))),
     ]
 }
@@ -379,7 +368,7 @@ fn refused(report: &t3dd_settings::FreezeReport) -> Vec<(String, u32, String)> {
     report
         .file_errors
         .iter()
-        .map(|(_, error)| {
+        .map(|(_, _, error)| {
             (
                 error.code.to_string(),
                 error.at.line,
@@ -403,7 +392,7 @@ fn a_project_file_that_raises_the_list_cap_keeps_its_long_list() {
     assert_eq!(
         crate::common::effective(
             &registry,
-            "setting.max_list_items",
+            t3dd_settings::RegistrySettings::MAX_LIST_ITEMS_NAME,
             t3dd_settings::Address::Common
         ),
         SettingValue::Unsigned(2_048)
@@ -474,7 +463,7 @@ fn a_session_list_past_the_cap_is_refused_in_its_own_file_and_the_one_before_sta
     let refused: Vec<_> = report
         .file_errors
         .iter()
-        .map(|(path, error)| (&**path, error.code.to_string()))
+        .map(|(path, _, error)| (&**path, error.code.to_string()))
         .collect();
     assert_eq!(
         refused,

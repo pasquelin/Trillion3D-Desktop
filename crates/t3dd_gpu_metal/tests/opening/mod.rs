@@ -13,9 +13,9 @@ use core::time::Duration;
 use std::process::Command;
 use std::time::Instant;
 
+use t3dd_gpu::conformance::auto_adapter;
 use t3dd_gpu::{
-    AdapterChoice, AdapterId, BackendOptions, DeviceOptions, GpuError, GpuHandleSettings,
-    GpuSystem, GpuTableSettings,
+    AdapterId, DeviceOptions, GpuError, GpuHandleSettings, GpuSystem, GpuTableSettings,
 };
 
 /// The openings of each series (the median of twenty, `docs/design/gpu.md` amendment 26 line 4).
@@ -97,13 +97,10 @@ impl Series {
 /// The system of Metal and the adapter `auto` chooses; `None` on a machine without an adapter
 /// at the floor, and only then: any other refusal fails the test.
 pub fn metal_system() -> Option<(GpuSystem, AdapterId)> {
-    let system = (t3dd_gpu_metal::REALIZATION.make)(&BackendOptions::default())
-        .and_then(|backend| GpuSystem::new(backend, None))
-        .unwrap_or_else(|error| panic!("the adapters of Metal are listed: {error:?}"));
-    match system.choose(AdapterChoice::Auto, false, None) {
-        Ok(adapter) => Some((system, adapter)),
+    match auto_adapter(&t3dd_gpu_metal::REALIZATION) {
+        Ok(chosen) => Some(chosen),
         Err(GpuError::NoUsableAdapter { .. }) => None,
-        Err(error) => panic!("an adapter is chosen: {error:?}"),
+        Err(error) => panic!("the adapters of Metal are listed and one is chosen: {error:?}"),
     }
 }
 
@@ -140,46 +137,59 @@ pub fn child_opening() -> bool {
     true
 }
 
-/// The times of `series`, each opening in a fresh process: the binary of this test relaunched on
-/// the test `test`, [`OPENINGS`] times. `None` on a machine without an adapter at the floor.
-pub fn fresh_series(test: &str, series: Series) -> Option<Vec<Opening>> {
+/// The times of each of `series`, each opening in a fresh process: the binary of this test
+/// relaunched on the test `test`, [`OPENINGS`] times per series. The series take their turns one
+/// opening at a time, the first of a turn moving by one each turn, so that a load of the machine
+/// that comes and goes weighs on each alike and the medians compared stay comparable. `None` on a
+/// machine without an adapter at the floor.
+pub fn fresh_series<const N: usize>(test: &str, series: [Series; N]) -> Option<[Vec<Opening>; N]> {
     let binary =
         std::env::current_exe().unwrap_or_else(|error| panic!("the binary of the test: {error}"));
-    let mut openings = Vec::with_capacity(OPENINGS);
-    for _ in 0..OPENINGS {
-        let output = Command::new(&binary)
-            .args([
-                test,
-                "--exact",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(CHILD, series.name())
-            .output()
-            .unwrap_or_else(|error| panic!("the child runs: {error}"));
-        let said = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "the child of {series:?}: {said}\n{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if said.contains(SKIPPED) {
-            return None;
+    let mut openings: [Vec<Opening>; N] = core::array::from_fn(|_| Vec::with_capacity(OPENINGS));
+    for turn in 0..OPENINGS {
+        // The series that opens the turn moves by one each turn, so that no place in the turn
+        // (the first after a pause, the last of a burst) favours the same series every time.
+        for step in 0..N {
+            let place = (turn + step) % N;
+            openings[place].push(fresh_opening(&binary, test, series[place])?);
         }
-        let read = |what: &str| {
-            said.lines()
-                .find_map(|line| line.split_once(what))
-                .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
-                .map(Duration::from_nanos)
-                .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
-        };
-        openings.push(Opening {
-            whole: read(SAID),
-            table: read(TABLE_SAID),
-        });
     }
     Some(openings)
+}
+
+/// One opening of `series` in a fresh process, `None` on a machine without an adapter at the floor.
+fn fresh_opening(binary: &std::path::Path, test: &str, series: Series) -> Option<Opening> {
+    let output = Command::new(binary)
+        .args([
+            test,
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(CHILD, series.name())
+        .output()
+        .unwrap_or_else(|error| panic!("the child runs: {error}"));
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the child of {series:?}: {said}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if said.contains(SKIPPED) {
+        return None;
+    }
+    let read = |what: &str| {
+        said.lines()
+            .find_map(|line| line.split_once(what))
+            .and_then(|(_, nanos)| nanos.split_whitespace().next()?.parse::<u64>().ok())
+            .map(Duration::from_nanos)
+            .unwrap_or_else(|| panic!("the child says {what:?}: {said}"))
+    };
+    Some(Opening {
+        whole: read(SAID),
+        table: read(TABLE_SAID),
+    })
 }
 
 /// The median and the interquartile range of `times`.

@@ -18,12 +18,23 @@ use serde_json::Value;
 /// fields read are the ones this version defines.
 pub const METADATA_FORMAT_VERSION: &str = "1";
 
+/// Fixed (standard): the folder of builds that Cargo makes by default, beside the manifest of a
+/// workspace, when nothing names another: the one writing of it in the tooling.
+pub const DEFAULT_BUILD_FOLDER: &str = "target";
+
 /// Table of a manifest's `[package.metadata]` where a crate of this project declares its
 /// work package, its layer, its design, and what the crate graph checks.
 pub const PROJECT_METADATA_TABLE: &str = "t3dd";
 
 /// Key of that table which holds the layer of the crate.
 const LAYER_KEY: &str = "couche";
+
+/// The kind Cargo gives a target that builds a program.
+pub(crate) const BINARY_KIND: &str = "bin";
+
+/// Key of a target, in the description of Cargo, that lists the features it asks before it is
+/// built; absent when it asks none.
+const REQUIRED_FEATURES_KEY: &str = "required-features";
 
 /// The manifest of a package, or of the workspace, in its directory.
 pub use conformity_check::layout::MANIFEST;
@@ -94,10 +105,15 @@ pub const PROC_MACRO_KIND: &str = "proc-macro";
 /// Something a member builds: a library, a binary, an example.
 #[derive(Debug)]
 pub struct Target {
+    /// Its name.
+    pub name: String,
     /// The kinds Cargo gives it: `lib`, `bin`, `proc-macro`…
     pub kinds: Vec<String>,
     /// Its root source file.
     pub source: PathBuf,
+    /// The features it asks before it is built (`required-features`): a build that does not
+    /// turn them all on leaves it out.
+    pub required_features: Vec<String>,
 }
 
 /// The layer a manifest declares, as the manifest writes it. A value that is not a layer
@@ -131,6 +147,13 @@ impl Member {
     pub fn directory(&self) -> &Path {
         self.manifest.parent().unwrap_or(&self.manifest)
     }
+
+    /// Its targets that build a program.
+    pub fn programs(&self) -> impl Iterator<Item = &Target> {
+        self.targets
+            .iter()
+            .filter(|target| target.kinds.iter().any(|kind| kind == BINARY_KIND))
+    }
 }
 
 /// A dependency between two members, by their indices in [`Workspace::members`].
@@ -160,6 +183,9 @@ pub struct Workspace {
     pub root: PathBuf,
     /// Directory where Cargo puts what it builds.
     pub target_directory: PathBuf,
+    /// Directory where Cargo puts what it makes on the way (`build.build-dir`): the target
+    /// directory unless set apart.
+    pub build_directory: PathBuf,
     /// The members, sorted by name: lookups by name rely on it.
     members: Vec<Member>,
     /// Names of the members a plain `cargo build` builds, sorted.
@@ -180,6 +206,7 @@ impl Workspace {
         default_members.sort_unstable();
         Self {
             root,
+            build_directory: target_directory.clone(),
             target_directory,
             members,
             default_members,
@@ -220,12 +247,17 @@ impl Workspace {
                     .ok_or_else(|| METADATA.error("package for each default member"))
             })
             .collect::<Result<Vec<String>>>()?;
-        Ok(Self::new(
+        let mut workspace = Self::new(
             PathBuf::from(METADATA.string(document, "workspace_root")?),
             PathBuf::from(METADATA.string(document, "target_directory")?),
             members,
             default_members,
-        ))
+        );
+        // A Cargo before the build directory set apart writes none: it is the target directory.
+        if let Some(build) = document.get("build_directory").and_then(Value::as_str) {
+            workspace.build_directory = PathBuf::from(build);
+        }
+        Ok(workspace)
     }
 
     /// The members, sorted by name.
@@ -526,13 +558,23 @@ fn member(package: &Value) -> Result<Member> {
 }
 
 fn target(target: &Value) -> Result<Target> {
+    let required_features = match target.get(REQUIRED_FEATURES_KEY) {
+        None => Vec::new(),
+        Some(_) => METADATA
+            .strings(target, REQUIRED_FEATURES_KEY)?
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+    };
     Ok(Target {
+        name: METADATA.string(target, "name")?.to_owned(),
         kinds: METADATA
             .strings(target, "kind")?
             .into_iter()
             .map(str::to_owned)
             .collect(),
         source: PathBuf::from(METADATA.string(target, "src_path")?),
+        required_features,
     })
 }
 
@@ -566,7 +608,11 @@ mod tests {
                     {"name": "elsewhere", "kind": null, "path": "/other/elsewhere"},
                     {"name": "base", "kind": null, "path": "/w/crates/base", "target": "cfg(unix)"}
                 ],
-                "targets": [{"kind": ["bin"], "src_path": "/w/crates/top/src/main.rs"}],
+                "targets": [
+                    {"name": "top", "kind": ["bin"], "src_path": "/w/crates/top/src/main.rs"},
+                    {"name": "probe", "kind": ["bin"], "src_path": "/w/crates/top/src/probe.rs",
+                     "required-features": ["probe"]}
+                ],
                 "metadata": {"t3dd": {"chantier": "P1", "couche": 5}}
             },
             {
@@ -574,7 +620,7 @@ mod tests {
                 "id": "path+file:///w/crates/base#0.0.0",
                 "manifest_path": "/w/crates/base/Cargo.toml",
                 "dependencies": [],
-                "targets": [{"kind": ["lib"], "src_path": "/w/crates/base/src/lib.rs"}],
+                "targets": [{"name": "base", "kind": ["lib"], "src_path": "/w/crates/base/src/lib.rs"}],
                 "metadata": {"t3dd": {"couche": 0}}
             },
             {
@@ -599,6 +645,12 @@ mod tests {
         let workspace = Workspace::from_metadata(DESCRIPTION)?;
         assert_eq!(workspace.root, Path::new("/w"));
         assert_eq!(workspace.target_directory, Path::new("/w/target"));
+        assert_eq!(workspace.build_directory, Path::new("/w/target"));
+        let apart = Workspace::from_metadata(
+            r#"{"packages": [], "workspace_default_members": [],
+            "workspace_root": "/w", "target_directory": "/t", "build_directory": "/b"}"#,
+        )?;
+        assert_eq!(apart.build_directory, Path::new("/b"));
         let members = workspace.members();
         let names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["base", "tool", "top"]);
@@ -629,12 +681,28 @@ mod tests {
                     Path::new("/w/crates/base/src/lib.rs")
                 )],
                 Vec::new(),
-                vec![(
-                    &["bin".to_owned()][..],
-                    Path::new("/w/crates/top/src/main.rs")
-                )],
+                vec![
+                    (
+                        &[BINARY_KIND.to_owned()][..],
+                        Path::new("/w/crates/top/src/main.rs")
+                    ),
+                    (
+                        &[BINARY_KIND.to_owned()][..],
+                        Path::new("/w/crates/top/src/probe.rs")
+                    )
+                ],
             ]
         );
+        // The programs of `top`, each with its name and the features it asks.
+        let programs: Vec<(&str, &[String])> = members[2]
+            .programs()
+            .map(|target| (target.name.as_str(), target.required_features.as_slice()))
+            .collect();
+        assert_eq!(
+            programs,
+            [("top", &[][..]), ("probe", &["probe".to_owned()][..])]
+        );
+        assert_eq!(members[0].programs().count(), 0);
         // The registry crate named like a member and the crate outside the workspace are
         // not edges (the second is reported apart, below); the renamed dependency is one;
         // the dependency declared again for one

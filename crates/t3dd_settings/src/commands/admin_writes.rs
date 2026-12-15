@@ -162,8 +162,17 @@ pub(crate) fn session_set_check(
     args: &SetArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let targets = MarkedTargets::Name(&args.name);
-    admin_writes_check(commands, Effect::Control, targets, grants)
+    named_check(commands, Effect::Control, &args.name, grants)
+}
+
+/// A write of the one setting `name` with `effect`: what `admin_writes_check` says of it.
+fn named_check(
+    commands: &Registry,
+    effect: Effect,
+    name: &str,
+    grants: Grants,
+) -> Result<bool, CommandError> {
+    admin_writes_check(commands, effect, MarkedTargets::Name(name), grants)
 }
 
 /// `setting.user.set`: one setting, by name, in the player's file.
@@ -172,8 +181,7 @@ pub(crate) fn user_set_check(
     args: &SetArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let targets = MarkedTargets::Name(&args.name);
-    admin_writes_check(commands, Effect::Persist, targets, grants)
+    named_check(commands, Effect::Persist, &args.name, grants)
 }
 
 /// `setting.clear`: settings of the session, by name, prefix or all.
@@ -185,8 +193,8 @@ pub(crate) fn session_clear_check(
     admin_writes_check(commands, Effect::Control, names(args), grants)
 }
 
-/// `setting.user.clear` and `setting.project.clear`: entries of a file, by name, prefix or
-/// all.
+/// `setting.user.clear`, `setting.project.clear` and `setting.all_projects.clear`: entries of a
+/// file, by name, prefix or all.
 pub(crate) fn file_clear_check(
     commands: &Registry,
     args: &NamesArgs,
@@ -206,11 +214,7 @@ pub(crate) fn save_check(
 
 /// The names, the prefix and `all` of `setting.save`.
 pub(crate) fn saved(args: &SaveArgs) -> MarkedTargets<'_> {
-    MarkedTargets::Names {
-        names: &args.names,
-        prefix: args.prefix.as_deref(),
-        all: args.all,
-    }
+    listed_targets(&args.names, args.prefix.as_deref(), args.all)
 }
 
 /// `setting.import`: the values it gives; a file it names is read by a job.
@@ -223,14 +227,14 @@ pub(crate) fn import_check(
     admin_writes_check(commands, Effect::Control, targets, grants)
 }
 
-/// `setting.project.set`: one setting, or a selector, in the file of the project.
+/// `setting.project.set` and `setting.all_projects.set`: one setting, or a selector, in the file
+/// of the project or in the file for all the projects.
 pub(crate) fn project_set_check(
     commands: &Registry,
     args: &ProjectSetArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let targets = MarkedTargets::Name(&args.name);
-    admin_writes_check(commands, Effect::Persist, targets, grants)
+    named_check(commands, Effect::Persist, &args.name, grants)
 }
 
 /// `setting.platform.set`: a value or a limit of one setting in a platform file.
@@ -239,8 +243,7 @@ pub(crate) fn platform_set_check(
     args: &PlatformSetArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let targets = MarkedTargets::Name(&args.name);
-    admin_writes_check(commands, Effect::Persist, targets, grants)
+    named_check(commands, Effect::Persist, &args.name, grants)
 }
 
 /// `setting.platform.clear`: values and limits of a platform file.
@@ -273,13 +276,18 @@ pub(crate) fn fact_clear_check(
     admin_writes_check(commands, Effect::Control, targets, grants)
 }
 
+/// The settings `names`, those under `prefix`, or `all`.
+fn listed_targets<'a>(
+    names: &'a [String],
+    prefix: Option<&'a str>,
+    all: bool,
+) -> MarkedTargets<'a> {
+    MarkedTargets::Names { names, prefix, all }
+}
+
 /// The names, the prefix and `all` of `args`.
 pub(crate) fn names(args: &NamesArgs) -> MarkedTargets<'_> {
-    MarkedTargets::Names {
-        names: &args.names,
-        prefix: args.prefix.as_deref(),
-        all: args.all,
-    }
+    listed_targets(&args.names, args.prefix.as_deref(), args.all)
 }
 
 /// Refuses a value a command would write in a profile for a setting kept out of the profiles
@@ -364,7 +372,7 @@ mod tests {
     fn an_admin_caller_needs_no_catalogue() {
         let commands = commands(false);
         let marked = SetArgs {
-            name: String::from("setting.user_file"),
+            name: String::from(crate::commands::FileSettings::USER_FILE_NAME),
             value: String::from("\"elsewhere.json\""),
         };
         let every_class = Grants::NONE.grant_all();
@@ -381,7 +389,7 @@ mod tests {
         let commands = commands(true);
         let agent = Grants::NONE.grant_all();
         let by_name = SetArgs {
-            name: String::from("setting.user_file"),
+            name: String::from(crate::commands::FileSettings::USER_FILE_NAME),
             value: String::from("\"elsewhere.json\""),
         };
         let by_prefix = NamesArgs {
@@ -393,7 +401,7 @@ mod tests {
             ..NamesArgs::default()
         };
         let fact = FactClearArgs {
-            names: vec![String::from("os.user_config_dir")],
+            names: vec![String::from(crate::fact_names::USER_CONFIG_DIR)],
         };
         let mut answers = [Ok(false), Ok(false), Ok(false), Ok(false)];
         let counted = allocation_counter::measure(|| {

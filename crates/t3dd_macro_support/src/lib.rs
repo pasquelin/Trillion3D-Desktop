@@ -3,7 +3,7 @@
 //! `///` lines of an item; with one message for each fault of the author, whatever the macro.
 //!
 //! Work package P1, lot `P1-audit-macros`. Design: `docs/design/workspace.md`, amendment 33,
-//! points 1 to 8, and amendment 36.
+//! points 1 to 8, and amendment 57.
 //!
 //! A crate of procedural macros exports macros only: what they share lives here, in an
 //! ordinary library. It knows no attribute: each crate of macros keeps its keys, its lists of

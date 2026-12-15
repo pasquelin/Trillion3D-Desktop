@@ -5,10 +5,11 @@ use core::convert::Infallible;
 use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 use core::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use core::time::Duration;
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT};
 
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_collections::FixedRecord;
+use t3dd_collections::{FixedRecord, SequencedRing};
 use t3dd_tasks::test_support::FinishingNode;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, ExclusiveTask, RunInput, Scheduler,
@@ -17,20 +18,20 @@ use t3dd_tasks::{
 use t3dd_topology::CpuTopology;
 
 use super::{
-    CLOCK_MODES, ClockMode, ClockSourceKind, ConductorRecord, DueWord, OutputRecord, RoleWord,
-    SOURCE_KINDS, STEP_MODES, StateWord, StatusBoard, StatusReader, StepMode, TrackRecord,
-    WAIT_METHODS, WaitMethod,
+    BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
+    ConductorRecord, ConductorTallies, CycleCounts, CycleTally, CycleWords, DueWord, FrameLoad,
+    MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
+    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
+    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
+use crate::commands::{Words, WordsIn, WordsOut, word_of};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
 use crate::service::ServiceGraph;
-use crate::step::tests::{Outcome, world};
+use crate::step::tests::world;
 use crate::track::{TrackRole, TrackSpec};
-
-/// The bound of a test: a lot that never comes back fails it, never a success.
-const LIMIT: Duration = Duration::from_secs(60);
 
 /// The period of a step at 120 per second, what the cycles are led by.
 const STEP_120: u64 = 8_333_334;
@@ -125,6 +126,7 @@ impl Rig {
                     Box::new(FinishingNode),
                 ),
                 main: true,
+                trim: None,
             },
             more: Vec::new(),
         };
@@ -149,15 +151,21 @@ impl Rig {
 
     /// Cycles at `now` until no lot is in flight: the lots out are taken back.
     fn finish(&mut self, now: Nanos) -> Outcome {
-        let started = Instant::now();
-        while self.conductor.in_flight() > 0 {
-            std::thread::yield_now();
-            self.cycle(now)?;
-            if started.elapsed() > LIMIT {
-                return Err("the lots never came back".into());
-            }
+        let mut failed = None;
+        // No pause but a yield of the thread between two looks: each look cycles once.
+        let came =
+            t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+                if self.conductor.in_flight() == 0 {
+                    return true;
+                }
+                failed = self.cycle(now).err();
+                failed.is_some()
+            });
+        match failed {
+            Some(error) => Err(error),
+            None if came => Ok(()),
+            None => Err("the lots never came back".into()),
         }
-        Ok(())
     }
 
     /// Plays the step due at the conductor's time and takes it back; the instant of the next.
@@ -208,7 +216,7 @@ fn status_board_reads_only_touched_tracks() -> Outcome {
         .reader
         .track(playing)
         .ok_or("the playing track is written")?;
-    assert_eq!(records.steps_played, STEPS + 1);
+    assert_eq!(records.counts.steps_played, STEPS + 1);
     Ok(())
 }
 
@@ -261,7 +269,11 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
     let before = rig.reader.cycle();
     for _ in 0..20 {
         rig.cycle(now)?;
-        assert_eq!(rig.reader.cycle().in_flight, 1, "the lot out is counted");
+        assert_eq!(
+            rig.reader.cycle().conductor.in_flight,
+            1,
+            "the lot out is counted"
+        );
         rig.finish(now)?;
         now = now.saturating_add(NanoDuration(STEP_120));
     }
@@ -270,13 +282,16 @@ fn conductor_record_not_written_on_an_ordinary_cycle() -> Outcome {
         written,
         "no record of the conductor written on an ordinary cycle"
     );
-    let after = rig.reader.cycle();
-    assert!(after.cycles >= before.cycles + 40, "{before:?} {after:?}");
-    assert!(after.now > before.now);
+    let (before, after) = (before.conductor, rig.reader.cycle().conductor);
+    assert!(
+        after.tally.cycles >= before.tally.cycles + 40,
+        "{before:?} {after:?}"
+    );
+    assert!(after.now_ns > before.now_ns);
     assert_eq!(after.in_flight, 0);
-    assert!(after.deadline.is_some(), "its next step is a deadline");
+    assert!(after.deadline_ns.is_some(), "its next step is a deadline");
     assert_eq!(
-        after.sleeps_skipped, before.sleeps_skipped,
+        after.tally.sleeps_skipped, before.tally.sleeps_skipped,
         "no sleep skipped on an ordinary cycle"
     );
     Ok(())
@@ -292,12 +307,11 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
     for _ in 0..4 {
         rig.conductor
             .run_one_image(&rig.scheduler, &mut rig.services, host_time, None)?;
-        let started = Instant::now();
-        while rig.conductor.in_flight() > rig.conductor.lots_back() {
-            std::thread::yield_now();
-            if started.elapsed() > LIMIT {
-                return Err("the lots never came back".into());
-            }
+        // No pause but a yield of the thread between two looks.
+        if !t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
+            rig.conductor.in_flight() <= rig.conductor.lots_back()
+        }) {
+            return Err("the lots never came back".into());
         }
         host_time = host_time.saturating_add(NanoDuration(STEP_120));
     }
@@ -306,9 +320,9 @@ fn a_host_driven_cycle_writes_its_deadline_on_the_board() -> Outcome {
     rig.conductor
         .run_one_image(&rig.scheduler, &mut rig.services, last, None)?;
     assert_eq!(rig.conductor.in_flight(), 0, "the track is home");
-    let cycle = rig.reader.cycle();
-    assert_eq!(cycle.now, last.0, "the host's last image");
-    assert!(cycle.deadline.is_some(), "its next step is a deadline");
+    let cycle = rig.reader.cycle().conductor;
+    assert_eq!(cycle.now_ns, last.0, "the host's last image");
+    assert!(cycle.deadline_ns.is_some(), "its next step is a deadline");
     Ok(())
 }
 
@@ -326,7 +340,7 @@ fn status_board_sees_a_clock_read_again() -> Outcome {
             .map(|record| f64::from_bits(record.speed_bits))
     };
     assert_eq!(speed(&rig), Some(1.0));
-    let mut clock = FrameSettings::default().track_clock();
+    let mut clock = FrameSettings::default().track_clock;
     clock.time_scale = SimSpeed::new(2.0).ok_or("a speed of two")?;
     let lots = rig.conductor.track_lots(paused);
     assert!(rig.conductor.read_clock_again(paused, clock), "at home");
@@ -347,6 +361,57 @@ fn read_back<R: FixedRecord + PartialEq + core::fmt::Debug>(records: impl IntoIt
     }
 }
 
+/// The runs of the views have a place for every track a number gives, and keep the number of
+/// their stage, however high: 4 096 tracks of 17 views, and the highest track, whose views are
+/// the highest stages; each is read back, none lost, and the tables hold one reader per view,
+/// never more: N tracks of E views, N × E readers.
+#[test]
+fn every_run_of_a_view_has_its_place() {
+    let table = ViewTable::new();
+    let views = 17_u16;
+    let mut rings = Vec::new();
+    let mut wanted = Vec::new();
+    let tracks: Vec<u16> = (0..4_096_u16).chain([u16::MAX]).collect();
+    for &track in &tracks {
+        let mut readers = Vec::new();
+        for rank in 0..views {
+            let output = if track == u16::MAX {
+                u16::MAX - rank
+            } else {
+                rank
+            };
+            let record = ViewRecord {
+                track,
+                output,
+                state: ViewRunState::Open,
+                completes: u64::from(track) + u64::from(output),
+            };
+            let mut ring = SequencedRing::new(BOARD_RECORDS);
+            ring.push(record);
+            readers.push(ring.reader());
+            rings.push(ring);
+            wanted.push(record);
+        }
+        table.publish(usize::from(track), readers);
+    }
+    let mut read = Vec::new();
+    table.newest(|record| read.push(record));
+    let key = |record: &ViewRecord| (record.track, record.output);
+    read.sort_by_key(key);
+    wanted.sort_by_key(key);
+    assert_eq!(read, wanted, "every run read back");
+    assert_eq!(
+        table.cells(),
+        tracks.len() * usize::from(views),
+        "one reader per view and per track"
+    );
+    // A track whose views grow: its table is swapped whole, the size of its views.
+    let mut ring = SequencedRing::<ViewRecord>::new(BOARD_RECORDS);
+    ring.push(ViewRecord::EMPTY);
+    table.publish(0, (0..=views).map(|_| ring.reader()).collect());
+    assert_eq!(table.cells(), tracks.len() * usize::from(views) + 1);
+}
+
 /// Every number of a record a value of its own, above every rank of a variant and every flag;
 /// two neighbouring words never alike; then each variant and each flag taken in turn, the rest
 /// kept, so that a word that takes the place of another, neighbour or not, reads back wrong.
@@ -361,122 +426,213 @@ fn records_read_back_as_written() {
         authority: Some(103),
         group: Some(104),
         state: StateWord::Asleep,
-        state_tick: Some(105),
-        wakes_at: Some(106),
-        next_tick: 107,
-        sim_ns: 108,
-        rate_num: 109,
-        rate_den: 110,
+        progress: TrackProgress {
+            state_tick: Some(105),
+            wakes_at: Some(106),
+            next_tick: 107,
+            sim_time_ns: 108,
+        },
+        rate: Rate::new_const(109, 110),
         step_mode: StepMode::Variable,
         clock_mode: ClockMode::External,
         speed_bits: 111,
-        max_ticks_per_job: 112,
-        max_backlog_ticks: 113,
-        max_pending_ticks: 114,
-        lockstep_substeps: 115,
-        drops: 116,
-        dropped_ticks: 117,
-        dropped_ns: 118,
-        steps_played: 119,
-        steps_slept: 120,
-        sleeps_held: 121,
-        slots_asked: 122,
-        slots: 123,
-        in_flight: true,
-        step_lots: 124,
-        service_lots: 125,
-        step_lots_refused: 126,
-        service_lots_refused: 127,
-        dated: 128,
+        counts: TrackCounts {
+            max_ticks_per_job: 112,
+            max_backlog_ticks: 113,
+            max_pending_ticks: 114,
+            lockstep_substeps: 115,
+            drops: 116,
+            dropped_ticks: 117,
+            dropped_ns: 118,
+            steps_played: 119,
+            steps_slept: 120,
+            sleeps_held: 121,
+            pipeline_slots_asked: 122,
+            pipeline_slots: 123,
+            in_flight: true,
+            waits_for_output: true,
+            step_lots: 124,
+            service_lots: 125,
+            step_lots_refused: 126,
+            service_lots_refused: 127,
+            dated_entries: 128,
+        },
         due: DueWord::NextBeat,
         due_at: Some(129),
     };
     read_back([track]);
     read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
     read_back(StateWord::ALL.map(|state| TrackRecord { state, ..track }));
-    read_back(STEP_MODES.map(|step_mode| TrackRecord { step_mode, ..track }));
-    read_back(CLOCK_MODES.map(|clock_mode| TrackRecord {
+    read_back(StepMode::ALL.map(|step_mode| TrackRecord { step_mode, ..track }));
+    read_back(ClockMode::ALL.map(|clock_mode| TrackRecord {
         clock_mode,
         ..track
     }));
     read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
     read_back([false, true].map(|live| TrackRecord { live, ..track }));
-    read_back([false, true].map(|in_flight| TrackRecord { in_flight, ..track }));
+    read_back([false, true].map(|in_flight| TrackRecord {
+        counts: TrackCounts {
+            in_flight,
+            ..track.counts
+        },
+        ..track
+    }));
+    read_back([false, true].map(|waits_for_output| TrackRecord {
+        counts: TrackCounts {
+            waits_for_output,
+            ..track.counts
+        },
+        ..track
+    }));
     read_back([TrackRecord {
         authority: None,
         group: None,
-        state_tick: None,
-        wakes_at: None,
+        progress: TrackProgress {
+            state_tick: None,
+            wakes_at: None,
+            ..track.progress
+        },
         due_at: None,
         ..track
     }]);
     let output = OutputRecord {
+        live: true,
         output: 101,
-        master: true,
-        images: 102,
-        images_refused: 103,
-        steps_skipped: 104,
-        cpu_ns: 105,
-        gpu_ns: Some(106),
-        period_ns: 107,
+        place: OutputPlace {
+            generation: 4_000_000_000,
+            leaving: true,
+            group: Some(4_000_000_001),
+            phase_master: true,
+        },
+        images: OutputImages {
+            images: 102,
+            images_refused: 103,
+            steps_skipped: 104,
+            load: FrameLoad {
+                cpu_ns: 105,
+                gpu_ns: Some(106),
+                period_ns: 107,
+            },
+        },
+        redraw: 1,
+        reason: Some(5),
+        last_image_ns: Some(108),
+        rested_at_ns: Some(109),
+        hidden_after_ns: Some(110),
     };
     read_back([output]);
-    read_back([false, true].map(|master| OutputRecord { master, ..output }));
+    read_back([false, true].map(|phase_master| OutputRecord {
+        place: OutputPlace {
+            phase_master,
+            ..output.place
+        },
+        ..output
+    }));
+    read_back([false, true].map(|live| OutputRecord { live, ..output }));
+    read_back([false, true].map(|leaving| OutputRecord {
+        place: OutputPlace {
+            leaving,
+            ..output.place
+        },
+        ..output
+    }));
     read_back([OutputRecord {
-        gpu_ns: None,
+        place: OutputPlace {
+            group: None,
+            ..output.place
+        },
+        images: OutputImages {
+            load: FrameLoad {
+                gpu_ns: None,
+                ..output.images.load
+            },
+            ..output.images
+        },
+        redraw: 0,
+        reason: None,
+        last_image_ns: None,
+        rested_at_ns: None,
+        hidden_after_ns: None,
         ..output
     }]);
+    let view = ViewRecord {
+        track: 111,
+        output: 112,
+        state: ViewRunState::Owing,
+        completes: 113,
+    };
+    read_back([view]);
+    read_back(ViewRunState::ALL.map(|state| ViewRecord { state, ..view }));
+    let source = SourceStanding {
+        kind: ClockSourceKind::Audio,
+        cadence: Rate::new_const(116, 117),
+        lost: true,
+    };
     let conductor = ConductorRecord {
         run_refused: [101, 102, 103],
         stage_failed: [104, 105, 106],
-        settings_held_back: 107,
-        settings_only_lots: 108,
-        woken_by_settings: 109,
-        slot_blocked: 110,
-        pending_blocked: 111,
-        service_graphs_refused: 112,
+        holds: ConductorHolds {
+            settings_held_back: 107,
+            settings_only_lots: 108,
+            woken_by_settings: 109,
+            slot_blocked: 110,
+            pending_blocked: 111,
+            service_graphs_refused: 112,
+        },
         main_track: Some(113),
         phase_master: Some(114),
         master_fell_back: true,
         wait_method: WaitMethod::FutexDeadline,
         frame_period_ns: Some(115),
-        source: Some(ClockSourceKind::Audio),
-        source_num: 116,
-        source_den: 117,
-        source_lost: true,
-        source_losses: 118,
-        source_restorations: 119,
-        drains_refused: 120,
-        swaps: 121,
-        swaps_failed: 122,
-        swaps_overran: 123,
-        overran: 124,
-        s2_ns: 125,
-        budget_reads: 126,
-        births: 127,
-        births_refused: 128,
-        step_graphs_refused: 129,
-        clock_reloads: 130,
-        clock_reloads_refused: 131,
-        system_image_requests: 132,
-        system_image_wakes: 133,
-        service_lots_idle: 134,
+        source: Some(source),
+        source_tally: SourceTally {
+            losses: 118,
+            restorations: 119,
+        },
+        tallies: ConductorTallies {
+            drains_refused: 120,
+            main_service: MainServiceCounts {
+                swaps: 121,
+                swaps_failed: 122,
+                swaps_overran: 123,
+                overran: 124,
+                s2_ns: 125,
+                budget_reads: 126,
+            },
+            events: ConductorEvents {
+                births: 127,
+                births_refused: 128,
+                step_graphs_refused: 129,
+                clock_reloads: 130,
+                clock_reloads_refused: 131,
+                system_image_requests: 132,
+                system_image_wakes: 133,
+                service_lots_idle: 134,
+                stages_added: 135,
+                stages_removed: 136,
+            },
+            stage_requests_refused: 137,
+            stage_requests_cancelled: 138,
+            stage_requests_in_flight: 139,
+            stage_requests_max: 140,
+            group_waits: 141,
+        },
     };
     read_back([conductor]);
-    read_back(WAIT_METHODS.map(|wait_method| ConductorRecord {
+    read_back(WaitMethod::ALL.map(|wait_method| ConductorRecord {
         wait_method,
         ..conductor
     }));
-    read_back(SOURCE_KINDS.map(|kind| ConductorRecord {
-        source: Some(kind),
+    read_back(ClockSourceKind::ALL.map(|kind| ConductorRecord {
+        source: Some(SourceStanding { kind, ..source }),
         ..conductor
     }));
     read_back([false, true].map(|master_fell_back| ConductorRecord {
         master_fell_back,
         ..conductor
     }));
-    read_back([false, true].map(|source_lost| ConductorRecord {
-        source_lost,
+    read_back([false, true].map(|lost| ConductorRecord {
+        source: Some(SourceStanding { lost, ..source }),
         ..conductor
     }));
     read_back([ConductorRecord {
@@ -486,4 +642,76 @@ fn records_read_back_as_written() {
         source: None,
         ..conductor
     }]);
+    // Each record keeps as many words as when its words were written field by field.
+    assert_eq!(
+        [
+            TrackRecord::WORDS,
+            OutputRecord::WORDS,
+            ViewRecord::WORDS,
+            ConductorRecord::WORDS
+        ],
+        [37, 17, 4, 45]
+    );
+}
+
+/// A part of several words held in an `Option` reads as absent when one of its words names no
+/// value, even past its first, and every one of its words is passed over all the same.
+#[test]
+fn a_part_that_names_no_value_reads_absent() {
+    let source = SourceStanding {
+        kind: ClockSourceKind::Genlock,
+        cadence: Rate::new_const(116, 117),
+        lost: true,
+    };
+    let mut words = [0_u64; <Option<SourceStanding> as Words>::LEN + 1];
+    Words::put(&Some(source), &mut WordsOut::new(&mut words));
+    let after = words.len() - 1;
+    words[after] = 118;
+    let read = |words: &[u64]| {
+        let mut words = WordsIn::new(words);
+        let source = <Option<SourceStanding> as Words>::take(&mut words);
+        (source, <u64 as Words>::take(&mut words))
+    };
+    assert_eq!(read(&words), (Some(source), 118));
+    // The rank past the last kind of source: no kind.
+    let mut unknown = words;
+    unknown[0] = word_of(ClockSourceKind::ALL.len());
+    assert_eq!(read(&unknown), (None, 118));
+    // A rate whose denominator is zero: no rate.
+    let mut no_rate = words;
+    no_rate[2] = 0;
+    assert_eq!(read(&no_rate), (None, 118));
+}
+
+/// The counts of a cycle read back as they were stored, a word each, absent or not.
+#[test]
+fn cycle_counts_read_back_as_stored() {
+    let words = CycleWords::default();
+    let counts = CycleCounts {
+        conductor: ConductorCycle {
+            now_ns: 101,
+            deadline_ns: Some(102),
+            tally: CycleTally {
+                cycles: 103,
+                wakes_at_deadline: 104,
+                wakes_woken: 105,
+                sleeps_skipped: 106,
+            },
+            in_flight: 107,
+        },
+        source_beats: 108,
+    };
+    for counts in [
+        counts,
+        CycleCounts {
+            conductor: ConductorCycle {
+                deadline_ns: None,
+                ..counts.conductor
+            },
+            ..counts
+        },
+    ] {
+        words.store(&counts);
+        assert_eq!(words.load(), counts);
+    }
 }

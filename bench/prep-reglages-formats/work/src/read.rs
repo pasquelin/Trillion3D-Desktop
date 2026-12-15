@@ -7,6 +7,7 @@
 //! - `toml`, `serde_json`, `ron` (witnesses): a table `key → value` by serde, without positions,
 //!   then walked.
 
+use crate::fields;
 use crate::tally::{Lines, ROOT, Scalar, Sink, extend};
 use std::collections::BTreeMap;
 
@@ -15,9 +16,9 @@ pub type Reader = fn(&str, &mut dyn Sink) -> Result<(), String>;
 
 /// The name of kdl in this build: with or without its positions.
 pub const KDL: &str = if cfg!(feature = "kdl-span") {
-    "kdl-span"
+    fields::KDL_SPAN_OPTION
 } else {
-    "kdl"
+    fields::KDL
 };
 
 /// The candidates of a build, by name: their reader, whether it gives positions, and the
@@ -26,14 +27,14 @@ pub const KDL: &str = if cfg!(feature = "kdl-span") {
 pub fn candidates() -> Vec<(&'static str, Reader, bool, crate::data::Format)> {
     use crate::data::Format;
     let mut all: Vec<(&'static str, Reader, bool, Format)> = vec![
-        ("toml_edit", toml_edit, true, Format::Toml),
+        (fields::TOML_EDIT, toml_edit, true, Format::Toml),
         (KDL, kdl, cfg!(feature = "kdl-span"), Format::Kdl),
     ];
     if !cfg!(feature = "kdl-span") {
         all.extend([
-            ("toml", toml_serde as Reader, false, Format::Toml),
-            ("serde_json", json, false, Format::Json),
-            ("ron", ron_serde, false, Format::Ron),
+            (fields::TOML, toml_serde as Reader, false, Format::Toml),
+            (fields::SERDE_JSON, json, false, Format::Json),
+            (fields::RON, ron_serde, false, Format::Ron),
         ]);
     }
     all
@@ -123,12 +124,17 @@ pub fn kdl_offset(_entry: &kdl::KdlEntry) -> Option<usize> {
     None
 }
 
+/// The refusal of an integer `i` past the range of `i64`, the one a sink takes.
+fn out_of_range(i: impl std::fmt::Display) -> String {
+    format!("integer out of range: {i}")
+}
+
 /// A value of `kdl` as the format typed it.
 pub fn kdl_scalar(value: &kdl::KdlValue) -> Result<Scalar<'_>, String> {
     match value {
         kdl::KdlValue::Integer(i) => i64::try_from(*i)
             .map(Scalar::Int)
-            .map_err(|_| format!("integer out of range: {i}")),
+            .map_err(|_| out_of_range(i)),
         kdl::KdlValue::Float(f) => Ok(Scalar::Float(*f)),
         kdl::KdlValue::Bool(b) => Ok(Scalar::Bool(*b)),
         kdl::KdlValue::String(s) => Ok(Scalar::Text(s)),
@@ -259,7 +265,7 @@ pub fn ron_scalar(value: &ron::Value) -> Result<Scalar<'_>, String> {
             Number::U32(i) => Ok(Scalar::Int(i64::from(*i))),
             Number::U64(i) => i64::try_from(*i)
                 .map(Scalar::Int)
-                .map_err(|_| format!("integer out of range: {i}")),
+                .map_err(|_| out_of_range(i)),
             Number::F32(f) => Ok(Scalar::Float(f64::from(f.get()))),
             Number::F64(f) => Ok(Scalar::Float(f.get())),
             other => Err(format!("unexpected number {other:?}")),

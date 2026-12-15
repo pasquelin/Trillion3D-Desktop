@@ -12,27 +12,35 @@
 //! end the facade reads; an application of `task.*` holds one state shared with the facade and
 //! the stop; a post the scheduler refuses for a full shelf is posted again after
 //! `engine.post_retry_us` by a timer of the scheduler, without a lot (point 3).
+//!
+//! One circuit for every world the host holds (`docs/design/core.md` amendment 54): a recipe of a
+//! world other than the main one is compiled as the recipe of the main world, its end taken by
+//! the lot of the main track, and its graphs carried to the lots of its own track, under the same
+//! rules of refusal and of carrying again; their fate reaches the host as soon as it is home.
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::Thread;
 
-use t3dd_base::{ErrorCode, NanoDuration, TrackId};
-use t3dd_collections::{BoundedQueue, ContentHash};
+use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, TrackId};
+use t3dd_collections::{BoundedQueue, name_head};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
+use t3dd_frame::conductor::{
+    OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
+};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
-use t3dd_frame::step::StepTemplate;
+use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
-use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
+use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
 use t3dd_settings::{FactSet, SettingsEntry};
 use t3dd_tasks::{
     Band, GraphCompiler, NodeOrigin, RunOutcome, Scheduler, SchedulerControl, TaskContext,
     TaskError, TaskHandle, TaskKind, TaskPayload, TaskTraits, TimerHandle, TimerSpec,
 };
 
+use super::births::WorldBirths;
 use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
@@ -40,6 +48,7 @@ use super::world::MAIN_BOUNDARY;
 use crate::engine_commands::{
     PANIC_OF_THE_APPLICATION, PANIC_OF_THE_ENGINE, PANIC_WORDS, PanicSource, stop_on_panic,
 };
+use crate::events::{HostSorter, RestPass};
 use crate::settings::FACADE_MODULE;
 
 /// Fixed (structure): one place in each passage between the threads (point 123): one set of
@@ -59,52 +68,174 @@ pub(crate) enum CompileEnd {
     Nothing,
 }
 
-/// A set of graphs compiled in the background: its generation, whether its recipe carried a
-/// mode of authority, and how it ended.
+/// A set of graphs compiled in the background: its generation, the identity of its recipe
+/// (`GraphRecipe::id`), whether they come in force at the generation in force
+/// (`GraphRecipe::renews_graphs_in_force`), and how it ended.
 pub(crate) struct Compiled {
     generation: u64,
-    authority: bool,
+    recipe: RecipeId,
+    renews: bool,
     end: CompileEnd,
 }
 
-/// Whether the graphs of `generation` are out of date beside the generation `in_force`: below
-/// it; or at it, unless they carry a mode of authority the main world waits for, which node S3
-/// builds at the generation in force (the set of modules does not change) and which must come
-/// in force all the same.
-fn out_of_date(generation: u64, authority: bool, in_force: u64) -> bool {
-    generation < in_force || (generation == in_force && !authority)
+/// The graphs of `track` carried again with their mode over `lots` lots — none: let go —: what
+/// `module.status` says of the mode of the main world, so said only when `track` is the main
+/// track `main`.
+fn say_carried(board: &ModuleBoard, main: Option<TrackId>, track: TrackId, lots: u32) {
+    if Some(track) == main {
+        board.authority_carried(track, lots);
+    }
 }
 
-/// What a lot of the main track carried of the graphs: their generation, whether they are
-/// already carried again after a binding refused, and the lots that carried them back with the
-/// mode of authority the world waits for, unbound (`core.md` amendment 25 point 133).
-#[derive(Clone, Copy)]
+/// Whether the graphs of the recipe `recipe`, of `generation`, are out of date beside the
+/// generation `in_force`: those of the main world below it; or at it, unless they renew the
+/// graphs in force (`renews`): they carry a mode of authority the main world waits for, or what
+/// the graphs hold changed (a count of passes, values that wait for a new graph of steps, the
+/// types of the main world), which node S3 builds at the generation in force (the set of modules
+/// does not change) and which must come in force all the same (`docs/design/ecs.md` amendment
+/// 55). The graphs of another world hold no module: no generation judges them.
+fn out_of_date(recipe: RecipeId, generation: u64, renews: bool, in_force: u64) -> bool {
+    recipe.track().is_none() && (generation < in_force || (generation == in_force && !renews))
+}
+
+/// What the facade holds of graphs of one track: their generation, the identity of their
+/// recipe, given back to the host with their installation or their refusal (`core.md`
+/// amendment 51), whether they are already carried again after a binding refused, the lots that
+/// carried them back with the mode of authority the world waits for, unbound (`core.md`
+/// amendment 25 point 133), and the graphs, `None` while the lot of the track carries them.
 struct Carried {
+    track: TrackId,
     generation: u64,
+    recipe: RecipeId,
     again: bool,
     lots: u32,
+    graphs: Option<Box<CompiledTrackGraphs>>,
 }
 
-/// What compiles the recipes of the modules, off the frame: the compiler of the scheduler, the
-/// templates the graphs of the main track are made of, and the passage of the result.
+impl Carried {
+    /// Whether they are graphs of `track` kept, or waiting, for its next lot.
+    fn waits_on(&self, track: TrackId) -> bool {
+        self.track == track && self.graphs.is_some()
+    }
+
+    /// Whether they are graphs of `track` its lot out carries.
+    fn out_on(&self, track: TrackId) -> bool {
+        self.track == track && self.graphs.is_none()
+    }
+
+    /// Whether they are graphs of `track` kept for a mode of authority: bound once, came back
+    /// with their mode, which the conductor may install again without a lot that carries them.
+    fn kept_for_a_mode_on(&self, track: TrackId) -> bool {
+        self.waits_on(track) && self.lots > 0
+    }
+
+    /// Whether they wait for a lot of their track that asks for them: not carried, and not kept
+    /// for a mode of authority, which the conductor tries again itself, never in a loop.
+    fn asks_a_lot(&self, track: TrackId) -> bool {
+        self.track == track
+            && self
+                .graphs
+                .as_ref()
+                .is_some_and(|graphs| self.lots == 0 || graphs.authority.is_none())
+    }
+}
+
+/// What the host is told of graphs, as soon as it is home.
+#[derive(Clone, Copy)]
+enum Fate {
+    /// Installed on their track (`ModuleHost::recipe_in_force`).
+    InForce(u64, RecipeId),
+    /// Refused (`ModuleHost::recipe_refused`).
+    Refused(u64, RecipeId, ErrorCode),
+    /// Dropped, never carried (`ModuleHost::recipe_dropped`).
+    Dropped(RecipeId),
+}
+
+impl Fate {
+    /// Tells `host`.
+    fn tell(self, host: &mut ModuleHost) {
+        match self {
+            Self::InForce(generation, recipe) => host.recipe_in_force(generation, recipe),
+            Self::Refused(generation, recipe, code) => {
+                host.recipe_refused(generation, recipe, code);
+            }
+            Self::Dropped(recipe) => host.recipe_dropped(recipe),
+        }
+    }
+}
+
+/// Fixed (structure): the graphs the facade may hold of one track at once: the ones its lot
+/// carries, and newer ones that wait for the next.
+const GRAPHS_PER_TRACK: usize = 2;
+
+/// What compiles the recipes of every world, off the frame: the compiler of the scheduler and
+/// what the templates of the graphs are made of — the registry of the commands, the cases of the
+/// publication.
 pub(crate) struct RecipeCompiler {
     pub(crate) compiler: GraphCompiler,
     pub(crate) commands: Arc<Registry>,
     /// The cases of the publication of a step: the places of the participants of the scheduler.
     pub(crate) cases: NonZeroU32,
+    /// The board of the outputs of the conductor: the registry the channels the systems of the
+    /// modules write are declared in, and the consumers that take them (`frame.md` amendment 57
+    /// point 3).
+    pub(crate) outputs: OutputBoard,
 }
 
 impl RecipeCompiler {
-    /// Compiles `recipe` for the main track, as every set of graphs of the modules is made.
+    /// Compiles `recipe` for the track of its world, as every set of graphs of the modules is
+    /// made: every graph of steps of this host of the same template, which plays the commands
+    /// of its track at each boundary and publishes in the cases of the participants of the
+    /// scheduler; the graph of service of the main track.
     pub(crate) fn compile(&self, recipe: &GraphRecipe) -> Result<CompiledTrackGraphs, FrameError> {
         recipe.compile(
             &self.compiler,
-            StepTemplate::ordinary()
-                .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
-                .publish_cases(self.cases),
+            self.step_template(),
             ServiceTemplate::main(Arc::clone(&self.commands)),
             None,
         )
+    }
+
+    /// Compiles the two graphs of a world being born for `target` (`docs/design/core.md`
+    /// amendment 59): its graph of steps of the template of every graph of steps, without a
+    /// system of a module, and the graph of service of a track that is not the main one, both
+    /// for the identity reserved.
+    pub(crate) fn compile_birth(
+        &self,
+        target: &OwnedStepTarget,
+    ) -> Result<CompiledTrackGraphs, FrameError> {
+        let counts = |key| target.settings.count(key);
+        let step_target = StepTarget {
+            world: target.world,
+            types: &target.types,
+            authority: target.authority,
+            settings: Some(StepSettings {
+                index: &target.settings.index,
+                count: &counts,
+            }),
+        };
+        let step = self
+            .step_template()
+            .assemble(&step_target, &[])?
+            .compile_with(&self.compiler, None)?;
+        let service = ServiceTemplate::track()
+            .for_world(&step_target)
+            .compile_with(&self.compiler)?;
+        Ok(CompiledTrackGraphs {
+            step: Some(step),
+            service: Some(service),
+            authority: None,
+        })
+    }
+
+    /// The template of every graph of steps of this host: it plays the commands of its track at
+    /// each boundary, publishes in the cases of the participants of the scheduler, and its systems
+    /// write the channels of their modules for the consumers of the board of the outputs.
+    fn step_template(&self) -> StepTemplate {
+        StepTemplate::ordinary()
+            .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
+            .publish_cases(self.cases)
+            .with_channels(self.outputs.clone())
     }
 }
 
@@ -126,7 +257,8 @@ struct CompileHold<'a> {
     job: &'a CompileJob,
     recipe: Option<GraphRecipe>,
     generation: Option<u64>,
-    authority: bool,
+    recipe_id: RecipeId,
+    renews: bool,
     end: Option<CompileEnd>,
 }
 
@@ -142,7 +274,8 @@ impl Drop for CompileHold<'_> {
         });
         let compiled = Compiled {
             generation: self.generation.unwrap_or(0),
-            authority: self.authority,
+            recipe: self.recipe_id,
+            renews: self.renews,
             end,
         };
         // One compilation in flight: its place is free. Were it not, the last end wins.
@@ -158,7 +291,8 @@ fn compile_body(job: CompileJob) {
         job: &job,
         recipe: None,
         generation: None,
-        authority: false,
+        recipe_id: RecipeId::default(),
+        renews: false,
         end: None,
     };
     let Some(recipe) = job.board.take_recipe() else {
@@ -167,11 +301,17 @@ fn compile_body(job: CompileJob) {
     };
     let generation = recipe.generation();
     hold.generation = Some(generation);
-    hold.authority = recipe.authority().is_some();
+    hold.recipe_id = recipe.id();
+    hold.renews = recipe.renews_graphs_in_force();
     let recipe = hold.recipe.insert(recipe);
     #[cfg(test)]
     assert!(!job.panics, "the trial compilation panics");
-    if out_of_date(generation, hold.authority, job.board.generation_in_force()) {
+    if out_of_date(
+        hold.recipe_id,
+        generation,
+        hold.renews,
+        job.board.generation_in_force(),
+    ) {
         // Out of date: given back by the hold, with nothing.
         hold.end = Some(CompileEnd::Nothing);
         return;
@@ -256,9 +396,11 @@ impl TaskApplying {
         self.state.swap(STOPPED, Ordering::SeqCst) == RUNNING
     }
 
-    /// The stop: the state taken from rest once and for all, the calling thread parked between
-    /// two tries, woken by the job that gives the state back. Nothing applies after it.
-    fn stop(&self) {
+    /// The stop: the state taken from rest once and for all; between two tries, the calling
+    /// thread plays by `help` the work of the service it may take — the job posted, when no
+    /// worker took it yet — and, when `help` played nothing, parks until the job that gives the
+    /// state back wakes it. Nothing applies after it.
+    fn stop(&self, help: &mut dyn FnMut() -> bool) {
         let _ = self.stopper.set(std::thread::current());
         self.stop_waits.store(true, Ordering::SeqCst);
         loop {
@@ -267,7 +409,11 @@ impl TaskApplying {
                 .compare_exchange(IDLE, STOPPED, Ordering::SeqCst, Ordering::SeqCst)
             {
                 Ok(_) | Err(STOPPED) => return,
-                Err(_) => std::thread::park(),
+                Err(_) => {
+                    if !help() {
+                        std::thread::park();
+                    }
+                }
             }
         }
     }
@@ -416,6 +562,111 @@ impl Refusal {
     }
 }
 
+/// Fixed (structure): the word of a conductor that does not wait: its end of cycle, or its look
+/// before its next wait, sorts what an emitter raised.
+const NOT_WAITING: u64 = 0;
+
+/// Fixed (structure): the word of a conductor that waits for a wake alone.
+const WAITS_FOR_A_WAKE: u64 = u64::MAX;
+
+/// What an emitter of events on another thread than the conductor's reads to decide whether it
+/// wakes it (`docs/design/core.md` amendment 66): the conductor is woken only when it waits past
+/// the instant the events would wait an interval, no lot in flight wakes it at its return, and
+/// it does not wait without end for the next pass at rest; never while it does not wait. An
+/// emitter costs no cycle the conductor makes anyway; at rest, an event waits an interval at
+/// most, and an emitter without end costs about a cycle an interval.
+///
+/// Why no event waits for good. The conductor writes its wait (`waits`), then reads the mark
+/// « something waits for the sorter » (`HostSorter::sort_at_rest`); an emitter raises the mark,
+/// then reads the wait (`wake_needed`): all four in the one order of `SeqCst`. Either the
+/// conductor reads the mark raised, sorts at once or does not wait past the pass; or the emitter
+/// reads the wait written, and wakes the conductor when the wait goes past what the word
+/// allows.
+pub(crate) struct ConductorRest {
+    /// `NOT_WAITING`, also while a lot in flight wakes the conductor at its return, and while a
+    /// wait without end is bounded by the end of the interval of the last pass at rest; the end
+    /// of the wait of the conductor less `event.sort_interval_us`, in nanoseconds of the clock of
+    /// the host, while it waits until an instant; or `WAITS_FOR_A_WAKE`.
+    wake_past: AtomicU64,
+    /// The clock of the host, which the conductor reads.
+    clock: t3dd_base::MonotonicClock,
+    /// The wakes given for events, for the tests.
+    #[cfg(test)]
+    wakes: AtomicU64,
+}
+
+impl ConductorRest {
+    /// The rest of a conductor that does not wait, on `clock`.
+    pub(crate) fn new(clock: t3dd_base::MonotonicClock) -> Self {
+        Self {
+            wake_past: AtomicU64::new(NOT_WAITING),
+            clock,
+            #[cfg(test)]
+            wakes: AtomicU64::new(0),
+        }
+    }
+
+    /// The conductor is about to wait until `until`, a lot in flight waking it at its return
+    /// when `a_return_wakes`, the interval of the last pass at rest running until `active`;
+    /// `interval` read only for a wait until an instant without a lot in flight. Writes the
+    /// word, and gives the bound of a wait without end while an emitter is active: the end of
+    /// that interval, so that the conductor wakes by itself once an interval, and no emitter
+    /// wakes it before a pass may come.
+    fn waits(
+        &self,
+        until: Option<Nanos>,
+        (a_return_wakes, active): (bool, Option<Nanos>),
+        interval: impl FnOnce() -> NanoDuration,
+    ) -> Option<Nanos> {
+        let (word, bound) = match (until, active) {
+            _ if a_return_wakes => (NOT_WAITING, None),
+            (None, Some(active)) => (NOT_WAITING, Some(active)),
+            (None, None) => (WAITS_FOR_A_WAKE, None),
+            // Kept whatever `active`: a wait that ends past an interval from an event is
+            // woken, so that an event at rest is sorted within an interval; at most a wake and a
+            // cycle more before the end of the interval of the last pass.
+            (Some(until), _) => (until.0.saturating_sub(interval().0), None),
+        };
+        self.wake_past.store(word, Ordering::SeqCst);
+        bound
+    }
+
+    /// The conductor waits no more.
+    fn awake(&self) {
+        // Release: a stale wait read by an emitter gives at most a wake too many.
+        self.wake_past.store(NOT_WAITING, Ordering::Release);
+    }
+
+    /// Whether an emitter that raised the mark wakes the conductor: it waits for a wake alone,
+    /// or past an interval from now. One atomic read while it does not wait, the clock read only
+    /// while it waits until an instant. Allocates nothing.
+    pub(crate) fn wake_needed(&self) -> bool {
+        let wake_past = self.wake_past.load(Ordering::SeqCst);
+        let needed = wake_past != NOT_WAITING
+            && (wake_past == WAITS_FOR_A_WAKE || wake_past > self.clock.now().0);
+        #[cfg(test)]
+        if needed {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+        needed
+    }
+
+    /// The wakes given for events so far.
+    #[cfg(test)]
+    pub(crate) fn wakes(&self) -> u64 {
+        self.wakes.load(Ordering::Relaxed)
+    }
+}
+
+/// The one sorter of the events of the host the facade holds, and what decides whether an
+/// emitter wakes the conductor.
+pub(crate) struct FacadeSorter {
+    /// The sorter, and when its next pass at rest may come.
+    pub(crate) sorter: HostSorter,
+    /// The wait of the conductor, as the emitters read it.
+    pub(crate) rest: Arc<ConductorRest>,
+}
+
 /// The facade's service source.
 pub(crate) struct FacadeServices {
     /// The host of the modules, at home between two lots of the main track: boxed once, at the
@@ -430,12 +681,14 @@ pub(crate) struct FacadeServices {
     compiled: Arc<BoundedQueue<Compiled>>,
     /// The compilation in flight, until its end is taken.
     compiling: Option<TaskHandle>,
-    /// The graphs the lot out carries.
-    carried: Option<Carried>,
-    /// The graphs a binding refused, carried again at the next lot, once.
-    kept: Option<(Carried, Box<CompiledTrackGraphs>)>,
-    /// The generation whose graph of steps was installed while the host was lent.
-    in_force: Option<u64>,
+    /// The graphs of each track: those its lot out carries, those kept after a binding refused
+    /// or with their mode of authority, and newer ones that wait for its next lot. Room made
+    /// for each world held, so that no lot makes it grow.
+    graphs: Vec<Carried>,
+    /// What the host is to be told, kept while it is lent, in order.
+    fates: Vec<Fate>,
+    /// The version of the worlds the host holds the facade last followed (`follow_worlds`).
+    worlds_seen: u64,
     /// The values of `task.*` the sink deposits.
     task_values: Arc<TaskValues>,
     /// The state of the application of `task.*`, shared with its jobs.
@@ -458,6 +711,17 @@ pub(crate) struct FacadeServices {
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
+    /// The worlds born and let go on tracks of their own, once the host has its main track
+    /// (`docs/design/core.md` amendment 59).
+    pub(crate) births: Option<WorldBirths>,
+    /// The panics of the workers the conductor read: at each cycle, at its look at what the
+    /// main track waits for, and once more at the end of the stop.
+    panics: crate::tasks::upkeep::WorkerPanicWatch,
+    /// The one sorter of the events of the host, taken at its birth: each lot of service sorts
+    /// at its return, the conductor at rest at the end of its cycles, a run at its end, and the
+    /// stop after its last look (`docs/design/core.md` amendments 64, 65 and 66). `None` in the
+    /// tests of the facade alone, which sort by their own.
+    pub(crate) events: Option<FacadeSorter>,
     /// For the tests: the next posts and timers refused.
     #[cfg(test)]
     trial: tests::FacadeTrial,
@@ -465,8 +729,9 @@ pub(crate) struct FacadeServices {
 
 impl FacadeServices {
     /// The source of a host whose host of the modules is `host`, at home; `retry_delay` the
-    /// delay of the post again, in nanoseconds, which the sink of the foundation follows. The
-    /// mark of the post again goes into the cell of the process.
+    /// delay of the post again, in nanoseconds, which the sink of the foundation follows;
+    /// `panics` the watch of the panics of the workers, counted before the waker of the host was
+    /// given. The mark of the post again goes into the cell of the process.
     pub(crate) fn new(
         host: ModuleHost,
         scheduler: Arc<Scheduler>,
@@ -474,6 +739,7 @@ impl FacadeServices {
         task_values: Arc<TaskValues>,
         pressure: PressureTimer,
         retry_delay: Arc<AtomicU64>,
+        panics: crate::tasks::upkeep::WorkerPanicWatch,
     ) -> Self {
         let board = host.board();
         let retry = Arc::new(RetryMark {
@@ -489,6 +755,7 @@ impl FacadeServices {
             *cell = Some(Arc::clone(&retry));
         }
         Self {
+            panics,
             board,
             host: Some(Box::new(host)),
             main: None,
@@ -496,9 +763,9 @@ impl FacadeServices {
             recipes,
             compiled: Arc::new(BoundedQueue::new(ONE_PLACE)),
             compiling: None,
-            carried: None,
-            kept: None,
-            in_force: None,
+            graphs: Vec::with_capacity(GRAPHS_PER_TRACK),
+            fates: Vec::with_capacity(GRAPHS_PER_TRACK),
+            worlds_seen: 0,
             task_values,
             applying: Arc::new(TaskApplying::new()),
             stopping: false,
@@ -510,6 +777,8 @@ impl FacadeServices {
             upkeep: None,
             wait: None,
             measure: None,
+            births: None,
+            events: None,
             #[cfg(test)]
             trial: tests::FacadeTrial::default(),
         }
@@ -526,12 +795,12 @@ impl FacadeServices {
     /// the tasks of the service still posted — a worker of the service, or the conductor that
     /// played them all just before; when none does, the application and the pump posted are not
     /// awaited, said to the journal, since nothing would ever end them.
-    pub(crate) fn stop_applying(&mut self, played: bool) {
+    pub(crate) fn stop_applying(&mut self, played: bool, help: &mut dyn FnMut() -> bool) {
         self.stopping = true;
         self.pressure.stop();
         self.stop_retry();
         if played {
-            self.applying.stop();
+            self.applying.stop(help);
         } else if self.applying.stop_unplayed() {
             t3dd_journal::journal!(
                 warn,
@@ -541,10 +810,36 @@ impl FacadeServices {
         }
         if self.upkeep.is_some() {
             if played {
-                crate::tasks::upkeep::stop_pump();
+                crate::tasks::upkeep::stop_pump(help);
             } else {
                 crate::tasks::upkeep::stop_pump_unplayed();
             }
+        }
+    }
+
+    /// The watch of the panics of the workers, handed over for the last look of the stop, which
+    /// the common end makes once the scheduler stopped, this source let go: a panic after the
+    /// last cycle — a task of the service played by the stop, posted by the stop of a module, or
+    /// one that panics while the scheduler waits for its workers — asks the stop on it then, so
+    /// that the exit fails for it. The watch left here counts from now: only the one handed over
+    /// reads what came before, and a panic is never read by both.
+    pub(crate) fn take_panic_watch(&mut self) -> crate::tasks::upkeep::WorkerPanicWatch {
+        let left = crate::tasks::upkeep::WorkerPanicWatch::new(&self.scheduler);
+        core::mem::replace(&mut self.panics, left)
+    }
+
+    /// The sorter of the events of the host, handed over for the end of the stop, which sorts
+    /// what its last look at the panics told once this source is let go.
+    pub(crate) fn take_sorter(&mut self) -> Option<HostSorter> {
+        self.events.take().map(|events| events.sorter)
+    }
+
+    /// A pass of the sorter whatever the interval: at the return of a lot of service, after its
+    /// last emitter, and as a run ends, what its last cycle emitted, its pass at rest perhaps not
+    /// due yet. One atomic read when nothing waits.
+    pub(crate) fn sort_events(&mut self) {
+        if let Some(events) = self.events.as_mut() {
+            events.sorter.sort(&self.recipes.commands);
         }
     }
 
@@ -585,38 +880,107 @@ impl FacadeServices {
         }
     }
 
-    /// Takes the end of a compilation, when one came: the compilation is no longer in flight; a
-    /// refusal is said to the host, at home before the lot; graphs not above the generation in
-    /// force are dropped (point 227); nothing to compile, nothing.
-    fn take_compiled(&mut self) -> Option<(Carried, Box<CompiledTrackGraphs>)> {
-        let compiled = self.compiled.pop()?;
+    /// Takes the end of a compilation, when one came, at the lot of the main track, the host
+    /// home: the compilation is no longer in flight; a refusal is said to the host; graphs of
+    /// the main world not above the generation in force are dropped (point 227), and the graphs
+    /// of a world the host no longer holds; graphs in date wait for the next lot of their track,
+    /// replacing the graphs of that track that still waited, dropped; nothing to compile,
+    /// nothing. `main` is the main track.
+    fn take_compiled(&mut self, main: TrackId) {
+        let Some(compiled) = self.compiled.pop() else {
+            return;
+        };
         self.compiling = None;
+        let recipe = compiled.recipe;
         match compiled.end {
             CompileEnd::Refused(code) => {
-                if let Some(host) = self.host.as_mut() {
-                    host.graphs_refused(compiled.generation, code);
-                }
-                None
+                self.tell(Fate::Refused(compiled.generation, recipe, code));
             }
-            CompileEnd::Nothing => None,
-            CompileEnd::Graphs(_)
-                if out_of_date(
-                    compiled.generation,
-                    compiled.authority,
-                    self.board.generation_in_force(),
-                ) =>
+            CompileEnd::Graphs(graphs)
+                if self
+                    .host
+                    .as_deref()
+                    .is_some_and(|host| host.holds_world_of(recipe))
+                    && !out_of_date(
+                        recipe,
+                        compiled.generation,
+                        compiled.renews,
+                        self.board.generation_in_force(),
+                    ) =>
             {
-                None
-            }
-            CompileEnd::Graphs(graphs) => Some((
-                Carried {
+                let track = recipe.track().unwrap_or(main);
+                let fresh = Carried {
+                    track,
                     generation: compiled.generation,
+                    recipe,
                     again: false,
                     lots: 0,
-                },
-                Box::new(graphs),
-            )),
+                    graphs: Some(Box::new(graphs)),
+                };
+                // Graphs kept or waiting are let go: the newer replace them.
+                match self.graphs.iter_mut().find(|held| held.waits_on(track)) {
+                    Some(older) => {
+                        if older.lots > 0 {
+                            // The graphs of a mode carried are let go: the board forgets them.
+                            say_carried(&self.board, self.main, track, 0);
+                        }
+                        let dropped = core::mem::replace(older, fresh).recipe;
+                        self.tell(Fate::Dropped(dropped));
+                    }
+                    None => self.graphs.push(fresh),
+                }
+            }
+            // Nothing compiled — no recipe, or one out of date — or graphs out of date: the
+            // host is told the recipe dropped, so that waits it held are not lost (`core.md`
+            // amendment 51); with no recipe taken, the identity is the default one, which names
+            // no recipe, and the host does nothing with it.
+            CompileEnd::Nothing | CompileEnd::Graphs(_) => self.tell(Fate::Dropped(recipe)),
         }
+    }
+
+    /// Tells the host `fate` when it is home; kept for its return otherwise.
+    fn tell(&mut self, fate: Fate) {
+        match self.host.as_deref_mut() {
+            Some(host) => fate.tell(host),
+            None => self.fates.push(fate),
+        }
+    }
+
+    /// The host is back: what it was to be told, in order.
+    fn tell_fates(&mut self) {
+        if let Some(host) = self.host.as_deref_mut() {
+            for fate in self.fates.drain(..) {
+                fate.tell(host);
+            }
+        }
+    }
+
+    /// The host is back, and the worlds it holds changed since the facade last looked
+    /// (`ModuleHost::worlds_version`): the graphs of a world it no longer holds
+    /// (`ModuleHost::release_world_graph`) are dropped — its track ended —, and the room of the
+    /// graphs of each world it holds is made (`docs/design/core.md` amendment 54 point 3). The
+    /// one allocation of the graphs of a world is here, at the first return of the main lot after
+    /// the world is held — the facade holds no world itself —, on the thread of the conductor,
+    /// never in a step; no lot makes the lists grow after it. At rest, one comparison.
+    fn follow_worlds(&mut self) {
+        let Some(host) = self.host.as_deref() else {
+            return;
+        };
+        let version = host.worlds_version();
+        if version == self.worlds_seen {
+            return;
+        }
+        self.worlds_seen = version;
+        // By the world of their recipe, not its track alone: a track may be given again to
+        // another world.
+        self.graphs.retain(|held| host.holds_world_of(held.recipe));
+        let room = host
+            .worlds_held()
+            .saturating_add(1)
+            .saturating_mul(GRAPHS_PER_TRACK);
+        // Both reserve nothing once the room is made.
+        self.graphs.reserve(room.saturating_sub(self.graphs.len()));
+        self.fates.reserve(room.saturating_sub(self.fates.len()));
     }
 
     /// Posts the compilation of the recipe node S3 built, when one waits and none is in flight,
@@ -634,8 +998,12 @@ impl FacadeServices {
             #[cfg(test)]
             panics: false,
         };
+        // A person waits for the graphs of the modules switched on: the waited workers.
         let posted = self.post(
-            TaskTraits::default(),
+            TaskTraits {
+                waited: true,
+                ..TaskTraits::default()
+            },
             Box::new(move |_context| compile_body(job)),
         );
         match posted {
@@ -648,11 +1016,56 @@ impl FacadeServices {
                 if refusal == Refusal::Passing {
                     self.board.raise(ModuleDemand::RECIPE_READY);
                 }
-                self.after_refusal(
-                    refusal,
-                    &refused,
-                    "the compilation of the graphs of the modules",
-                );
+                if refusal == Refusal::Final
+                    && let Some(recipe) = self.board.take_recipe()
+                {
+                    // No worker will ever take it: the recipe goes back to the host and its
+                    // graphs are said refused, for any world.
+                    let fate = Fate::Refused(recipe.generation(), recipe.id(), refused.code());
+                    self.board.give_recipe_back(recipe);
+                    self.tell(fate);
+                }
+                self.after_refusal(refusal, &refused, "the compilation of a graph of steps");
+            }
+        }
+    }
+
+    /// Posts the preparation of the next birth of a world asked, the host home, when none is in
+    /// flight, never once the stop began (`docs/design/core.md` amendment 59): a person waits for
+    /// it, the waited workers. A post refused for a full shelf is posted again later; refused for
+    /// good, the birth is said refused.
+    fn post_birth(&mut self) {
+        if self.stopping {
+            return;
+        }
+        loop {
+            let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref()) else {
+                return;
+            };
+            let Some(job) = births.next_job(host, &self.board, &self.recipes) else {
+                return;
+            };
+            let posted = self.post(
+                TaskTraits {
+                    waited: true,
+                    ..TaskTraits::default()
+                },
+                Box::new(move |_context| job.run()),
+            );
+            let Err(refused) = posted else {
+                return;
+            };
+            // The job dropped without having run posted its end, which says the birth back.
+            let refusal = Refusal::of(&refused);
+            let for_good = (refusal == Refusal::Final).then(|| refused.code());
+            if let Some(births) = self.births.as_mut() {
+                births.unposted(&self.recipes.commands, for_good);
+            }
+            self.after_refusal(refusal, &refused, "the preparation of a world being born");
+            // Refused for good, the birth is said refused: the next one is tried, never left
+            // behind it.
+            if for_good.is_none() {
+                return;
             }
         }
     }
@@ -673,8 +1086,10 @@ impl FacadeServices {
             trial: self.trial.apply.clone(),
         };
         let posted = self.post(
+            // A person waits for the values of `task.*` set: the waited workers.
             TaskTraits {
                 blocking: true,
+                waited: true,
                 ..TaskTraits::default()
             },
             Box::new(move |_context| apply_body(job)),
@@ -701,7 +1116,7 @@ impl FacadeServices {
         #[cfg(test)]
         if self.trial.refuse_post() {
             drop(work);
-            return Err(TaskError::QueueFull);
+            return Err(self.trial.post_refusal());
         }
         self.scheduler.spawn_boxed(Band::Service, traits, work)
     }
@@ -778,7 +1193,10 @@ impl FacadeServices {
                     t3dd_journal::journal!(
                         error,
                         "engine",
-                        "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, task.max_timers",
+                        t3dd_base::joined_text!(
+                            "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, ",
+                            t3dd_tasks::TaskSettings::MAX_TIMERS_NAME
+                        ),
                         refused.to_string()
                     );
                 }
@@ -786,38 +1204,51 @@ impl FacadeServices {
         }
     }
 
-    /// Takes back what the lot of `carried` left of its graphs: graphs back with their mode of
-    /// authority were not bound — the world still waits for its mode —, carried again as they
-    /// are at each lot of the main track, at the pace of the conductor, never counted as a
-    /// refusal, the board told of each carry (point 133); otherwise a part still there was
-    /// refused at its binding, carried again once, then said failed; an installation refused is
-    /// a failure.
-    fn graphs_back(&mut self, carried: Carried, bundle: &mut ServiceBundle) {
-        let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
-        let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
-        let Some(host) = self.host.as_mut() else {
+    /// Takes back what the lot of `bundle` left of the graphs it carried, for any track: graphs
+    /// back with their mode of authority were not bound — the world still waits for its mode —,
+    /// carried again as they are at each lot of the track, at the pace of the conductor, never
+    /// counted as a refusal, the board told of each carry (point 133); otherwise a part still
+    /// there was refused at its binding, carried again once, then said failed; an installation
+    /// refused is a failure. Graphs left behind newer graphs of the track are dropped.
+    fn graphs_back(&mut self, bundle: &mut ServiceBundle) {
+        let track = bundle.track;
+        let mut at = None;
+        let mut newer = false;
+        for (index, held) in self.graphs.iter().enumerate() {
+            if held.out_on(track) {
+                at = Some(index);
+            }
+            newer |= held.waits_on(track);
+        }
+        let Some(at) = at else {
             return;
         };
-        if let Some(code) = refused_install {
-            host.graphs_refused(carried.generation, code);
-            return;
-        }
-        if let Some(left) = left {
-            if left.authority.is_some() {
-                let lots = carried.lots.saturating_add(1);
-                self.board.authority_carried(bundle.track, lots);
-                self.kept = Some((Carried { lots, ..carried }, left));
-            } else if carried.again {
-                host.graphs_refused(carried.generation, BINDING_REFUSED);
-            } else {
-                self.kept = Some((
-                    Carried {
-                        again: true,
-                        ..carried
-                    },
-                    left,
-                ));
+        let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
+        let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
+        let held = &mut self.graphs[at];
+        let (generation, recipe) = (held.generation, held.recipe);
+        let fate = match (refused_install, left) {
+            (Some(code), _) => Some(Fate::Refused(generation, recipe, code)),
+            (None, None) => None,
+            (None, Some(_)) if newer => Some(Fate::Dropped(recipe)),
+            (None, Some(left)) if left.authority.is_some() => {
+                held.lots = held.lots.saturating_add(1);
+                say_carried(&self.board, self.main, track, held.lots);
+                held.graphs = Some(left);
+                return;
             }
+            (None, Some(_)) if held.again => {
+                Some(Fate::Refused(generation, recipe, BINDING_REFUSED))
+            }
+            (None, Some(left)) => {
+                held.again = true;
+                held.graphs = Some(left);
+                return;
+            }
+        };
+        self.graphs.swap_remove(at);
+        if let Some(fate) = fate {
+            self.tell(fate);
         }
     }
 }
@@ -828,11 +1259,23 @@ const BINDING_REFUSED: ErrorCode = t3dd_frame::conductor::codes::SCHEDULER_REFUS
 
 impl ServiceSource for FacadeServices {
     fn pending(&self, track: TrackId) -> ServiceDemand {
+        // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
+        // when the conductor tries the track again, never in a loop.
+        let mut demand = if self.graphs.iter().any(|held| held.asks_a_lot(track)) {
+            ServiceDemand::GRAPHS
+        } else {
+            ServiceDemand::NONE
+        };
         if self.main != Some(track) {
-            return ServiceDemand::NONE;
+            return demand;
         }
+        // Reached at each cycle the main track is home, at play as at rest — a panic wakes the
+        // conductor asleep —: a panic of a worker is read here, one atomic load when none came,
+        // and stops the engine under `task.panic.on_system = stop` (decision of the maintainer
+        // of 2026-12-10: the conductor reads it; the pump of the service may never run under a
+        // load).
+        self.panics.look(&self.recipes.commands, &self.scheduler);
         let word = self.board.demand();
-        let mut demand = ServiceDemand::NONE;
         if word.contains(ModuleDemand::WORK) {
             demand = demand.with(ServiceDemand::MODULES);
         }
@@ -848,45 +1291,38 @@ impl ServiceSource for FacadeServices {
         if word.contains(ModuleDemand::TRIM_LEFT) {
             demand = demand.with(ServiceDemand::TRIM);
         }
-        // Graphs kept after a binding refused ask a lot; those kept for a mode of authority go
-        // when the conductor tries the track again, never in a loop.
-        if word.contains(ModuleDemand::COMPILED)
-            || self
-                .kept
-                .as_ref()
-                .is_some_and(|(_, graphs)| graphs.authority.is_none())
-        {
+        // The end of a compilation, of any world, is taken by the lot of the main track.
+        if word.contains(ModuleDemand::COMPILED) {
             demand = demand.with(ServiceDemand::GRAPHS);
+        }
+        // A track asked born or removed, or a birth prepared: carried by the lot of the main
+        // track.
+        if word.contains(ModuleDemand::TRACKS) {
+            demand = demand.with(ServiceDemand::TRACKS);
         }
         demand
     }
 
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
         let mut bundle = ServiceBundle::new(track, demand);
-        if self.main != Some(track) {
+        let main = self.main == Some(track);
+        // A compilation that ended, of any world, is taken by the lot of the main track, the
+        // host home, first, so that graphs kept never hold it back: in date, it replaces them —
+        // it was posted after them, never of an older generation.
+        if main && self.board.take(ModuleDemand::COMPILED) {
+            self.take_compiled(track);
+        }
+        // The lot of a track carries the graphs that wait for it.
+        if let Some(held) = self.graphs.iter_mut().find(|held| held.waits_on(track)) {
+            bundle.graphs = held.graphs.take();
+        }
+        if !main {
+            // A track other than the main one never takes the host.
             return bundle;
         }
-        // A compilation that ended is taken first, so that graphs kept never hold it back: a
-        // generation as recent as the graphs kept, and in date, replaces them.
-        let fresh = if self.board.take(ModuleDemand::COMPILED) {
-            self.take_compiled()
-        } else {
-            None
-        };
-        let graphs = match (fresh, self.kept.take()) {
-            (Some(fresh), Some(kept)) if fresh.0.generation < kept.0.generation => Some(kept),
-            (Some(fresh), kept) => {
-                if kept.is_some_and(|(_, graphs)| graphs.authority.is_some()) {
-                    // The graphs of a mode carried are let go: the board forgets their carry.
-                    self.board.authority_carried(track, 0);
-                }
-                Some(fresh)
-            }
-            (None, kept) => kept,
-        };
-        if let Some((carried, graphs)) = graphs {
-            self.carried = Some(carried);
-            bundle.graphs = Some(graphs);
+        // The tracks asked born or removed travel with it, to node S2 and to the conductor.
+        if let Some(births) = self.births.as_mut() {
+            births.take(&self.board, &self.recipes.commands, &mut bundle);
         }
         // The host leaves: lent until the return that takes it back. Only the main track takes
         // it.
@@ -909,15 +1345,23 @@ impl ServiceSource for FacadeServices {
             }
             None => false,
         };
-        // The graphs carried and their installation are the main track's: the return of a lot
-        // of another track leaves them to the main lot.
+        // The graphs carried by the lot of this track, whatever its world; their fate, said
+        // while the host is lent, waits for the return of the main lot.
         let main_back = self.main == Some(bundle.track);
-        if let Some(carried) = self.carried.take_if(|_| main_back) {
-            self.graphs_back(carried, &mut bundle);
+        self.graphs_back(&mut bundle);
+        if main_back
+            && !host_back
+            && let Some(births) = self.births.as_mut()
+        {
+            births.back_without_host(&self.recipes.commands, &mut bundle);
         }
-        if main_back && let (Some(generation), Some(host)) = (self.in_force, self.host.as_mut()) {
-            self.in_force = None;
-            host.graphs_in_force(generation);
+        if host_back {
+            self.tell_fates();
+            if let (Some(births), Some(host)) = (self.births.as_mut(), self.host.as_deref_mut()) {
+                births.back(host, &self.recipes.commands, &mut bundle);
+            }
+            self.follow_worlds();
+            self.post_birth();
         }
         self.post_recipe();
         self.post_task_values();
@@ -937,6 +1381,10 @@ impl ServiceSource for FacadeServices {
         if main_back {
             self.board.lend(false);
         }
+        // After the last emitter of the lot — its nodes, the fates told, the births taken —: what
+        // it emitted is numbered at its return, and its readers woken. The pump just posted emits
+        // from a worker, which wakes the conductor for a pass at rest.
+        self.sort_events();
     }
 
     fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
@@ -965,18 +1413,26 @@ impl ServiceSource for FacadeServices {
     }
 
     fn step_graph_installed(&mut self, track: TrackId) {
-        if self.main != Some(track) {
-            return;
+        // The graphs its lot carried, else those kept for a mode, installed again; never new
+        // graphs that wait for a lot and were never bound.
+        let held = self
+            .graphs
+            .iter()
+            .find(|held| held.out_on(track))
+            .or_else(|| {
+                self.graphs
+                    .iter()
+                    .find(|held| held.kept_for_a_mode_on(track))
+            });
+        if let Some(held) = held {
+            let fate = Fate::InForce(held.generation, held.recipe);
+            self.tell(fate);
         }
-        let Some(carried) = self
-            .carried
-            .or(self.kept.as_ref().map(|(carried, _)| *carried))
-        else {
-            return;
-        };
-        match self.host.as_mut() {
-            Some(host) => host.graphs_in_force(carried.generation),
-            None => self.in_force = Some(carried.generation),
+    }
+
+    fn track_removed(&mut self, track: TrackId) {
+        if let Some(births) = self.births.as_mut() {
+            births.removed(self.host.as_deref_mut(), &self.recipes.commands, track);
         }
     }
 
@@ -992,6 +1448,47 @@ impl ServiceSource for FacadeServices {
 
     fn propagation_costs(&mut self) -> Option<t3dd_ecs::spatial::PropagationCosts> {
         self.measure.as_ref().and_then(PropagationMeasure::take)
+    }
+
+    fn at_cycle_end(&mut self, now: Nanos) -> Option<Nanos> {
+        let events = self.events.as_mut()?;
+        let commands = &self.recipes.commands;
+        // One atomic read when no event waits: what a cycle that emitted nothing pays.
+        match events.sorter.sort_at_rest(commands, || now) {
+            RestPass::Idle => None,
+            RestPass::Waiting(due) => Some(due),
+            // What another thread emitted during the pass waits for the end of its interval.
+            RestPass::Sorted => events.sorter.next_at_rest(commands),
+        }
+    }
+
+    fn before_wait(&mut self, until: Option<Nanos>, a_return_wakes: bool) -> Option<Nanos> {
+        let FacadeSorter { sorter, rest } = self.events.as_mut()?;
+        let commands = &self.recipes.commands;
+        let clock = rest.clock;
+        let interval = || commands.event_sort_interval();
+        // The wait said first, then the mark read: an emitter that raised it after this read
+        // reads the wait, and wakes the conductor if it must (`ConductorRest`).
+        let active = sorter.active_until(|| clock.now());
+        let bound = rest.waits(until, (a_return_wakes, active), interval);
+        // What a task the conductor played on its own thread emitted, which woke nobody, is
+        // seen here: sorted here when its pass is due, never a cycle asked for it, so that a
+        // wait that comes back with no cycle between (the drain of the stop) never turns empty.
+        match sorter.sort_at_rest(commands, || clock.now()) {
+            RestPass::Idle => bound,
+            RestPass::Waiting(due) => Some(bound.map_or(due, |bound| bound.min(due))),
+            // The interval of this pass runs from now: the wait said again with it.
+            RestPass::Sorted => {
+                let active = sorter.active_until(|| clock.now());
+                rest.waits(until, (a_return_wakes, active), interval)
+            }
+        }
+    }
+
+    fn after_wait(&mut self) {
+        if let Some(events) = self.events.as_ref() {
+            events.rest.awake();
+        }
     }
 
     fn run_failed(&mut self, owner: RunOwner, outcome: RunOutcome) {
@@ -1023,7 +1520,7 @@ fn panic_that_stops(outcome: RunOutcome) -> Option<(PanicSource, [u64; PANIC_WOR
         NodeOrigin::Template => (PanicSource::TemplateNode, PANIC_OF_THE_ENGINE),
         NodeOrigin::System => (PanicSource::System, PANIC_OF_THE_APPLICATION),
     };
-    let name = ContentHash::of(node.as_bytes()).head_word();
+    let name = name_head(node);
     Some((source, [name, 0, of, 0]))
 }
 
@@ -1031,7 +1528,8 @@ impl Drop for FacadeServices {
     fn drop(&mut self) {
         self.stop_retry();
         if self.upkeep.is_some() {
-            crate::tasks::upkeep::stop_pump();
+            // Dropped without its stop: no conductor to play the task in flight, awaited asleep.
+            crate::tasks::upkeep::stop_pump(&mut || false);
         }
     }
 }
@@ -1045,7 +1543,11 @@ mod tests {
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
     use std::time::{Duration, Instant};
 
-    use t3dd_base::{HostKind, HostProfile, NanoDuration, TrackId};
+    use t3dd_base::test_support::{
+        Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
+    };
+    use t3dd_base::{HostKind, NanoDuration, TrackId};
+    use t3dd_ecs::settings::EcsAuthoritySettings;
     use t3dd_ecs::{AuthorityCheck, World};
     use t3dd_frame::conductor::{
         OutputId, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange, WaitMethod,
@@ -1054,47 +1556,73 @@ mod tests {
     use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
     use t3dd_frame::step::OwnedStepTarget;
     use t3dd_journal::IdleWakerHold;
-    use t3dd_module::{ModuleDemand, ServeLent, ServiceContext};
+    use t3dd_module::{ModuleDemand, ModuleHost, ServeLent, ServeReport, ServiceContext};
     use t3dd_settings::commands::SettingsService;
     use t3dd_settings::{
-        EntryValue, FactSet, FactValue, SettingValue, SettingsEntry, Source, VersionOut,
+        Address, EntryValue, FactSet, FactValue, SettingType, SettingValue, SettingsEntry, Source,
+        TrackName, VersionOut,
     };
     use t3dd_tasks::SchedulerConfig;
 
+    use super::super::births::{WorldBirths, code_head};
     use super::super::pressure::PressureTimer;
     use super::super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
     use super::super::start::pass_counts;
     use super::super::tests::{answer, commands_of, launch_in, run_a_little};
     use super::super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
     use super::{
-        ApplyJob, CompileEnd, CompileJob, FacadeServices, IDLE, NodeOrigin, RecipeCompiler,
-        RunOutcome, apply_body, compile_body,
+        ApplyJob, CompileEnd, CompileJob, FacadeServices, FacadeSorter, Fate, IDLE, NodeOrigin,
+        RecipeCompiler, RunOutcome, apply_body, compile_body,
     };
     use crate::boot::files::host_storage;
-    use crate::boot::{ConductorLaunch, HostLaunch, start_parts};
+    use crate::boot::{ConductorLaunch, start_parts};
+    use crate::engine_commands::tracks::TrackAsks;
+    use crate::engine_commands::tracks::codes::TRACK_NAME_TAKEN;
+    use crate::engine_commands::{PANICS_READ_AT_MOST, wait_until};
+    use crate::events::HostSorter;
     use crate::service_only::test_host::ONE_AT_A_TIME;
+    use t3dd_frame::service::TrackBirth;
+
+    impl FacadeServices {
+        /// The graphs the lot of `track` carries: their generation, and the lots that carried
+        /// them back with their mode of authority.
+        fn carried(&self, track: TrackId) -> Option<(u64, u32)> {
+            self.graphs
+                .iter()
+                .find(|held| held.out_on(track))
+                .map(|held| (held.generation, held.lots))
+        }
+
+        /// Whether graphs of `track` are kept, or wait, for its next lot.
+        fn kept(&self, track: TrackId) -> bool {
+            self.graphs.iter().any(|held| held.waits_on(track))
+        }
+
+        /// The generation of graphs said installed while the host was lent, kept for its
+        /// return.
+        fn in_force_told(&self) -> Option<u64> {
+            self.fates.iter().find_map(|fate| match fate {
+                Fate::InForce(generation, _) => Some(*generation),
+                _ => None,
+            })
+        }
+    }
 
     /// Fixed (test): how long a wake or a bit that should not come is waited for.
     const NO_WAKE_WAIT: Duration = Duration::from_millis(50);
     /// Fixed (test): the margin past the delay of the post again within which the work is
     /// raised.
     const MARGIN: Duration = Duration::from_secs(1);
-    /// Fixed (test): the step of a look at what the test waits for.
-    const LOOK: Duration = Duration::from_millis(1);
     /// Fixed (test): the delay of the post again a test writes first, in microseconds.
     const SHORT_RETRY_US: u64 = 1_000;
     /// Fixed (test): the delay a test writes then, the highest of the setting, in microseconds.
     const LONG_RETRY_US: u64 = 1_000_000;
     /// Fixed (test): how long a delay of a second is seen not to end.
     const HALF_SECOND: Duration = Duration::from_millis(500);
-    /// Fixed (test): the track of the main lot of the tests, the first.
-    const MAIN: TrackId = TrackId::from_raw(0);
     /// Fixed (test): another track.
     const OTHER: TrackId = TrackId::from_raw(1);
     /// Fixed (test): the first output stage.
     const STAGE: OutputId = OutputId::from_raw(0);
-    /// Fixed (test): the most events of `engine.stopped_on_panic` a test reads.
-    const PANICS_READ_AT_MOST: usize = 8;
     /// Fixed (test): the returns of lots that warm the facade before the one measured.
     const WARM_RETURNS: u32 = 2;
 
@@ -1104,12 +1632,24 @@ mod tests {
         pub(super) posts_refused: u32,
         pub(super) timers_refused: u32,
         pub(super) pumps_refused: u32,
+        /// The posts refused are refused for good (no worker can take them), not for a shelf
+        /// full.
+        pub(super) posts_final: bool,
         pub(super) apply: Option<Arc<ApplyTrial>>,
     }
 
     impl FacadeTrial {
         pub(super) fn refuse_post(&mut self) -> bool {
             take_one(&mut self.posts_refused)
+        }
+
+        /// The refusal of a post refused.
+        pub(super) fn post_refusal(&self) -> t3dd_tasks::TaskError {
+            if self.posts_final {
+                t3dd_tasks::TaskError::BlockingWithoutWorker
+            } else {
+                t3dd_tasks::TaskError::QueueFull
+            }
         }
 
         pub(super) fn refuse_pump(&mut self) -> bool {
@@ -1128,12 +1668,13 @@ mod tests {
         refuse
     }
 
-    /// What replaces the application of `task.*` in a test: it counts, may hold the first
-    /// application until the test lets it go, may deposit values once the second is applied,
-    /// and may panic.
+    /// What replaces the application of `task.*` in a test: it counts, notes the name of the
+    /// thread of each application, may hold the first application until the test lets it go,
+    /// may deposit values once the second is applied, and may panic.
     #[derive(Default)]
     pub(super) struct ApplyTrial {
         applied: AtomicU32,
+        threads: Mutex<Vec<String>>,
         held: Mutex<bool>,
         let_go: Condvar,
         /// Deposited at the stop between the state given back and the bit read again, once the
@@ -1146,6 +1687,10 @@ mod tests {
     impl ApplyTrial {
         pub(super) fn apply(&self, _config: &SchedulerConfig) {
             assert!(!self.panics, "the trial application panics");
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(std::thread::current().name().unwrap_or("").to_owned());
             let applied = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
             if applied == 1 {
                 let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1219,14 +1764,12 @@ mod tests {
         /// The wakes counted once `at_least` came, or once the wait for them passed.
         fn wakes(&self, at_least: u64) -> u64 {
             let wait = if at_least == 0 { NO_WAKE_WAIT } else { MARGIN };
-            let began = Instant::now();
-            loop {
-                let wakes = self.wakes.load(Ordering::SeqCst);
-                if (at_least > 0 && wakes >= at_least) || began.elapsed() >= wait {
-                    return wakes;
-                }
-                std::thread::sleep(LOOK);
-            }
+            let mut wakes = 0;
+            let _came = until_within(wait, TEST_PAUSE, &mut || {
+                wakes = self.wakes.load(Ordering::SeqCst);
+                at_least > 0 && wakes >= at_least
+            });
+            wakes
         }
     }
 
@@ -1252,20 +1795,10 @@ mod tests {
         /// band of service once a conductor is attached.
         _conductor: t3dd_tasks::AttachedThread,
         counter: WakeCounter,
-        folder: std::path::PathBuf,
+        _folder: TestFolder,
         _journal_wake: IdleWakerHold,
         _alone: MutexGuard<'static, ()>,
     }
-
-    impl Drop for Harness {
-        fn drop(&mut self) {
-            let _removed = std::fs::remove_dir_all(&self.folder);
-        }
-    }
-
-    /// Fixed (test): how long the band of service of a scheduler just started may take to
-    /// serve a first task, on a machine other checks load.
-    const FIRST_SERVICE: Duration = Duration::from_secs(30);
 
     /// Waits until the band of service of `scheduler` serves a task: its workers may be busy
     /// at their birth; the timings of a test start once they serve.
@@ -1278,60 +1811,55 @@ mod tests {
             Box::new(move |_context| mark.store(true, Ordering::SeqCst)),
         );
         assert!(posted.is_ok(), "a task of service is posted");
-        let began = Instant::now();
-        while !served.load(Ordering::SeqCst) {
-            assert!(
-                began.elapsed() < FIRST_SERVICE,
-                "the band of service serves within {FIRST_SERVICE:?}"
-            );
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || served.load(Ordering::SeqCst),
+            "the band of service serves",
+            TEST_WAIT_LIMIT,
+        );
     }
 
-    /// The folders of a harness, one per harness of the process.
-    static HARNESSES: AtomicU32 = AtomicU32::new(0);
-
     fn harness() -> Harness {
-        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let folder = std::env::temp_dir().join(format!(
-            "t3dd-facade-{}-{}",
-            std::process::id(),
-            HARNESSES.fetch_add(1, Ordering::Relaxed)
-        ));
-        let made = |name: &str| {
-            let path = folder.join(name);
-            std::fs::create_dir_all(&path)
-                .unwrap_or_else(|error| panic!("{} is made: {error}", path.display()));
-            path.display().to_string()
-        };
-        let project = made("project");
         // The workers of service at the class `standard`: the tests read the logic of the
         // facade, which a machine loaded by other work must not starve at the lowest class.
-        let settings = folder.join("project").join("settings");
-        std::fs::create_dir_all(&settings)
-            .unwrap_or_else(|error| panic!("{} is made: {error}", settings.display()));
-        std::fs::write(
-            settings.join("project.toml"),
-            "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"standard\"\n",
-        )
-        .unwrap_or_else(|error| panic!("the file of the project is written: {error}"));
-        let mut arguments = vec![format!("--project={project}")];
-        for name in ["config", "data", "cache"] {
-            arguments.push(format!("--fact=os.user_{name}_dir=\"{}\"", made(name)));
-        }
-        let launch = HostLaunch {
-            kind: HostKind::Game,
-            profile: HostProfile::Headless,
-            arguments,
-            sets: &[],
-        };
+        harness_with("\"task.service_class\" = \"standard\"\n")
+    }
+
+    /// The same, the values of the project file of the harness `values`.
+    fn harness_with(values: &str) -> Harness {
+        harness_of(values, &[])
+    }
+
+    /// The same, the modules `present` in the host.
+    fn harness_of(
+        values: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+    ) -> Harness {
+        harness_launched(values, present, true)
+    }
+
+    /// The same, the recipe of the launch made only when `launched`: without it, the host builds
+    /// no graph and holds no world.
+    fn harness_launched(
+        values: &str,
+        present: &'static [&'static t3dd_module::PresentModule],
+        launched: bool,
+    ) -> Harness {
+        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = TestFolder::new("t3dd-facade");
+        let launch = launch_in(
+            folder.path(),
+            Some(&format!(
+                "format = \"t3dd.settings.v1\"\n[values]\n{values}"
+            )),
+        );
         let conductor = ConductorLaunch {
-            present: &[],
+            present,
             directory: &[],
             mark: super::super::NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let crate::boot::StartParts {
             commands,
@@ -1350,6 +1878,15 @@ mod tests {
         let Some(mut host) = modules else {
             panic!("the host of the modules is born");
         };
+        // What a preparation asked in play needs, as the start of the facade gives it: the
+        // scheduler that posts it, and the registry of the commands it reads. No module on.
+        let given = t3dd_module::test_support::PrepareGiven {
+            facts: &FactSet::new(),
+            settings: &[],
+            clock: t3dd_base::MonotonicClock::start(),
+        };
+        t3dd_module::test_support::prepare(&mut host, &scheduler, &commands, &given, &|_| false)
+            .unwrap_or_else(|error| panic!("the host is prepared: {}", crate::error_text(&error)));
         let board = host.board();
         let counter = WakeCounter::start();
         board.set_wake(counter.handle.clone());
@@ -1379,20 +1916,32 @@ mod tests {
             authority: AuthorityCheck::Off,
             settings: pass_counts(&host, registry),
         };
-        let recipe = host
-            .launch_recipe(target, registry.set_count())
-            .unwrap_or_else(|error| panic!("{error:?}"));
-        let generation = recipe.generation();
-        board.give_recipe_back(recipe);
-        host.graphs_in_force(generation);
+        if launched {
+            let recipe = host
+                .launch_recipe(target, registry.set_count())
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            let generation = recipe.generation();
+            board.give_recipe_back(recipe);
+            host.graphs_in_force(generation);
+        }
         let recipes = Arc::new(RecipeCompiler {
             compiler: scheduler.graph_compiler(),
             commands: Arc::clone(&commands),
             cases: core::num::NonZeroU32::MIN,
+            // The board of the outputs a conductor of the facade would make: woken by the counter of
+            // the test, its stages and consumers none.
+            outputs: t3dd_frame::conductor::OutputBoard::new(
+                counter.handle.clone(),
+                scheduler.clock(),
+                0,
+                &t3dd_frame::settings::OutputBoardSettings::default(),
+            ),
         });
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());
         let post_retry = Arc::new(AtomicU64::new(post_retry_ns(registry)));
+        // Counted before the waker of the host is given, as the start does.
+        let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
         let upkeep = crate::tasks::upkeep::start_pump(crate::tasks::upkeep::PumpParts {
             commands: &commands,
             scheduler: &scheduler,
@@ -1424,9 +1973,16 @@ mod tests {
                 Arc::clone(&wait_out),
             ),
         };
-        let mut services =
-            FacadeServices::new(host, scheduler, recipes, task_values, pressure, post_retry);
-        services.main = Some(MAIN);
+        let mut services = FacadeServices::new(
+            host,
+            scheduler,
+            recipes,
+            task_values,
+            pressure,
+            post_retry,
+            panics,
+        );
+        services.main = Some(TrackId::MAIN);
         services.upkeep = Some(upkeep);
         services.wait = Some(wait_out);
         serves_its_band(&services.scheduler);
@@ -1444,7 +2000,7 @@ mod tests {
             world,
             _conductor: conductor_thread,
             counter,
-            folder,
+            _folder: folder,
             _journal_wake: journal_wake,
             _alone: alone,
         }
@@ -1458,27 +2014,14 @@ mod tests {
         /// The return of a lot of the main track that did not take the host.
         fn lot_back(&mut self) {
             self.services
-                .give_back(ServiceBundle::new(MAIN, ServiceDemand::NONE));
+                .give_back(ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE));
         }
 
         /// Node S3 builds a recipe for the mode of authority `mode`, posted on the board.
         fn recipe_for(&mut self, mode: AuthorityCheck) {
             let board = self.board();
             board.authority_waits(mode);
-            let Some(host) = self.services.host_mut() else {
-                panic!("the host is at home");
-            };
-            let mut ctx = ServiceContext {
-                track: MAIN,
-                world: &mut self.world,
-            };
-            let _report = host.serve(
-                &mut ctx,
-                ServeLent {
-                    settings: None,
-                    budget: None,
-                },
-            );
+            let _report = self.serve_main(false);
             assert!(
                 board.demand().contains(ModuleDemand::RECIPE_READY),
                 "node S3 posted a recipe"
@@ -1488,16 +2031,9 @@ mod tests {
         /// Waits until `bits` are up on the board, within the delay of the post again and the
         /// margin; whether they came.
         fn raised(&self, bits: ModuleDemand, within: Duration) -> bool {
-            let began = Instant::now();
-            loop {
-                if self.services.board.demand().contains(bits) {
-                    return true;
-                }
-                if began.elapsed() >= within {
-                    return false;
-                }
-                std::thread::sleep(LOOK);
-            }
+            until_within(within, TEST_PAUSE, &mut || {
+                self.services.board.demand().contains(bits)
+            })
         }
 
         /// The delay of the post again and the margin.
@@ -1521,7 +2057,7 @@ mod tests {
                     .contains(ModuleDemand::RECIPE_READY),
                 "its recipe was taken"
             );
-            let mut bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
+            let mut bundle = self.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
             let graphs = bundle.graphs.take().is_some();
             self.services.give_back(bundle);
             assert!(
@@ -1536,7 +2072,7 @@ mod tests {
         fn write_post_retry(&mut self, us: u64) {
             let changed = self.pass(t3dd_settings::test_support::named_write(
                 Source::Session,
-                "engine.post_retry_us",
+                crate::settings::foundation::EngineSettings::POST_RETRY_US_NAME,
                 EntryValue::Value(SettingValue::Unsigned(us)),
             ));
             assert!(changed, "the write changed a set");
@@ -1595,9 +2131,13 @@ mod tests {
                 self.raised(ModuleDemand::COMPILED, MARGIN),
                 "the compilation ended"
             );
-            let bundle = self.services.take(MAIN, ServiceDemand::GRAPHS);
+            let bundle = self.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
             assert!(bundle.graphs.is_some(), "the lot carries graphs");
-            let Some(generation) = self.services.carried.map(|carried| carried.generation) else {
+            let Some(generation) = self
+                .services
+                .carried(TrackId::MAIN)
+                .map(|(generation, _)| generation)
+            else {
                 panic!("the facade knows the graphs carried");
             };
             (bundle, generation)
@@ -1605,27 +2145,36 @@ mod tests {
     }
 
     /// Fixed (test): how long a setting written is waited for to take effect.
-    const SETTING_BOUND: Duration = Duration::from_secs(60);
+    const SETTING_BOUND: Duration = t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// Fixed (test): the length of a page of `command.list` the tests write.
     const LIST_LIMIT: usize = 2;
 
     /// An engine without a module started on a folder of its own, its main track never at rest;
-    /// the folder, to remove at the end. Taken with the lock of the tests.
-    fn engine_alone(name: &str) -> (super::super::Engine, std::path::PathBuf) {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-facade-{name}-{}", std::process::id()));
-        let mut launch = launch_in(&folder, None);
+    /// its folder, removed when dropped. Taken with the lock of the tests.
+    fn engine_alone(name: &str) -> (super::super::LocalEngine, TestFolder) {
+        engine_with(name, &[IN_PLAY])
+    }
+
+    /// Fixed (test): the argument that keeps the main track of an engine of a test in play.
+    const IN_PLAY: &str = "--set=frame.idle.sleep=false";
+
+    /// An engine without a module started on a folder of its own with the arguments `more`;
+    /// its folder, removed when dropped. Taken with the lock of the tests.
+    fn engine_with(name: &str, more: &[&str]) -> (super::super::LocalEngine, TestFolder) {
+        let folder = TestFolder::new(&format!("t3dd-facade-{name}"));
+        let mut launch = launch_in(folder.path(), None);
         launch
             .arguments
-            .push("--set=frame.idle.sleep=false".to_owned());
+            .extend(more.iter().map(|argument| (*argument).to_owned()));
         let conductor = ConductorLaunch {
             present: &[],
             directory: &[],
             mark: super::super::NO_MARK,
             seed: None,
+            host_offers: Vec::new(),
         };
-        let parts = start_parts(&launch, Some(&conductor), host_storage)
+        let parts = start_parts(&launch, &conductor, host_storage)
             .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
         let engine = super::super::start::with_conductor(parts)
             .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
@@ -1644,22 +2193,25 @@ mod tests {
         let _waits = answer(
             commands,
             "setting.set",
-            &format!(r#"{{"name":"command.list_limit","value":"{LIST_LIMIT}"}}"#),
+            &format!(
+                r#"{{"name":"{}","value":"{LIST_LIMIT}"}}"#,
+                crate::settings::command::CommandSettings::LIST_LIMIT_NAME
+            ),
         );
     }
 
     /// Runs `engine` by short runs until a page of `command.list` holds `LIST_LIMIT` commands:
     /// whether it came within `SETTING_BOUND`.
-    fn runs_until_the_limit(engine: &mut super::super::Engine) -> bool {
+    fn runs_until_the_limit(engine: &mut super::super::LocalEngine) -> bool {
         let commands = commands_of(engine);
-        let began = Instant::now();
-        while page_length(&commands) != Some(LIST_LIMIT) {
-            if began.elapsed() >= SETTING_BOUND {
-                return false;
+        // A short run between two looks, kept in the fact waited for.
+        until_within(SETTING_BOUND, Duration::ZERO, &mut || {
+            let reached = page_length(&commands) == Some(LIST_LIMIT);
+            if !reached {
+                run_a_little(engine);
             }
-            run_a_little(engine);
-        }
-        true
+            reached
+        })
     }
 
     /// A host with a conductor and no module applies a setting of the foundation written in
@@ -1669,11 +2221,10 @@ mod tests {
     #[test]
     fn the_facade_without_modules_applies_a_core_setting() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut engine, folder) = engine_alone("core-setting");
+        let (mut engine, _folder) = engine_alone("core-setting");
         write_list_limit(&commands_of(&engine));
         let applied = runs_until_the_limit(&mut engine);
         let _report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert!(applied, "the setting of the foundation took effect");
     }
 
@@ -1684,7 +2235,7 @@ mod tests {
     #[test]
     fn a_facade_lot_without_the_host_loses_no_set() {
         let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
-        let (mut engine, folder) = engine_alone("without-host");
+        let (mut engine, _folder) = engine_alone("without-host");
         let commands = commands_of(&engine);
         let before = page_length(&commands);
         let Some(host) = engine
@@ -1706,7 +2257,6 @@ mod tests {
         }
         let applied = runs_until_the_limit(&mut engine);
         let _report = engine.stop();
-        let _removed = std::fs::remove_dir_all(&folder);
         assert_eq!(missed, before, "without the host, the setting waits");
         assert!(applied, "the host back, the set missed is told");
     }
@@ -1728,7 +2278,7 @@ mod tests {
         assert!(
             harness
                 .services
-                .pending(MAIN)
+                .pending(TrackId::MAIN)
                 .contains(ServiceDemand::GRAPHS),
             "the graphs refused ask the next lot"
         );
@@ -1737,11 +2287,14 @@ mod tests {
             0,
             "not yet failed"
         );
-        let mut again = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        let mut again = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
         assert!(again.graphs.is_some(), "carried again");
         refused_back(&mut again);
         harness.services.give_back(again);
-        assert!(harness.services.kept.is_none(), "carried again once only");
+        assert!(
+            !harness.services.kept(TrackId::MAIN),
+            "carried again once only"
+        );
         assert_eq!(
             harness.status_count("refused_generation"),
             generation,
@@ -1763,7 +2316,10 @@ mod tests {
             t3dd_base::message!("the installation of the test is refused"),
         ));
         harness.services.give_back(bundle);
-        assert!(harness.services.kept.is_none(), "nothing carried again");
+        assert!(
+            !harness.services.kept(TrackId::MAIN),
+            "nothing carried again"
+        );
         let status = harness.module_status();
         assert_eq!(
             harness.status_count("refused_generation"),
@@ -1773,7 +2329,7 @@ mod tests {
         // The code by the head of its hash: the registry of the harness lists no code.
         assert_eq!(
             harness.status_count("refused_code_head"),
-            t3dd_collections::ContentHash::of(code.as_str().as_bytes()).head_word(),
+            code_head(Some(code)),
             "{status}"
         );
     }
@@ -1791,12 +2347,12 @@ mod tests {
             assert!(
                 !harness
                     .services
-                    .pending(MAIN)
+                    .pending(TrackId::MAIN)
                     .contains(ServiceDemand::GRAPHS),
                 "the graphs of a mode ask no lot themselves"
             );
             assert_eq!(harness.status_count("authority_lots"), lots);
-            let again = harness.services.take(MAIN, ServiceDemand::NONE);
+            let again = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
             assert!(again.graphs.is_some(), "carried again as they are");
             harness.services.give_back(again);
         }
@@ -1805,7 +2361,7 @@ mod tests {
             0,
             "never counted as a refusal"
         );
-        assert!(harness.services.kept.is_some(), "still carried");
+        assert!(harness.services.kept(TrackId::MAIN), "still carried");
     }
 
     /// Graphs of a mode of authority kept never hold back a compilation that ends after them:
@@ -1817,7 +2373,7 @@ mod tests {
         let (bundle, generation) = harness.graphs_carried();
         harness.services.give_back(bundle);
         assert!(
-            harness.services.kept.is_some(),
+            harness.services.kept(TrackId::MAIN),
             "the graphs of the mode are kept"
         );
         // The world now waits for another mode: node S3 builds its recipe.
@@ -1827,16 +2383,19 @@ mod tests {
             harness.raised(ModuleDemand::COMPILED, MARGIN),
             "the new compilation ended"
         );
-        let mut next = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        let mut next = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
         assert!(next.graphs.take().is_some(), "the lot carries graphs");
         assert!(
             harness
                 .services
-                .carried
-                .is_some_and(|carried| carried.generation >= generation && carried.lots == 0),
+                .carried(TrackId::MAIN)
+                .is_some_and(|(carried, lots)| carried >= generation && lots == 0),
             "the new graphs, not the ones kept"
         );
-        assert!(harness.services.kept.is_none(), "the graphs kept let go");
+        assert!(
+            !harness.services.kept(TrackId::MAIN),
+            "the graphs kept let go"
+        );
         assert!(
             harness.services.compiling.is_none(),
             "the compilation is no longer in flight"
@@ -1860,12 +2419,15 @@ mod tests {
         let mut harness = harness();
         let (bundle, generation) = harness.graphs_carried();
         harness.services.give_back(bundle);
-        let mut again = harness.services.take(MAIN, ServiceDemand::NONE);
+        let mut again = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         // Bound by node S6 this time, then installed by the conductor while the host is lent.
         again.graphs = None;
-        harness.services.step_graph_installed(MAIN);
+        harness.services.step_graph_installed(TrackId::MAIN);
         harness.services.give_back(again);
-        assert!(harness.services.kept.is_none(), "nothing left to carry");
+        assert!(
+            !harness.services.kept(TrackId::MAIN),
+            "nothing left to carry"
+        );
         assert_eq!(
             harness.services.board.generation_in_force(),
             generation,
@@ -1894,9 +2456,374 @@ mod tests {
         assert!(other.graphs.is_none(), "no graph of the modules");
         assert!(other.load.is_none(), "no host of the modules");
         harness.services.give_back(other);
-        let main = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
         assert!(main.graphs.is_some(), "the main track takes them");
         harness.services.give_back(main);
+    }
+
+    impl Harness {
+        /// A lot of the settings of the main track at the instant `at`, up to node S3: node S1
+        /// applies what waited, then `write` when given, the pass closed; node S3 served, lent
+        /// the service. Its report.
+        fn settings_lot(&mut self, at: u64, write: Option<SettingsEntry>) -> ServeReport {
+            let commands = Arc::clone(&self.sink.commands);
+            self.settings.begin_lot(t3dd_base::Nanos(at), &commands);
+            self.settings.apply_waiting();
+            if let Some(write) = write {
+                let _written = self.settings.apply(0, write);
+            }
+            let _version = self.settings.close_pass(&commands);
+            self.serve_main(true)
+        }
+
+        /// Node S3 served on the main track, lent the service of the settings with
+        /// `lend_settings`. Its report.
+        fn serve_main(&mut self, lend_settings: bool) -> ServeReport {
+            let Some(host) = self.services.host_mut() else {
+                panic!("the host is at home");
+            };
+            let mut ctx = ServiceContext {
+                track: TrackId::MAIN,
+                world: &mut self.world,
+                output: None,
+            };
+            host.serve(
+                &mut ctx,
+                ServeLent {
+                    settings: lend_settings.then_some(&mut self.settings),
+                    budget: None,
+                },
+            )
+        }
+
+        /// The value of the mode of authority that runs in the world of `track`.
+        fn running_mode(&self, track: TrackId) -> Option<SettingValue> {
+            let registry = self.settings.registry();
+            let name = EcsAuthoritySettings::CHECK.name();
+            let key = t3dd_settings::test_support::setting_key(registry.decl_index(), name);
+            registry
+                .running(key, Address::Track(TrackName::Id(track)))
+                .cloned()
+        }
+
+        /// The world of `OTHER` held by the host, the mode `written` written to its track at
+        /// the lot of the settings of the instant 1, and the return of the main lot that posts
+        /// the compilation of its recipe, waited until it ends.
+        fn world_compiled(&mut self, written: AuthorityCheck) {
+            self.world_written(written, 1);
+            self.lot_back();
+            assert!(
+                self.raised(ModuleDemand::COMPILED, MARGIN),
+                "the compilation of the world ended"
+            );
+        }
+
+        /// The mode `written` written to the track of the world of `OTHER` at the lot of the
+        /// settings of the instant `at`, the world held at the first: its recipe built.
+        fn world_written(&mut self, written: AuthorityCheck, at: u64) {
+            if !self
+                .services
+                .host
+                .as_deref()
+                .is_some_and(|host| host.holds_world_graph(OTHER))
+            {
+                self.hold_other();
+            }
+            let write = t3dd_settings::test_support::session_write(
+                EcsAuthoritySettings::CHECK,
+                Address::Track(TrackName::Id(OTHER)),
+                written.to_value(),
+            );
+            let report = self.settings_lot(at, Some(write));
+            assert_eq!(report.world_recipes_built, 1, "{report:?}");
+        }
+
+        /// The world of `OTHER` born on its track and held by the host.
+        fn hold_other(&mut self) {
+            let _copies = self.settings.registry_mut().track_born(OTHER, None, None);
+            // A world of its own, born on its own track: never the main world.
+            let other = main_world(self.world.types(), self.world.rules())
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            let target = OwnedStepTarget {
+                world: other.id(),
+                types: Arc::new(self.world.types().clone()),
+                authority: AuthorityCheck::Off,
+                settings: match self.services.host.as_deref() {
+                    Some(host) => pass_counts(host, self.settings.registry()),
+                    None => panic!("the host is at home"),
+                },
+            };
+            if let Some(host) = self.services.host_mut()
+                && let Err(error) = host.hold_world_graph(OTHER, target)
+            {
+                panic!("the world is held: {}", crate::error_text(&error));
+            }
+        }
+    }
+
+    /// The graph of steps of a world other than the main one the host holds (`core.md`
+    /// amendment 54 point 3): its recipe, built at node S3 for a mode written to its track, is
+    /// compiled at the return of the main lot; the end is taken by the main lot, which the bit
+    /// asks; its graphs go to the lot of their track alone, never to a third; their
+    /// installation, said while the host is lent, reaches the host at the return of the main
+    /// lot, and the mode written runs in that world once node S3 says it reloaded.
+    #[test]
+    fn a_world_recipe_is_carried_to_its_track() {
+        let mut harness = harness();
+        let third = TrackId::from_raw(2);
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        assert!(
+            harness
+                .services
+                .pending(TrackId::MAIN)
+                .contains(ServiceDemand::GRAPHS),
+            "the main lot takes the end"
+        );
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(main.graphs.is_none(), "no graph of the main world");
+        assert_eq!(harness.services.pending(third), ServiceDemand::NONE);
+        let nothing = harness.services.take(third, ServiceDemand::GRAPHS);
+        assert!(nothing.graphs.is_none(), "nothing for a third track");
+        harness.services.give_back(nothing);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::GRAPHS);
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.load.is_none(), "no host of the modules");
+        let graphs = other.graphs.take();
+        assert_eq!(
+            graphs.as_ref().and_then(|graphs| graphs.authority),
+            Some(written),
+            "the graphs of the world carry its mode"
+        );
+        assert!(graphs.is_some_and(|graphs| graphs.step.is_some() && graphs.service.is_none()));
+        // Installed while the host is lent: told at the return of the main lot.
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::NONE);
+        harness.services.give_back(main);
+        assert_eq!(
+            harness.running_mode(OTHER),
+            Some(AuthorityCheck::Off.to_value())
+        );
+        // Node S3 says it reloaded; node S1 of the next lot makes the mode run.
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
+    }
+
+    /// A recipe of a world refused for good by the scheduler (no worker can take it) goes back to
+    /// the host and its graphs are said refused, as for the main world: it is posted once, never
+    /// again at each lot, and the host builds the next recipe of that world from it at the next
+    /// change (`docs/design/core.md` amendment 54 point 3). Before, it stayed in the facade and
+    /// was posted again at each lot, refused each time, the value waiting for ever.
+    #[test]
+    fn a_recipe_refused_for_good_goes_back_to_the_host() {
+        let mut harness = harness();
+        harness.services.trial.posts_final = true;
+        harness.services.trial.posts_refused = 10;
+        harness.world_written(AuthorityCheck::Remote, 1);
+        for _ in 0..3 {
+            harness.lot_back();
+        }
+        assert_eq!(harness.services.trial.posts_refused, 9, "posted once");
+        // The next change builds the world again, from the recipe given back.
+        harness.services.trial.posts_refused = 0;
+        harness.world_written(AuthorityCheck::Off, 2);
+        harness.lot_back();
+        assert!(
+            harness.raised(ModuleDemand::COMPILED, MARGIN),
+            "the next recipe is compiled"
+        );
+    }
+
+    /// The graphs of a world the host lets go — its track ended — are dropped by the facade at the
+    /// return of the main lot, never carried (`docs/design/core.md` amendment 54 point 1).
+    #[test]
+    fn a_world_let_go_loses_its_graphs() {
+        let mut harness = harness();
+        harness.world_compiled(AuthorityCheck::Remote);
+        let mut main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert_eq!(harness.services.pending(OTHER), ServiceDemand::GRAPHS);
+        let Some(host) = main
+            .load
+            .as_mut()
+            .and_then(|load| load.downcast_mut::<ModuleHost>())
+        else {
+            panic!("the host leaves with the main lot");
+        };
+        host.release_world_graph(OTHER);
+        harness.services.give_back(main);
+        assert_eq!(
+            harness.services.pending(OTHER),
+            ServiceDemand::NONE,
+            "nothing carried to a track whose world is let go"
+        );
+        assert!(!harness.services.kept(OTHER));
+    }
+
+    /// A graph of steps said installed on a track whose lot carried none — the conductor
+    /// installing a graph it kept — is never taken for new graphs that wait for that track and
+    /// were never bound: only graphs kept for a mode may be installed again
+    /// (`docs/design/core.md` amendment 54 point 3).
+    #[test]
+    fn an_installation_without_a_carry_never_takes_new_graphs() {
+        let mut harness = harness();
+        harness.world_compiled(AuthorityCheck::Remote);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(
+            harness.services.kept(OTHER),
+            "new graphs wait for the track"
+        );
+        harness.services.step_graph_installed(OTHER);
+        assert_eq!(
+            harness.services.in_force_told(),
+            None,
+            "graphs never carried are not in force"
+        );
+        harness.services.give_back(main);
+    }
+
+    /// The graphs of a world that come back from the lot of its track with their mode of
+    /// authority — the world, still bound to its graph before, refused the mode — are kept and
+    /// carried again at the next lot of that track, without asking one (the conductor tries the
+    /// track again, never in a loop), and never said refused; once installed, the mode written
+    /// runs in that world (`core.md` amendment 54 point 3).
+    /// The system of the module of the test `graphed`: it shapes the graphs of the step, so that
+    /// its switch-on waits for them; never built, the graphs being never compiled here.
+    static GRAPHED_SYSTEM: t3dd_ecs::SystemDecl =
+        t3dd_ecs::test_support::system_by_hand(("graphed.system", "graphed"), false, None, None);
+
+    /// A module of the tests that declares one system, prepared at once, that does nothing.
+    struct Graphed;
+
+    impl t3dd_module::ModuleDefinition for Graphed {
+        fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+            let mut declared = t3dd_module::ModuleDeclarations::new();
+            declared.system(&GRAPHED_SYSTEM);
+            Ok(declared)
+        }
+
+        fn prepare(
+            &self,
+            _context: &mut t3dd_module::PrepareContext<'_>,
+        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+            Ok(Box::new(Graphed))
+        }
+    }
+
+    impl t3dd_module::PreparedModule for Graphed {
+        t3dd_module::installs_as_is!();
+    }
+
+    impl t3dd_module::RunningModule for Graphed {
+        t3dd_module::trims_nothing!();
+
+        t3dd_module::stops_nothing!();
+    }
+
+    static GRAPHED: Graphed = Graphed;
+    static P_GRAPHED: t3dd_module::PresentModule = t3dd_module::PresentModule {
+        initial_state: t3dd_module::InitialState {
+            development: false,
+            shipped: false,
+        },
+        ..t3dd_module::PresentModule::new(
+            t3dd_base::ModuleName("graphed"),
+            &[],
+            t3dd_base::HostSet::of(&[HostKind::Game]),
+            &GRAPHED,
+        )
+    };
+    static WITH_GRAPHED: [&t3dd_module::PresentModule; 1] = [&P_GRAPHED];
+
+    /// The changed promise of the main world (`docs/design/core.md` amendment 54 point 3, decision
+    /// of the maintainer of 2026-12-10): a module switched on waits for the graphs of a recipe
+    /// the scheduler then refuses for good; the recipe is posted once, never again at each lot,
+    /// the switch-on fails, the refusal is said with its code, and another set is wanted. Before,
+    /// the recipe stayed on the board, never posted again, and the switch-on waited for ever.
+    #[test]
+    fn a_switch_on_fails_when_its_recipe_is_refused_for_good() {
+        let mut harness = harness_of("\"task.service_class\" = \"standard\"\n", &WITH_GRAPHED);
+        let board = harness.board();
+        let wanted = board.wanted_generation();
+        let switch = t3dd_module::Switch {
+            sense: t3dd_module::SwitchSense::On,
+            admin: true,
+            invocation: 1,
+        };
+        drop(board.request("graphed", switch));
+        // Node S3 prepares the module, then builds the recipe of the set with it.
+        // A lot of the settings between two looks, kept in the fact waited for.
+        let mut at = 1;
+        assert!(
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                let built = board.demand().contains(ModuleDemand::RECIPE_READY);
+                if !built {
+                    let _report = harness.settings_lot(at, None);
+                    at += 1;
+                }
+                built
+            }),
+            "the recipe of the set is built"
+        );
+        assert!(
+            board.wanted_generation() > wanted,
+            "the set with the module"
+        );
+        let with = board.wanted_generation();
+        harness.services.trial.posts_final = true;
+        harness.services.trial.posts_refused = 10;
+        for _ in 0..3 {
+            harness.lot_back();
+        }
+        assert_eq!(harness.services.trial.posts_refused, 9, "posted once");
+        let code = t3dd_base::HasErrorCode::code(&t3dd_tasks::TaskError::BlockingWithoutWorker);
+        assert_eq!(
+            harness.status_count("refused_code_head"),
+            code_head(Some(code)),
+            "the refusal said with its code"
+        );
+        let _report = harness.settings_lot(at, None);
+        assert_eq!(
+            board.state_of("graphed"),
+            Some(t3dd_module::ModuleState::Off),
+            "the switch-on failed"
+        );
+        assert!(board.wanted_generation() > with, "another set is wanted");
+    }
+
+    #[test]
+    fn world_graphs_back_with_their_mode_are_carried_again() {
+        let mut harness = harness();
+        let written = AuthorityCheck::Remote;
+        harness.world_compiled(written);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        for lot in 0..2 {
+            let other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+            assert!(
+                other
+                    .graphs
+                    .as_ref()
+                    .is_some_and(|graphs| graphs.authority == Some(written)),
+                "lot {lot}: the lot of the world carries its graphs"
+            );
+            // Back as they went: unbound, with their mode.
+            harness.services.give_back(other);
+            assert_eq!(
+                harness.services.pending(OTHER),
+                ServiceDemand::NONE,
+                "lot {lot}: graphs kept for a mode ask no lot"
+            );
+        }
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.graphs.take().is_some(), "carried a third time");
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        harness.services.give_back(main);
+        let _said = harness.settings_lot(2, None);
+        let _applied = harness.settings_lot(3, None);
+        assert_eq!(harness.running_mode(OTHER), Some(written.to_value()));
     }
 
     /// No value of `task.*` is applied during the stop (`core.md` amendment 25 point 162): the
@@ -1914,17 +2841,18 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "an application in flight, held");
         // The stop, on its own thread: it waits for the application in flight.
         let applying = Arc::clone(&harness.services.applying);
         let stopped = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&stopped);
         let stopper = std::thread::spawn(move || {
-            applying.stop();
+            applying.stop(&mut || false);
             done.store(true, Ordering::SeqCst);
         });
         std::thread::sleep(NO_WAKE_WAIT);
@@ -1935,7 +2863,7 @@ mod tests {
         trial.let_go();
         assert!(stopper.join().is_ok(), "the stop ended");
         assert!(stopped.load(Ordering::SeqCst));
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         // Values deposited after the stop began: never applied.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
@@ -1951,7 +2879,7 @@ mod tests {
     fn a_lot_of_another_track_keeps_the_host_lent() {
         let mut harness = harness();
         let board = harness.board();
-        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         assert!(bundle.load.is_some(), "the host leaves with the lot");
         harness
             .services
@@ -1979,7 +2907,7 @@ mod tests {
     fn a_main_lot_back_without_the_host_ends_the_loan() {
         let mut harness = harness();
         let board = harness.board();
-        let mut bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let mut bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         assert!(
             bundle.load.take().is_some(),
             "the host leaves with the lot, then is lost"
@@ -2006,35 +2934,43 @@ mod tests {
             harness.raised(ModuleDemand::COMPILED, MARGIN),
             "the compilation ended"
         );
-        let mut bundle = harness.services.take(MAIN, ServiceDemand::GRAPHS);
+        let mut bundle = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
         assert!(bundle.graphs.take().is_some(), "the lot carries graphs");
-        let Some(carried) = harness.services.carried.map(|carried| carried.generation) else {
+        let Some(carried) = harness
+            .services
+            .carried(TrackId::MAIN)
+            .map(|(generation, _)| generation)
+        else {
             panic!("the facade knows the graphs carried");
         };
         harness
             .services
             .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
         assert_eq!(
-            harness.services.carried.map(|carried| carried.generation),
+            harness
+                .services
+                .carried(TrackId::MAIN)
+                .map(|(generation, _)| generation),
             Some(carried),
             "the return of another track left the graphs carried by the main lot"
         );
-        harness.services.step_graph_installed(MAIN);
+        harness.services.step_graph_installed(TrackId::MAIN);
         harness
             .services
             .give_back(ServiceBundle::new(OTHER, ServiceDemand::NONE));
         assert_eq!(
-            harness.services.in_force,
+            harness.services.in_force_told(),
             Some(carried),
             "the installation waits for the main lot"
         );
         harness.services.give_back(bundle);
         assert_eq!(
-            harness.services.in_force, None,
+            harness.services.in_force_told(),
+            None,
             "said to the host at its return"
         );
         assert!(
-            harness.services.carried.is_none(),
+            harness.services.carried(TrackId::MAIN).is_none(),
             "taken back by the main lot"
         );
     }
@@ -2057,23 +2993,25 @@ mod tests {
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the first values are applied, held");
         // The second, during the application: the return of a lot finds the state taken.
         values.put(SchedulerConfig::default());
         board.raise(ModuleDemand::TASK_VALUES);
         harness.lot_back();
         trial.let_go();
-        let began = Instant::now();
-        while (trial.applied() < 3
-            || harness.services.applying.state.load(Ordering::SeqCst) != IDLE)
-            && began.elapsed() < MARGIN
-        {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || {
+                trial.applied() >= 3
+                    && harness.services.applying.state.load(Ordering::SeqCst) == IDLE
+            },
+            "the second and the third values applied, the state at rest",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 3, "the second and the third applied");
         assert_eq!(
             harness.services.applying.state.load(Ordering::SeqCst),
@@ -2083,6 +3021,62 @@ mod tests {
         assert!(
             !board.demand().contains(ModuleDemand::TASK_VALUES),
             "the bit down"
+        );
+    }
+
+    /// The application of the values of `task.*` is played by the waited worker, while the one
+    /// worker of service is held (`ordonnanceur.md` amendment 51, `core.md` amendment 50): the
+    /// name of its thread, noted in its body, is the waited worker's. Fault posed: the
+    /// application posted without the mark `waited` — it waits for the worker of service held,
+    /// never applied.
+    #[test]
+    fn the_application_of_task_values_runs_on_the_waited_worker() {
+        let mut harness = harness_with(
+            "\"task.service_class\" = \"economy\"\n\"task.service_workers\" = 1\n\"task.waited_workers\" = 1\n",
+        );
+        let held = Arc::new(AtomicBool::new(false));
+        let freed = Arc::new(AtomicBool::new(false));
+        let (holding, release) = (Arc::clone(&held), Arc::clone(&freed));
+        // The service let go as the guard falls, at its place below or as the test unwinds.
+        let freeing = Lift::releasing(&freed);
+        let posted = harness.services.scheduler.spawn_boxed(
+            t3dd_tasks::Band::Service,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(move |_context| {
+                holding.store(true, Ordering::SeqCst);
+                // Let go by the guard of the test; held across several steps of the test in a row
+                // (the worker seen held, the lot back, the values applied), at most the bound of
+                // a whole test, as a last resort: never by itself before the test saw what it
+                // must.
+                held_until(&release);
+            }),
+        );
+        assert!(posted.is_ok(), "the task that holds the service is posted");
+        wait_until(
+            || held.load(Ordering::SeqCst),
+            "the worker of service held",
+            TEST_WAIT_LIMIT,
+        );
+        let trial = Arc::new(ApplyTrial::default());
+        harness.services.trial.apply = Some(Arc::clone(&trial));
+        let board = harness.board();
+        harness.services.task_values.put(SchedulerConfig::default());
+        board.raise(ModuleDemand::TASK_VALUES);
+        harness.lot_back();
+        let _applied = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || trial.applied() >= 1);
+        drop(freeing);
+        assert!(
+            held.load(Ordering::SeqCst),
+            "the worker of service was held"
+        );
+        let threads = trial
+            .threads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(
+            matches!(threads.as_slice(), [thread] if t3dd_tasks::test_support::worker_role_of(thread) == Some(t3dd_tasks::test_support::WorkerRole::Waited)),
+            "the application ran on {threads:?}"
         );
     }
 
@@ -2138,10 +3132,11 @@ mod tests {
         );
         assert!(board.take(ModuleDemand::WORK));
         harness.lot_back();
-        let began = Instant::now();
-        while trial.applied() < 1 && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
+        wait_until(
+            || trial.applied() >= 1,
+            "an application of the values",
+            MARGIN,
+        );
         assert_eq!(trial.applied(), 1, "the values applied");
     }
 
@@ -2222,7 +3217,7 @@ mod tests {
             !harness.raised(ModuleDemand::WORK, HALF_SECOND),
             "the long delay did not end"
         );
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             harness.services.retry_timer.is_none(),
             "the stop disarmed the timer"
@@ -2282,6 +3277,40 @@ mod tests {
         );
     }
 
+    /// A recipe node S3 builds for what the graphs hold while the set of modules stays — here
+    /// the types of the main world changed; a count of passes moved and values that wait for a
+    /// new graph of steps make it the same way (`docs/design/ecs.md` amendment 55) —, at the
+    /// generation in force, is compiled and carried, never given back as out of date.
+    #[test]
+    fn a_renewed_recipe_of_the_generation_in_force_is_compiled() {
+        let mut harness = harness();
+        let board = harness.board();
+        let types = Arc::new(harness.world.types().clone());
+        let Some(host) = harness.services.host_mut() else {
+            panic!("the host is at home");
+        };
+        host.types_changed(types);
+        let mut ctx = ServiceContext {
+            track: TrackId::MAIN,
+            world: &mut harness.world,
+            output: None,
+        };
+        let _report = host.serve(
+            &mut ctx,
+            ServeLent {
+                settings: None,
+                budget: None,
+            },
+        );
+        assert!(
+            board.demand().contains(ModuleDemand::RECIPE_READY),
+            "node S3 posted a recipe"
+        );
+        assert_eq!(board.wanted_generation(), board.generation_in_force());
+        harness.lot_back();
+        assert!(harness.compilation_ended(), "the graphs are carried");
+    }
+
     /// The return of a lot of the main track posts the pump of the scheduler; a post refused
     /// lowers its flag, so that the next return posts it again, and it runs (`core.md`
     /// amendment 30 point 2 (c)).
@@ -2289,21 +3318,18 @@ mod tests {
     fn a_refused_upkeep_post_is_tried_again() {
         let mut harness = harness();
         harness.services.trial.pumps_refused = 1;
-        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "a post refused leaves no task in flight"
         );
-        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the post tried again ran and ended"
+        wait_until(
+            || !crate::tasks::upkeep::pump_posted(),
+            "the post tried again ran and ended",
+            MARGIN,
         );
     }
 
@@ -2333,7 +3359,7 @@ mod tests {
         let mut harness = harness();
         let board = harness.board();
         harness.recipe_for(AuthorityCheck::Remote);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         harness.lot_back();
         assert!(
             harness.services.compiling.is_none(),
@@ -2356,30 +3382,24 @@ mod tests {
     fn a_pump_that_panics_ends_its_post() {
         let mut harness = harness();
         crate::tasks::upkeep::PUMP_PANICS_ONCE.store(true, Ordering::SeqCst);
-        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        let began = Instant::now();
-        while crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
-            || (crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN)
-        {
-            std::thread::sleep(LOOK);
-        }
-        assert!(
-            !crate::tasks::upkeep::pump_posted(),
-            "the pump that panicked is no longer in flight"
+        wait_until(
+            || {
+                !crate::tasks::upkeep::PUMP_PANICS_ONCE.load(Ordering::SeqCst)
+                    && !crate::tasks::upkeep::pump_posted()
+            },
+            "the pump that panicked no longer in flight",
+            MARGIN,
         );
-        let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
+        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
         harness.services.give_back(bundle);
-        harness.services.stop_applying(true);
+        harness.services.stop_applying(true, &mut || false);
         assert!(
             !crate::tasks::upkeep::pump_posted(),
             "the stop waited for the pump posted again"
         );
     }
-
-    /// Fixed (test): the longest a stop that awaits nothing may take, on a machine other checks
-    /// load; past it, the stop is held and the test fails, it never hangs.
-    const STOP_AT_MOST: Duration = Duration::from_secs(30);
 
     /// A stop when no thread plays the service (`task.service_workers` at 0, and the conductor
     /// refused to play what is left) awaits neither the task of the pump nor the application of
@@ -2396,17 +3416,17 @@ mod tests {
             // plays.
             let posted = crate::tasks::upkeep::post_pump_by(|| true);
             let held = harness.services.applying.take_state();
-            harness.services.stop_applying(false);
+            harness.services.stop_applying(false, &mut || false);
             let _sent = done.send((posted, held, crate::tasks::upkeep::pump_posted()));
         });
         let applying = applying
-            .recv_timeout(STOP_AT_MOST)
+            .recv_timeout(TEST_WAIT_LIMIT)
             .unwrap_or_else(|_| panic!("the facade did not start"));
-        let Ok((posted, held, left)) = ended.recv_timeout(STOP_AT_MOST) else {
+        let Ok((posted, held, left)) = ended.recv_timeout(TEST_WAIT_LIMIT) else {
             // Let the stop held go, so that the tests after it run.
             applying.give_back();
             crate::tasks::upkeep::trial_posted_ended();
-            panic!("the stop awaited a task nobody plays, past {STOP_AT_MOST:?}");
+            panic!("the stop awaited a task nobody plays, past {TEST_WAIT_LIMIT:?}");
         };
         assert!(
             posted && held,
@@ -2438,14 +3458,11 @@ mod tests {
         let mut returns = 0;
         let mut allocated = u64::MAX;
         while returns < WARM_RETURNS + 1 {
-            let bundle = harness.services.take(MAIN, ServiceDemand::NONE);
-            let began = Instant::now();
-            while crate::tasks::upkeep::pump_posted() && began.elapsed() < MARGIN {
-                std::thread::sleep(LOOK);
-            }
-            assert!(
-                !crate::tasks::upkeep::pump_posted(),
-                "the pump of the return before ended"
+            let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+            wait_until(
+                || !crate::tasks::upkeep::pump_posted(),
+                "the pump of the return before ended",
+                MARGIN,
             );
             allocated =
                 allocation_counter::measure(|| harness.services.give_back(bundle)).bytes_total;
@@ -2454,30 +3471,532 @@ mod tests {
         assert_eq!(allocated, 0, "the return that posts the pump allocated");
     }
 
-    /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry, the
-    /// topic and its one sorter.
+    /// The passes of the sorter each kind of sorting makes while the allocations are counted:
+    /// fewer than the places of a ring (`event.ring_capacity`), so that none is let go.
+    const SORTING_PASSES: usize = 4;
+
+    /// The passes of the sorter the facade makes — at the return of a lot of service, at the end
+    /// of a cycle at rest, at the look before a wait — and the word of the wait an emitter reads
+    /// allocate nothing once the ring of the topic is made (`core.md` amendment 64 point 5,
+    /// amendment 66). Fault posed: a table made again at each pass → counted.
+    #[test]
+    fn the_passes_of_the_facade_allocate_nothing_once_the_ring_is_made() {
+        let mut harness = harness();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let Some(topic) = commands.topic("job.finished") else {
+            panic!("the topic is declared");
+        };
+        // Read, so that its events are kept: the test reads what the facade numbered.
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let sorter = HostSorter::taken(&commands)
+            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+        let step = commands.event_sort_interval();
+        let rest = Arc::new(super::ConductorRest::new(commands.clock()));
+        harness.services.events = Some(FacadeSorter {
+            sorter,
+            rest: Arc::clone(&rest),
+        });
+        let emit = || {
+            commands.emit(
+                topic,
+                TrackId::MAIN,
+                t3dd_base::TickIndex(0),
+                t3dd_command::InvocationId::NONE,
+                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+            )
+        };
+        // The first event makes the ring of the topic.
+        assert!(emit(), "the event is emitted");
+        harness.services.sort_events();
+        assert_eq!(heard.all(&commands, 1).len(), 1, "the first event sorted");
+        let mut now = t3dd_base::Nanos::default();
+        let passes = allocation_counter::measure(|| {
+            for _ in 0..SORTING_PASSES {
+                let _emitted = emit();
+                // The pass the return of a lot of service makes.
+                harness.services.sort_events();
+                let _emitted = emit();
+                // One interval later each time: the pass at rest is due.
+                now = now.saturating_add(step);
+                let _next = harness.services.at_cycle_end(now);
+                let _emitted = emit();
+                // The look before a wait without end, its end, and an emitter that reads it.
+                let _bound = harness.services.before_wait(None, false);
+                let _woken = rest.wake_needed();
+                harness.services.after_wait();
+            }
+        });
+        // What the last look left waiting for its interval.
+        harness.services.sort_events();
+        assert_eq!(
+            passes.count_total, 0,
+            "a pass of the facade that sorts the events of a topic whose ring is made allocates"
+        );
+        let sorted = 3 * SORTING_PASSES + 1;
+        assert_eq!(
+            heard.all(&commands, sorted).len(),
+            sorted,
+            "each pass numbered its event"
+        );
+    }
+
+    /// The argument that sets the longest interval between two passes at rest
+    /// (`event.sort_interval_us`, its highest bound): longer than the period of a step, so that
+    /// a conductor in play always waits less than an interval.
+    fn longest_sort_interval() -> String {
+        sort_interval_argument(u64::from(
+            t3dd_command::settings::bounds::EVENT_SORT_INTERVAL_US_MOST,
+        ))
+    }
+
+    /// The argument that sets `event.sort_interval_us` to `us`.
+    fn sort_interval_argument(us: u64) -> String {
+        format!("--set=event.sort_interval_us={us}")
+    }
+
+    /// Fixed (test): how long the emitter of a test in play emits.
+    const EMITTING: Duration = Duration::from_millis(200);
+
+    /// Fixed (test): how long the emitter of a test in play waits between two events.
+    const EMIT_EVERY: Duration = Duration::from_millis(1);
+
+    /// In play, an emitter of events on another thread costs the conductor no cycle: the
+    /// conductor waits less than an interval at each of its waits, and sorts at its end of
+    /// cycle, so that no emitter wakes it (`core.md` amendment 66); every event is sorted all the
+    /// same. Fault posed: the emitter that wakes the conductor whenever it waits → woken for
+    /// events, a cycle each.
+    #[test]
+    fn an_emitter_in_play_wakes_the_conductor_for_no_cycle() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, _folder) =
+            engine_with("emitter-in-play", &[IN_PLAY, &longest_sort_interval()]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("job.progress") else {
+            panic!("the topic is declared");
+        };
+        let mut heard =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let Some(rest) = engine
+            .running
+            .as_ref()
+            .and_then(|running| running.services.events.as_ref())
+            .map(|events| Arc::clone(&events.rest))
+        else {
+            panic!("the facade holds the sorter");
+        };
+        let emitter = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let began = Instant::now();
+                let mut emitted = 0;
+                while began.elapsed() < EMITTING {
+                    if commands.emit(
+                        topic,
+                        TrackId::MAIN,
+                        t3dd_base::TickIndex(0),
+                        t3dd_command::InvocationId::NONE,
+                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                    ) {
+                        emitted += 1;
+                    }
+                    std::thread::sleep(EMIT_EVERY);
+                }
+                if let Some(ask) =
+                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                {
+                    let _first = ask.ask(crate::ExitCause::Asked);
+                }
+                emitted
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        let emitted = emitter
+            .join()
+            .unwrap_or_else(|_| panic!("the emitter ends"));
+        let woken = rest.wakes();
+        let sorted = heard.all(&commands, emitted).len();
+        let _report = engine.stop();
+        assert_eq!(woken, 0, "the emitter woke the conductor in play");
+        assert_eq!(sorted, emitted, "every event emitted is sorted");
+    }
+
+    /// Fixed (test): how long a read of events of a test waits: far past the pass that serves it,
+    /// so that only a read never served waits it whole.
+    const EVENT_WAIT_MS: u64 = 10_000;
+
+    /// Whether the main track of the engine of `commands` sleeps, as `frame.status` says it.
+    fn main_asleep(commands: &t3dd_command::Registry) -> bool {
+        answer(commands, "frame.status", "{}").is_some_and(|status| {
+            status["result"]["tracks"]
+                .as_array()
+                .and_then(|tracks| tracks.first())
+                .is_some_and(|main| main["state"] == "asleep")
+        })
+    }
+
+    /// Without a worker of service, the conductor plays the tasks of the service itself, between
+    /// its cycle and its wait; what one of them emits on its thread — `task.workers.changed`, as
+    /// the pump of the scheduler tells it — wakes nobody: the conductor looks at the events once
+    /// more before it waits, and does not wait past their pass (`core.md` amendment 66). A read
+    /// of the topic that waits, the conductor at rest, is served with the event before its
+    /// deadline. Fault posed: no look at the events before the wait → the conductor waits for a
+    /// wake alone, the read answered at its deadline without its event; seen with the whole
+    /// suite of the crate, while this test alone may have its post wake the conductor once more
+    /// after the play. The look itself is proven by `a_due_of_the_facade_before_the_wait_skips_it`
+    /// (`t3dd_frame`).
+    #[test]
+    fn an_event_a_task_played_by_the_conductor_emits_is_sorted_before_it_waits() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, _folder) = engine_with("played-emits", &["--set=task.service_workers=0"]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("task.workers.changed") else {
+            panic!("the topic is declared");
+        };
+        let _kept = t3dd_command::test_support::Heard::sorted_by_the_host(
+            &commands,
+            &["task.workers.changed"],
+        )
+        .unwrap_or_else(|said| panic!("{said}"));
+        let Some((scheduler, wake)) = engine.running.as_ref().map(|running| {
+            (
+                Arc::clone(&running.scheduler),
+                running.conductor.wake_handle(),
+            )
+        }) else {
+            panic!("the engine runs");
+        };
+        let driver = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let _asleep =
+                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                let mut reader = t3dd_command::test_support::interface_person();
+                let after = commands.read_newest(&[topic], 1).last;
+                let read = format!(
+                    r#"{{"topics":["task.workers.changed"],"after":{after},"wait_ms":{EVENT_WAIT_MS}}}"#
+                );
+                let waits = commands
+                    .call(
+                        &mut reader,
+                        t3dd_command::CallRequest::json("event.read", &read),
+                    )
+                    .ready()
+                    .is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending);
+                let asked = Instant::now();
+                // A task of the service, which no worker plays: the conductor, woken by a wake that
+                // asks no lot, plays it on its thread before its next wait.
+                let emitter = Arc::clone(&commands);
+                let posted = scheduler.spawn_boxed(
+                    t3dd_tasks::Band::Service,
+                    t3dd_tasks::TaskTraits::default(),
+                    Box::new(move |_context| {
+                        let _emitted = emitter.emit(
+                            topic,
+                            TrackId::MAIN,
+                            t3dd_base::TickIndex(0),
+                            t3dd_command::InvocationId::NONE,
+                            [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                        );
+                    }),
+                );
+                wake.wake();
+                let answer = posted.ok().and_then(|_task| {
+                    let mut answer = None;
+                    // Past its deadline the read is answered all the same: past twice, never.
+                    let _came = until_within(
+                        Duration::from_millis(EVENT_WAIT_MS).saturating_mul(2),
+                        TEST_PAUSE,
+                        &mut || {
+                            answer = commands.service_waits(&mut reader).first().map(|envelope| {
+                                t3dd_command::test_support::envelope_json(&commands, envelope)
+                            });
+                            answer.is_some()
+                        },
+                    );
+                    answer
+                });
+                let waited = asked.elapsed();
+                if let Some(ask) =
+                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                {
+                    let _first = ask.ask(crate::ExitCause::Asked);
+                }
+                (waits, answer, waited)
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        let (waits, answer, waited) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let _report = engine.stop();
+        assert!(waits, "the read waits");
+        let Some(answer) = answer else {
+            panic!("the task was refused, or the read never answered");
+        };
+        assert_eq!(
+            answer["result"]["events"].as_array().map(Vec::len),
+            Some(1),
+            "the read answered after {waited:?}: {answer}"
+        );
+        assert!(
+            waited < Duration::from_millis(EVENT_WAIT_MS),
+            "the read answered at its deadline: {waited:?}"
+        );
+    }
+
+    /// Fixed (test): how long the task of a test holds the one worker of the frame, a lot of
+    /// steps out meanwhile.
+    const HELD_FRAME: Duration = Duration::from_millis(200);
+
+    /// Fixed (test): the most waits a stop of a test may skip while a lot it awaits is out:
+    /// far under what a wait skipped at each turn makes in `HELD_FRAME` (hundreds of thousands),
+    /// far over what a stop that waits makes.
+    const STOP_SKIPS_MOST: u64 = 1_000;
+
+    /// The count `field` of the conductor of `commands`, as `frame.status` says it: the one
+    /// reader of the counts of the conductor of these tests.
+    fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
+        answer(commands, "frame.status", "{}").and_then(|status| {
+            let count = &status["result"]["conductor"][field];
+            count
+                .as_str()
+                .and_then(|text| text.parse().ok())
+                .or_else(|| count.as_u64())
+        })
+    }
+
+    /// The drain of the stop, while a lot is out and an emitter on another thread keeps the mark
+    /// « something waits for the sorter » raised, waits between its turns: the pass due is made
+    /// at the look before the wait, never asked of a cycle that the drain does not run
+    /// (`core.md` amendment 66). Fault posed: the look before the wait that asks a cycle for a
+    /// pass due → each turn of the drain skips its wait, a core at work until the lot is back.
+    #[test]
+    fn a_stop_with_a_lot_out_and_events_waiting_never_turns_empty() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut engine, _folder) =
+            engine_with("drain-events", &[IN_PLAY, "--set=task.frame_workers=1"]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("job.progress") else {
+            panic!("the topic is declared");
+        };
+        let _kept =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let Some(scheduler) = engine
+            .running
+            .as_ref()
+            .map(|running| Arc::clone(&running.scheduler))
+        else {
+            panic!("the engine runs");
+        };
+        let ran = Arc::new(AtomicBool::new(true));
+        let emitter = {
+            let (commands, ran) = (Arc::clone(&commands), Arc::clone(&ran));
+            std::thread::spawn(move || {
+                // Runs on, the stop of the run asked, until the run returned.
+                let held = Arc::new(AtomicBool::new(false));
+                let holding = Arc::clone(&held);
+                let posted = scheduler.spawn_boxed(
+                    t3dd_tasks::Band::Frame,
+                    t3dd_tasks::TaskTraits::default(),
+                    Box::new(move |_context| {
+                        holding.store(true, Ordering::Release);
+                        std::thread::sleep(HELD_FRAME);
+                    }),
+                );
+                assert!(posted.is_ok(), "the task that holds the worker is posted");
+                let began = Instant::now();
+                let _held = until_within(HELD_FRAME, TEST_PAUSE, &mut || {
+                    held.load(Ordering::Acquire)
+                        && conductor_count(&commands, "in_flight").is_some_and(|out| out > 0)
+                });
+                let mut asked = false;
+                while ran.load(Ordering::Acquire) {
+                    if !asked && began.elapsed() >= HELD_FRAME / 4 {
+                        asked = true;
+                        if let Some(ask) =
+                            t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                        {
+                            let _first = ask.ask(crate::ExitCause::Asked);
+                        }
+                    }
+                    let _emitted = commands.emit(
+                        topic,
+                        TrackId::MAIN,
+                        t3dd_base::TickIndex(0),
+                        t3dd_command::InvocationId::NONE,
+                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                    );
+                    std::thread::yield_now();
+                }
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        ran.store(false, Ordering::Release);
+        assert!(emitter.join().is_ok(), "the emitter ends");
+        let report = engine.stop();
+        let Some(status) = report.conductor else {
+            panic!("the conductor gave its last counts");
+        };
+        assert!(
+            status.tally.sleeps_skipped <= STOP_SKIPS_MOST,
+            "{} waits skipped: the drain turned empty",
+            status.tally.sleeps_skipped
+        );
+    }
+
+    /// Fixed (test): the interval between two passes at rest of a test at rest
+    /// (`event.sort_interval_us`): long beside a cycle and beside the lateness of a wake of the
+    /// system, so that cycles are counted in intervals.
+    const REST_INTERVAL: Duration = Duration::from_millis(50);
+
+    /// Fixed (test): how long the emitter without end of a test at rest emits: twenty intervals.
+    const RELENTLESS: Duration = Duration::from_secs(1);
+
+    /// Fixed (test): the cycles beyond one an interval a test at rest allows: the first pass,
+    /// the last, a wake of the journal or of the pressure meanwhile.
+    const REST_CYCLES_MARGIN: u64 = 4;
+
+    /// The cycles of the conductor of `commands`, as `frame.status` says them.
+    fn cycles_of(commands: &t3dd_command::Registry) -> u64 {
+        conductor_count(commands, "cycles")
+            .unwrap_or_else(|| panic!("frame.status says the cycles"))
+    }
+
+    /// At rest, an emitter on another thread that never stops costs the conductor one cycle an
+    /// interval (`core.md` amendment 66 point 10): its wait without end is bounded by the end of
+    /// the interval of the last pass, and no emitter wakes it before. Fault posed: the wait left
+    /// without end and the word as it was → a wake and two cycles an interval.
+    #[test]
+    fn an_emitter_without_end_at_rest_costs_one_cycle_an_interval() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let interval =
+            sort_interval_argument(u64::try_from(REST_INTERVAL.as_micros()).unwrap_or(u64::MAX));
+        let (mut engine, _folder) = engine_with("relentless-at-rest", &[&interval]);
+        let commands = commands_of(&engine);
+        let Some(topic) = commands.topic("job.progress") else {
+            panic!("the topic is declared");
+        };
+        let _kept =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.progress"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let driver = {
+            let commands = Arc::clone(&commands);
+            std::thread::spawn(move || {
+                let _asleep =
+                    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || main_asleep(&commands));
+                let before = cycles_of(&commands);
+                let began = Instant::now();
+                while began.elapsed() < RELENTLESS {
+                    let _emitted = commands.emit(
+                        topic,
+                        TrackId::MAIN,
+                        t3dd_base::TickIndex(0),
+                        t3dd_command::InvocationId::NONE,
+                        [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+                    );
+                }
+                let cycles = cycles_of(&commands) - before;
+                let ran = began.elapsed();
+                if let Some(ask) =
+                    t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+                {
+                    let _first = ask.ask(crate::ExitCause::Asked);
+                }
+                (cycles, ran)
+            })
+        };
+        let _run = engine
+            .run()
+            .unwrap_or_else(|error| panic!("the run: {}", crate::error_text(&error)));
+        let (cycles, ran) = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
+        let _report = engine.stop();
+        let intervals = u64::try_from(ran.as_micros() / REST_INTERVAL.as_micros()).unwrap_or(0);
+        assert!(
+            cycles <= intervals + REST_CYCLES_MARGIN,
+            "{cycles} cycles in {ran:?}, more than one an interval ({intervals})"
+        );
+    }
+
+    /// A wait until an instant at rest, while the interval of the last pass runs, is said to the
+    /// emitters as it is: an event emitted just after the look before that wait, when the wait
+    /// ends past an interval from it, wakes the conductor, so that the event is sorted within
+    /// an interval at rest (`core.md` amendment 66 point 6). Fault posed: the word « not
+    /// waiting » for a wait that ends within an interval of the end of the interval of the last
+    /// pass → no wake, the event sorted at the end of the wait, past an interval.
+    #[test]
+    fn an_event_after_the_look_before_a_wait_is_served_within_the_interval() {
+        let mut harness = harness();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let Some(topic) = commands.topic("job.finished") else {
+            panic!("the topic is declared");
+        };
+        let _kept =
+            t3dd_command::test_support::Heard::sorted_by_the_host(&commands, &["job.finished"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let sorter = HostSorter::taken(&commands)
+            .unwrap_or_else(|error| panic!("the sorter: {}", crate::error_text(&error)));
+        let rest = Arc::new(super::ConductorRest::new(commands.clock()));
+        harness.services.events = Some(FacadeSorter {
+            sorter,
+            rest: Arc::clone(&rest),
+        });
+        let emit = || {
+            commands.emit(
+                topic,
+                TrackId::MAIN,
+                t3dd_base::TickIndex(0),
+                t3dd_command::InvocationId::NONE,
+                [1; t3dd_command::EVENT_PAYLOAD_WORDS],
+            )
+        };
+        // A pass at rest at the look before a wait: its interval runs from now.
+        assert!(emit(), "the event is emitted");
+        let Some(next) = harness.services.before_wait(None, false) else {
+            panic!("the wait without end is bounded by the interval of the pass");
+        };
+        harness.services.after_wait();
+        // A wait that ends within an interval of `next`, half an interval past it: past an
+        // interval from now.
+        let interval = commands.event_sort_interval();
+        let until = next.saturating_add(NanoDuration(interval.0 / 2));
+        assert_eq!(
+            harness.services.before_wait(Some(until), false),
+            None,
+            "no event waits: the wait is the conductor's"
+        );
+        assert!(emit(), "the event is emitted");
+        let woken = rest.wake_needed();
+        harness.services.after_wait();
+        assert!(
+            woken,
+            "the emitter wakes a wait that would hold its event past an interval"
+        );
+    }
+
+    /// The listener of `engine.stopped_on_panic` on the registry of a harness: its registry and
+    /// what it heard there (`Heard`, which fails the test on an event lost).
     struct PanicsHeard {
         commands: Arc<t3dd_command::Registry>,
-        topic: t3dd_command::TopicId,
-        sorter: t3dd_command::EventSorter,
+        heard: t3dd_command::test_support::Heard,
     }
 
     impl PanicsHeard {
-        /// Subscribes to `engine.stopped_on_panic` on the registry of `harness`.
+        /// Subscribes to `engine.stopped_on_panic` on the registry of `harness`; a topic not
+        /// declared, the subscription refused or the sorter taken fails the test.
         fn of(harness: &Harness) -> Self {
             let commands = Arc::clone(&harness.services.recipes.commands);
-            let topic = commands
-                .topic("engine.stopped_on_panic")
-                .unwrap_or_else(|| panic!("the topic is declared"));
-            let _subscribed = commands.subscribe(t3dd_command::SourceId::live(1), &[topic]);
-            let sorter = commands
-                .event_sorter()
-                .unwrap_or_else(|| panic!("the sorter is taken"));
-            Self {
-                commands,
-                topic,
-                sorter,
-            }
+            let heard =
+                t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                    .unwrap_or_else(|said| panic!("{said}"));
+            Self { commands, heard }
         }
 
         /// What `engine.stopped_on_panic` told after `outcome` of a run of `owner` came back to
@@ -2487,18 +4006,13 @@ mod tests {
             harness: &mut Harness,
             owner: RunOwner,
             outcome: RunOutcome,
-        ) -> (
-            Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]>,
-            Option<crate::ExitCause>,
-        ) {
+        ) -> (Vec<t3dd_command::EventPayload>, Option<crate::ExitCause>) {
             harness.services.run_failed(owner, outcome);
-            self.commands.sort_events(&mut self.sorter);
             let told = self
-                .commands
-                .read_events(&[self.topic], 0, PANICS_READ_AT_MOST)
-                .events
-                .iter()
-                .map(|event| event.payload)
+                .heard
+                .all(&self.commands, PANICS_READ_AT_MOST)
+                .into_iter()
+                .map(|(_, words)| words)
                 .collect();
             let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&self.commands)
                 .and_then(crate::engine_commands::StopAsk::take);
@@ -2528,13 +4042,13 @@ mod tests {
         assert_eq!(other, (Vec::new(), None), "another track stops nothing");
         let fault = heard.after(
             &mut harness,
-            RunOwner::Track(MAIN),
+            RunOwner::Track(TrackId::MAIN),
             failed(NodeOrigin::Template, t3dd_tasks::codes::JOB_PANICKED),
         );
         assert_eq!(fault, (Vec::new(), None), "another fault stops nothing");
         let (told, asked) = heard.after(
             &mut harness,
-            RunOwner::Track(MAIN),
+            RunOwner::Track(TrackId::MAIN),
             failed(NodeOrigin::Template, t3dd_tasks::graph_codes::NODE_PANICKED),
         );
         assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
@@ -2579,7 +4093,7 @@ mod tests {
         let mut heard = PanicsHeard::of(&harness);
         let (told, asked) = heard.after(
             &mut harness,
-            RunOwner::Track(MAIN),
+            RunOwner::Track(TrackId::MAIN),
             RunOutcome::Failed {
                 node: "game.moves",
                 origin: NodeOrigin::System,
@@ -2596,6 +4110,98 @@ mod tests {
                 crate::engine_commands::PANIC_OF_THE_APPLICATION
             )],
             "told once, from a system of the application: {told:?}"
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = stop` wakes the conductor at rest, and
+    /// its next look at what the main track waits for reads it and stops the engine: told once,
+    /// from a worker, the stop on the panic asked; a look after reads nothing more. No lot comes
+    /// back, so that the pump of the scheduler is never posted (`core.md` amendment 55, decision
+    /// of the maintainer of 2026-12-10). Faults posed: the panic not read at the look → nothing
+    /// told; no wake for a panic → the conductor asleep is never woken.
+    #[test]
+    fn a_worker_panic_wakes_the_conductor_whose_next_look_stops_the_engine() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"stop\"\n",
+        );
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard =
+            t3dd_command::test_support::Heard::of(&commands, &["engine.stopped_on_panic"])
+                .unwrap_or_else(|said| panic!("{said}"));
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = scheduler.stopping_worker_panic_count();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        assert!(
+            harness.counter.wakes(before + 1) > before,
+            "the conductor at rest is woken by the panic"
+        );
+        assert!(
+            scheduler.stopping_worker_panic_count() > panics,
+            "the panic is counted before the wake"
+        );
+        let _demand = harness.services.pending(TrackId::MAIN);
+        let told: Vec<_> = heard
+            .all(&commands, PANICS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words[0])
+            .collect();
+        assert_eq!(
+            told,
+            [crate::engine_commands::FROM_A_WORKER],
+            "told once, from a worker"
+        );
+        let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&commands)
+            .and_then(crate::engine_commands::StopAsk::take);
+        assert_eq!(asked, Some(crate::ExitCause::StoppedOnPanic));
+        let _again = harness.services.pending(TrackId::MAIN);
+        assert_eq!(
+            heard.all(&commands, PANICS_READ_AT_MOST).len(),
+            1,
+            "a look after reads nothing more"
+        );
+        assert!(
+            !crate::tasks::upkeep::pump_posted(),
+            "the pump of the scheduler was never posted"
+        );
+    }
+
+    /// A panic of a worker under `task.panic.on_system = suspend` stops nothing, and leaves the
+    /// conductor at rest: no wake for it, so that a task that panics at each pass never keeps
+    /// the host from its rest (DEC-080); counted all the same. Fault posed: the host woken for
+    /// every panic → one wake.
+    #[test]
+    fn a_worker_panic_under_suspend_leaves_the_conductor_at_rest() {
+        let harness = harness_with(
+            "\"task.service_class\" = \"standard\"\n\"task.panic.on_system\" = \"suspend\"\n",
+        );
+        let scheduler = Arc::clone(&harness.services.scheduler);
+        let before = harness.counter.wakes(0);
+        let panics = || {
+            let status = scheduler.status();
+            status.worker_panics_application + status.worker_panics_engine
+        };
+        let before_panic = panics();
+        let posted = scheduler.spawn_boxed(
+            t3dd_tasks::Band::Frame,
+            t3dd_tasks::TaskTraits::default(),
+            Box::new(|_context| panic!("the trial panic of a worker")),
+        );
+        assert!(posted.is_ok(), "the task that panics is posted");
+        wait_until(
+            || panics() != before_panic,
+            "the panic of the worker",
+            TEST_WAIT_LIMIT,
+        );
+        assert_eq!(
+            harness.counter.wakes(0),
+            before,
+            "the conductor at rest is not woken by a panic that stops nothing"
         );
     }
 
@@ -2649,12 +4255,566 @@ mod tests {
             catch_unwind(AssertUnwindSafe(|| apply_body(job))).is_err(),
             "the trial application panicked"
         );
-        let stopper = std::thread::spawn(move || applying.stop());
-        let began = Instant::now();
-        while !stopper.is_finished() && began.elapsed() < MARGIN {
-            std::thread::sleep(LOOK);
-        }
-        assert!(stopper.is_finished(), "the stop returned");
+        let stopper = std::thread::spawn(move || applying.stop(&mut || false));
+        wait_until(|| stopper.is_finished(), "the stop returned", MARGIN);
         drop(stopper.join());
+    }
+
+    /// Fixed (test): the most events of `world.track.*` a test reads.
+    const TRACK_EVENTS_READ_AT_MOST: usize = 8;
+
+    impl Harness {
+        /// The facade makes worlds born on tracks of their own, as the start gives it: the rules
+        /// of the main world, the rate of the main track.
+        fn births_on(&mut self) {
+            let rate = main_rate(self.settings.registry());
+            let name = t3dd_collections::intern("born")
+                .unwrap_or_else(|refused| panic!("the name of the track: {refused:?}"));
+            let spec = t3dd_frame::track::TrackSpec {
+                name,
+                rate,
+                step_mode: t3dd_frame::clock::StepMode::Fixed,
+                paused: true,
+                role: t3dd_frame::track::TrackRole::Authority,
+            };
+            let main = t3dd_base::test_support::name_key("main");
+            self.services.births = Some(WorldBirths::new(
+                self.asks(),
+                (*self.world.rules(), spec),
+                main,
+                name,
+            ));
+        }
+
+        /// The asks of the births of the harness.
+        fn asks(&self) -> Arc<TrackAsks> {
+            match t3dd_command::published::<Arc<TrackAsks>>(&self.sink.commands) {
+                Some(asks) => Arc::clone(asks),
+                None => panic!("a host with a conductor publishes the asks of the births"),
+            }
+        }
+
+        /// A track asked by `world.track.open`, as its handler deposits it: the lot of the main
+        /// track takes the request, its return posts the preparation, whose end raises the
+        /// board; the next lot of the main track carries the birth, given back with `made`
+        /// written to it, as node S2 and the conductor write it.
+        fn born(&mut self, made: impl FnOnce(&mut TrackBirth)) {
+            self.born_asked(None, None, made);
+        }
+
+        /// The same, the birth asked at `rate` and under `name`.
+        fn born_asked(
+            &mut self,
+            rate: Option<t3dd_base::Rate>,
+            name: Option<t3dd_base::NameKey>,
+            made: impl FnOnce(&mut TrackBirth),
+        ) {
+            assert!(self.asks().ask(rate, name).is_some(), "the birth is asked");
+            let mut main = self.carried();
+            let Some(birth) = main.births.first_mut() else {
+                panic!("the birth travels in the lot");
+            };
+            made(birth);
+            self.services.give_back(main);
+        }
+
+        /// The lot of the main track that carries the birth asked last, prepared: taken, not
+        /// given back.
+        fn carried(&mut self) -> ServiceBundle {
+            let main = self.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+            assert!(main.births.is_empty(), "not prepared yet");
+            self.services.give_back(main);
+            assert!(
+                self.raised(ModuleDemand::TRACKS, MARGIN),
+                "the preparation ended"
+            );
+            assert!(
+                self.services
+                    .pending(TrackId::MAIN)
+                    .contains(ServiceDemand::TRACKS),
+                "the lot of the main track asked"
+            );
+            let mut main = self.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+            assert_eq!(main.births.len(), 1, "the birth travels in the lot");
+            let Some(birth) = main.births.first_mut() else {
+                panic!("the birth travels in the lot");
+            };
+            assert!(
+                birth.graphs.step.is_some() && birth.graphs.service.is_some(),
+                "born with its two graphs"
+            );
+            main
+        }
+
+        /// A birth made at `OTHER` by node S2, its values resolved there.
+        fn born_at_other(&mut self) {
+            let _copies = self.settings.registry_mut().track_born(OTHER, None, None);
+            self.born(|birth| birth.place = Some(OTHER))
+        }
+
+        /// Whether the host holds the world of `track`.
+        fn holds(&self, track: TrackId) -> bool {
+            self.services
+                .host
+                .as_deref()
+                .is_some_and(|host| host.holds_world_graph(track))
+        }
+
+        /// The mode `written` written to the track of `track` at the lot of the settings of the
+        /// instant `at`: the recipes of the worlds other than the main one node S3 built then.
+        fn mode_written(&mut self, track: TrackId, written: AuthorityCheck, at: u64) -> u32 {
+            let write = t3dd_settings::test_support::session_write(
+                EcsAuthoritySettings::CHECK,
+                Address::Track(TrackName::Id(track)),
+                written.to_value(),
+            );
+            self.settings_lot(at, Some(write)).world_recipes_built
+        }
+    }
+
+    /// A world asked by `world.track.open` is prepared in the background, carried to node S2 by
+    /// the lot of the main track, and held by the host at the return of that lot
+    /// (`docs/design/core.md` amendment 59); `world.track.opened` says the track born.
+    #[test]
+    fn a_birth_is_carried_by_the_main_lot_and_held() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born_at_other();
+        assert!(harness.holds(OTHER), "the world born is held");
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        assert_eq!(told, vec![[1, u64::from(OTHER.to_raw()), 0, 0, 0, 0]]);
+    }
+
+    /// A world born follows the waits `step_graph` of its track: a mode written to its track
+    /// builds the recipe of its graph of steps, as for any world the host holds
+    /// (`docs/design/ecs.md` amendment 57).
+    #[test]
+    fn a_world_born_follows_its_step_graph_waits() {
+        let mut harness = harness();
+        harness.births_on();
+        harness.born_at_other();
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 1);
+    }
+
+    /// A birth refused at node S2 is never held: the place it never took holds no world, and
+    /// `world.track.opened` says the refusal.
+    #[test]
+    fn a_birth_refused_is_never_held() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        // Refused at node S2: its place stays written, never taken.
+        harness.born(|birth| {
+            birth.place = Some(OTHER);
+            birth.refused = Some(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::TRACK_LIMIT,
+                t3dd_base::message!("the trial table is full"),
+            ));
+        });
+        assert!(!harness.holds(OTHER));
+        assert_eq!(
+            harness
+                .services
+                .host
+                .as_deref()
+                .map(ModuleHost::worlds_held),
+            Some(0)
+        );
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words[1])
+            .collect();
+        assert_eq!(told, vec![u64::MAX], "said refused");
+    }
+
+    /// The world of a track the conductor removed is let go by the host, at once when the host
+    /// is home, at the return of the lot of the main track when it is lent
+    /// (`docs/design/core.md` amendment 59): it builds no recipe more, so that no common value
+    /// waits for its graphs and no `Reloaded` is held back for it (`docs/design/ecs.md` amendment
+    /// 57 point 5); `world.track.closed` says it.
+    #[test]
+    fn a_world_removed_holds_back_no_reloaded() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born_at_other();
+        assert!(harness.holds(OTHER));
+        // Removed while the host is lent: let go at the return of the lot.
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.track_removed(OTHER);
+        harness.services.give_back(main);
+        assert!(!harness.holds(OTHER), "let go once the host is home");
+        // A wait of its track moves nothing: no recipe is built for it.
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 0);
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        assert_eq!(told, vec![[u64::from(OTHER.to_raw()), 1, 0, 0, 0, 0]]);
+    }
+
+    /// A track asked at another rate than the main track's is born at it: its description
+    /// carries the rate asked, which its clock steps at (`docs/design/core.md` amendment 59).
+    #[test]
+    fn a_track_born_at_another_rate_steps_at_it() {
+        let mut harness = harness();
+        harness.births_on();
+        let main_rate = main_rate(harness.settings.registry());
+        let asked = t3dd_base::Rate::whole(main_rate.num() / main_rate.den() / 2);
+        assert_ne!(asked, main_rate);
+        let mut born_at = None;
+        harness.born_asked(Some(asked), None, |birth| {
+            born_at = Some(birth.spec.rate);
+            birth.place = Some(OTHER);
+        });
+        assert_eq!(born_at, Some(asked), "born at the rate asked");
+        // Its steps last twice the main track's, to the nanosecond each is rounded to.
+        let step = t3dd_frame::clock::SimStep::of_rate(asked).duration_ns;
+        let main_step = t3dd_frame::clock::SimStep::of_rate(main_rate).duration_ns;
+        assert!(
+            step.abs_diff(main_step * 2) <= 1,
+            "its steps last {step} ns, the main track's {main_step} ns"
+        );
+    }
+
+    /// A name a living track holds is refused to a new track: `world.track.opened` says the
+    /// refusal and its code, and nothing is prepared for it (`docs/design/core.md` amendment 59).
+    #[test]
+    fn a_name_taken_is_refused() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let name = t3dd_base::test_support::name_key("preview");
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, Some(name), None);
+        harness.born_asked(None, Some(name), |birth| birth.place = Some(OTHER));
+        assert!(harness.holds(OTHER));
+        // The same name again, while the track lives.
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        assert!(
+            !harness.raised(ModuleDemand::TRACKS, NO_WAKE_WAIT),
+            "nothing prepared"
+        );
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert!(main.births.is_empty(), "no birth carried");
+        harness.services.give_back(main);
+        let told: Vec<_> = heard
+            .all(&commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| (words[1], words[2]))
+            .collect();
+        let taken = code_head(Some(TRACK_NAME_TAKEN));
+        assert_eq!(
+            told,
+            vec![(u64::from(OTHER.to_raw()), 0), (u64::MAX, taken)],
+            "born, then refused by its code"
+        );
+    }
+
+    /// The words of every event `heard` heard on `commands` since it subscribed.
+    fn heard_words(
+        heard: &mut t3dd_command::test_support::Heard,
+        commands: &t3dd_command::Registry,
+    ) -> Vec<t3dd_command::EventPayload> {
+        heard
+            .all(commands, TRACK_EVENTS_READ_AT_MOST)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect()
+    }
+
+    /// Two births asked before the recipe of the launch — the host builds no graph — are both
+    /// answered refused: the first refused never leaves the next one waiting (`core.md`
+    /// amendment 59).
+    #[test]
+    fn births_asked_before_the_launch_are_all_answered() {
+        let mut harness = harness_launched("\"task.service_class\" = \"standard\"\n", &[], false);
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        for _ in 0..2 {
+            assert!(harness.asks().ask(None, None).is_some());
+        }
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        let refused = (
+            u64::MAX,
+            code_head(Some(t3dd_module::codes::WORLD_NOT_HELD)),
+        );
+        assert_eq!(told, vec![refused, refused], "both answered");
+    }
+
+    /// A birth a lot refused before it ran gives back untouched — no place, no refusal — goes
+    /// with the next lot of the main track, never said refused (`core.md` amendment 59).
+    #[test]
+    fn a_birth_given_back_untouched_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        harness.born(|_untouched| {});
+        assert!(
+            heard_words(&mut heard, &commands).is_empty(),
+            "nothing said"
+        );
+        let mut main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1, "the birth goes again");
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, None, None);
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        harness.services.give_back(main);
+        assert!(harness.holds(OTHER));
+        assert_eq!(
+            heard_words(&mut heard, &commands)
+                .into_iter()
+                .map(|words| words[1])
+                .collect::<Vec<_>>(),
+            vec![u64::from(OTHER.to_raw())]
+        );
+    }
+
+    /// A world held at its birth is compared once with the registry: a mode of authority its
+    /// track resolves that is not the one its graphs were compiled for — a value written before
+    /// it was held — makes its recipe due at the next node S3, as a count of passes moved since
+    /// its target was copied would (`core.md` amendment 59).
+    #[test]
+    fn a_world_held_at_its_birth_is_compared_once() {
+        let mut harness = harness();
+        harness.births_on();
+        let _copies = harness
+            .settings
+            .registry_mut()
+            .track_born(OTHER, None, None);
+        // Written before the world is held: no world takes it then.
+        assert_eq!(harness.mode_written(OTHER, AuthorityCheck::Remote, 1), 0);
+        harness.born(|birth| birth.place = Some(OTHER));
+        assert!(harness.holds(OTHER));
+        assert_eq!(harness.settings_lot(2, None).world_recipes_built, 1);
+        // Once: a pass more builds nothing.
+        assert_eq!(harness.settings_lot(3, None).world_recipes_built, 0);
+    }
+
+    /// A preparation whose post the scheduler refuses for a while gives its birth back: it is
+    /// prepared at the next post, never lost (`core.md` amendment 59).
+    #[test]
+    fn a_preparation_refused_for_a_while_is_posted_again() {
+        let mut harness = harness();
+        harness.births_on();
+        harness.services.trial.posts_refused = 1;
+        assert!(harness.asks().ask(None, None).is_some());
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        assert!(
+            !harness.raised(ModuleDemand::TRACKS, NO_WAKE_WAIT),
+            "nothing prepared: the post was refused"
+        );
+        // The next return of the main lot posts it again.
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::MODULES);
+        harness.services.give_back(main);
+        assert!(
+            harness.raised(ModuleDemand::TRACKS, MARGIN),
+            "prepared at the next post"
+        );
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1);
+        harness.services.give_back(main);
+    }
+
+    /// The births a lot of the main track carried, back without the host, are answered — the
+    /// world born, not held — and nothing is kept for them (`core.md` amendment 59).
+    #[test]
+    fn births_back_without_the_host_are_answered() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert!(harness.asks().ask(None, None).is_some());
+        let mut main = harness.carried();
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        let host = main.load.take();
+        harness.services.give_back(main);
+        assert_eq!(
+            heard_words(&mut heard, &commands)
+                .into_iter()
+                .map(|words| (words[1], words[2]))
+                .collect::<Vec<_>>(),
+            vec![(
+                u64::from(OTHER.to_raw()),
+                code_head(Some(t3dd_module::codes::WORLD_NOT_HELD))
+            )]
+        );
+        // The host back with a later lot: nothing more is said, nothing held.
+        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        let after = heard_words(&mut heard, &commands);
+        assert_eq!(after.len(), 1, "nothing more said: {after:?}");
+        assert!(!harness.holds(OTHER));
+    }
+
+    /// A removal asked twice before it ends is handed to one lot and answered once; ended, it may
+    /// be asked again (`core.md` amendment 59).
+    #[test]
+    fn a_close_asked_twice_is_answered_once() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let board = harness.board();
+        assert!(board.ask_track_close(OTHER));
+        let mut main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1);
+        assert!(!board.ask_track_close(OTHER), "asked already, not ended");
+        // The conductor refuses it: a track it does not hold.
+        if let Some(removal) = main.removals.first_mut() {
+            removal.refused = Some(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::UNKNOWN_TRACK,
+                t3dd_base::message!("no such track"),
+            ));
+        }
+        harness.services.give_back(main);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert!(main.removals.is_empty(), "handed once");
+        harness.services.give_back(main);
+        assert_eq!(heard_words(&mut heard, &commands).len(), 1, "answered once");
+        assert!(board.ask_track_close(OTHER), "ended: asked again");
+    }
+
+    /// A birth a lot of the main track brings back without the host, and without having
+    /// reached node S2 — no place, no refusal — goes with the next lot, never said refused
+    /// (`core.md` amendment 59).
+    #[test]
+    fn a_birth_back_untouched_without_the_host_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        assert!(harness.asks().ask(None, None).is_some());
+        let mut main = harness.carried();
+        let host = main.load.take();
+        harness.services.give_back(main);
+        assert!(
+            heard_words(&mut heard, &commands).is_empty(),
+            "nothing said"
+        );
+        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.births.len(), 1, "the birth goes again");
+        harness.services.give_back(main);
+    }
+
+    /// A track born in a lot back without the host holds its name: a birth asked under that
+    /// name is refused (`core.md` amendment 59).
+    #[test]
+    fn a_name_born_without_the_host_is_taken() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.opened"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let name = t3dd_base::test_support::name_key("preview");
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let mut main = harness.carried();
+        if let Some(birth) = main.births.first_mut() {
+            birth.place = Some(OTHER);
+        }
+        let host = main.load.take();
+        harness.services.give_back(main);
+        let mut back = ServiceBundle::new(TrackId::MAIN, ServiceDemand::NONE);
+        back.load = host;
+        harness.services.give_back(back);
+        assert!(harness.asks().ask(None, Some(name)).is_some());
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| (words[1], words[2]))
+            .collect();
+        assert_eq!(
+            told,
+            vec![
+                (
+                    u64::from(OTHER.to_raw()),
+                    code_head(Some(t3dd_module::codes::WORLD_NOT_HELD))
+                ),
+                (u64::MAX, code_head(Some(TRACK_NAME_TAKEN)))
+            ]
+        );
+    }
+
+    /// A removal a lot brings back neither accepted nor refused — a lot that never reached the
+    /// look of the conductor — is handed to the next lot, never left asked for ever
+    /// (`core.md` amendment 59).
+    #[test]
+    fn a_removal_back_unlooked_at_goes_again() {
+        let mut harness = harness();
+        harness.births_on();
+        assert!(harness.board().ask_track_close(OTHER));
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1);
+        harness.services.give_back(main);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1, "handed again");
+        harness.services.give_back(main);
+    }
+
+    /// The removals of tracks the conductor said while the host was lent are said in the order
+    /// it said them (`core.md` amendment 59).
+    #[test]
+    fn removals_are_said_in_their_order() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let mut heard = t3dd_command::test_support::Heard::of(&commands, &["world.track.closed"])
+            .unwrap_or_else(|said| panic!("{said}"));
+        let third = TrackId::from_raw(2);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        harness.services.track_removed(OTHER);
+        harness.services.track_removed(third);
+        harness.services.give_back(main);
+        let told: Vec<_> = heard_words(&mut heard, &commands)
+            .into_iter()
+            .map(|words| words[0])
+            .collect();
+        assert_eq!(
+            told,
+            vec![u64::from(OTHER.to_raw()), u64::from(third.to_raw())]
+        );
     }
 }

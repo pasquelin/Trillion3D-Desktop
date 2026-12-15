@@ -3,6 +3,7 @@
 //! (`docs/design/frame.md` §3.3, §3.6, §12). The conductor is played by the test: it wakes
 //! when told, plans a lot, and the lot ends at once.
 
+use t3dd_base::Fnv;
 use t3dd_base::{NS_PER_MS, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
@@ -11,7 +12,6 @@ use t3dd_frame::clock::{
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
-use t3dd_reflect::shape::Fnv;
 
 /// The settings of a clock at `rate`, at the declared defaults (every catch-up limit `auto`),
 /// at `speed`.
@@ -20,7 +20,7 @@ fn settings(rate: Rate, speed: SimSpeed) -> ClockSettings {
     ClockSettings {
         speed,
         ..defaults
-            .track_clock()
+            .track_clock
             .clock_settings(defaults.clock_mode, rate, None)
     }
 }
@@ -269,9 +269,7 @@ fn segment_index_never_grows() {
     // The limits back to `auto`, and the rate from 120 to 240: the derived limits double
     // (8 to 16 steps per lot), but only from the reload of the clock and the ring.
     let doubled = Rate::whole(240);
-    let derived = FrameSettings::default()
-        .track_clock()
-        .catchup_limits(doubled);
+    let derived = FrameSettings::default().track_clock.catchup_limits(doubled);
     assert_eq!(derived.max_ticks_per_job, 16);
     index.steps.clear();
     let largest = stalled(&mut clock, &mut index, 3_000, 150);

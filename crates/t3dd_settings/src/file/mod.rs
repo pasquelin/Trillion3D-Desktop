@@ -39,7 +39,7 @@ use core::cell::{Cell, OnceCell};
 use core::fmt;
 
 use t3dd_base::ErrorCode;
-use t3dd_command::StorageError;
+use t3dd_command::{StorageError, StoragePath, StorageRoot};
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
@@ -51,9 +51,12 @@ use crate::source::{FileError, FilePosition};
 
 #[cfg(feature = "author-files")]
 pub use author::{
-    FileEdit, FileSection, edit_settings_file, merge_conflicts, migrate_settings_file,
-    new_settings_file, parse_settings_file, schema_directive,
+    AuthorValue, FileEdit, FileSection, NewAuthorFile, author_values_text, edit_settings_file,
+    merge_conflicts, migrate_settings_file, new_settings_file, parse_settings_file,
+    schema_directive,
 };
+#[cfg(feature = "author-files")]
+pub(crate) use author::{new_profile_table_key, written_inline};
 pub use command_line::{
     ArgumentError, CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, SettingsFileArgument,
     SettingsFileFormat, flag_value, read_command_line, settings_file_format,
@@ -67,7 +70,7 @@ pub use player::{
 pub(crate) use player::{parse_player_file_keeping, source_of};
 pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
-    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today,
+    origin_of, read_settings_text, set_aside_unreadable, stamp_of_today, unread_file,
 };
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
@@ -79,9 +82,17 @@ pub(crate) use command_line::{ASSIGN, read_fact};
 pub(crate) use command_line::fact_text;
 pub(crate) use meaning::{ListCapText, ValueReader};
 pub(crate) use text::json_value;
+// The one writer of a text quoted in JSON, which a window of settings that writes a value as the
+// command line gives it reads too (docs/design/editeur.md, amendment 19).
+pub use text::json_string;
 
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
+
+/// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
+pub const AUTHOR_EXTENSION_NAME: &str = "toml";
+/// Fixed (format): the extension of a file of the author, its dot written: the end of its name.
+pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
 
 /// The section of a file of settings that gives values, the author's and the player's: a word
 /// of the format.
@@ -163,9 +174,67 @@ pub enum SettingsFileError {
     },
     /// The storage failed.
     Storage(StorageError),
+    /// The file does not exist (`command.not_found`): nothing was read, so no place is said.
+    NotFound {
+        /// The file.
+        path: Box<str>,
+    },
+    /// The file named is refused before its text is read (its path, or a build without the
+    /// files of the author): its code, and what is wrong, with no place in a text.
+    Refused {
+        /// The code.
+        code: ErrorCode,
+        /// What is wrong.
+        message: Box<str>,
+    },
 }
 
 impl SettingsFileError {
+    /// The refusal of a path a call gives that names no file of the project: an argument refused
+    /// (`command.invalid_arguments`), before anything is read.
+    pub(crate) fn not_in_project(path: &str) -> Self {
+        Self::Refused {
+            code: t3dd_command::codes::INVALID_ARGUMENTS,
+            message: format!("{path}: not a path in the project").into_boxed_str(),
+        }
+    }
+
+    /// The path `relative` in the project, if it names one: the one reading of a path a call
+    /// gives for a file of the project, refused as [`SettingsFileError::not_in_project`].
+    pub(crate) fn project_path(relative: &str) -> Result<StoragePath, Self> {
+        StoragePath::new(StorageRoot::Project, relative)
+            .ok_or_else(|| Self::not_in_project(relative))
+    }
+
+    /// The error of the file `path`, which does not exist: a reference not found
+    /// (`command.not_found`), as for any object a command names; `setting.file_invalid` is kept
+    /// for a text that is there. Public: the one writing of its text, which the start of the
+    /// engine says too when a file it is given is not there.
+    pub fn not_found(path: &StoragePath) -> Self {
+        Self::NotFound {
+            path: path.to_text().into_boxed_str(),
+        }
+    }
+
+    /// The refusal of a file whose path does not name a file of settings.
+    pub(crate) fn of_argument(error: ArgumentError) -> Self {
+        Self::Refused {
+            code: error.code,
+            message: error.message,
+        }
+    }
+
+    /// The refusal of a build without the files of the author (`setting.author_files = false`), as
+    /// the command line writes it ([`ArgumentError::author_files_absent`]); a command answers it.
+    pub(crate) fn author_files_absent() -> Self {
+        Self::of_argument(ArgumentError::author_files_absent(0))
+    }
+
+    /// Whether it is an operation of storage that answers later: the step runs again.
+    pub(crate) fn is_waiting(&self) -> bool {
+        matches!(self, Self::Storage(storage) if storage.waiting)
+    }
+
     /// The stable code.
     pub fn code(&self) -> ErrorCode {
         match self {
@@ -174,6 +243,8 @@ impl SettingsFileError {
             Self::Conflict { .. } => t3dd_command::codes::CONFLICT,
             Self::Value { .. } => codes::WRONG_TYPE,
             Self::Storage(_) => t3dd_command::codes::IO_FAILED,
+            Self::NotFound { .. } => t3dd_command::codes::NOT_FOUND,
+            Self::Refused { code, .. } => *code,
         }
     }
 }
@@ -195,6 +266,8 @@ impl fmt::Display for SettingsFileError {
             ),
             Self::Value { name } => write!(f, "{name}: a value its setting does not hold"),
             Self::Storage(error) => write!(f, "{}: {}", error.path, error.cause),
+            Self::NotFound { path } => write!(f, "{path}: no such file"),
+            Self::Refused { message, .. } => f.write_str(message),
         }
     }
 }
@@ -241,17 +314,16 @@ impl FileLimits {
     /// before its lines are counted, so that a text past the limit costs only a scan for its
     /// format (`check_size`).
     fn too_big(&self, length: usize) -> Option<FileError> {
-        (length > self.max_bytes).then(|| FileError {
-            code: codes::FILE_INVALID,
-            at: FilePosition { line: 1, column: 1 },
-            message: format!(
-                "{} bytes: past the size of a file of settings, {} bytes (setting.file_max_bytes)",
-                length, self.max_bytes
+        (length > self.max_bytes).then(|| {
+            FileError::at_start(
+                codes::FILE_INVALID,
+                format!(
+                    "{} bytes: past the size of a file of settings, {} bytes ({setting})",
+                    length,
+                    self.max_bytes,
+                    setting = FileSettings::FILE_MAX_BYTES_NAME,
+                ),
             )
-            .into_boxed_str(),
-            key: None,
-            element: None,
-            further: Vec::new(),
         })
     }
 
@@ -285,22 +357,21 @@ impl From<Oversize> for SettingsFileError {
     }
 }
 
-/// Fixed (standard): the byte-order mark, in UTF-8 (U+FEFF).
-const BYTE_ORDER_MARK: &[u8] = "\u{feff}".as_bytes();
+/// Fixed (standard): the byte-order mark (U+FEFF), as text.
+const BYTE_ORDER_MARK_TEXT: &str = "\u{feff}";
+
+/// The byte-order mark, in UTF-8: the bytes of [`BYTE_ORDER_MARK_TEXT`].
+const BYTE_ORDER_MARK: &[u8] = BYTE_ORDER_MARK_TEXT.as_bytes();
 
 /// The byte the first line of `text` starts at: past a byte-order mark that begins it.
 fn first_line_start(text: &str) -> usize {
-    if text.starts_with('\u{feff}') {
-        BYTE_ORDER_MARK.len()
-    } else {
-        0
-    }
+    text.len() - without_byte_order_mark(text).len()
 }
 
 /// `text` without its byte-order mark: positions count from after it, as an editor shows
 /// them.
 fn without_byte_order_mark(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    text.strip_prefix(BYTE_ORDER_MARK_TEXT).unwrap_or(text)
 }
 
 /// Whether `text` says, by the key `format` of its root, that a newer engine wrote it. Read
@@ -509,14 +580,7 @@ impl<'t> LineIndex<'t> {
 
     /// An error of `code` at the start of `span`.
     fn error(&self, code: ErrorCode, span: TextSpan, message: impl Into<Box<str>>) -> FileError {
-        FileError {
-            code,
-            at: self.at(span),
-            message: message.into(),
-            key: None,
-            element: None,
-            further: Vec::new(),
-        }
+        FileError::of_entry(code, self.at(span), message.into(), None)
     }
 
     /// An error of the entry of `key`, of `code` at the start of `span`.
@@ -527,10 +591,7 @@ impl<'t> LineIndex<'t> {
         span: TextSpan,
         message: impl Into<Box<str>>,
     ) -> FileError {
-        FileError {
-            key: Some(key),
-            ..self.error(code, span, message)
-        }
+        FileError::of_entry(code, self.at(span), message.into(), Some(key))
     }
 }
 

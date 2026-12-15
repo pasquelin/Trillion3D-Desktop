@@ -4,12 +4,18 @@
 
 #[cfg(feature = "author-files")]
 mod author_read;
+#[cfg(feature = "author-files")]
+mod author_values;
 mod choice_lists;
 mod common;
+#[path = "../choices/edge_filter.rs"]
+mod edge_filter;
 #[cfg(feature = "author-files")]
 mod edit;
 #[cfg(feature = "author-files")]
 mod merge;
 mod migrate;
+#[path = "../choices/pick_choice.rs"]
+mod pick_choice;
 mod read;
 mod storage;

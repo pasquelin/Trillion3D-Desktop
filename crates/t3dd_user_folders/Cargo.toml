@@ -1,0 +1,26 @@
+[package]
+name = "t3dd_user_folders"
+description = "The four folders the system gives the person (configuration, data, cache, run), read once from the environment by the rule of each family of systems; absent where the system gives none, never guessed."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/design/core.md"
+# Part of the foundation (docs/design/core.md amendment 79): the facade links it, so every game
+# does; the tooling links it without the facade, to read the same rule.
+kind = "socle"
+# Compiled for the browser (docs/design/workspace.md §15.18): the settings and the commands, which
+# the web export runs, take the folder of the engine from here.
+web-target = true
+
+# No dependency, of the repository or outside it, no option and no build script: the standard
+# library alone (docs/design/core.md amendment 79, point 3).
+
+[lints]
+workspace = true

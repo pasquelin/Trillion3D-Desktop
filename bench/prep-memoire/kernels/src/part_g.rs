@@ -20,7 +20,9 @@
 //! beside the writes timed alone.
 
 use crate::Timing;
-use crate::harness::{Histogram, Job, OwnLine, Params, Record, on_threads, own_lines, split};
+use crate::fields;
+use crate::harness::{Histogram, Job, OwnLine, Record, on_threads, own_lines, split};
+use bench_runner::ParamsReader;
 use bench_runner::whole_nanos;
 use crossbeam_queue::ArrayQueue;
 use serde_json::json;
@@ -34,11 +36,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy)]
 struct Entry([u64; 16]);
 
-const CANDIDATES: [&str; 2] = ["rtrb-ring-per-writer", "crossbeam-shared-queue"];
-
-/// The metric Q-G1 compares: per write, the median of the packets of a window in which every
-/// write was made, none refused (the command's pairing reads this name).
-const MADE_WRITE: &str = "made_write_ns";
+const CANDIDATES: [&str; 2] = [fields::RTRB_RING_PER_WRITER, fields::CROSSBEAM_SHARED_QUEUE];
 
 /// What a lost record is in a form: each form has one way only to lose one, so a push says only
 /// whether it lost one, and this, known before the window, says how.
@@ -63,19 +61,19 @@ struct Window {
 }
 
 /// The cases of part G, as one group, and the cost of the clock around one write.
-pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
+pub fn cases<'a>(p: &ParamsReader, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, String> {
     let window = Window {
-        duration: p.millis("g_window_ms")?,
+        duration: p.millis(fields::G_WINDOW_MS)?,
         warmup: t.warmup,
-        per_writer: p.size("g_records_per_writer")?.max(1),
-        packet: p.size("g_packet_writes")?.max(1),
-        single_every: p.size("g_single_every")?.max(2),
+        per_writer: p.count(fields::G_RECORDS_PER_WRITER)?.max(1),
+        packet: p.count(fields::G_PACKET_WRITES)?.max(1),
+        single_every: p.count(fields::G_SINGLE_EVERY)?.max(2),
     };
     let mut out: Vec<(Record, Job<'a>)> = Vec::new();
-    for &writers in &p.sizes("g_writers")? {
+    for &writers in &p.counts(fields::G_WRITERS)? {
         for candidate in CANDIDATES {
             let params = json!({ "writers": writers });
-            let shared = candidate == "crossbeam-shared-queue";
+            let shared = candidate == fields::CROSSBEAM_SHARED_QUEUE;
             let job: Job<'a> = Box::new(move |record, round| {
                 let writers = writers.max(1);
                 for _ in 0..split(t.samples, t.rounds, round) {
@@ -88,7 +86,7 @@ pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, St
                 }
                 Ok(())
             });
-            out.push((Record::new("G", candidate, params), job));
+            out.push((Record::new(fields::G, candidate, params), job));
         }
     }
     let clock: Job<'a> = Box::new(move |record, _round| {
@@ -103,7 +101,7 @@ pub fn cases<'a>(p: &Params, t: &'a Timing) -> Result<Vec<(Record, Job<'a>)>, St
         record.resolution("clock_pair_ns", t.clock_step_ns);
         Ok(())
     });
-    out.push((Record::new("G-clock", "std", json!({})), clock));
+    out.push((Record::new(fields::G_CLOCK, fields::STD, json!({})), clock));
     Ok(out)
 }
 
@@ -136,30 +134,33 @@ impl Outcome {
         // NaN when the window holds no such packet: a failed reading, never a zero.
         let per_write = |packets: &Histogram| {
             packets
-                .quantile(0.5)
+                .quantile(bench_runner::MEDIAN)
                 .map_or(f64::NAN, |ns| ns / window.packet as f64)
         };
-        for (name, packets) in [("write_ns", &w.packets), (MADE_WRITE, &w.made_packets)] {
+        for (name, packets) in [
+            (fields::WRITE_NS, &w.packets),
+            (fields::MADE_WRITE_NS, &w.made_packets),
+        ] {
             record.samples(name, "ns", &[per_write(packets)]);
             record.resolution(name, step / window.packet as f64);
         }
         // The share of the window's packets that Q-G1 keeps: those with no refusal.
         record.samples(
-            "made_packet_share",
-            "share",
+            fields::MADE_PACKET_SHARE,
+            fields::SHARE,
             &[w.made_packets.total() as f64 / w.packets.total().max(1) as f64],
         );
-        record.histogram("made_single_write_ns", &w.made);
-        record.resolution("made_single_write_ns", step);
-        record.histogram("refused_single_write_ns", &w.refused);
-        record.resolution("refused_single_write_ns", step);
+        record.histogram(fields::MADE_SINGLE_WRITE_NS, &w.made);
+        record.resolution(fields::MADE_SINGLE_WRITE_NS, step);
+        record.histogram(fields::REFUSED_SINGLE_WRITE_NS, &w.refused);
+        record.resolution(fields::REFUSED_SINGLE_WRITE_NS, step);
         record.samples(
-            "lost_share",
-            "share",
+            fields::LOST_SHARE,
+            fields::SHARE,
             &[w.lost as f64 / w.pushes.max(1) as f64],
         );
         record.samples(
-            "reader_records_per_s",
+            fields::READER_RECORDS_PER_S,
             "records/s",
             &[self.read as f64 / self.read_time.as_secs_f64().max(f64::MIN_POSITIVE)],
         );
@@ -489,11 +490,14 @@ mod tests {
         let kept = (all - with_a_loss) as f64 / all as f64;
         assert_eq!(metrics["made_packet_share"]["samples"], json!([kept]));
         assert!(
-            metrics[MADE_WRITE]["samples"][0]
+            metrics[fields::MADE_WRITE_NS]["samples"][0]
                 .as_f64()
                 .is_some_and(f64::is_finite)
         );
-        assert_eq!(metrics[MADE_WRITE]["resolution"], json!(41.0 / 4.0));
+        assert_eq!(
+            metrics[fields::MADE_WRITE_NS]["resolution"],
+            json!(41.0 / 4.0)
+        );
         for name in [
             "write_ns",
             "made_single_write_ns",

@@ -15,9 +15,6 @@ use t3dd_reflect::Reflect;
 
 pub use crate::page_rules::page_rules;
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
-
 /// A body a client predicts.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
 #[reflect(name = "duel.body")]
@@ -336,13 +333,17 @@ pub fn herd(_world: &mut World) -> Result<(), EcsError> {
 /// the authority.
 #[system(module = "duel", always)]
 pub fn breed(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
-    Ok(())
+    breed_one(deferred)
 }
 
 /// Creates an entity of a replicated type at each run, saying so: one of the authority.
 #[system(module = "duel", always, touches(Health))]
 pub fn breed_said(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    breed_one(deferred)
+}
+
+/// Creates one entity of a replicated type: the work of `breed` and of `breed_said`.
+fn breed_one(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
     Ok(())
 }
@@ -762,22 +763,8 @@ by_hand!(
 /// An exclusive system declared in a family, written by hand (the derivation refuses it on
 /// `family`): refused when it is built.
 pub static TIDY: SystemDecl = SystemDecl {
-    name: "duel.tidy",
-    module: "duel",
     build: build_tidy,
-    exclusive: true,
-    always: false,
-    order: &[],
-    phase: None,
-    classes: SystemClasses {
-        predicted: false,
-        cosmetic: false,
-        derived: false,
-    },
-    family: Some("duel_tidy"),
-    touches: None,
-    destroys_with: None,
-    passes: None,
+    ..t3dd_ecs::test_support::system_by_hand(("duel.tidy", "duel"), true, Some("duel_tidy"), None)
 };
 
 /// The build of `TIDY`.

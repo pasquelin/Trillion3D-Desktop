@@ -6,56 +6,17 @@
 mod machine;
 
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, ReflectedValues, ReplicationGroup,
-    STORAGE_ACCOUNT, Storage, Tracking, TypeRegistry, World,
+    STORAGE_ACCOUNT, Storage, Tracking, World,
 };
-use t3dd_reflect::{
-    Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default, value_as,
-    visit_composite,
-};
+use t3dd_reflect::Reflect;
 
-/// A keyed mark, reflected by hand.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// A keyed mark.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "accounts.tag")]
 struct Tag;
-
-impl Reflected for Tag {
-    const VALUE_KIND: ValueKind = ValueKind::Composite;
-    const TYPE_DESC: &'static TypeDesc =
-        &TypeDesc::structure("accounts.tag", 1, &[], Some(boxed_default::<Tag>));
-
-    fn starting() -> Option<Self> {
-        Some(Self)
-    }
-
-    fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-        value_as::<Self>(value).copied()
-    }
-}
-
-impl Reflect for Tag {
-    fn type_desc(&self) -> &'static TypeDesc {
-        Self::TYPE_DESC
-    }
-
-    fn field(&self, _index: usize) -> Option<&dyn Reflect> {
-        None
-    }
-
-    fn field_mut(&mut self, _index: usize) -> Option<&mut dyn Reflect> {
-        None
-    }
-
-    fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        value_as::<Self>(other)
-            .map(drop)
-            .ok_or(ReflectError::TypeMismatch)
-    }
-
-    fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visit_composite(self, visitor);
-    }
-}
 
 impl Component for Tag {
     const DECL: &'static ComponentDecl =
@@ -69,7 +30,7 @@ static ACCOUNT_TYPES: ComponentSet = ComponentSet {
 };
 
 #[test]
-fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Error>> {
+fn world_blocks_counted_in_their_accounts() -> Outcome {
     let storage = declare_account(STORAGE_ACCOUNT)?;
     let entities = declare_account(ENTITIES_ACCOUNT)?;
     assert_eq!(storage.stats().name, "ecs.storage");
@@ -79,9 +40,7 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     // the machine of the tests, its target of chunk given, so that its cache counts for
     // nothing.
     let rules = machine::rules_with_chunk(4096, machine::rules().chunk_min_rows);
-    let mut registry = TypeRegistry::new();
-    registry.declare(&ACCOUNT_TYPES);
-    let types = registry.freeze()?;
+    let types = t3dd_ecs::test_support::types_of(&[&ACCOUNT_TYPES])?;
     let mut world = World::new(&types, &rules)?;
     let mut born = Vec::new();
     for rank in 0..3000_u32 {

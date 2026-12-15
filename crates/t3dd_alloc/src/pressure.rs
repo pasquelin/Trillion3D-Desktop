@@ -19,7 +19,7 @@ use crate::settings::{
     PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
     PRESSURE_POLL_INTERVAL_MS_HIGHEST, PRESSURE_POLL_INTERVAL_MS_LOWEST,
     PSI_CRITICAL_PERCENT_HIGHEST, PSI_CRITICAL_PERCENT_LOWEST, PSI_WARNING_PERCENT_HIGHEST,
-    PSI_WARNING_PERCENT_LOWEST,
+    PSI_WARNING_PERCENT_LOWEST, names,
 };
 
 /// The pressure of the system on memory.
@@ -33,6 +33,8 @@ pub enum MemoryPressure {
     Critical,
 }
 
+t3dd_base::define_choice_table!(pub(crate) MemoryPressure { Normal, Warning, Critical } read byte);
+
 impl MemoryPressure {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
@@ -43,45 +45,23 @@ impl MemoryPressure {
         }
     }
 
-    /// Its code in the published byte.
-    const fn bits(self) -> u8 {
-        match self {
-            Self::Normal => LevelCode::Normal as u8,
-            Self::Warning => LevelCode::Warning as u8,
-            Self::Critical => LevelCode::Critical as u8,
-        }
-    }
-
     /// The level of a code of the published byte; any code past `warning` is `critical`.
     const fn from_bits(bits: u8) -> Self {
-        if bits == LevelCode::Normal as u8 {
-            Self::Normal
-        } else if bits == LevelCode::Warning as u8 {
-            Self::Warning
-        } else {
-            Self::Critical
+        match Self::from_byte(bits) {
+            Some(level) => level,
+            None => Self::Critical,
         }
     }
-}
-
-/// Fixed (structure): the code of a level in the two bits the published byte gives it.
-#[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum LevelCode {
-    /// `normal`.
-    Normal = 0,
-    /// `warning`.
-    Warning = 1,
-    /// `critical`.
-    Critical = 2,
 }
 
 /// The published pressure, in one byte: the two low bits hold the level read, the next
 /// two the simulated one plus one (zero: no simulation). One relaxed load reads both.
 /// It starts at a `normal` level read, with no simulation.
-static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.bits());
+static PUBLISHED: AtomicU8 = AtomicU8::new(MemoryPressure::Normal.byte());
 /// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
+// Every level fits the two bits of the level read.
+const _: () = assert!(MemoryPressure::Critical.byte() <= READ_MASK);
 /// Fixed (structure): where the simulated level starts, after the two bits of the level
 /// read.
 const SIMULATED_SHIFT: u32 = 2;
@@ -111,7 +91,7 @@ pub fn pressure_parts() -> (MemoryPressure, Option<MemoryPressure>) {
 /// `memory.pressure.simulate` and the simulation of the fact `memory.pressure` both land
 /// here. In development only, by the commands that call it.
 pub fn simulate_pressure(level: Option<MemoryPressure>) {
-    let simulated = level.map_or(0, |level| level.bits() + 1) << SIMULATED_SHIFT;
+    let simulated = level.map_or(0, |level| level.byte() + 1) << SIMULATED_SHIFT;
     let _previous = PUBLISHED.try_update(Ordering::Relaxed, Ordering::Relaxed, |published| {
         Some((published & READ_MASK) | simulated)
     });
@@ -120,15 +100,18 @@ pub fn simulate_pressure(level: Option<MemoryPressure>) {
 /// Publishes the level read, keeping the simulated one.
 fn publish_read(level: MemoryPressure) {
     let _previous = PUBLISHED.try_update(Ordering::Relaxed, Ordering::Relaxed, |published| {
-        Some((published & !READ_MASK) | level.bits())
+        Some((published & !READ_MASK) | level.byte())
     });
 }
 
 /// Where a pressure reading came from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PressureSource {
-    /// The kernel's own level (the Apple systems).
+    /// The kernel's own level, read from its key (the Apple systems).
     KernelLevel,
+    /// The level the system's memory pressure signal holds, read without calling the system
+    /// (the Apple systems, at the normal level or when the key cannot be read).
+    SystemSignal,
     /// The kernel's stall shares (Linux, Android).
     StallShares,
     /// The memory available on the machine against two thresholds (Windows, and Linux
@@ -222,8 +205,9 @@ pub struct PressurePoll {
 }
 
 /// The service-side reader of the pressure and of the allowed memory. Owned by the memory
-/// service task, outside the frame graph; each poll allocates a little (the system's
-/// readings), never on a worker of the frame.
+/// service task, outside the frame graph, never on a worker of the frame. A poll allocates
+/// what the system's reading allocates: nothing on the Apple systems at the normal level, two
+/// allocations there under pressure, the readings of the libraries and kernel files elsewhere.
 pub struct PressureWatcher {
     probe: PressureProbe,
     thresholds: PressureThresholds,
@@ -421,7 +405,7 @@ pub fn check_pressure_values(
 ) -> Result<(), PressureSettingRefused> {
     if poll_interval_ms != 0 {
         within(
-            &["memory.pressure.poll_interval_ms"],
+            &[names::MEMORY_PRESSURE_POLL_INTERVAL_MS],
             f64::from(poll_interval_ms),
             f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
             f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
@@ -433,27 +417,27 @@ pub fn check_pressure_values(
     }
     within(
         &[
-            "memory.pressure.idle_poll_max_ms",
-            "memory.pressure.poll_interval_ms",
+            names::MEMORY_PRESSURE_IDLE_POLL_MAX_MS,
+            names::MEMORY_PRESSURE_POLL_INTERVAL_MS,
         ],
         f64::from(idle_poll_max_ms),
         f64::from(poll_interval_ms),
         f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
     )?;
     within(
-        &["memory.pressure.idle_backoff_factor"],
+        &[names::MEMORY_PRESSURE_IDLE_BACKOFF_FACTOR],
         idle_backoff_factor,
         PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
         PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_warning_percent"],
+        &[names::MEMORY_PRESSURE_PSI_WARNING_PERCENT],
         thresholds.psi_warning_percent,
         PSI_WARNING_PERCENT_LOWEST,
         PSI_WARNING_PERCENT_HIGHEST,
     )?;
     within(
-        &["memory.pressure.psi_critical_percent"],
+        &[names::MEMORY_PRESSURE_PSI_CRITICAL_PERCENT],
         thresholds.psi_critical_percent,
         PSI_CRITICAL_PERCENT_LOWEST,
         PSI_CRITICAL_PERCENT_HIGHEST,
@@ -462,8 +446,8 @@ pub fn check_pressure_values(
     if thresholds.available_critical_bytes > thresholds.available_warning_bytes {
         return Err(PressureSettingRefused {
             settings: &[
-                "memory.pressure.available_critical_bytes",
-                "memory.pressure.available_warning_bytes",
+                names::MEMORY_PRESSURE_AVAILABLE_CRITICAL_BYTES,
+                names::MEMORY_PRESSURE_AVAILABLE_WARNING_BYTES,
             ],
             value: thresholds.available_critical_bytes as f64,
             lowest: 0.0,
@@ -871,7 +855,10 @@ mod tests {
         let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
         assert!(first.allowed_bytes > 0 && first.allowed_bytes <= total);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        assert_eq!(first.reading.source, PressureSource::KernelLevel);
+        assert!(matches!(
+            first.reading.source,
+            PressureSource::SystemSignal | PressureSource::KernelLevel
+        ));
         #[cfg(target_os = "windows")]
         assert_eq!(first.reading.source, PressureSource::AvailableMemory);
         #[cfg(any(target_os = "linux", target_os = "android"))]

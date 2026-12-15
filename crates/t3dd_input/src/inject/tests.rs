@@ -5,6 +5,7 @@
 use core::num::{NonZeroU16, NonZeroUsize};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::Outcome;
 
 use t3dd_base::{HasErrorCode, Nanos, RawHandle};
 use t3dd_collections::intern;
@@ -17,7 +18,7 @@ use crate::producer::ProducerKind;
 use crate::record::{InputKind, NO_WINDOW, RecordFlags, TouchPhase};
 use crate::ring::{EventTime, FocusRules, InputRings, InputShared, RingSizes, StampRules};
 use crate::settings::Background;
-use crate::test_support::{LOOKS, Outcome, drained};
+use crate::test_support::{drained, until};
 
 /// Rings of `records` records over a board of four slots, two places of fingers, and a door
 /// of `injected` injected devices.
@@ -240,15 +241,9 @@ fn injected_touch_and_text_take_the_real_path() -> Outcome {
     Ok(())
 }
 
-/// Waits for `step` to reach `at`, for at most `LOOKS` looks: whether it came.
+/// Waits for `step` to reach `at`, at most `TEST_WAIT_LIMIT`: whether it came.
 fn wait_for(step: &AtomicUsize, at: usize) -> bool {
-    for _ in 0..LOOKS {
-        if step.load(Ordering::Acquire) == at {
-            return true;
-        }
-        std::thread::yield_now();
-    }
-    false
+    until(|| step.load(Ordering::Acquire) == at)
 }
 
 /// Injects `event` on a thread of its own, its stages played in the order of `step`: it

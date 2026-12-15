@@ -47,6 +47,7 @@ const PICKS_ITEM: &[FieldDesc] = &[FieldDesc::of::<Pick>("item")];
 
 impl Picks {
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(
+        core::any::TypeId::of::<Self>(),
         "test.picks",
         ValueKind::List { fixed: None },
         PICKS_ITEM,
@@ -224,30 +225,12 @@ fn a_refused_variant_name_adds_no_item() -> Outcome {
     Ok(())
 }
 
-/// The known space named `text`.
-fn known(text: &str) -> Result<ColorSpace, String> {
-    ColorSpace::KNOWN
-        .iter()
-        .find(|space| space.known_text() == Some(text))
-        .copied()
-        .ok_or(format!("{text} is a known space"))
-}
-
-/// The unit of light named `text`.
-fn unit(text: &str) -> Result<PhotometricUnit, String> {
-    PhotometricUnit::ALL
-        .iter()
-        .find(|unit| unit.as_str() == text)
-        .copied()
-        .ok_or(format!("{text} is a unit"))
-}
-
 #[test]
 fn known_color_spaces_and_units_are_read_by_name_in_a_list() -> Outcome {
     let mut spaces: Vec<ColorSpace> = Vec::new();
     let errors = read_into(&mut spaces, &texts(&["srgb", "acescg"]));
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(spaces, [known("srgb")?, known("acescg")?]);
+    assert_eq!(spaces, [ColorSpace::Srgb, ColorSpace::AcesCg]);
     // `named` has a field: never chosen by its name alone.
     let errors = read_into(&mut spaces, &texts(&["named"]));
     assert_eq!(
@@ -257,6 +240,12 @@ fn known_color_spaces_and_units_are_read_by_name_in_a_list() -> Outcome {
     let mut units: Vec<PhotometricUnit> = Vec::new();
     let errors = read_into(&mut units, &texts(&["cd", "lm"]));
     assert!(errors.is_empty(), "{errors:?}");
-    assert_eq!(units, [unit("cd")?, unit("lm")?]);
+    assert_eq!(
+        units,
+        [
+            PhotometricUnit::LuminousIntensity,
+            PhotometricUnit::LuminousFlux
+        ]
+    );
     Ok(())
 }

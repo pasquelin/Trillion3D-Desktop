@@ -2,9 +2,11 @@
 //! `sysctl`.
 
 use crate::Timing;
+use crate::fields;
 use crate::global;
-use crate::harness::{Job, Params, Record, on_threads, sample, split, warm};
+use crate::harness::{Job, Record, on_threads, sample, split, warm};
 use crate::platform;
+use bench_runner::ParamsReader;
 use serde_json::json;
 use std::hint::black_box;
 use std::time::Instant;
@@ -29,7 +31,7 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
         let taken: Vec<(f64, u64)> = (0..samples)
             .map(|_| sample(timing.sample, &mut step))
             .collect();
-        record.timed_samples("ns_per_call", "ns", &taken, timing.clock_step_ns);
+        record.timed_samples(fields::NS_PER_CALL, "ns", &taken, timing.clock_step_ns);
         Ok(())
     });
     let quanta_job: Job<'a> = Box::new(move |record, round| {
@@ -44,12 +46,15 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
         let taken: Vec<(f64, u64)> = (0..samples)
             .map(|_| sample(timing.sample, &mut step))
             .collect();
-        record.timed_samples("ns_per_call", "ns", &taken, timing.clock_step_ns);
+        record.timed_samples(fields::NS_PER_CALL, "ns", &taken, timing.clock_step_ns);
         Ok(())
     });
     vec![
-        (Record::new("D1", "std", json!({})), std_job),
-        (Record::new("D1", "quanta", json!({})), quanta_job),
+        (Record::new(fields::D1, fields::STD, json!({})), std_job),
+        (
+            Record::new(fields::D1, fields::QUANTA, json!({})),
+            quanta_job,
+        ),
     ]
 }
 
@@ -57,22 +62,22 @@ pub fn clock_cases<'a>(timing: &'a Timing) -> Vec<(Record, Job<'a>)> {
 /// `quanta`, then `calls` calls of each clock split over `threads` threads, each thread
 /// counting the readings below its previous one. Run alone in its process, before any other
 /// thread was ever made (the command gives it a launch of its own).
-pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
-    let calls = p.whole("d1_monotony_calls")?;
-    let threads = p.size("d1_monotony_threads")?.max(1);
+pub fn monotony(p: &ParamsReader) -> Result<Vec<Record>, String> {
+    let calls = p.whole(fields::D1_MONOTONY_CALLS)?;
+    let threads = p.count(fields::D1_MONOTONY_THREADS)?.max(1);
     let per_thread = calls / threads as u64;
     let made = per_thread * threads as u64;
     let threads_before = platform::threads();
     black_box(quanta::Instant::now());
     let threads_after_first = platform::threads();
     let mut out = Vec::new();
-    for clock in ["std", "quanta"] {
+    for clock in [fields::STD, fields::QUANTA] {
         let start = Instant::now();
         let results = on_threads(threads, |_, barrier| {
             barrier.wait();
             let mut backwards = 0u64;
             match clock {
-                "std" => {
+                fields::STD => {
                     let mut last = Instant::now();
                     for _ in 0..per_thread {
                         let now = Instant::now();
@@ -92,10 +97,14 @@ pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
             backwards
         })?;
         let elapsed = start.elapsed();
-        let mut record = Record::new("D1-monotony", clock, json!({ "threads": threads }));
+        let mut record = Record::new(
+            fields::D1_MONOTONY,
+            clock,
+            json!({ fields::THREADS: threads }),
+        );
         record.samples(
             "backward_readings",
-            "count",
+            fields::COUNT,
             &[results.iter().sum::<u64>() as f64],
         );
         record.samples(
@@ -104,7 +113,7 @@ pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
             &[elapsed.as_nanos() as f64 * threads as f64 / made.max(1) as f64],
         );
         record.note(json!({ "calls": made }));
-        if clock == "quanta" {
+        if clock == fields::QUANTA {
             record.note(json!({
                 "threads_before_first_call": threads_before,
                 "threads_after_first_call": threads_after_first,
@@ -119,12 +128,12 @@ pub fn monotony(p: &Params) -> Result<Vec<Record>, String> {
 /// D2: one reading of the pressure level by `sysctl` (`Ctl::new` once, then `value`), in µs per
 /// reading; in a counting build, the global allocations per reading.
 pub fn pressure<'a>(
-    p: &Params,
+    p: &ParamsReader,
     timing: &'a Timing,
     counting: bool,
 ) -> Result<Vec<(Record, Job<'a>)>, String> {
-    let name = p.text("d2_sysctl_name")?.to_owned();
-    let reads = p.size("d2_count_reads")?.max(1);
+    let name = p.text(fields::D2_SYSCTL_NAME)?.to_owned();
+    let reads = p.count(fields::D2_COUNT_READS)?.max(1);
     let job: Job<'a> = Box::new(move |record, round| {
         let (ctl, value) = platform::open_sysctl(&name)?;
         if round == 0 {
@@ -152,7 +161,7 @@ pub fn pressure<'a>(
                     );
                 }
                 if let Some(b) = c.bytes {
-                    record.samples("bytes_per_read", "bytes", &[b as f64 / reads as f64]);
+                    record.samples("bytes_per_read", fields::BYTES, &[b as f64 / reads as f64]);
                 }
             }
             return Ok(());
@@ -172,20 +181,20 @@ pub fn pressure<'a>(
         record.timed_samples("us_per_read", "us", &taken, timing.clock_step_ns / 1e3);
         Ok(())
     });
-    Ok(vec![(Record::new("D2", "sysctl", json!({})), job)])
+    Ok(vec![(
+        Record::new(fields::D2, fields::SYSCTL, json!({})),
+        job,
+    )])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
     use std::time::Duration;
 
     /// D2's one case, for the control `name`, run once.
     fn run_d2(name: &str) -> Result<Record, String> {
-        let Value::Object(map) = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 }) else {
-            return Err("not an object".into());
-        };
+        let params = json!({ "d2_sysctl_name": name, "d2_count_reads": 4 });
         let timing = Timing {
             samples: 1,
             rounds: 1,
@@ -193,7 +202,7 @@ mod tests {
             warmup: Duration::from_millis(1),
             clock_step_ns: 41.0,
         };
-        let mut cases = pressure(&Params::new(map), &timing, false)?;
+        let mut cases = pressure(&ParamsReader::new(&params), &timing, false)?;
         let (mut record, mut job) = cases.pop().ok_or("no case")?;
         job(&mut record, 0)?;
         Ok(record)

@@ -10,7 +10,7 @@ il ne contient aucune logique du moteur et n'entre dans aucune crate.
 |---|---|
 | **Critères couverts** | aucun critère chiffré ; questions Q-SC1 à Q-SC7 de `scene.md` §12 (`[à mesurer : banc préparatoire, …]`) |
 | **Chantier d'introduction** | P1 |
-| **Commande** | depuis la racine du dépôt : `cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
+| **Commande** | depuis la racine du dépôt : `cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --` ; sur une machine qui travaille à côté (DEC-103), voir « Mesurer tout de suite sur une machine chargée » |
 | **Sortie** | `bench/resultats/P1/prep-scene-formats.json` ; sorties brutes (logs des builds, un JSON par partie et par lancement, un par relevé de mémoire, le journal des parties) dans `bench/resultats/brut/prep-scene-formats/<date>/`, ignoré par git, écrites au fur et à mesure |
 | **Durée** | mesurée sur `6515a8d`, la machine au repos : 4 440 s de mesure (`seconds.run`, 74 min), plus 96 s de builds, de pause et d'attente (`seconds.build_cooldown_and_wait`) ; l'estimation d'avant (65 à 90 min de mesure) est dans « Durée » |
 | **Mémoire** | mesurée sur `6515a8d` : pic de 21 527 985 632 o (20,05 Gio) pour l'arbre de `toml` à 10⁶ objets (`result.results.q_sc3`, `peak_footprint_median`) ; `kdl` à cette taille n'a pas été lu, sa mémoire prévue passant la limite réglée ; l'estimation d'avant était d'environ 25 Gio ; la machine de mesure a 96 Gio |
@@ -300,7 +300,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   La partie « machine » (verrou, refus, pause, attente, conditions, JSON) est celle de
   `bench/shared/`, inchangée ; le dossier de travail en vient aussi désormais : son choix,
   son contrôle hors du dépôt et le dossier de lancement avec son nettoyage
-  (`given_folder`, `bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
+  (`bench_folder`, `RunFolder` : voir sa fiche, « Le dossier de travail hors
   du dépôt »). Chaque projet porte les lints du workspace
   (`unsafe_code = "forbid"`), et, comme les autres bancs, `rust-version = "1.100"` (la
   toolchain du dépôt, DEC-118) et `[lints.cargo] unused_dependencies = "deny"` : une
@@ -317,7 +317,7 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
   chaque build par `--config`, comme `prep-maths` (toutes sauf `strip`, qui ne change aucune
   instruction mesurée ; un test vérifie que les clés redites sont celles de `work/Cargo.toml`) ;
   niveau de CPU `apple-m2` par `--config
-  'target.aarch64-apple-darwin.rustflags=["-C","target-cpu=apple-m2"]'`, jamais `RUSTFLAGS`.
+  'target."<hôte>".rustflags=["-C","target-cpu=apple-m2"]'` (l'hôte lu sur la machine par le compilateur, `aarch64-apple-darwin` sur celle de la mesure, jamais écrit dans le banc ; un niveau que le compilateur ne connaît pas est refusé, `CpuLevel::named`), jamais `RUSTFLAGS`.
   Sans instrumentation (DEC-094). Les variables qui changeraient un build (`RUSTFLAGS`,
   `CARGO_PROFILE_*`…) sont refusées ; celles qui le situent sont relevées (mêmes listes que
   `prep-maths`, vérifiées par un test). Ce que cela ne couvre pas : un fichier de
@@ -326,8 +326,9 @@ ses budgets (`result.results.reading_aid`), et chaque comparaison avec son verdi
 - **Deux builds**, chacun dans son dossier (`target/bench/prep-scene-formats-work/<build>`) :
   `base`, et `simd` (`toml_parser/simd`). Les features s'unifient : dans `simd`, `toml` lit
   aussi par la voie vectorisée ; seules les lectures `toml_parser` y sont chronométrées.
-  Chaque build dit pour quoi il a été compilé (`describe` : option `simd`, extensions de
-  l'M2, aucune assertion de débogage), et la commande vérifie par `cargo tree -e features -i
+  Chaque build dit pour quoi il a été compilé (`describe` : option `simd`, extensions du
+  niveau `apple-m2`, aucune assertion de débogage), contrôlé par le contrôle commun par niveau de processeur (`CpuLevel::check_release_described` de `bench/shared/`) : chaque extension que le programme décrit, active exactement quand le compilateur l'active à ce niveau sur cette machine, lue et jamais supposée (DEC-148), un niveau qui demanderait une extension absente de la machine refusé avant tout build ; la commande
+  vérifie aussi par `cargo tree -e features -i
   winnow@1.0.5` que la feature `simd` de `winnow` est allumée dans `simd` et éteinte dans
   `base` ; chaque partie, et chaque lancement d'un relevé de mémoire, revérifie le build
   qu'elle a lancé.
@@ -443,7 +444,7 @@ Depuis la racine, sur un commit, l'arbre propre :
 
 ```
 T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0 \
-  cargo run --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --
+  cargo run --locked --manifest-path bench/prep-scene-formats/Cargo.toml --target-dir target/bench/prep-scene-formats --
 ```
 
 Un autre banc, l'outil de temps de build ou un programme `prep-scene-formats-work` laissé

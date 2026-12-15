@@ -143,6 +143,20 @@ use t3dd_reflect::{FieldDesc, text_pattern};
 const LABEL: FieldDesc = FieldDesc::of::<String>("label").with_pattern(text_pattern!("^[a-z]+$"));
 ```
 
+A description written by hand names its own type in its first argument: the identity of the
+type it describes, `core::any::TypeId::of::<T>()`. The engine knows a type by that identity,
+never by the address or the shape of its description, so a description that carries the
+identity of another type is refused when the modules are frozen. For a resource declared with
+`ResourceDecl::opaque`:
+
+```rust
+use core::any::TypeId;
+use t3dd_reflect::{TypeDesc, ValueKind};
+
+static GAUGE_DESC: TypeDesc =
+    TypeDesc::opaque(TypeId::of::<u64>(), "hold.gauge", ValueKind::Composite, None);
+```
+
 A pattern stops the build, with a message on its text, when it is outside the subset, or when
 it is too big:
 

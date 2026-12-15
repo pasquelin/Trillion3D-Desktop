@@ -8,6 +8,7 @@
 //! query of `(&'static mut A, &'static B)` a task receives is given where an alias asks
 //! `(&'w mut A, &'w B)`.
 
+use core::any::Any;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Range;
@@ -33,7 +34,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::{SystemDecl, SystemSetup};
+use crate::stage::decl::{PhaseName, SystemDecl, SystemSetup};
 use crate::stage::graph::GraphSlot;
 use crate::stage::node::{EventReaders, ReaderRequest};
 
@@ -77,6 +78,15 @@ pub trait SystemNeed {
         true
     }
 
+    /// Whether the parameter asks its node to run at this plan although no type, resource nor
+    /// event it watches moved since its last run. Read after the gate (a gate shut always wins)
+    /// and before the versions are compared. No by default: a system whose parameters keep it
+    /// pays a constant the compiler takes out.
+    fn asks_run(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        let _ = (state, plan);
+        false
+    }
+
     /// What a task receives.
     ///
     /// # Errors
@@ -104,6 +114,12 @@ pub struct NeedBuild<'s> {
     pub(crate) deadline: Option<Arc<DeadlineCell>>,
     /// Whether the node runs as one task over all its blocks.
     pub(crate) single_task: bool,
+    /// Whether a parameter asked the rows per block of each archetype the query that gives the
+    /// blocks plans (`want_block_runs`): the node then keeps them in a vector of its own.
+    pub(crate) block_runs: bool,
+    /// Whether a parameter asked the node to be called once when the query that gives the
+    /// blocks plans none (`call_without_blocks`).
+    pub(crate) without_blocks: bool,
 }
 
 impl<'s> NeedBuild<'s> {
@@ -118,6 +134,8 @@ impl<'s> NeedBuild<'s> {
             readers: EventReaders::default(),
             deadline: None,
             single_task: false,
+            block_runs: false,
+            without_blocks: false,
         }
     }
 
@@ -153,6 +171,12 @@ impl<'s> NeedBuild<'s> {
         self.setup.pass
     }
 
+    /// The count of the passes of the step the node is compiled in (`SystemSetup::passes`): 1
+    /// for a system compiled in one node per step (docs/design/ecs.md amendment 46 point 1).
+    pub fn passes(&self) -> u32 {
+        self.setup.passes
+    }
+
     /// Whether the queries of the system that write keep the rows of the entities predicted
     /// only: a system `predicted`, not `derived`, in a resimulation in the scope `marked` or in
     /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1, amendment
@@ -175,6 +199,48 @@ impl<'s> NeedBuild<'s> {
         self.single_task = true;
     }
 
+    /// Whether a query built before this parameter gives the blocks of the node: the blocks of
+    /// its plan are then those `NeedPlan::blocks` gives, and its views say their rank
+    /// (`ChunkView::block`).
+    pub fn blocks_claimed(&self) -> bool {
+        self.driven
+    }
+
+    /// The phase of the step the system declares (`SystemDecl::phase`): what a parameter that
+    /// serves some phases only reads to refuse the others.
+    pub fn phase(&self) -> Option<PhaseName> {
+        self.decl.phase
+    }
+
+    /// The module that owns the system (`SystemDecl::module`): the name a parameter declares
+    /// under.
+    pub fn module(&self) -> &'static str {
+        self.decl.module
+    }
+
+    /// The parameter reads, at each plan, the blocks of each archetype the query that gives the
+    /// blocks plans and the rows of a block of each (`NeedPlan::block_runs`): the node keeps
+    /// them in a vector of its own, written only when the query sums its archetypes again. A
+    /// system whose parameters do not ask pays nothing.
+    pub fn want_block_runs(&mut self) {
+        self.block_runs = true;
+    }
+
+    /// The node is called once when the query that gives its blocks plans none: one block given
+    /// to the scheduler, and its task given the blocks `0..0`, so that the parameter says what
+    /// it has to say without a row. Refused, once every parameter is built, to a system that
+    /// changes the structure (`ecs.declaration_refused`).
+    pub fn call_without_blocks(&mut self) {
+        self.without_blocks = true;
+    }
+
+    /// What the one that assembles the graph lends every building of its systems
+    /// (`SystemSetup::with_host`): a parameter that knows it converts it, the others leave it.
+    /// `None` without a host.
+    pub fn host(&self) -> Option<&'s (dyn Any + Send + Sync)> {
+        self.setup.host.get()
+    }
+
     /// Whether the query asking it gives the blocks of the node: the first query of the
     /// system does.
     fn claim_blocks(&mut self) -> bool {
@@ -182,12 +248,52 @@ impl<'s> NeedBuild<'s> {
     }
 }
 
+/// The blocks of one archetype in the plan of the query that gives the blocks of a node, and
+/// the rows a block of it holds at most: an archetype keeps its rows per block all its life.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct BlockRun {
+    /// Its blocks, by their rank in the order of the query.
+    pub blocks: Range<u32>,
+    /// The rows a block of it holds at most.
+    pub rows_per_block: u32,
+}
+
 /// What the plan of a run gives the parameters: the share of the node, the version of the run,
-/// and where the first query gives the blocks.
+/// where the first query gives the blocks, the rows per block it fills for a parameter that
+/// asked them, and the version a parameter asks the run to read the changes after.
 pub struct NeedPlan<'s> {
     pub(crate) share: &'s StorageShare,
     pub(crate) version: WorldVersion,
     pub(crate) work: Option<WorkPlan>,
+    /// The blocks a query that took the blocks of the node planned in this plan (a query
+    /// first among the parameters): what `blocks` and `block_runs` answer for, never the work
+    /// another parameter that plans the blocks of the node gives (the propagation).
+    pub(crate) query_blocks: Option<u32>,
+    /// The vector of the node the query that gives the blocks fills, for a node a parameter of
+    /// which asked it (`NeedBuild::want_block_runs`); `None` otherwise.
+    pub(crate) block_runs: Option<&'s mut Vec<BlockRun>>,
+    /// The version the run reads the changes after, when a parameter gave one; the oldest of
+    /// those given.
+    pub(crate) reads_since: Option<WorldVersion>,
+}
+
+impl<'s> NeedPlan<'s> {
+    /// The plan of a run at `version` on `share`, nothing planned yet; `block_runs`, the
+    /// vector of the node a parameter asked.
+    pub(crate) fn new(
+        share: &'s StorageShare,
+        version: WorldVersion,
+        block_runs: Option<&'s mut Vec<BlockRun>>,
+    ) -> Self {
+        Self {
+            share,
+            version,
+            work: None,
+            query_blocks: None,
+            block_runs,
+            reads_since: None,
+        }
+    }
 }
 
 impl NeedPlan<'_> {
@@ -199,6 +305,31 @@ impl NeedPlan<'_> {
     /// The version of the run.
     pub fn version(&self) -> WorldVersion {
         self.version
+    }
+
+    /// The blocks the query that took the blocks of the node (its first query) planned in this
+    /// plan; `None` before it is planned, and for a system whose blocks no query took (no
+    /// query, or blocks given by another parameter, such as the propagation of the placement).
+    pub fn blocks(&self) -> Option<u32> {
+        self.query_blocks
+    }
+
+    /// The blocks of each archetype the query that took the blocks of the node planned in this
+    /// plan, in its order, with the rows a block of each holds at most; empty when no parameter
+    /// asked them (`NeedBuild::want_block_runs`), and whenever `blocks` is `None`.
+    pub fn block_runs(&self) -> &[BlockRun] {
+        match (self.query_blocks, &self.block_runs) {
+            (Some(_), Some(runs)) => runs,
+            _ => &[],
+        }
+    }
+
+    /// The run of this plan reads the changes after `since` rather than after the last run of
+    /// the node: `RunCtx::since`, which the filters of changes and `RowsAdded` take, is `since`
+    /// for each of its tasks; 0 keeps every row. Given by two parameters, the oldest wins. What
+    /// the node compares with to decide it is due does not change.
+    pub fn read_changes_since(&mut self, since: WorldVersion) {
+        self.reads_since = Some(self.reads_since.map_or(since, |given| given.min(since)));
     }
 }
 
@@ -227,7 +358,8 @@ impl<'c, 'b> RunCtx<'c, 'b> {
         self.version
     }
 
-    /// The version of the last run of the node.
+    /// The version after which the task reads the changes: the last run of the node, or the
+    /// version a parameter gave at the plan (`NeedPlan::read_changes_since`).
     pub fn since(&self) -> WorldVersion {
         self.since
     }
@@ -300,10 +432,17 @@ where
     }
 
     fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
-        let work = state.state.plan(plan.share)?;
+        // Only the query that gives the blocks fills the rows per block a parameter asked.
+        let runs = if state.drives {
+            plan.block_runs.as_deref_mut()
+        } else {
+            None
+        };
+        let work = state.state.plan_filling(&plan.share.cells, runs)?;
         state.blocks = work.blocks;
         if state.drives {
             plan.work = Some(work);
+            plan.query_blocks = Some(work.blocks);
         }
         Ok(())
     }

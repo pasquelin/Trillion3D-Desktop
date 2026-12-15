@@ -64,6 +64,7 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// the options of each to those behind which such code sits.
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_alloc"),
+    AppleMobileCrate::plain("t3dd_apple_pressure_signal"),
     AppleMobileCrate::plain("t3dd_collections"),
     AppleMobileCrate::plain("t3dd_engine"),
     AppleMobileCrate::plain("t3dd_gpu"),
@@ -71,6 +72,8 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_gpu_module"),
     AppleMobileCrate::plain("t3dd_link"),
     AppleMobileCrate::plain("t3dd_metal_bridge"),
+    AppleMobileCrate::plain("t3dd_platform"),
+    AppleMobileCrate::plain("t3dd_present"),
     // The Tracy client and the module that feeds it exist only under this option.
     AppleMobileCrate {
         name: "t3dd_profiling",
@@ -78,6 +81,7 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     },
     AppleMobileCrate::plain("t3dd_tasks"),
     AppleMobileCrate::plain("t3dd_topology"),
+    AppleMobileCrate::plain("t3dd_user_folders"),
 ];
 
 /// A crate of the selection `apple_mobile`, and the options of its own behind which code of
@@ -725,16 +729,17 @@ mod tests {
     use crate::crate_graph::read::ENGINE_DIRECTORY;
     use crate::rust_text::{INNER_ATTRIBUTE, LINE_COMMENT, Strings};
     use crate::test_support::{TemporaryDirectory, package_manifest};
+    use crate::workspace::MANIFEST;
 
     /// The list on a workspace written for the test: a feature tied to macOS is in the
     /// list of macOS only, and a workspace without features gives no argument.
     #[test]
     fn lists_the_features_permitted_on_each_system() -> Result<()> {
-        let directory = TemporaryDirectory::create("features")?;
+        let directory = TemporaryDirectory::create("features");
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"gpu\"]\n",
-        )?;
+        );
         directory.write(
             "gpu/Cargo.toml",
             &package_manifest(
@@ -743,8 +748,8 @@ mod tests {
                  [package.metadata.t3dd.platform-features]\n\
                  metal = { platforms = [\"macos\"], design = \"docs/design/gpu.md#4\" }\n",
             ),
-        )?;
-        directory.write("gpu/src/lib.rs", "")?;
+        );
+        directory.write("gpu/src/lib.rs", "");
         assert_eq!(
             features_argument(&permitted_features(directory.path(), "macos")?),
             "--features=gpu/metal,gpu/plain"
@@ -810,16 +815,16 @@ mod tests {
         source: &str,
         options: &[&str],
     ) -> Result<TargetReport> {
-        let directory = TemporaryDirectory::create(label)?;
+        let directory = TemporaryDirectory::create(label);
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\"]\n",
-        )?;
+        );
         directory.write(
             "witness/Cargo.toml",
             &package_manifest(WITNESS, &format!("[package.metadata.t3dd]\n{metadata}\n")),
-        )?;
-        directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"))?;
+        );
+        directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"));
         // The configuration of the analysis for the web, as the repository writes it.
         let configuration = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
@@ -827,7 +832,7 @@ mod tests {
             .join("clippy.toml");
         let text =
             std::fs::read_to_string(&configuration).map_err(Error::io("read", &configuration))?;
-        directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text)?;
+        directory.write(&format!("{WEB_ANALYSIS_CONFIGURATION}/clippy.toml"), &text);
         directory.generate_lock_file()?;
         let (workspace, members) = manifest::read_workspace(directory.path())?;
         // The list of `apple_mobile` names crates of the engine: the witness stands for them,
@@ -1129,11 +1134,11 @@ mod tests {
     /// alone is named.
     fn apple_mobile_goes_on_past_a_crate_that_fails(clean: &str, faulty: &str) -> Result<()> {
         let started = std::time::SystemTime::now();
-        let directory = TemporaryDirectory::create("apple-keep-going")?;
+        let directory = TemporaryDirectory::create("apple-keep-going");
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"witness\", \"sound\", \"first\", \"second\"]\n",
-        )?;
+        );
         // Each crate of the chain calls the next, so that none of them warns of a dependency
         // left unused.
         let calls = |next: &str| {
@@ -1160,11 +1165,11 @@ mod tests {
             directory.write(
                 &format!("{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
+            );
             directory.write(
                 &format!("{name}/src/lib.rs"),
                 &format!("//! A crate.\n{source}"),
-            )?;
+            );
         }
         directory.generate_lock_file()?;
         let (workspace, _) = manifest::read_workspace(directory.path())?;
@@ -1255,6 +1260,14 @@ mod tests {
     /// false: an option named inside is one that must be off.
     const NEGATION: &str = "not";
 
+    /// The word that, before an opening parenthesis, makes all it holds a condition of which
+    /// one operand is enough.
+    const ALTERNATIVE: &str = "any";
+
+    /// The condition that holds when a crate is compiled for its tests: the first pass of the
+    /// selection compiles every target (`--all-targets`), so it holds there.
+    const TEST_CONDITION: &str = "test";
+
     /// The keyword that declares a module.
     const MODULE_KEYWORD: &str = "mod";
 
@@ -1285,25 +1298,34 @@ mod tests {
         files_read: usize,
     }
 
-    /// The options a condition text turns on: each name after [`OPTION_CONDITION`], but those
+    /// The options a condition text asks for: each name after [`OPTION_CONDITION`], but those
     /// inside a parenthesis opened by [`NEGATION`], at any depth (`not(any(feature = …))`
-    /// among them), which must be off. Whitespace is left out first.
+    /// among them), which must be off, and those inside an [`ALTERNATIVE`] one of whose own
+    /// operands is [`TEST_CONDITION`], at any depth (`any(test, all(feature = …))` among
+    /// them): the first pass, which compiles the tests, compiles that code already, whatever
+    /// the option. Whitespace is left out first.
     fn options_named(condition: &str) -> Vec<String> {
         let condition = without_whitespace(condition);
         let mut options = Vec::new();
         for (at, _) in condition.match_indices(OPTION_CONDITION) {
-            // The parentheses open before the option, each marked when it is a negation.
-            let mut open: Vec<bool> = Vec::new();
+            // The parentheses open before the option, each with the place it opens at.
+            let mut open: Vec<usize> = Vec::new();
             for (index, character) in condition[..at].char_indices() {
                 match character {
-                    '(' => open.push(condition[..index].ends_with(NEGATION)),
+                    '(' => open.push(index),
                     ')' => {
                         open.pop();
                     }
                     _ => {}
                 }
             }
-            if open.contains(&true) {
+            let met_without_it = open.iter().any(|&index| {
+                let before = &condition[..index];
+                before.ends_with(NEGATION)
+                    || (before.ends_with(ALTERNATIVE)
+                        && holds_operand(&condition[index + 1..], TEST_CONDITION))
+            });
+            if met_without_it {
                 continue;
             }
             let name = &condition[at + OPTION_CONDITION.len()..];
@@ -1312,6 +1334,29 @@ mod tests {
             }
         }
         options
+    }
+
+    /// Whether `operand` is one of the operands of the parenthesis whose content starts
+    /// `content`: those between its commas at its own depth, up to the parenthesis that closes
+    /// it. Whitespace is already left out.
+    fn holds_operand(content: &str, operand: &str) -> bool {
+        let mut depth = 0_usize;
+        let mut start = 0;
+        for (index, character) in content.char_indices() {
+            match character {
+                '(' => depth += 1,
+                ')' if depth == 0 => return &content[start..index] == operand,
+                ')' => depth -= 1,
+                ',' if depth == 0 => {
+                    if &content[start..index] == operand {
+                        return true;
+                    }
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// The inner attributes at the head of `text`, after its comments: those that apply to the
@@ -1558,11 +1603,11 @@ mod tests {
     /// that is none of its crate's, are said; a tool is left out.
     #[test]
     fn the_apple_mobile_guard_sees_each_fault() -> Result<()> {
-        let directory = TemporaryDirectory::create("apple-mobile-guard")?;
+        let directory = TemporaryDirectory::create("apple-mobile-guard");
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
-        )?;
+        );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let optioned_manifest = "[features]\nphone = []\n";
         let optioned_root = "#[cfg(feature = \"phone\")]\nmod phone;\n\
@@ -1610,12 +1655,12 @@ mod tests {
             directory.write(
                 &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
-            directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source)?;
+            );
+            directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/lib.rs"), source);
         }
         for name in ["optioned", "optioned_on"] {
             for module in ["phone", "desk"] {
-                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{module}.rs"), phone)?;
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{module}.rs"), phone);
             }
         }
         let listed = [
@@ -1658,16 +1703,19 @@ mod tests {
     /// How the guard reads the options that gate a module, on a workspace written for the test,
     /// every crate listed without options: an inner condition at the head of a file gates it,
     /// after an attribute whose string holds `]`, and so does the condition of a module that
-    /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; an inner
-    /// condition of a module written inside a file gates that module, not the file; the
+    /// holds it; an option under `not(…)`, at any depth, must be off and gates nothing; nor does
+    /// an option under an `any(…)` that holds `test` among its own operands, at any depth, in a
+    /// module's condition or a file's: the first pass compiles that code with the tests; under
+    /// `all(test, …)`, or an `any(…)` whose operand only starts with `test`, it still gates; an
+    /// inner condition of a module written inside a file gates that module, not the file; the
     /// condition of `mod big_sink` says nothing of `mod sink`.
     #[test]
     fn the_apple_mobile_guard_reads_the_options_of_a_module() -> Result<()> {
-        let directory = TemporaryDirectory::create("apple-mobile-options")?;
+        let directory = TemporaryDirectory::create("apple-mobile-options");
         directory.write(
-            "Cargo.toml",
+            MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n",
-        )?;
+        );
         let phone = "#[cfg(target_os = \"ios\")]\npub fn phone() {}\n";
         let headed = format!("//! Phone.\n#![cfg(feature = \"phone\")]\n{phone}");
         // A `]` in a string of an attribute before the condition, alone or after an escaped
@@ -1680,7 +1728,8 @@ mod tests {
         let inline = format!(
             "mod inner {{\n    #![cfg(feature = \"phone\")]\n    pub fn inner() {{}}\n}}\n{phone}"
         );
-        let crates: [(&str, &[(&str, &str)]); 6] = [
+        let either = format!("#![cfg(any(feature = \"desk\", test))]\n{phone}");
+        let crates: [(&str, &[(&str, &str)]); 9] = [
             (
                 "documented",
                 &[("lib.rs", "mod phone;\n"), ("phone.rs", &documented)],
@@ -1710,6 +1759,31 @@ mod tests {
             ),
             ("inline", &[("lib.rs", &inline)]),
             (
+                "tested",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(any(test, all(feature = \"phone\", debug_assertions)))]\n\
+                         mod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
+            (
+                "either",
+                &[("lib.rs", "mod phone;\n"), ("phone.rs", &either)],
+            ),
+            (
+                "joined",
+                &[
+                    (
+                        "lib.rs",
+                        "#[cfg(all(test, any(feature = \"phone\", tested)))]\nmod phone;\n",
+                    ),
+                    ("phone.rs", phone),
+                ],
+            ),
+            (
                 "bounded",
                 &[
                     (
@@ -1725,9 +1799,9 @@ mod tests {
             directory.write(
                 &format!("{ENGINE_DIRECTORY}/{name}/Cargo.toml"),
                 &package_manifest(name, "[features]\nphone = []\ndesk = []\n"),
-            )?;
+            );
             for (file, text) in files {
-                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text)?;
+                directory.write(&format!("{ENGINE_DIRECTORY}/{name}/src/{file}"), text);
             }
         }
         let listed = crates.map(|(name, _)| AppleMobileCrate::plain(name));
@@ -1739,6 +1813,7 @@ mod tests {
             [
                 "crates/documented/src/phone.rs: phone",
                 "crates/headed/src/phone.rs: phone",
+                "crates/joined/src/phone.rs: phone",
                 "crates/nested/src/outer/inner.rs: phone"
             ]
         );
@@ -1865,9 +1940,9 @@ mod tests {
 
     #[test]
     fn knows_a_target_by_its_libraries() -> Result<()> {
-        let sysroot = TemporaryDirectory::create("sysroot")?;
-        sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "")?;
-        sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "")?;
+        let sysroot = TemporaryDirectory::create("sysroot");
+        sysroot.write("lib/rustlib/wasm32-unknown-unknown/lib/libcore.rlib", "");
+        sysroot.write("lib/rustlib/aarch64-apple-ios/bin/tool", "");
         assert!(target_installed(sysroot.path(), WEB_TARGET));
         // A directory of the target without its libraries is not an installed target.
         assert!(!target_installed(sysroot.path(), "aarch64-apple-ios"));

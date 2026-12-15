@@ -2,15 +2,16 @@
 //! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
 //! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
 
+use crate::fields;
+use bench_runner::pair::{self, Counts, PairSettings, Revision, Session};
 use bench_runner::{
-    MachineSettings, ONE_STEP_FACTOR, Resolved, Stop, bench_folder, clock_step_changes,
-    clock_step_ns, git, given_folder, machine_facts, setting_text, text, utc_now, whole_setting,
+    ONE_STEP_FACTOR, Stop, clock_step_changes, git, setting_text, text, whole_setting,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 
+use crate::copies::{FRAME, TASKS_CRATE};
 use crate::parts::{self, Part};
-use crate::rules::{Control, Measure};
 
 /// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
 pub const HEAD: &str = "T3DD_ORDONNANCEUR_HEAD";
@@ -21,48 +22,31 @@ pub const MAINLINE: &str = "T3DD_ORDONNANCEUR_MAINLINE";
 /// The folder of the copies and their builds (bench.ordonnanceur.work).
 pub const WORK: &str = "T3DD_ORDONNANCEUR_WORK";
 /// The result file of the control « A against A » of the session (bench.ordonnanceur.control):
-/// no default; read by a measure whose two builds hold different crates (`rules::Control`).
+/// no default; read by a measure whose two builds hold different crates (`bench_runner::pair::Control`).
 pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
 /// The lots kept in a launch (bench.ordonnanceur.lots).
-const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
+pub const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
 /// The lots of warm-up (bench.ordonnanceur.warmup_lots).
-const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
+pub const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
 /// The launches of each build (bench.ordonnanceur.executions).
-const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
+pub const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
 /// The budget of a call of `pump` (bench.ordonnanceur.pump_budget_ns).
 const PUMP_BUDGET_NS: &str = "T3DD_ORDONNANCEUR_PUMP_BUDGET_NS";
 /// The frequency of one cycle (bench.ordonnanceur.cycle_mhz).
 const CYCLE_MHZ: &str = "T3DD_ORDONNANCEUR_CYCLE_MHZ";
-/// The bench's own folder in it.
-pub const WORK_FOLDER: &str = "t3dd-ordonnanceur";
-/// The part of the name of the result file of a control « A against A » (the two builds hold
-/// the same crate): never the published name, which its measure takes.
-const CONTROL_PART: &str = "control";
-
-/// Setting default (bench.ordonnanceur.mainline): the branch the lots of the engine start from
-/// and merge into. The reference is the last commit of it the head took (their merge base).
-pub const DEFAULT_MAINLINE: &str = "develop";
+/// Fixed (provenance): the commit that merged the lot tasks-fin-sans-blocage into develop, whose
+/// crate the head of `task-end` holds (amendment 34 point 34 (b): the two commits are fixed).
+pub const TASK_END_HEAD: &str = "1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f";
+/// Fixed (provenance): its first parent, the develop before the merge, whose crate the reference
+/// of `task-end` holds (the same point).
+pub const TASK_END_REFERENCE: &str = "11f3678b787a3f274c449886e2e9c315a6e5e34f";
 /// Setting default (bench.ordonnanceur.lots): the lots kept in a launch, for each path, 500:
 /// the 1 % slowest of a launch, which its 99th percentile reads, hold five lots.
 pub const DEFAULT_LOTS: u64 = 500;
-/// Setting bound (bench.ordonnanceur.lots): 100 lots kept at least in a launch of a measure, a
-/// bound of structure: the 99th percentile is read in each launch, and a lot at least must lie
-/// past it (point 30 (e)).
-pub const LEAST_LOTS: u64 = 100;
 /// Setting default (bench.ordonnanceur.warmup_lots): the lots played first and set aside, for
 /// each path of each launch, 50: a tenth of the lots kept; the table, the arena and the caches
 /// are warm well before.
 pub const DEFAULT_WARMUP_LOTS: u64 = 50;
-/// Setting bound (bench.ordonnanceur.warmup_lots): one lot at least set aside in a measure.
-pub const LEAST_WARMUP_LOTS: u64 = 1;
-/// Setting default (bench.ordonnanceur.executions): the launches of each build, 10: the same
-/// number for both, in turn; the median of several runs (rule of measure 5).
-pub const DEFAULT_EXECUTIONS: u64 = 10;
-/// Setting bound (bench.ordonnanceur.executions): four launches at least of each build in a
-/// measure, a bound of structure: the 99th percentiles of the launches are compared by their
-/// median and their interquartile range, whose quartiles fall between distinct values only from
-/// four of them (point 30 (e)).
-pub const LEAST_EXECUTIONS: u64 = 4;
 /// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
 /// far longer than a round of `fire`, a drain of the inbox of `bound` or a chain of
 /// `retake`; a call never stops on it here, its search finding nothing after its work.
@@ -80,71 +64,12 @@ const DEFAULT_CYCLE_CHIP: &str = "Apple M2 Max";
 /// The system's name of the chip, where it gives one.
 const CHIP_NAME_KEY: &str = "machdep.cpu.brand_string";
 
-/// Fixed (math): the nanoseconds of a microsecond, to read a cycle from a frequency in MHz.
-const NS_PER_US: f64 = 1000.0;
-
-/// A revision named, and the commit it is.
-#[derive(Clone, Debug)]
-pub struct Revision {
-    /// As given, or as the default rule found it.
-    pub named: String,
-    /// The commit.
-    pub commit: String,
-    /// The tree of `crates/t3dd_tasks` at that commit.
-    pub tasks_tree: String,
-}
-
 /// The settings, as read.
 pub struct Settings {
-    /// The bench's commit: the tree of both copies, and the commit a control must have run at.
-    pub bench_commit: String,
-    pub head: Revision,
-    pub reference: Revision,
-    /// The bench's own folder in the work folder, resolved and outside the repository.
-    pub work: Resolved,
-    /// The launches of each build.
-    pub executions: u64,
+    /// What the frame uses.
+    pub common: PairSettings,
     /// The part played.
     pub part: Part,
-    /// The paths played, in the order the measured program plays them.
-    pub paths: Vec<String>,
-    /// The control of the session: this run, or the one a measure read.
-    pub control: Control,
-    /// What each launch of the measured program is given (`--params`), but the changes of the
-    /// clock, which the machine side reads.
-    pub params: Value,
-    /// The result file's name beyond the published one (`variant_parts`).
-    pub variant: Vec<String>,
-    written: Value,
-}
-
-/// The reading of a revision for the setting `name`: the commit, and the tree of the crate
-/// measured there; refused when either is not in this repository.
-fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
-    let commit = git(
-        root,
-        &["rev-parse", "--verify", &format!("{named}^{{commit}}")],
-    )
-    .map_err(|e| Stop::Usage(format!("{name}: '{named}' is not a commit here: {e}")))?;
-    let tasks_tree = git(
-        root,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("{commit}:{}", crate::copies::TASKS_CRATE),
-        ],
-    )
-    .map_err(|e| {
-        Stop::Usage(format!(
-            "{name}: '{named}' has no {}: {e}",
-            crate::copies::TASKS_CRATE
-        ))
-    })?;
-    Ok(Revision {
-        named: named.to_owned(),
-        commit,
-        tasks_tree,
-    })
 }
 
 /// What the resolution `step` of a lot (the step of the clock, or the sweep of `steal` when
@@ -153,11 +78,12 @@ fn revision(root: &Path, name: &str, named: &str) -> Result<Revision, Stop> {
 /// divided by N, which must stay under the cycle for one instruction of gap to be seen.
 pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     let per_unit = ONE_STEP_FACTOR * step / units as f64;
-    let cycle = NS_PER_US / cycle_mhz as f64;
+    // The nanoseconds of a microsecond over the cycles of a microsecond (MHz).
+    let cycle = bench_runner::NANOS_PER_MICRO as f64 / cycle_mhz as f64;
     json!({
-        "path": path,
-        "units_per_lot": units,
-        "resolution_ns": step,
+        fields::PATH: path,
+        fields::UNITS_PER_LOT: units,
+        fields::RESOLUTION_NS: step,
         "one_step_factor": ONE_STEP_FACTOR,
         "resolution_per_unit_ns": per_unit,
         "cycle_ns": cycle,
@@ -165,62 +91,14 @@ pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
     })
 }
 
-/// What the result file of a run adds to the published name of its part: the paths played, when
-/// not all; then each setting of the part that changes the figures and differs from its default;
-/// then [`CONTROL_PART`] for a control (`same_crate`), so that neither another measure nor the
-/// control of a session takes the published name.
-pub fn variant_parts(
-    all_paths: bool,
-    paths: &[String],
-    differing: &[String],
-    same_crate: bool,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    if !all_paths {
-        out.push(paths.join("+"));
-    }
-    out.extend(differing.iter().cloned());
-    if same_crate {
-        out.push(CONTROL_PART.to_owned());
-    }
-    out
-}
-
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure, and does not refuse a step of the clock too coarse for N (it writes it).
 pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
-    let head_named = setting_text(HEAD)?.ok_or_else(|| {
-        Stop::Usage(format!(
-            "{HEAD} must name the revision of the build under test (a branch or a commit)"
-        ))
-    })?;
-    let head = revision(root, HEAD, &head_named)?;
-    let mainline = setting_text(MAINLINE)?.unwrap_or_else(|| DEFAULT_MAINLINE.to_owned());
-    let reference = match setting_text(REFERENCE)? {
-        Some(named) => revision(root, REFERENCE, &named)?,
-        None => {
-            let base = git(root, &["merge-base", &head.commit, &mainline]).map_err(|e| {
-                Stop::Usage(format!(
-                    "{REFERENCE} unset, and no merge base of {head_named} and {MAINLINE} \
-                     '{mainline}': {e}"
-                ))
-            })?;
-            let mut found = revision(root, REFERENCE, &base)?;
-            found.named = format!("the merge base of {head_named} and {mainline}");
-            found
-        }
-    };
-    let work = bench_folder(root, WORK, &given_folder(WORK)?, WORK_FOLDER)?;
-    let bench_commit = bench_commit(root)?;
+    let session = Session::open(&FRAME, root)?;
 
     let all = parts::read()?;
     let part = &all.played;
-    // The lots and the launches are bounded by `enough_for_a_tail` alone, with their true bound.
-    let lots = whole_setting(LOTS, DEFAULT_LOTS, 0)?;
-    let warmup_least = if trial { 0 } else { LEAST_WARMUP_LOTS };
-    let warmup_lots = whole_setting(WARMUP_LOTS, DEFAULT_WARMUP_LOTS, warmup_least)?;
-    let executions = whole_setting(EXECUTIONS, DEFAULT_EXECUTIONS, 0)?;
-    enough_for_a_tail(lots, executions, trial)?;
+    let counts = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
     let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
     let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
     let cycle = cycle_provenance(
@@ -229,14 +107,14 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         &text("sysctl", &["-n", CHIP_NAME_KEY]),
     );
     if let Some(warning) = cycle["warning"].as_str() {
-        eprintln!("ordonnanceur: warning: {warning}");
+        bench_runner::say!("warning: {warning}");
     }
     let control_named = setting_text(CONTROL)?;
 
     // The step of the clock the measured program will read, read here once for the check of N:
     // the same clock, the same machine.
-    let step = clock_step_ns(clock_step_changes().map_err(Stop::Usage)?)
-        .ok_or_else(|| Stop::Failed("the step of the clock was not read".into()))?;
+    let step = bench_runner::clock_step_or_refusal(clock_step_changes().map_err(Stop::Usage)?)
+        .map_err(Stop::Failed)?;
     let resolutions: Vec<Value> = part
         .units
         .iter()
@@ -264,83 +142,58 @@ pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
         )));
     }
 
-    let same_crate = head.tasks_tree == reference.tasks_tree;
-    let variant = variant_parts(part.all_paths, &part.paths, &part.differing, same_crate);
+    let same_crate = session.same_crate();
+    check_task_end(
+        root,
+        part.part,
+        same_crate,
+        (&session.head, &session.reference),
+        setting_text(REFERENCE)?.is_some(),
+        trial,
+    )?;
+    let mut differing = part.differing.clone();
+    differing.extend(pair::differing(&counts.differing()));
+    let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
     let mut params = part.params.clone();
-    params["part"] = json!(part.part.name());
-    params["lots"] = json!(lots);
-    params["warmup_lots"] = json!(warmup_lots);
-    params["pump_budget_ns"] = json!(pump_budget_ns);
-    let written_revision = |r: &Revision| {
-        json!({
-            "named": r.named,
-            "commit": r.commit,
-            "t3dd_tasks_tree": r.tasks_tree,
-        })
-    };
+    // The part as the result names it, and the part of the measured program that plays it, apart:
+    // `task-end` plays the chain of `retake`.
+    params[fields::PART] = json!(part.part.name());
+    params[fields::PROGRAM_PART] = json!(part.part.timed());
+    counts.write_params(&mut params);
+    params[fields::PUMP_BUDGET_NS] = json!(pump_budget_ns);
     // Every setting of the bench by its variable, as in force: what a control of the session
     // must share with its measure, but the reference and the control's file.
-    let mut by_variable = json!({
-        HEAD: head.commit,
-        REFERENCE: reference.commit,
-        MAINLINE: mainline,
-        WORK: work.folder.display().to_string(),
-        CONTROL: control_named,
-        LOTS: lots,
-        WARMUP_LOTS: warmup_lots,
-        EXECUTIONS: executions,
-        PUMP_BUDGET_NS: pump_budget_ns,
-        CYCLE_MHZ: cycle_mhz,
-    });
+    let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
+    counts.write_by_variable(&FRAME, &mut by_variable);
+    by_variable[PUMP_BUDGET_NS] = json!(pump_budget_ns);
+    by_variable[CYCLE_MHZ] = json!(cycle_mhz);
     for (variable, value) in &all.by_variable {
         by_variable[variable] = value.clone();
     }
-    let control = if same_crate {
-        Control::ThisRun
-    } else {
-        read_control(control_named.as_deref(), &bench_commit, &by_variable)?
-    };
-    if let Some(because) = control.missing_because() {
-        eprintln!(
-            "ordonnanceur: warning: no passed control « A against A » ({because}); this measure \
-             will decide nothing (issue 3)"
-        );
-    }
+    let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
     let mut defaults = all.defaults.clone();
-    defaults["mainline"] = json!(DEFAULT_MAINLINE);
-    defaults["lots"] = json!(DEFAULT_LOTS);
-    defaults["warmup_lots"] = json!(DEFAULT_WARMUP_LOTS);
-    defaults["executions"] = json!(DEFAULT_EXECUTIONS);
-    defaults["pump_budget_ns"] = json!(DEFAULT_PUMP_BUDGET_NS);
+    defaults["mainline"] = json!(pair::DEFAULT_MAINLINE);
+    counts.write_defaults(&mut defaults);
+    defaults[fields::PUMP_BUDGET_NS] = json!(DEFAULT_PUMP_BUDGET_NS);
     defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
-    let written = json!({
-        "head": written_revision(&head),
-        "reference": written_revision(&reference),
-        "mainline": mainline,
-        "same_crate_both_sides": same_crate,
-        "control": control.written(),
-        "settings_by_variable": by_variable,
-        "work_folder": WORK,
-        "executions_per_build": executions,
-        "part": part.part.name(),
-        "params": params,
-        "cycle_mhz": cycle_mhz,
-        "cycle": cycle,
-        "resolution_at_the_start": resolutions,
-        "defaults": defaults,
-    });
+    let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
+    written[fields::PART] = json!(part.part.name());
+    written["params"] = params.clone();
+    written["cycle_mhz"] = json!(cycle_mhz);
+    written["cycle"] = cycle;
+    written["resolution_at_the_start"] = json!(resolutions);
+    written["defaults"] = defaults;
     Ok(Settings {
-        bench_commit,
-        head,
-        reference,
-        work,
-        executions,
+        common: PairSettings {
+            session,
+            executions: counts.executions,
+            paths: part.paths.clone(),
+            params,
+            control,
+            variant,
+            written,
+        },
         part: part.part,
-        paths: part.paths.clone(),
-        params,
-        control,
-        variant,
-        written,
     })
 }
 
@@ -374,96 +227,120 @@ pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, 
     })
 }
 
-/// The commit of the repository at `root` now: the bench's commit.
-pub fn bench_commit(root: &Path) -> Result<String, Stop> {
-    git(root, &["rev-parse", "--verify", "HEAD^{commit}"])
-        .map_err(|e| Stop::Failed(format!("the bench's commit: {e}")))
+/// What a run checks of its two builds before any build, by its part and whether its two builds
+/// hold the same crate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TaskEndCheck {
+    /// Not `task-end`: nothing of its own.
+    NotThisPart,
+    /// The control « A against A » of `task-end`: its head is the merge of the lot.
+    Control,
+    /// The measure of `task-end`: its head as for the control, the reference's crate that of
+    /// the `develop` before the merge.
+    Measure,
 }
 
-/// Stops the bench when its commit read again after the machine's lock, `now`, is not the one
-/// read with the settings, `at_start`: the copies are made of `at_start`, the result's envelope
-/// writes the commit of the lock, and a control is judged on it; the two must be one.
-pub fn still_the_bench_commit(at_start: &str, now: &str) -> Result<(), Stop> {
-    if at_start == now {
+/// The check of a run (amendment 34 point 34 (b)).
+fn task_end_check(part: Part, same_crate: bool) -> TaskEndCheck {
+    if part != Part::TaskEnd {
+        TaskEndCheck::NotThisPart
+    } else if same_crate {
+        TaskEndCheck::Control
+    } else {
+        TaskEndCheck::Measure
+    }
+}
+
+/// What a run of `task-end` holds, against what point 34 (b) fixes.
+struct TaskEndRun<'a> {
+    /// Whether the reference was given.
+    reference_given: bool,
+    /// Whether the run is a trial, which decides nothing.
+    trial: bool,
+    /// The commit of the head.
+    head: &'a str,
+    /// The tree of `crates/t3dd_tasks` of the reference.
+    reference_tree: &'a str,
+    /// The tree of `crates/t3dd_tasks` at [`TASK_END_REFERENCE`], for the measure only: the
+    /// control compares no reference.
+    before: Option<&'a str>,
+}
+
+/// Why a run of `task-end` is refused, every reason at once: the reference not given, but in a
+/// trial (its default, the merge base of the head and `develop`, is the head once merged: a
+/// control that would not say it); the head not [`TASK_END_HEAD`]; for the measure, the
+/// reference's crate not that of [`TASK_END_REFERENCE`]. Empty when the run is the one point
+/// 34 (b) fixes.
+fn task_end_refusals(run: &TaskEndRun<'_>) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if !run.reference_given && !run.trial {
+        refusals.push(format!(
+            "{REFERENCE} must be given: {TASK_END_HEAD} for the control « A against A », \
+             {TASK_END_REFERENCE} for the measure; its default, the merge base of the head and \
+             develop, is the head once merged"
+        ));
+    }
+    if run.head != TASK_END_HEAD {
+        refusals.push(format!(
+            "{HEAD} is {}, not the merge of tasks-fin-sans-blocage, {TASK_END_HEAD}",
+            run.head
+        ));
+    }
+    if let Some(before) = run.before
+        && run.reference_tree != before
+    {
+        refusals.push(format!(
+            "the crate of {REFERENCE} is not that of the develop before the merge, \
+             {TASK_END_REFERENCE}"
+        ));
+    }
+    refusals
+}
+
+/// Refuses a run of `task-end` whose builds are not those amendment 34 point 34 (b) fixes,
+/// before any build, every reason at once ([`task_end_refusals`]).
+fn check_task_end(
+    root: &Path,
+    part: Part,
+    same_crate: bool,
+    (head, reference): (&Revision, &Revision),
+    reference_given: bool,
+    trial: bool,
+) -> Result<(), Stop> {
+    let before = match task_end_check(part, same_crate) {
+        TaskEndCheck::NotThisPart => return Ok(()),
+        TaskEndCheck::Control => None,
+        TaskEndCheck::Measure => Some(
+            git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{TASK_END_REFERENCE}:{TASKS_CRATE}"),
+                ],
+            )
+            .map_err(|e| {
+                Stop::Usage(format!(
+                    "{TASK_END_REFERENCE}: its {TASKS_CRATE} is not read: {e}"
+                ))
+            })?,
+        ),
+    };
+    // The frame measures one crate, `TASKS_CRATE`: the first tree of a revision is its.
+    let refusals = task_end_refusals(&TaskEndRun {
+        reference_given,
+        trial,
+        head: &head.commit,
+        reference_tree: reference.tree.first().map_or("", String::as_str),
+        before: before.as_deref(),
+    });
+    if refusals.is_empty() {
         return Ok(());
     }
-    Err(Stop::Failed(format!(
-        "the bench's commit changed between its settings ({at_start}) and the machine's lock \
-         ({now}): no commit in the measured tree during a session; run it again"
+    Err(Stop::Usage(format!(
+        "the builds of the part `task-end` are not those amendment 34 point 34 (b) fixes: {}",
+        refusals.join("; ")
     )))
-}
-
-/// Refuses, in a measure, fewer lots kept in a launch than [`LEAST_LOTS`] or fewer launches of
-/// each build than [`LEAST_EXECUTIONS`]: under them, the 99th percentile of a launch, or the
-/// spread of those percentiles from one launch to the next, is not read (point 30 (e)). A trial,
-/// which decides nothing, is refused only under one lot or one launch. The one check of both
-/// counts, with its true bound: never a first refusal at a lesser one.
-fn enough_for_a_tail(lots: u64, executions: u64, trial: bool) -> Result<(), Stop> {
-    // A trial lowers both to one lot and one launch: it proves the bench runs.
-    let (least_lots, least_executions, what) = if trial {
-        (1, 1, "a trial")
-    } else {
-        (LEAST_LOTS, LEAST_EXECUTIONS, "a measure")
-    };
-    if lots < least_lots {
-        return Err(Stop::Usage(format!(
-            "{LOTS} must be at least {least_lots} in {what}, not {lots}: the 99th percentile of \
-             a launch of a measure needs a lot past it"
-        )));
-    }
-    if executions < least_executions {
-        return Err(Stop::Usage(format!(
-            "{EXECUTIONS} must be at least {least_executions} in {what}, not {executions}: the \
-             quartiles of the 99th percentiles of the launches of a measure need four of them"
-        )));
-    }
-    Ok(())
-}
-
-/// The control of a measure: the result file `named` (relative to the current folder, as
-/// `--output`), read and judged against the measure: the commit of the bench `bench_commit`, its
-/// settings `by_variable`, those of the machine side in force, the machine it runs on and the day
-/// of today (UTC), read in clear: the rule hides their personal folders as a result writes them.
-/// Missing, unread, or not serving: the measure decides nothing.
-fn read_control(
-    named: Option<&str>,
-    bench_commit: &str,
-    by_variable: &Value,
-) -> Result<Control, Stop> {
-    let Some(named) = named else {
-        return Ok(Control::unset());
-    };
-    let file = std::env::current_dir()
-        .map_err(|e| Stop::Usage(e.to_string()))?
-        .join(named);
-    let read = std::fs::read_to_string(&file)
-        .map_err(|e| e.to_string())
-        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
-        .map_err(|e| format!("{}: {e}", file.display()));
-    let envelope = match read {
-        Ok(envelope) => envelope,
-        Err(why) => {
-            return Ok(Control::Missing {
-                file: Some(named.to_owned()),
-                why: vec![format!("it could not be read: {why}")],
-            });
-        }
-    };
-    let measure = Measure {
-        commit: bench_commit,
-        settings: by_variable,
-        machine: &MachineSettings::from_environment()?.to_json(),
-        machine_facts: &machine_facts(),
-        now: &utc_now()?,
-    };
-    Ok(Control::judged(named, &envelope, &measure))
-}
-
-impl Settings {
-    /// The settings as the result writes them.
-    pub fn written(&self) -> Value {
-        self.written.clone()
-    }
 }
 
 #[cfg(test)]
@@ -475,10 +352,10 @@ mod tests {
     fn the_step_of_the_clock_is_read_against_one_cycle_per_unit() {
         // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.271 ns at 3 696 MHz.
         let step = 125.0 / 3.0;
-        let one_shot = resolution(parts::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
+        let one_shot = resolution(fields::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(one_shot["under_one_cycle"], json!(true));
         // Over 8 fires, 7.8 ns: far over one cycle.
-        let few = resolution(parts::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
+        let few = resolution(fields::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
         assert_eq!(few["under_one_cycle"], json!(false));
         // A burst read within a sweep of 1 µs over 16 384 takes: 0.092 ns, under a cycle; within
         // 10 µs, 0.92 ns, over it.
@@ -505,57 +382,54 @@ mod tests {
         assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
     }
 
-    /// A commit in the measured tree between the settings and the lock stops the bench.
+    /// The check of a run follows its part and its crates.
     #[test]
-    fn a_bench_commit_that_moved_before_the_lock_stops_the_bench() {
-        assert!(still_the_bench_commit("a", "a").is_ok());
-        assert!(matches!(
-            still_the_bench_commit("a", "b"),
-            Err(Stop::Failed(_))
-        ));
-    }
-
-    /// Under 100 lots kept in a launch or 4 launches of each build, a measure is refused at the
-    /// start: its tail would not be read; a trial is not.
-    #[test]
-    fn too_few_lots_or_launches_for_a_tail_are_refused() {
-        assert!(enough_for_a_tail(100, 4, false).is_ok());
-        assert!(matches!(
-            enough_for_a_tail(99, 4, false),
-            Err(Stop::Usage(_))
-        ));
-        assert!(matches!(
-            enough_for_a_tail(100, 3, false),
-            Err(Stop::Usage(_))
-        ));
-        assert!(enough_for_a_tail(1, 1, true).is_ok());
-        // Zero is refused once, by the true bound: of a measure, of a trial.
-        let said = |lots, executions, trial| match enough_for_a_tail(lots, executions, trial) {
-            Err(Stop::Usage(message)) => message,
-            _ => String::new(),
-        };
-        assert!(said(0, 4, false).contains("at least 100 in a measure, not 0"));
-        assert!(said(100, 0, false).contains("at least 4 in a measure, not 0"));
-        assert!(said(0, 1, true).contains("at least 1 in a trial, not 0"));
-        assert!(said(1, 0, true).contains("at least 1 in a trial, not 0"));
-    }
-
-    #[test]
-    fn a_variant_never_takes_the_published_name() {
-        let all: Vec<String> = parts::FIRE.iter().map(|p| (*p).to_owned()).collect();
-        assert!(variant_parts(true, &all, &[], false).is_empty());
+    fn the_check_of_the_end_of_a_task_follows_the_run() {
         assert_eq!(
-            variant_parts(
-                false,
-                &["one-shot".to_owned()],
-                &["timers".to_owned()],
-                false
-            ),
-            vec!["one-shot".to_owned(), "timers".to_owned()]
+            task_end_check(Part::Retake, true),
+            TaskEndCheck::NotThisPart
         );
         assert_eq!(
-            variant_parts(true, &all, &[], true),
-            vec!["control".to_owned()]
+            task_end_check(Part::Retake, false),
+            TaskEndCheck::NotThisPart
+        );
+        assert_eq!(task_end_check(Part::TaskEnd, true), TaskEndCheck::Control);
+        assert_eq!(task_end_check(Part::TaskEnd, false), TaskEndCheck::Measure);
+    }
+
+    /// A run of `task-end` is refused, every reason at once, unless its reference is given (but
+    /// in a trial), its head the merge point 34 (b) fixes and, for the measure, its reference's
+    /// crate that of the develop before it; the control compares no reference.
+    #[test]
+    fn the_end_of_a_task_is_measured_on_its_fixed_builds() {
+        let run = |reference_given, trial, head, reference_tree, before| TaskEndRun {
+            reference_given,
+            trial,
+            head,
+            reference_tree,
+            before,
+        };
+        let refused = |r: &TaskEndRun<'_>| task_end_refusals(r);
+        assert!(refused(&run(true, false, TASK_END_HEAD, "b", Some("b"))).is_empty());
+        assert!(refused(&run(true, false, TASK_END_HEAD, "x", None)).is_empty());
+        // A trial without a reference is not refused; a measure or a control is.
+        assert!(refused(&run(false, true, TASK_END_HEAD, "x", None)).is_empty());
+        let missing = refused(&run(false, false, TASK_END_HEAD, "x", None));
+        assert!(
+            missing.len() == 1 && missing[0].contains(REFERENCE),
+            "{missing:?}"
+        );
+        let head = refused(&run(true, false, "other", "b", Some("b")));
+        assert!(
+            head.len() == 1 && head[0].contains(TASK_END_HEAD),
+            "{head:?}"
+        );
+        let crate_of = refused(&run(true, false, TASK_END_HEAD, "x", Some("b")));
+        assert!(crate_of.len() == 1 && crate_of[0].contains(TASK_END_REFERENCE));
+        // Every reason at once.
+        assert_eq!(
+            refused(&run(false, false, "other", "x", Some("b"))).len(),
+            3
         );
     }
 }

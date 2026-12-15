@@ -1,0 +1,113 @@
+//! The command of the bench `gpu-plan`: the plan of an image of the crate `t3dd_gpu`
+//! (`ImageWork::plan`), the calls of its parts and its submission (the latter with the execution
+//! of the reference backend), measured on the crate of a head against that of its reference, and the rule that decides on the figures (README.md of the bench;
+//! docs/design/gpu.md, amendment 34, lines 7 and 8).
+//!
+//! From the root of the repository, the head named:
+//!
+//! ```text
+//! T3DD_GPU_PLAN_HEAD=<revision> cargo run --locked --manifest-path bench/gpu-plan/Cargo.toml --target-dir target/bench/gpu-plan -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s,
+//! and so is the frame of the two builds (`bench_runner::pair`): the two copies of the repository
+//! where the crate measured alone changes, their builds at the CPU level of the machine and what
+//! each was compiled for, the launches in turn with the conditions of the machine around each, the
+//! control « A against A », the noise rule and the issues. This command does what is the bench's
+//! own: it reads and checks every setting before anything is built (`settings.rs`, the table in
+//! README.md); it refuses an environment that would change the build behind its level and
+//! profile; it names its crate, its measured program, its pinned profile and the panic strategy a
+//! build is described with, if any (`copies.rs`); it reads its paths and says its issues in its
+//! words (`rules.rs`). The outputs of the launches go to the raw folder; the result holds what the
+//! rule reads.
+
+mod copies;
+mod rules;
+mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+
+use bench_runner::pair::{Fields, PairCommand, Rules};
+use bench_runner::{Bench, Context, Stop, VariantOutput};
+use copies::{FRAME, TIMED_PROGRAM};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::process::ExitCode;
+
+/// The result file: `bench/resultats/P2/gpu-plan.json` with the defaults; otherwise named after
+/// the shapes played and the settings that change the figures (`settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P2"));
+
+struct GpuPlan {
+    /// The settings read and the two builds, the frame's.
+    command: PairCommand,
+}
+
+impl Default for GpuPlan {
+    fn default() -> Self {
+        GpuPlan {
+            command: PairCommand::new(&FRAME),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut GpuPlan::default())
+}
+
+/// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
+fn designed_not_measured_here() -> Vec<Value> {
+    vec![
+        bench_runner::case_not_measured(
+            "a kept form chosen",
+            "forms are made at the service point of the module alone, which no public call \
+                    of t3dd_gpu reaches outside the module; the bands kept here have their part \
+                    and their form asked, never made, and the reads of line 8 are the same \
+                    instructions whether the form is chosen or not (README.md)",
+        ),
+        bench_runner::case_not_measured(
+            "the plan under a realization of a card",
+            "the plan is the same code above every backend, measured on the reference \
+                    backend; a realization changes the parts and the submission, not the plan",
+        ),
+        bench_runner::case_not_measured(
+            "the cost of the flag line 7 adds to the submission",
+            "the submission on the reference backend runs every command of the image on the processor, so a path `*-submit` holds that execution: it does not show the cost of the flag line 7 adds (`round_taken`, set by `fill_lists`, which no public call times alone), and it is worth nothing for a card; the paths `*-submit` are read by the rule as any other, a loss there an \
+                    issue 2",
+        ),
+    ]
+}
+
+impl Bench for GpuPlan {
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
+    }
+
+    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
+        let read = settings::read(root, trial)?;
+        self.command.settings(read, &OUTPUT)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        self.command.build(&context.root)
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let rules = Rules {
+            rule: rules::RULE,
+            words: rules::words(),
+            launch_fields: rules::LAUNCH_FIELDS,
+            noise_rule: rules::noise_rule(),
+        };
+        self.command.run(context, &rules, &|_, _| Fields {
+            after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],
+            last: vec![(
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
+                json!(designed_not_measured_here()),
+            )],
+            ..Fields::default()
+        })
+    }
+}

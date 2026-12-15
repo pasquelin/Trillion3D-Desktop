@@ -23,7 +23,7 @@ mod model_milestone;
 #[cfg(test)]
 mod model_retire;
 
-pub use api::{GraphCompiler, InstallRefused, NodeReading};
+pub use api::{GraphCompiler, InstallRefused, NodeActivity, NodeReading};
 pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};
 pub use config::{GraphConfig, MOST_GRAPHS, PanicPolicy};
 pub use error::{GraphError, codes};

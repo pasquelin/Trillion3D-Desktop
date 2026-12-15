@@ -64,6 +64,20 @@ const REFERENCE_FORMATS: [SurfaceFormat; 3] = [
     },
 ];
 
+/// Fixed (structure): the formats and colour spaces a surface of the reference announces when a
+/// test asks it a chain without 8-bit BGRA, as some systems give (`announce_rgba_only`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+const REFERENCE_FORMATS_RGBA: [SurfaceFormat; 2] = [
+    SurfaceFormat {
+        format: TextureFormat::Rgba8Unorm,
+        color_space: SurfaceColorSpace::Srgb,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::ExtendedLinearSrgb,
+    },
+];
+
 /// Fixed (format): an image of a chain free, at the system.
 const FREE: u8 = 0;
 /// Fixed (format): an image taken by an acquisition.
@@ -75,13 +89,6 @@ const IN_BATCH: u8 = 3;
 /// Fixed (structure): the steps of a present on `copy`: the two cuts of the entry of the
 /// output, the copy, the two cuts of its return.
 pub(crate) const COPY_STEPS: usize = 5;
-/// Fixed (structure): the output entire, one level and one layer, as the output is made.
-const WHOLE_OUTPUT: SubresourceRange = SubresourceRange {
-    first_mip: 0,
-    mips: 1,
-    first_layer: 0,
-    layers: 1,
-};
 
 /// A step a present of the reference notes in the case of its batch, in its order: a cut on its
 /// output, or the copy of the output into the image.
@@ -123,7 +130,7 @@ fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
             after_access: AccessMask::COPY_READ,
         },
         CopyStep::Layout {
-            range: WHOLE_OUTPUT,
+            range: SubresourceRange::FIRST_LEVEL,
             from: last_write.layout,
             to: Layout::CopySource,
         },
@@ -131,11 +138,11 @@ fn copy_steps(last_write: OutputLastWrite) -> [CopyStep; COPY_STEPS] {
         CopyStep::Stages {
             before: StageMask::COPY,
             after: StageMask::COPY,
-            before_access: AccessMask(0),
-            after_access: AccessMask(0),
+            before_access: AccessMask::NONE,
+            after_access: AccessMask::NONE,
         },
         CopyStep::Layout {
-            range: WHOLE_OUTPUT,
+            range: SubresourceRange::FIRST_LEVEL,
             from: Layout::CopySource,
             to: last_write.layout,
         },
@@ -295,6 +302,11 @@ struct ReferenceSurface {
     history_images: usize,
     counters: SurfaceCounters,
     reserves: NonZeroU32,
+    /// The formats it announces, read at its making and at each read of its capabilities.
+    formats: &'static [SurfaceFormat],
+    /// What a test sets its device to announce, read at each read of its capabilities.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    announced: Arc<core::sync::atomic::AtomicBool>,
 }
 
 /// The bytes of an image of `extent` of `format`.
@@ -306,8 +318,8 @@ fn image_bytes(extent: [u32; EXTENT_AXES], format: TextureFormat) -> usize {
 /// Checks `desc` against what the reference announces: its format and space, a size, its
 /// number of images within its bounds, its mode. The number of images it asks, the default when
 /// it asks none.
-fn checked(desc: &SurfaceDesc) -> Result<u32, GpuError> {
-    let announced = REFERENCE_FORMATS
+fn checked(desc: &SurfaceDesc, formats: &[SurfaceFormat]) -> Result<u32, GpuError> {
+    let announced = formats
         .iter()
         .any(|format| format.format == desc.format && format.color_space == desc.color_space);
     if !announced {
@@ -362,7 +374,8 @@ impl ReferenceDevice {
             });
         }
         path.written()?;
-        let cases = checked(desc)?;
+        let formats = self.surface_formats();
+        let cases = checked(desc, formats)?;
         let reach = self.execution.present_reach();
         reach.add_reserves(making.present_reserves.get());
         let bytes = image_bytes(desc.extent, desc.format);
@@ -386,7 +399,33 @@ impl ReferenceDevice {
             history_images,
             counters: SurfaceCounters::default(),
             reserves: making.present_reserves,
+            formats,
+            #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+            announced: Arc::clone(&self.levers.rgba_only),
         })
+    }
+
+    /// The formats its surfaces announce now.
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    fn surface_formats(&self) -> &'static [SurfaceFormat] {
+        announced_formats(&self.levers.rgba_only)
+    }
+
+    /// The formats its surfaces announce: all of them.
+    #[cfg(not(any(test, all(feature = "test-support", debug_assertions))))]
+    fn surface_formats(&self) -> &'static [SurfaceFormat] {
+        &REFERENCE_FORMATS
+    }
+}
+
+/// The formats a surface of the reference announces: all of them, unless a test asks a chain
+/// without 8-bit BGRA (`rgba_only`).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+fn announced_formats(rgba_only: &core::sync::atomic::AtomicBool) -> &'static [SurfaceFormat] {
+    if rgba_only.load(Ordering::Relaxed) {
+        &REFERENCE_FORMATS_RGBA
+    } else {
+        &REFERENCE_FORMATS
     }
 }
 
@@ -420,7 +459,16 @@ impl Drop for ReferenceSurface {
 
 impl SurfaceBackend for ReferenceSurface {
     fn formats(&self) -> &[SurfaceFormat] {
-        &REFERENCE_FORMATS
+        self.formats
+    }
+
+    fn reread_capabilities(&mut self, _lent: &SurfaceTarget) -> Result<(), GpuError> {
+        // What a test set its device to announce; nothing else changes a list of the reference.
+        #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+        {
+            self.formats = announced_formats(&self.announced);
+        }
+        Ok(())
     }
 
     fn present_modes(&self) -> &[PresentMode] {
@@ -541,7 +589,7 @@ impl SurfaceBackend for ReferenceSurface {
         path: FinalPath,
     ) -> Result<(), GpuError> {
         path.written()?;
-        let images = checked(desc)?;
+        let images = checked(desc, self.formats)?;
         let made = ChainMaking::of(desc, path, self.made.mode);
         if made.format != self.made.format {
             self.chain
@@ -650,7 +698,7 @@ mod tests {
     use crate::handle_table::Resolved;
     use crate::queue::QueueRole;
     use crate::retire::tests::{device, reference};
-    use crate::surface::tests::{COLOR_WRITTEN, SIDE, desc, output};
+    use crate::surface::tests::{SIDE, desc, output};
     use crate::tape::format::{HandleKind, HandleWord};
 
     #[test]
@@ -689,7 +737,7 @@ mod tests {
             image,
             Some(CopiedOutput {
                 slot,
-                last_write: COLOR_WRITTEN,
+                last_write: OutputLastWrite::COLOR_WRITE,
             }),
             None,
         );
@@ -711,7 +759,8 @@ mod tests {
         /// Fixed (test): the times written past the queue.
         const PAST: u64 = 2;
         let device = device(&DeviceOptions::default());
-        let cases = checked(&desc()).unwrap_or_else(|error| panic!("a description: {error}"));
+        let cases = checked(&desc(), &REFERENCE_FORMATS)
+            .unwrap_or_else(|error| panic!("a description: {error}"));
         let making = SurfaceMaking {
             history_images: NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN),
             clock: device.clock,

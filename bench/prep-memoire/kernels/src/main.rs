@@ -29,6 +29,7 @@
 //! launch so marked refuses to run without it.
 
 mod bucket;
+mod fields;
 mod global;
 mod harness;
 mod part_a;
@@ -40,8 +41,10 @@ mod part_f;
 mod part_g;
 mod platform;
 mod pools;
+mod purge;
 
-use harness::{Job, Params, Record, interleave};
+use bench_runner::ParamsReader;
+use harness::{Job, Record, interleave};
 use serde_json::{Value, json};
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -121,10 +124,14 @@ impl BeforeMain {
     /// Its samples, in `record`, for the builds that count.
     fn write(self, record: &mut Record) {
         if let Some(bytes) = self.bytes_allocated {
-            record.samples("bytes_allocated_before_main", "bytes", &[bytes as f64]);
+            record.samples(
+                "bytes_allocated_before_main",
+                fields::BYTES,
+                &[bytes as f64],
+            );
         }
         if let Some(bytes) = self.bytes_live {
-            record.samples("bytes_live_at_main", "bytes", &[bytes as f64]);
+            record.samples("bytes_live_at_main", fields::BYTES, &[bytes as f64]);
         }
     }
 }
@@ -178,15 +185,15 @@ impl Startup {
     /// A6 of this process, under the name of its allocator (the name A5 gives its cases too); in
     /// a process of A5, with its mode, so that each mode's A6 is read apart (the mode
     /// `purge-zero` among them).
-    fn record(&self, clock_step_ns: f64, p: &Params, in_a5: bool) -> Result<Record, String> {
+    fn record(&self, clock_step_ns: f64, p: &ParamsReader, in_a5: bool) -> Result<Record, String> {
         let mut params = json!({
             "first_small_bytes": FIRST_SMALL_BYTES,
             "first_large_bytes": FIRST_LARGE_BYTES,
         });
         if in_a5 {
-            params["mode"] = json!(p.text("a5_mode")?);
+            params[fields::MODE] = json!(p.text(fields::A5_MODE)?);
         }
-        let mut r = Record::new("A6", global::ALLOCATOR, params);
+        let mut r = Record::new(fields::A6, global::ALLOCATOR, params);
         let mib = harness::mib_or_nan;
         // From the start of the process to `main`: every allocator is set up there. One set up
         // by a constructor (mimalloc) before `main`; one set up at its first call (jemalloc,
@@ -229,13 +236,11 @@ impl Startup {
 
 fn main() -> ExitCode {
     let started = startup();
-    match run(started) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-memoire-kernels: {message}");
-            ExitCode::from(2)
-        }
-    }
+    bench_runner::program_exit_with(
+        env!("CARGO_PKG_NAME"),
+        run(started),
+        bench_runner::EXIT_USAGE,
+    )
 }
 
 /// What the command line asks for.
@@ -243,61 +248,58 @@ enum Asked {
     /// `--describe`: the sizes of the blocks allocated before the zones are read, and the
     /// pressure reading to try.
     Describe { sizes: Vec<usize>, sysctl: String },
-    /// A launch: its parameters and its output.
-    Launch { params: PathBuf, output: PathBuf },
+    /// A launch: its parameters, read from their file, that file's name, and its output.
+    Launch {
+        params: Value,
+        source: String,
+        output: PathBuf,
+    },
 }
 
 fn arguments() -> Result<Asked, String> {
-    let mut args = std::env::args().skip(1);
-    let (mut describe, mut sizes, mut sysctl, mut params, mut output) =
-        (false, None, None, None, None);
-    while let Some(arg) = args.next() {
-        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
-        match arg.as_str() {
-            "--describe" => describe = true,
-            "--sizes" => sizes = Some(value()?),
-            "--sysctl" => sysctl = Some(value()?),
-            "--params" => params = Some(value()?),
-            "--output" => output = Some(value()?),
-            _ => {
-                return Err(format!(
-                    "unknown argument '{arg}'; see the head of src/main.rs"
-                ));
-            }
+    let line = bench_runner::TimedLaunch::read(&[
+        fields::SIZES_OPTION,
+        fields::SYSCTL_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+    ])?;
+    match (
+        line.describes(),
+        line.given(fields::SIZES_OPTION),
+        line.given(fields::SYSCTL_OPTION),
+        line.given(bench_runner::PARAMS),
+        line.given(bench_runner::OUTPUT_OPTION),
+    ) {
+        (true, Some(_), Some(sysctl), None, None) => Ok(Asked::Describe {
+            sizes: line.counts(fields::SIZES_OPTION)?,
+            sysctl: sysctl.to_owned(),
+        }),
+        (false, None, None, Some(_), Some(output)) => {
+            let (params, source) = line.params_file(bench_runner::PARAMS)?;
+            Ok(Asked::Launch {
+                params,
+                source,
+                output: output.into(),
+            })
         }
-    }
-    match (describe, sizes, sysctl, params, output) {
-        (true, Some(sizes), Some(sysctl), None, None) => Ok(Asked::Describe {
-            sizes: sizes
-                .split(',')
-                .map(|s| s.trim().parse().map_err(|_| format!("--sizes: '{s}'")))
-                .collect::<Result<_, _>>()?,
-            sysctl,
-        }),
-        (false, None, None, Some(p), Some(o)) => Ok(Asked::Launch {
-            params: p.into(),
-            output: o.into(),
-        }),
         _ => Err("--describe --sizes … --sysctl …, or --params … --output …".into()),
     }
 }
 
 fn run(started: Startup) -> Result<(), String> {
-    let (params_path, output) = match arguments()? {
+    let (values, source, output) = match arguments()? {
         Asked::Describe { sizes, sysctl } => {
             println!("{}", describe(&sizes, &sysctl)?);
             return Ok(());
         }
-        Asked::Launch { params, output } => (params, output),
+        Asked::Launch {
+            params,
+            source,
+            output,
+        } => (params, source, output),
     };
-    let text = std::fs::read_to_string(&params_path)
-        .map_err(|e| format!("{}: {e}", params_path.display()))?;
-    let values = match serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())? {
-        Value::Object(map) => map,
-        _ => return Err("the parameters are not a JSON object".into()),
-    };
-    let p = Params::new(values);
-    let allocator = p.text("allocator")?;
+    let p = ParamsReader::from_source(&values, &source);
+    let allocator = p.text(fields::ALLOCATOR)?;
     if allocator != global::ALLOCATOR {
         return Err(format!(
             "this build runs {}, the parameters are for {allocator}",
@@ -307,33 +309,33 @@ fn run(started: Startup) -> Result<(), String> {
     // A launch of the mode `purge-zero` is one only if its process received the delay at zero
     // (the command gives it to that process alone); the others are checked by the command, from
     // what the output says this process saw.
-    if p.flag("purge_delay_zero")? && !global::sees_purge_delay_zero() {
+    if p.flag(fields::PURGE_DELAY_ZERO)? && !global::sees_purge_delay_zero() {
         return Err(format!(
             "a launch of the mode purge-zero must receive {}={} and no other variable of \
              mimalloc; it received {}",
-            global::PURGE_DELAY_VARIABLE,
-            global::PURGE_DELAY_ZERO,
+            purge::PURGE_DELAY_VARIABLE,
+            purge::PURGE_DELAY_ZERO,
             Value::Object(global::allocator_environment())
         ));
     }
-    let parts = p.names("parts")?;
+    let parts = p.texts(fields::PARTS)?;
     let has = |name: &str| parts.iter().any(|x| x == name);
     let clock_step_ns = clock_step()?;
     // The cache line of the machine, read once by a launch of B or G alone, before its loads:
     // the line they are checked against is the one published.
     let mut machine_line: Option<Result<u64, String>> = None;
     let timing = Timing {
-        samples: p.size("samples")?,
-        rounds: p.size("rounds")?.max(1),
-        sample: p.millis("sample_ms")?,
-        warmup: p.millis("warmup_ms")?,
+        samples: p.count(fields::SAMPLES)?,
+        rounds: p.count(fields::ROUNDS)?.max(1),
+        sample: p.millis(fields::SAMPLE_MS)?,
+        warmup: p.millis(fields::WARMUP_MS)?,
         clock_step_ns,
     };
-    let order_seed = p.whole("order_seed")?;
+    let order_seed = p.whole(fields::ORDER_SEED)?;
     let counting = global::COUNTER.is_some();
     let mut records: Vec<Record> = Vec::new();
 
-    if has("A5") {
+    if has(fields::A5) {
         // A process of its own: nothing else ran before its allocations.
         records.push(started.record(clock_step_ns, &p, true)?);
         records.push(part_a::a5(&part_a::Release::read(
@@ -341,13 +343,13 @@ fn run(started: Startup) -> Result<(), String> {
             &output,
             clock_step_ns,
         )?));
-    } else if has("A6") {
+    } else if has(fields::A6) {
         records.push(started.record(clock_step_ns, &p, false)?);
-    } else if has("D1-monotony") {
+    } else if has(fields::D1_MONOTONY) {
         // A process of its own, before any other thread is made: whether `quanta` starts one.
         records.extend(part_d::monotony(&p)?);
     } else {
-        if has("B") || has("G") {
+        if has(fields::B) || has(fields::G) {
             // What each of their threads writes sits on lines of its own: refused on a machine
             // whose line is wider (the command refuses it before any measure; a second net).
             let line = platform::cache_line_bytes();
@@ -359,39 +361,42 @@ fn run(started: Startup) -> Result<(), String> {
             records.extend(interleave(timing.rounds, order_seed, label, cases)?);
             Ok(())
         };
-        if ["A1", "A2", "A3", "A4"].iter().any(|x| has(x)) {
+        if [fields::A1, fields::A2, fields::A3, fields::A4]
+            .iter()
+            .any(|x| has(x))
+        {
             group("part A", part_a::cases(&p, &parts, &timing)?)?;
         }
-        if has("B") {
+        if has(fields::B) {
             // The bytes the slices of B are copied from: made once, lent to every case of B,
             // freed before the parts that follow.
             let source = part_b::source(&p)?;
             group("part B", part_b::cases(&p, &timing, &source, counting)?)?;
         }
-        if has("C") {
+        if has(fields::C) {
             group("part C", part_c::cases(&p, &timing)?)?;
         }
-        if has("D1") {
+        if has(fields::D1) {
             group("part D1", part_d::clock_cases(&timing))?;
         }
-        if has("D2") {
+        if has(fields::D2) {
             group("part D2", part_d::pressure(&p, &timing, counting)?)?;
         }
-        if has("F") {
+        if has(fields::F) {
             group("part F", part_f::cases(&p, &timing)?)?;
         }
-        if has("G") {
+        if has(fields::G) {
             group("part G", part_g::cases(&p, &timing)?)?;
         }
-        if has("E") {
+        if has(fields::E) {
             records.extend(part_e::exactness(&p)?);
         }
     }
     let result = json!({
         "compiled": compiled(clock_step_ns, machine_line.as_ref()),
-        "allocator_environment": global::allocator_environment(),
-        "params": p.as_json(),
-        "cases": records.iter().map(Record::to_json).collect::<Vec<_>>(),
+        fields::ALLOCATOR_ENVIRONMENT: global::allocator_environment(),
+        fields::PARAMS: p.value(),
+        fields::CASES: records.iter().map(Record::to_json).collect::<Vec<_>>(),
     });
     bench_runner::write_json(&output, &result)
 }
@@ -400,37 +405,32 @@ fn run(started: Startup) -> Result<(), String> {
 /// (`bench_runner::clock_step_ns`, over the changes of the setting of every bench,
 /// `bench_runner::clock_step_changes`).
 fn clock_step() -> Result<f64, String> {
-    bench_runner::clock_step_ns(bench_runner::clock_step_changes()?)
-        .ok_or_else(|| "the step of the clock could not be read".to_owned())
+    bench_runner::clock_step_or_refusal(bench_runner::clock_step_changes()?)
 }
 
 /// What this build was compiled for, the allocator it runs, the step of its clock, and the
 /// cache line of the machine as read once by the caller (`machine_line`; `None` for a launch
 /// that runs neither B nor G, which does not read it).
 fn compiled(clock_step_ns: f64, machine_line: Option<&Result<u64, String>>) -> Value {
-    json!({
-        "allocator": global::ALLOCATOR,
-        "counter": global::COUNTER,
-        // The step every resolution reads: the mean of the changes of one step
-        // (`bench_runner::clock_step_ns`). Published before as `clock_step_median_ns` (a median
-        // of probes, with the smallest gap beside it, `clock_step_smallest_ns`), and by the first
-        // measure as `clock_step_ns` (the smallest gap alone).
-        "clock_step_mean_ns": clock_step_ns,
-        "mimalloc_version": global::mimalloc_version(),
-        // What each thread of B and G writes is aligned to the first; the machine's line is
-        // the second (`null` when unread or not read; the command refuses a build of B or G
-        // whose `--describe` gives none).
-        "own_line_bytes": harness::LINE_BYTES,
-        "machine_cache_line_bytes": machine_line.and_then(|line| line.as_ref().ok()),
-        // Why it could not be read, when it was read and failed, as `pressure_reading` says.
-        "machine_cache_line_error": machine_line.and_then(|line| line.as_ref().err()),
-        "target_features": {
-            "neon": cfg!(target_feature = "neon"),
-            "bf16": cfg!(target_feature = "bf16"),
-            "i8mm": cfg!(target_feature = "i8mm"),
-        },
-        "debug_assertions": cfg!(debug_assertions),
-    })
+    let mut compiled = bench_runner::build_description();
+    compiled[fields::ALLOCATOR] = json!(global::ALLOCATOR);
+    compiled["counter"] = json!(global::COUNTER);
+    // The step every resolution reads: the mean of the changes of one step
+    // (`bench_runner::clock_step_ns`). Published before as `clock_step_median_ns` (a median of
+    // probes, with the smallest gap beside it, `clock_step_smallest_ns`), and by the first measure
+    // as `clock_step_ns` (the smallest gap alone).
+    compiled["clock_step_mean_ns"] = json!(clock_step_ns);
+    compiled[fields::MIMALLOC_VERSION] = json!(global::mimalloc_version());
+    // What each thread of B and G writes is aligned to the first; the machine's line is the
+    // second (`null` when unread or not read; the command refuses a build of B or G whose
+    // `--describe` gives none).
+    compiled[fields::OWN_LINE_BYTES] = json!(harness::LINE_BYTES);
+    compiled[fields::MACHINE_CACHE_LINE_BYTES] =
+        json!(machine_line.and_then(|line| line.as_ref().ok()));
+    // Why it could not be read, when it was read and failed, as `pressure_reading` says.
+    compiled[fields::MACHINE_CACHE_LINE_ERROR] =
+        json!(machine_line.and_then(|line| line.as_ref().err()));
+    compiled
 }
 
 /// [`compiled`], the malloc zones of the process once it holds one block of each of `sizes`
@@ -441,10 +441,10 @@ fn describe(sizes: &[usize], sysctl: &str) -> Result<Value, String> {
     let blocks: Vec<Vec<u8>> = sizes.iter().map(|&n| vec![1u8; n]).collect();
     black_box(&blocks);
     let mut out = compiled(clock_step()?, Some(&platform::cache_line_bytes()));
-    out["allocator_environment"] = Value::Object(global::allocator_environment());
+    out[fields::ALLOCATOR_ENVIRONMENT] = Value::Object(global::allocator_environment());
     out["malloc_zones"] = platform::malloc_zones();
-    out["pressure_reading"] = match platform::read_sysctl_whole(sysctl) {
-        Ok(value) => json!({ "name": sysctl, "value": value }),
+    out[fields::PRESSURE_READING] = match platform::read_sysctl_whole(sysctl) {
+        Ok(value) => json!({ "name": sysctl, fields::VALUE: value }),
         Err(error) => json!({ "name": sysctl, "error": error }),
     };
     Ok(out)

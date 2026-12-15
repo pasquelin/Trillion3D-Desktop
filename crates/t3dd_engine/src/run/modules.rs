@@ -1,9 +1,11 @@
-//! The host of the modules at the start of a host with a conductor (`docs/design/core.md` §3.7
-//! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2): born before the sets
-//! of the engine are inscribed, so that the keys of the families of its modules are declared once
-//! with them; its own sets and keys inscribed just after them, before the command line is read;
-//! then, once the registry is frozen, the unit of each `stop_wait` checked and the host born a
-//! second time when a value it reads at its birth is resolved otherwise.
+//! The host of the modules at the start of a host given modules (`docs/design/core.md` §3.7
+//! steps 3 and 4, amendment 28 points 2 (b) and 7, amendment 29 point 2, amendment 63): born
+//! before the sets of the engine are inscribed, so that the keys of the families of its modules
+//! are declared once with them; its own sets and keys inscribed just after them, before the command
+//! line is read. A host without a track that declares its modules only lets their host go once
+//! their sets are inscribed, only their `stop_wait` pairs kept for the check after the freeze; a
+//! host with a conductor, once the registry is frozen, checks the unit of each `stop_wait` and
+//! makes its host born a second time when a value it reads at its birth is resolved otherwise.
 
 use std::num::NonZeroUsize;
 
@@ -13,7 +15,7 @@ use t3dd_reflect::{NumericRange, Unit, desc_of};
 use t3dd_settings::{DeclaredKey, Lookup, SettingSetDecl, SettingsBuilder, SettingsRegistry};
 use t3dd_tasks::TaskSettings;
 
-use crate::boot::ConductorLaunch;
+use crate::boot::ModuleList;
 use crate::boot::error;
 use crate::settings::foundation::{EngineSettings, ModuleSettings};
 use crate::settings::{inscribe, resolved};
@@ -29,6 +31,7 @@ struct BirthReads {
     switch_requests_per_module: u32,
     switch_outcomes_kept: u32,
     blocked_reasons_kept: u32,
+    background_per_module: u32,
 }
 
 /// The values of the host of the modules, from the sets that give them.
@@ -45,19 +48,27 @@ fn host_values(
             .ok_or_else(|| error::part("the host of the modules", &format!("{name} is zero")))
     };
     let values = ModuleHostValues {
-        history_records: count("module.history_records", module.history_records)?,
+        history_records: count(ModuleSettings::HISTORY_RECORDS_NAME, module.history_records)?,
         install_budget_fraction: module.install_budget_fraction,
         prepare_warn: NanoDuration::from_millis(u64::from(engine.module_prepare_warn_ms)),
         max_dedicated_threads: usize::try_from(max_dedicated_threads).unwrap_or(usize::MAX),
         switch_requests_per_module: state.switch_requests_per_module,
-        switch_outcomes_kept: count("module.switch_outcomes_kept", state.switch_outcomes_kept)?,
+        switch_outcomes_kept: count(
+            ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
+            state.switch_outcomes_kept,
+        )?,
         blocked_reasons_kept: usize::try_from(state.blocked_reasons_kept).unwrap_or(usize::MAX),
+        background_per_module: count(
+            ModuleSettings::BACKGROUND_PER_MODULE_NAME,
+            module.background_per_module,
+        )?,
     };
     let reads = BirthReads {
         history_records: module.history_records,
         switch_requests_per_module: state.switch_requests_per_module,
         switch_outcomes_kept: state.switch_outcomes_kept,
         blocked_reasons_kept: state.blocked_reasons_kept,
+        background_per_module: module.background_per_module,
     };
     Ok((values, reads))
 }
@@ -73,6 +84,14 @@ impl DeclaredModules {
     /// `inscribe_every_set` declares `frame_families` with.
     pub(crate) fn family_budget_keys(&self) -> Vec<DeclaredKey> {
         self.host.family_budget_keys()
+    }
+
+    /// The setting each module names as the time its threads may take to end (`stop_wait`), with
+    /// its module: what `check_stop_waits` reads after the freeze, without the host.
+    pub(crate) fn stop_waits(&self) -> impl Iterator<Item = (ModuleName, &'static str)> + '_ {
+        self.host
+            .declarations()
+            .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
     }
 
     /// The channels of the journal the modules declared, each with its module and its default
@@ -115,7 +134,7 @@ fn fewest_switch_requests() -> u32 {
 /// The birth of the host refused: a requirement unknown or in a loop, a `declare` that failed,
 /// a name declared twice, the reserve too large.
 pub(crate) fn born_before_freeze(
-    launch: &ConductorLaunch,
+    modules: ModuleList,
     clock: MonotonicClock,
 ) -> Result<DeclaredModules, EngineError> {
     let state = ModuleStateSettings {
@@ -128,7 +147,7 @@ pub(crate) fn born_before_freeze(
         &state,
         TaskSettings::default().max_dedicated_threads,
     )?;
-    let host = ModuleHost::declare(launch.present, launch.directory, values, clock)?;
+    let host = ModuleHost::declare(modules.present, modules.directory, values, clock)?;
     Ok(DeclaredModules { host, reads })
 }
 
@@ -181,15 +200,11 @@ fn keyed_by(set: &'static SettingSetDecl) -> Option<&'static str> {
 /// birth refused.
 pub(crate) fn born_on_resolved(
     declared: DeclaredModules,
-    launch: &ConductorLaunch,
+    modules: ModuleList,
     registry: &SettingsRegistry,
     clock: MonotonicClock,
 ) -> Result<ModuleHost, EngineError> {
-    for (module, declarations) in declared.host.declarations() {
-        if let Some(setting) = declarations.stop_wait_setting() {
-            check_stop_wait_unit(registry, module, setting)?;
-        }
-    }
+    check_stop_waits(declared.stop_waits(), registry)?;
     let (values, reads) = host_values(
         &resolved::<ModuleSettings>(registry, ModuleSettings::DECL),
         &resolved::<EngineSettings>(registry, EngineSettings::DECL),
@@ -202,7 +217,24 @@ pub(crate) fn born_on_resolved(
         return Ok(host);
     }
     drop(declared);
-    ModuleHost::declare(launch.present, launch.directory, values, clock)
+    ModuleHost::declare(modules.present, modules.directory, values, clock)
+}
+
+/// After the freeze of the registry of settings, for every host given modules — run or only
+/// declared —: the unit of the setting each module names as the time its threads may take to end
+/// (`stop_wait`), each in `waits` with its module, checked in milliseconds.
+///
+/// # Errors
+///
+/// `module.stop_wait_unknown`: a `stop_wait` that names a setting not in milliseconds.
+pub(crate) fn check_stop_waits(
+    waits: impl IntoIterator<Item = (ModuleName, &'static str)>,
+    registry: &SettingsRegistry,
+) -> Result<(), EngineError> {
+    for (module, setting) in waits {
+        check_stop_wait_unit(registry, module, setting)?;
+    }
+    Ok(())
 }
 
 /// Refuses a `stop_wait` of `module` whose setting is not in milliseconds: the unit lives in the

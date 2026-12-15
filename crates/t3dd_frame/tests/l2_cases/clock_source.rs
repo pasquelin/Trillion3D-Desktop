@@ -47,9 +47,9 @@ fn external_clock_drives_steps() {
         rig.settle(rig.scheduler.clock().now());
         assert_eq!(probe.steps_of(track), (0..48).collect::<Vec<_>>());
         let state = rig.conductor.clock_source();
-        assert!(state.is_some_and(|state| !state.lost
-            && state.kind == ClockSourceKind::Test
-            && state.cadence == FILM));
+        assert!(state.is_some_and(|state| !state.standing.lost
+            && state.standing.kind == ClockSourceKind::Test
+            && state.standing.cadence == FILM));
         assert_eq!(given.load(Ordering::Acquire), 48);
         assert!(
             rig.conductor
@@ -98,13 +98,15 @@ fn clock_source_loss_falls_back_visibly() {
         // Silent for more than four periods of the source: lost, the track runs in real time.
         beating.store(false, Ordering::Release);
         cycle_until(&mut rig, |rig| {
-            rig.conductor.clock_source().is_some_and(|state| state.lost)
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.standing.lost)
         });
         assert_eq!(mode(&rig), Some(ClockMode::Realtime));
         assert!(
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.losses == 1)
+                .is_some_and(|state| state.tally.losses == 1)
         );
         let before = probe.steps_of(track).len();
         let resumed_at = Instant::now();
@@ -120,7 +122,7 @@ fn clock_source_loss_falls_back_visibly() {
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.restorations == 1)
+                .is_some_and(|state| state.tally.restorations == 1)
         });
         assert_eq!(mode(&rig), Some(ClockMode::External));
         let played = probe.steps_of(track);
@@ -171,7 +173,7 @@ fn clock_source_loss_counts_from_its_pose() {
         assert!(
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.losses == 0 && !state.lost)
+                .is_some_and(|state| state.tally.losses == 0 && !state.standing.lost)
         );
         beating.store(false, Ordering::Release);
     });
@@ -193,7 +195,7 @@ fn external_beats_pace_the_images() {
         let track = rig.add_track("l2.film", FILM, false, &probe, service);
         // The stage's own schedule is an image a second: its images come from the beats.
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 1, start));
         let beating = Arc::new(AtomicBool::new(true));
         let limit = Arc::new(AtomicU64::new(0));
@@ -228,7 +230,7 @@ fn external_beats_pace_the_images() {
         assert!(
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.losses == 0)
+                .is_some_and(|state| state.tally.losses == 0)
         );
         beating.store(false, Ordering::Release);
     });
@@ -243,7 +245,7 @@ fn external_track_without_a_source_keeps_its_images() {
         let service = idle_service(&rig.scheduler);
         let _track = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
         for step in 0..10 {
@@ -266,7 +268,7 @@ fn track_added_during_a_loss_keeps_the_images() {
         let service = idle_service(&rig.scheduler);
         let _first = rig.add_track("l2.film", FILM, false, &probe, service);
         let start = rig.conductor.time();
-        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let beating = Arc::new(AtomicBool::new(true));
         let source = TestSource {
@@ -289,7 +291,9 @@ fn track_added_during_a_loss_keeps_the_images() {
         });
         beating.store(false, Ordering::Release);
         cycle_until(&mut rig, |rig| {
-            rig.conductor.clock_source().is_some_and(|state| state.lost)
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.standing.lost)
         });
         // Born during the loss: in real time like the others, and the stage keeps its own
         // schedule (amendment 9, point 18).
@@ -309,7 +313,7 @@ fn track_added_during_a_loss_keeps_the_images() {
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
-                .is_some_and(|state| state.restorations == 1)
+                .is_some_and(|state| state.tally.restorations == 1)
         });
         assert_eq!(mode(&rig), Some(ClockMode::External));
         beating.store(false, Ordering::Release);

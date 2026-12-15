@@ -6,7 +6,7 @@
 //!
 //! The view in space (`space.rs`) draws each entity as a cube.
 //!
-//! The step is one walk on one thread (an exclusive node): the preview does not run the engine's
+//! The step is one walk on one thread (an exclusive node): the editor does not run the engine's
 //! scheduler, which would spread the walk over the workers. The drawing is done on the processor,
 //! one entity after the other: past some ten thousand entities, it costs more than the world.
 
@@ -140,32 +140,23 @@ pub(crate) enum EntityKind {
     Camera,
 }
 
-impl EntityKind {
-    /// Fixed (structure): the kinds, by their numbers.
-    const ALL: [Self; 5] = [
-        Self::Plane,
-        Self::Cube,
-        Self::Sun,
-        Self::Ambient,
-        Self::Camera,
-    ];
+t3dd_base::define_choice_table!(pub(crate) EntityKind {
+    Plane,
+    Cube,
+    Sun,
+    Ambient,
+    Camera
+} read byte);
 
+impl EntityKind {
     /// The kind of `kind`; a box for a number of no kind.
     pub(crate) fn of(kind: Kind) -> Self {
-        Self::ALL
-            .get(usize::from(kind.kind))
-            .copied()
-            .unwrap_or(Self::Cube)
+        Self::from_byte(kind.kind).unwrap_or(Self::Cube)
     }
 
-    /// Its component.
+    /// Its component: its rank, which `of` reads back.
     pub(crate) fn component(self) -> Kind {
-        let place = Self::ALL.iter().position(|kind| *kind == self);
-        Kind {
-            kind: place
-                .and_then(|place| u8::try_from(place).ok())
-                .unwrap_or(1),
-        }
+        Kind { kind: self.byte() }
     }
 
     /// Whether it has a shape the view draws and a click chooses.
@@ -366,6 +357,7 @@ impl EntityValues {
 const NEWBORN_HEIGHT: f32 = 2.0;
 
 /// The number of an entity: its index in the table of the entities.
+#[cfg(feature = "self-test")]
 pub(crate) fn number(entity: EntityHandle) -> u32 {
     entity.raw().index()
 }
@@ -612,6 +604,7 @@ impl Swarm {
     }
 
     /// The steps the world played.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn steps(&self) -> u64 {
         self.steps
     }
@@ -640,6 +633,11 @@ impl Swarm {
     #[cfg(test)]
     pub(crate) fn step_rate(&self) -> (u64, Rate) {
         (self.world.rules().facts.step_nanos, self.anchor.rate)
+    }
+
+    /// Whether `entity` is in the world, read without walking it.
+    pub(crate) fn holds(&self, entity: EntityHandle) -> bool {
+        self.world.contains(entity)
     }
 
     /// The edits made to what the view shows since the world was made.
@@ -708,11 +706,7 @@ impl Swarm {
     /// box; what has none stays.
     fn step(&mut self) -> Result<(), String> {
         let failed = |error: EcsError| format!("a step of the world: {error:?}");
-        let start = self.world.version().0 + 1;
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start + 1),
-        };
+        let step = VersionRange::after(self.world.version(), 1);
         let time = StepTime {
             tick: TickIndex(self.steps),
             anchor: self.anchor,

@@ -14,6 +14,8 @@
 //! input and output (`sleeper.rs`).
 
 mod class;
+mod drift;
+mod fields;
 mod load;
 mod memory;
 mod sleeper;
@@ -32,12 +34,6 @@ use std::time::Duration;
 /// others, so never too small.
 #[repr(align(128))]
 pub struct Line(pub AtomicU64);
-
-/// Nanoseconds in a second: the one conversion of seconds to nanoseconds of the timed program.
-pub const NS_PER_SECOND: u64 = 1_000_000_000;
-/// Nanoseconds in a microsecond: the one conversion of nanoseconds to microseconds of the timed
-/// program.
-pub const NS_PER_US: u64 = 1_000;
 
 // A duration in whole nanoseconds, saturated: written once, in the machine side of the benches.
 
@@ -58,54 +54,34 @@ fn compiled() -> Value {
         "native_accuracy_ns": sleeper.native_accuracy_ns(),
         "spin_strategy": format!("{:?}", sleeper.spin_strategy()),
     });
-    compiled["available_parallelism"] =
-        json!(std::thread::available_parallelism().map(usize::from).ok());
+    compiled[fields::AVAILABLE_PARALLELISM] = json!(bench_runner::pair::units());
     compiled
 }
 
 fn run() -> Result<(), String> {
-    let given = bench_runner::timed_arguments(
-        std::env::args(),
-        &["--part", "--params", "--output", "--raw"],
-    )?;
-    let get = |name: &str| {
-        given
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.clone())
-            .ok_or(format!("{name} is required"))
-    };
-    if given.iter().any(|(k, _)| k == "--describe") {
-        println!("{}", compiled());
-        return Ok(());
+    let launch = bench_runner::TimedLaunch::read(&[
+        bench_runner::PART_OPTION,
+        bench_runner::PARAMS,
+        bench_runner::OUTPUT_OPTION,
+        fields::RAW_OPTION,
+    ])?;
+    // The sleeper answers on the standard input and output, as its bench speaks to it: no result
+    // to write.
+    if !launch.describes() && launch.text(bench_runner::PART_OPTION)? == fields::SLEEPER {
+        return sleeper::run(&ParamsReader::new(&launch.params()?));
     }
-    let part = get("--part")?;
-    let params: Value =
-        serde_json::from_str(&get("--params")?).map_err(|e| format!("--params: {e}"))?;
-    let reader = ParamsReader(&params);
-    let (summary, raw) = match part.as_str() {
-        "sleeper" => return sleeper::run(&reader),
-        "waits" => waits::run(&reader)?,
-        "wakes" => wake::run(&reader)?,
-        "memory" => memory::run(&reader)?,
-        _ => return Err(format!("unknown part '{part}'")),
-    };
-    let write = |path: String, value: &Value| {
-        std::fs::write(&path, value.to_string()).map_err(|e| format!("{path}: {e}"))
-    };
-    write(
-        get("--output")?,
-        &json!({ "compiled": compiled(), "params": params, "result": summary }),
-    )?;
-    write(get("--raw")?, &raw)
+    launch.answer(&compiled, Some(bench_runner::OUTPUT_OPTION), &|reader| {
+        let (summary, raw) = match launch.text(bench_runner::PART_OPTION)? {
+            fields::WAITS => waits::run(reader)?,
+            fields::WAKES => wake::run(reader)?,
+            fields::MEMORY => memory::run(reader)?,
+            part => return Err(bench_runner::unknown("part", part)),
+        };
+        launch.write(fields::RAW_OPTION, &raw)?;
+        Ok(summary)
+    })
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("prep-frame-attente-timed: {message}");
-            ExitCode::FAILURE
-        }
-    }
+    bench_runner::program_exit(env!("CARGO_PKG_NAME"), run())
 }

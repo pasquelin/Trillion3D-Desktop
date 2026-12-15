@@ -12,6 +12,8 @@
 mod common;
 #[path = "common/documents.rs"]
 mod documents;
+#[path = "common/written.rs"]
+mod written;
 
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
@@ -23,7 +25,7 @@ use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, DocumentLimits, DocumentWriter, ObjectSlot, OrderKeys,
     Removed, Replaced, codes,
 };
-use t3dd_scene::format::syntax::{SourceTree, read_source_tree, write_source_tree};
+use t3dd_scene::format::syntax::write_source_tree;
 use t3dd_scene::format::{KeptReason, ReadReport, codes as format_codes};
 use t3dd_scene::identity::{
     LookupError, ObjectRef, OrderPlacement, derived_id, is_order_key, order_key_between,
@@ -31,15 +33,15 @@ use t3dd_scene::identity::{
 use t3dd_scene::index::{DocumentIndex, DocumentResolver};
 
 use documents::open_document;
-use t3dd_scene::test_support::MemoryFiles;
+use t3dd_scene::test_support::{MemoryFiles, tree_of};
+use written::written;
 
 use common::types::{
     Body, Crate, EffectInstance, Lamp, Numbers, Path, Placement, Raw, SECOND_OBJECT, Surface,
     migrations, one_object, read, read_with,
 };
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::Outcome;
 
 /// A label of a screen: its text is a key the localisation resolves.
 #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
@@ -192,30 +194,18 @@ fn types(with_effects: bool) -> Result<FrozenTypes, t3dd_ecs::EcsError> {
 }
 
 /// Opens `text` with `types` and the steps of the test module.
-fn open_with(
-    text: &str,
-    types: &FrozenTypes,
-) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
+fn open_with(text: &str, types: &FrozenTypes) -> Outcome<(Document, ReadReport)> {
     Ok(open_document(text, types, &migrations()?)?)
 }
 
 /// Opens `text` with every module.
-fn open(text: &str) -> Result<(Document, ReadReport), Box<dyn std::error::Error>> {
+fn open(text: &str) -> Outcome<(Document, ReadReport)> {
     open_with(text, &types(true)?)
 }
 
-/// The canonical text of `document`.
-fn written(document: &Document) -> Result<String, Box<dyn std::error::Error>> {
-    let mut out = String::new();
-    let report = DocumentWriter::new().write_text(document, &mut out)?;
-    assert_eq!(report.unknown_not_written, 0);
-    Ok(out)
-}
-
 /// The text the syntax alone writes for `text`: the canonical form.
-fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let mut tree = SourceTree::new();
-    read_source_tree(text, &mut tree)?;
+fn canonical(text: &str) -> Outcome<String> {
+    let tree = tree_of(text)?;
     let mut out = String::new();
     write_source_tree(&tree, &mut out);
     Ok(out)
@@ -697,7 +687,7 @@ fn derived_ids_same_on_all_machines() -> Outcome {
 }
 
 /// Builds a small scene from a seed: what a script of commands does, without the commands.
-fn scene_from_seed(seed: u64) -> Result<String, Box<dyn std::error::Error>> {
+fn scene_from_seed(seed: u64) -> Outcome<String> {
     let types = types(true)?;
     let mut ids = IdSource::new(SessionSeed(seed), 1)?;
     let mut document = Document::create(DocumentKey(ids.next()));
@@ -821,14 +811,6 @@ fn a_copy_points_to_its_own_copies() -> Outcome {
     let outside = put(&mut document, ids.next(), None, Some("Outside"), "a0")?;
     let top = put(&mut document, ids.next(), None, Some("Top"), "a1")?;
     let child = put(&mut document, ids.next(), Some(top), Some("Child"), "a0")?;
-    let pointing =
-        |document: &mut Document, at: ObjectSlot| -> Result<Crate, Box<dyn std::error::Error>> {
-            let target = document.id(at).ok_or("an object")?;
-            Ok(Crate {
-                target: Some(document.reference_to(target)),
-                ..Crate::default()
-            })
-        };
     let to_child = pointing(&mut document, child)?;
     document.set_component(top, &types, &to_child, &mut Replaced::default())?;
     let to_outside = pointing(&mut document, outside)?;
@@ -877,11 +859,10 @@ fn order_keys_total_and_stable() -> Outcome {
     // Insertions at places drawn by a fixed generator: every key strictly between its
     // neighbours, the same keys every run.
     let mut keys: Vec<String> = Vec::new();
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9_7f4a_7c15);
     let mut key = String::new();
     for _ in 0..2_000 {
-        t3dd_base::test_support::scattered(&mut state);
-        let at = usize::try_from(state % (keys.len() as u64 + 1))?;
+        let at = draws.below(keys.len() + 1);
         let before = at
             .checked_sub(1)
             .and_then(|left| keys.get(left))
@@ -1075,7 +1056,7 @@ fn asset_path_refused() -> Outcome {
 
 #[test]
 fn source_key_found() -> Outcome {
-    let long = "k".repeat(DocumentLimits::default().source_key_max_bytes as usize + 1);
+    let long = "k".repeat(DocumentLimits::default().source_key_max_bytes() as usize + 1);
     let text = format!(
         "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\nsource_key = \"2O2Fr$t4X7Zf8NOew3FLOH\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002b\"\nsource_key = \"{long}\"\n"
     );
@@ -1089,7 +1070,7 @@ fn source_key_found() -> Outcome {
         vec![Some(StableId::parse("1f2c4a1b7e3d5f60-000000000000002a")?)]
     );
     assert_eq!(
-        said(&report, format_codes::VALUE_INVALID),
+        said(&report, codes::SOURCE_KEY_TOO_LONG),
         vec!["source_key"]
     );
     assert_eq!(document.find_source_key(&long).count(), 1, "too long, kept");
@@ -1323,7 +1304,7 @@ fn a_warm_writer_writes_again_without_allocating() -> Outcome {
 // ---- the first review of the lot ----
 
 /// A document of identities drawn from `seed`, and its source of identities.
-fn drawn(seed: u64) -> Result<(Document, IdSource), Box<dyn std::error::Error>> {
+fn drawn(seed: u64) -> Outcome<(Document, IdSource)> {
     let mut ids = IdSource::new(SessionSeed(seed), 1)?;
     let document = Document::create(DocumentKey(ids.next()));
     Ok((document, ids))
@@ -1765,7 +1746,7 @@ fn an_empty_name_is_a_path_by_identity() -> Outcome {
 fn an_order_key_outside_the_digits_is_said_and_kept() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"Odd\"\norder = \"a_1\"\n";
     let (mut document, report) = open(text)?;
-    assert_eq!(said(&report, format_codes::VALUE_INVALID), vec!["order"]);
+    assert_eq!(said(&report, codes::ORDER_KEY_UNUSUAL), vec!["order"]);
     let odd = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000001")?)
         .ok_or("odd")?;
@@ -1797,7 +1778,7 @@ fn the_index_reads_no_object() -> Outcome {
         }
         text
     };
-    let counted = |text: String| -> Result<u64, Box<dyn std::error::Error>> {
+    let counted = |text: String| -> Outcome<u64> {
         let mut files = MemoryFiles::new(&[("scenes/level.scene.toml", &text)]);
         let mut index = DocumentIndex::new();
         let counted = allocation_counter::measure(|| {
@@ -1824,7 +1805,7 @@ fn the_next_key_without_its_last_character_lies_between() -> Outcome {
 
 #[test]
 fn siblings_of_one_key_are_written_by_identity_whatever_their_order() -> Outcome {
-    let make = |first: &str, second: &str| -> Result<String, Box<dyn std::error::Error>> {
+    let make = |first: &str, second: &str| -> Outcome<String> {
         let (mut document, _) = drawn(28)?;
         put(
             &mut document,
@@ -1859,10 +1840,7 @@ fn names_in(text: &str) -> Vec<&str> {
 
 /// The objects of `text`, whose names and order keys are given, opened; `name` inserted right
 /// after the object named `after`; the names in the order of the file written then read again.
-fn inserted_after(
-    objects: &[(&str, Option<&str>)],
-    after: &str,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+fn inserted_after(objects: &[(&str, Option<&str>)], after: &str) -> Outcome<Vec<String>> {
     let mut text = "format = \"t3dd.scene.v1\"\n".to_owned();
     for (rank, (name, order)) in objects.iter().enumerate() {
         text.push_str(&format!(
@@ -2022,7 +2000,7 @@ fn an_asset_path_in_a_list_inside_a_list_or_an_option_is_refused() -> Outcome {
 fn keys_made_after_a_key_outside_the_digits_are_of_the_digits() -> Outcome {
     let text = "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000001\"\nname = \"A\"\norder = \"a_1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\nname = \"B\"\norder = \"b\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000003\"\nname = \"C\"\norder = \"b\"\n";
     let (mut document, _) = open(text)?;
-    let slot = |document: &Document, rank: u64| -> Result<ObjectSlot, Box<dyn std::error::Error>> {
+    let slot = |document: &Document, rank: u64| -> Outcome<ObjectSlot> {
         let found = document.find(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
         Ok(found.ok_or("an object")?)
     };
@@ -2142,7 +2120,7 @@ fn after_of(document: &Document, removed: &Removed) -> Option<ObjectSlot> {
 }
 
 /// The slot of the object of identity `rank` (`1f2c4a1b7e3d5f60-<rank>`) of `document`.
-fn object(document: &Document, rank: u64) -> Result<ObjectSlot, Box<dyn std::error::Error>> {
+fn object(document: &Document, rank: u64) -> Outcome<ObjectSlot> {
     let found = document.find(StableId::parse(&format!("1f2c4a1b7e3d5f60-{rank:016x}"))?);
     Ok(found.ok_or("an object")?)
 }
@@ -2157,9 +2135,7 @@ fn a_restore_that_fails_changes_nothing_and_can_be_played_again() -> Outcome {
     // first value, before any object comes back.
     document.clear();
     let empty = written(&document)?;
-    let mut registry = TypeRegistry::new();
-    registry.declare(&UI_TYPES);
-    let others = registry.freeze()?;
+    let others = t3dd_ecs::test_support::types_of(&[&UI_TYPES])?;
     assert!(document.restore_subtree(&removed, None, &others).is_err());
     assert_eq!(document.len(), 0, "no object came back");
     assert_eq!(written(&document)?, empty, "the same bytes");
@@ -2169,6 +2145,15 @@ fn a_restore_that_fails_changes_nothing_and_can_be_played_again() -> Outcome {
     Ok(())
 }
 
+/// A crate that names the object of `at` in `document`.
+fn pointing(document: &mut Document, at: ObjectSlot) -> Outcome<Crate> {
+    let target = document.id(at).ok_or("an object")?;
+    Ok(Crate {
+        target: Some(document.reference_to(target)),
+        ..Crate::default()
+    })
+}
+
 #[test]
 fn dangling_references_follow_the_edits() -> Outcome {
     let types = types(true)?;
@@ -2176,14 +2161,6 @@ fn dangling_references_follow_the_edits() -> Outcome {
     let x = put(&mut document, ids.next(), None, Some("X"), "a0")?;
     let y = put(&mut document, ids.next(), None, Some("Y"), "a1")?;
     let holder = put(&mut document, ids.next(), None, Some("Holder"), "a2")?;
-    let pointing =
-        |document: &mut Document, at: ObjectSlot| -> Result<Crate, Box<dyn std::error::Error>> {
-            let target = document.id(at).ok_or("an object")?;
-            Ok(Crate {
-                target: Some(document.reference_to(target)),
-                ..Crate::default()
-            })
-        };
     // Named X, then Y: X removed leaves nothing dangling, Y removed does.
     let to_x = pointing(&mut document, x)?;
     document.set_component(holder, &types, &to_x, &mut Replaced::default())?;
@@ -2550,7 +2527,7 @@ fn undo_insertion(
 fn inserted_with_renewal(
     document: &mut Document,
     after: ObjectSlot,
-) -> Result<(ObjectSlot, KeysBefore), Box<dyn std::error::Error>> {
+) -> Outcome<(ObjectSlot, KeysBefore)> {
     let mut order = String::new();
     assert_eq!(
         document.order_key_for(None, Some(after), &mut order)?,

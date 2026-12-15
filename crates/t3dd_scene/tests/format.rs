@@ -18,8 +18,7 @@ use t3dd_scene::format::{ParseProblem, SceneError, Unwritable, codes};
 use t3dd_scene::scan_types;
 use t3dd_scene::test_support::tree_of;
 
-/// The outcome of a test: a failure says what went wrong.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
+use t3dd_base::test_support::{Draws, Outcome};
 
 /// The file of the design (§3.4), in the canonical form the writer gives.
 const CANONICAL: &str = r#"#:schema ../.t3dd/schema/scene.schema.json
@@ -411,8 +410,6 @@ fn a_block_read_alone_equals_the_block_read_in_the_file() -> Outcome {
     Ok(())
 }
 
-use t3dd_base::test_support::scattered as next;
-
 /// Whether `text` holds a construct of TOML 1.1 that TOML 1.0 does not read: an inline
 /// table over several lines or with a trailing comma, the escapes `\e` and `\xHH`, a time
 /// without seconds, or a raw control character in a string (DEL among them).
@@ -521,14 +518,14 @@ fn the_check_of_toml_1_1_finds_what_it_looks_for() {
 
 #[test]
 fn writer_emits_no_toml_1_1_construct() -> Outcome {
-    let mut state = 0x0123_4567_89ab_cdef;
+    let mut draws = Draws::new(0x0123_4567_89ab_cdef);
     let mut text = String::from(HEAD);
     for object in 1..=5_u64 {
         text.push_str(&format!(
             "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{object:016x}\"\n\n[object.\"test.many@1\"]\n"
         ));
         for rank in 0..80 {
-            let bits = next(&mut state);
+            let bits = draws.number();
             let value = match rank % 8 {
                 0 => {
                     // A text of a control character, escapes of 1.1 and DEL among them.
@@ -864,7 +861,7 @@ fn track_keys_round_trip_bits() -> Outcome {
         (48_000, 1),
         (1_000_000_000, 1),
     ];
-    let mut state = 0xdead_beef_cafe_f00d;
+    let mut draws = Draws::new(0xdead_beef_cafe_f00d);
     let mut text = String::from(
         "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n",
     );
@@ -881,7 +878,7 @@ fn track_keys_round_trip_bits() -> Outcome {
         let last = day_seconds * u64::from(num) / u64::from(den);
         for step in 0..8 {
             let ticks = i64::try_from(last / 7 * step)?;
-            let bits = next(&mut state);
+            let bits = draws.number();
             let single = f32::from_bits(u32::try_from(bits >> 41)? | 0x3f00_0000);
             let double = f64::from_bits(bits >> 2 | 0x3000_0000_0000_0000);
             // An `f32` as the writer of components writes it: its own shortest digits.

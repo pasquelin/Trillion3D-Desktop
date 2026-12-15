@@ -2,30 +2,23 @@
 //! derivation, and a registry built on them.
 
 pub use t3dd_base::test_support::Draws;
+
+use crate::edge_filter::EdgeFilter;
+use crate::pick_choice::PickChoice;
+use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, HostSet, KnownModule, ModuleName, Rate};
 use t3dd_collections::{ContentHash, NameId};
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
+#[cfg(feature = "author-files")]
+use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::file::{FileLimits, KeptEntries, parse_player_file, write_player_file};
-use t3dd_settings::test_support::{atlas_edge_rule, interned, name_key, setting_key};
+use t3dd_settings::test_support::{atlas_edge_rule, interned, setting_key};
 use t3dd_settings::{
     Address, DeclIndex, EntryValue, FileError, FileLayer, FileOrigin, KeyedSetting,
-    ParsedSettingsFile, PreparedSource, RegistrySettings, SettingChoice, SettingList, SettingValue,
-    Settings, SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin,
-    prepare_source,
+    ParsedSettingsFile, PreparedSource, RegistrySettings, SettingList, SettingValue, Settings,
+    SettingsBuilder, SettingsRegistry, SourceEntry, SourceSnapshot, ValueOrigin, prepare_source,
 };
-
-/// What a shadow looks like at its edge.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "shadow.edge_filter")]
-pub enum EdgeFilter {
-    /// Hard edges.
-    Hard,
-    /// Soft edges, filtered.
-    SoftFiltered,
-    /// Edges that widen with the distance to the occluder.
-    Contact,
-}
 
 /// Shadow settings: every admitted form.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -34,7 +27,7 @@ pub enum EdgeFilter {
 pub struct ShadowSettings {
     /// Edge length of the shadow atlas: a rule on the memory the process may use.
     #[reflect(range(256..=16384), unit = "px")]
-    #[setting(default = derived(atlas_edge_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(atlas_edge_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, platform, user, session",
               writer = player)]
     pub atlas_size: u32,
@@ -129,18 +122,6 @@ pub struct AccessSettings {
     pub text_scale: f32,
 }
 
-/// A choice without a starting value, as the scopes of the link are.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, SettingChoice, Reflect)]
-#[reflect(name = "pick.choice")]
-pub enum PickChoice {
-    /// The first.
-    Alpha,
-    /// The second.
-    Beta,
-    /// The third.
-    Gamma,
-}
-
 /// Lists of choices and of texts, which every file writes by name.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "pick.settings", version = 1, default)]
@@ -188,7 +169,7 @@ pub fn index_with_choices() -> DeclIndex {
 pub static DIRECTORY: &[KnownModule] = &[KnownModule {
     name: ModuleName("water"),
     extra_domains: &[],
-    hosts: HostSet::of(&HostKind::ALL),
+    hosts: HostSet::ALL,
 }];
 
 /// Where `setting.schema.generate` writes the schema by default, relative to the project.
@@ -310,7 +291,7 @@ fn author(layer: FileLayer, path: &str, text: &str, index: &DeclIndex) -> Parsed
 /// The file of the author `text`, read as the file of the project.
 #[cfg(feature = "author-files")]
 pub fn project(text: &str, index: &DeclIndex) -> ParsedSettingsFile {
-    author(FileLayer::Project, "settings/project.toml", text, index)
+    author(FileLayer::Project, PROJECT_FILE, text, index)
 }
 
 /// The file of the author `text`, read as the file of the platform `small`.
@@ -380,4 +361,37 @@ pub fn shallow() -> FileLimits {
         max_depth: 4,
         ..FileLimits::default()
     }
+}
+
+/// The lines of `before` that `after` no longer has, and the lines `after` has that `before` did
+/// not, the lines both keep matched in their order (a longest common subsequence of lines).
+#[cfg(feature = "author-files")]
+pub fn changed_lines(before: &str, after: &str) -> (Vec<String>, Vec<String>) {
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    // kept[i][j]: the longest run of lines kept in common by old[i..] and new[j..].
+    let mut kept = vec![vec![0_usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            kept[i][j] = if old[i] == new[j] {
+                kept[i + 1][j + 1] + 1
+            } else {
+                kept[i + 1][j].max(kept[i][j + 1])
+            };
+        }
+    }
+    let (mut gone, mut came) = (Vec::new(), Vec::new());
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            i += 1;
+            j += 1;
+        } else if j < new.len() && (i == old.len() || kept[i][j + 1] >= kept[i + 1][j]) {
+            came.push(String::from(new[j]));
+            j += 1;
+        } else {
+            gone.push(String::from(old[i]));
+            i += 1;
+        }
+    }
+    (gone, came)
 }

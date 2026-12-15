@@ -8,14 +8,10 @@ use super::Options;
 use super::builder::LIBRARY_KINDS;
 use super::layout::Layout;
 use crate::error::{Error, Result};
-use crate::workspace::{Member, Workspace};
+use crate::workspace::{BINARY_KIND, Member, Workspace};
 
 /// Name of the function the incremental measure adds to the modified crate.
 const PROBE_FUNCTION: &str = "xtask_build_time_probe";
-
-/// Kind of Cargo target of a binary: it holds the probe function when the crate has no
-/// library. A procedural-macro crate cannot: it exports nothing but its macros.
-const BINARY_KIND: &str = "bin";
 
 /// Which crate the incremental measure modifies, and where.
 #[derive(Debug)]
@@ -85,7 +81,8 @@ pub(super) fn names(workspace: &Workspace, indices: &[usize]) -> Vec<String> {
 
 /// The root source file of the target of a crate that can hold the probe function.
 ///
-/// A library is preferred, then a binary.
+/// A library is preferred, then a binary ([`BINARY_KIND`]), which holds the probe function when
+/// the crate has no library. A procedural-macro crate cannot: it exports nothing but its macros.
 pub(super) fn probe_file(member: &Member) -> Option<&Path> {
     LIBRARY_KINDS
         .iter()
@@ -162,8 +159,10 @@ mod tests {
             targets: kinds
                 .iter()
                 .map(|kind| Target {
+                    name: (*kind).to_owned(),
                     kinds: vec![(*kind).to_owned()],
                     source: PathBuf::from(format!("/w/sample/src/{kind}.rs")),
+                    required_features: Vec::new(),
                 })
                 .collect(),
             path_dependencies: Vec::new(),
@@ -223,7 +222,7 @@ mod tests {
         // An option to correct: status 2, for a measure alone as for a series.
         assert_eq!(
             absent.err().map(|error| error.exit_status()),
-            Some(crate::error::EXIT_USAGE)
+            Some(t3dd_base::exit_status::USAGE)
         );
 
         // A member a plain build leaves out is refused, unless the build is told more.
@@ -278,8 +277,8 @@ mod tests {
         directory.write(
             "crates/macros/Cargo.toml",
             &package_manifest("macros", "[lib]\nproc-macro = true\n"),
-        )?;
-        directory.write("crates/macros/src/lib.rs", "//! Macros.\n")?;
+        );
+        directory.write("crates/macros/src/lib.rs", "//! Macros.\n");
         let workspace = Workspace::load(directory.path())?;
         let mut options = options(Measure::Incremental)?;
         options.modified_crate = Some("macros".to_owned());

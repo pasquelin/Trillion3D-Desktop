@@ -24,6 +24,7 @@
 //! every `sweep_ns` (`burst_end`). The posts are outside the time:
 //! a single poster would set the pace of the burst. Its value is its time divided by N = K.
 
+use crate::fields;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
 use std::time::Instant;
@@ -128,9 +129,9 @@ impl Path {
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Path::OnUrgent => "burst-urgent",
-            Path::OnFrame => "burst-frame",
-            Path::Stolen => "burst-stolen",
+            Path::OnUrgent => fields::BURST_URGENT,
+            Path::OnFrame => fields::BURST_FRAME,
+            Path::Stolen => fields::BURST_STOLEN,
         }
     }
 
@@ -334,7 +335,7 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
             refused,
             table: json!({
                 "tasks_per_lot": steal.tasks,
-                "workers": steal.workers,
+                fields::WORKERS: steal.workers,
                 "band": format!("{:?}", path.band()),
                 "posted": if stolen { "in the own queue of one worker, stolen by the others" } else { "on the global shelf of the band" },
             }),
@@ -352,9 +353,9 @@ pub fn play(path: Path, steal: &Steal, topology: &CpuTopology) -> Result<Played,
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let steal = Steal {
-        workers: common::narrow(params, "workers")?,
-        tasks: common::narrow(params, "tasks")?,
-        sweep: Duration::from_nanos(params.whole("sweep_ns")?),
+        workers: params.whole_u32(fields::WORKERS)?,
+        tasks: params.whole_u32(fields::TASKS)?,
+        sweep: Duration::from_nanos(params.whole(fields::SWEEP_NS)?),
         lots: Lots::read(params)?,
     };
     let changes = common::clock_step_changes(params)?;

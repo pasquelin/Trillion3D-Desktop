@@ -32,10 +32,20 @@ t3dd_settings = { path = "../../crates/t3dd_settings" }
 # the reader of the envelopes the tests call commands through, the reader of the journal that names
 # what an image that allocates wrote (`tests/alloc_frame.rs`).
 [dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
+# launch of the engine with the folders of the user given as facts
+# (`t3dd_engine::test_support::launch_arguments`).
+t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
 serde_json = { workspace = true }
 t3dd_alloc = { path = "../../crates/t3dd_alloc", features = ["counting"] }
 t3dd_journal = { path = "../../crates/t3dd_journal" }
 t3dd_tasks = { path = "../../crates/t3dd_tasks", features = ["allocation-probe"] }
+
+# For the test of the stop on a signal only (`tests/stop_on_signal.rs`, Unix): the number of
+# `SIGTERM`, which the code of a process forced out by it is made of.
+[target.'cfg(unix)'.dev-dependencies]
+libc = { workspace = true }
 
 # The outputs of a game (docs/design/core.md §3.2): `t3dd-development` for a build for
 # development, which implies `t3dd-test`, the output "test"; neither for "production". The option

@@ -1,0 +1,1047 @@
+//! The HTTP server of the tool (docs/design/commandes.md §3.9.1, §3.12.2, §3.12.3; amendment 27
+//! point 2, amendment 30 point 12): off by default, on `127.0.0.1` only, on a thread of its own
+//! with an executor `current_thread` and `hyper`.
+//!
+//! - **Who may call**: a bearer token always asked (RFC 6750), drawn when the server starts and
+//!   written, with the port, in the announcement of the tool in the private folder (0600), last,
+//!   once the server listens, each file by a file beside it renamed over it; the header `Host`
+//!   restricted to the local loopback, against the rebinding of DNS; a request that carries an
+//!   `Origin` outside `http.allowed_origins` refused `403`, as MCP asks of a server of HTTP; at
+//!   most `http.max_requests_per_s` requests a second per connection, past it `429`.
+//! - **What it holds**: at most `http.max_connections` connections at once, one more waiting at
+//!   the door; a connection silent past `http.idle_timeout_ms` — headers or a body that do not
+//!   come, or nothing between two requests — closed (the timer of `hyper` is given, without which
+//!   its wait of the headers does not run). The calls of the host run on threads of blocking, at
+//!   most `McpSettings::blocking_threads`.
+//! - **What is served**: `POST /mcp`, MCP over HTTP ([`t3dd_mcp::answer_http`]); `POST
+//!   /v1/commands/<name>` (`?dry_run=true`), the route of the `http` template of the manual of
+//!   UTCP, its body the arguments; `GET /utcp`, the manual. A request that panics is answered
+//!   `500` with an envelope of error.
+//! - **Nothing held while a call waits**: the server of MCP is locked only to read an exchange
+//!   and to make its answer; the call of the host runs on a thread of blocking, holding nothing.
+//! - **The body is read bounded**: past `mcp.max_message_bytes`, nothing more is read.
+//! - **Its stop waits for nothing**: the files go first, then the mark is raised and the loop
+//!   woken; the thread ends its executor without waiting for a call in flight, so that
+//!   `http.disable` called through the server itself ends. An error of the system on an accept
+//!   is said in the journal, and the loop accepts again after `http.accept_retry_ms`.
+
+use std::future::Future;
+use std::io;
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::path::{Path, PathBuf};
+use std::pin::{Pin, pin};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::{Duration, Instant};
+
+use hyper::body::{Body, Incoming};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, WWW_AUTHENTICATE};
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use t3dd_base::MessageTemplate;
+use t3dd_command::codes;
+use t3dd_link::SessionToken;
+use t3dd_mcp::{
+    HostCall, HttpExchange, HttpStep, McpHost, McpServer, McpSettings, SettingsInbox, answer_http,
+    finish_http,
+};
+use t3dd_utcp::refusal_of;
+use tokio::sync::Notify;
+
+use crate::codes::{
+    HTTP_BAD_REQUEST, HTTP_BODY_TIMEOUT, HTTP_BODY_TOO_LARGE, HTTP_FORBIDDEN, HTTP_ROUTE_UNKNOWN,
+    HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED,
+};
+use crate::commands::locked;
+use crate::relay::ToolHost;
+use crate::remote::write_by_rename;
+use crate::settings::HttpSettings;
+
+/// Fixed (format): the route of MCP over HTTP.
+const MCP_ROUTE: &str = "/mcp";
+/// Fixed (format): the start of the route of a command, its name after it.
+const COMMANDS_ROUTE: &str = t3dd_command::COMMANDS_ROUTE;
+/// Fixed (format): the route of the manual of UTCP.
+const MANUAL_ROUTE: &str = "/utcp";
+/// Fixed (format): the command that gives the manual of UTCP.
+const GET_MANUAL: &str = "utcp.get_manual";
+/// Fixed (format): the field of the manual in the result of `utcp.get_manual`.
+const MANUAL_FIELD: &str = "manual";
+/// Fixed (standard): the scheme of a bearer token (RFC 6750, §2.1).
+const BEARER: &str = "Bearer ";
+/// Fixed (standard): the type of a body of JSON.
+const JSON_TYPE: &str = t3dd_command::JSON_MEDIA_TYPE;
+/// Fixed (standard): the names of the local loopback a header `Host` may give.
+const LOOPBACK_NAMES: &[&str] = &["127.0.0.1", "localhost"];
+/// Fixed (format): the start of the names of the files of the tool in the private folder.
+const TOOL_FILE_PREFIX: &str = "t";
+/// Fixed (format): what marks a file of the server of the tool, before its extension.
+const HTTP_MARK: &str = ".http";
+/// Fixed (format): the end of the name of the announcement of the server of the tool.
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::joined_text!(HTTP_MARK, t3dd_base::JSON_EXTENSION);
+/// Fixed (format): the end of the name of the file of its token.
+const TOKEN_SUFFIX: &str = t3dd_base::joined_text!(HTTP_MARK, t3dd_link::TOKEN_SUFFIX);
+
+/// The name of the announcement of the server of the tool of process `pid`, in the private
+/// folder.
+pub fn tool_announcement_file_name(pid: u32) -> String {
+    format!("{TOOL_FILE_PREFIX}{pid}{ANNOUNCEMENT_SUFFIX}")
+}
+
+/// The name of the file of the token of the server of the tool of process `pid`.
+pub fn tool_token_file_name(pid: u32) -> String {
+    format!("{TOOL_FILE_PREFIX}{pid}{TOKEN_SUFFIX}")
+}
+/// Fixed (format): the name of the thread of the server.
+const HTTP_THREAD: &str = "t3dd-cli-http";
+/// Fixed (structure): the length of the window in which the requests of a connection are
+/// counted against `http.max_requests_per_s`.
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// The answer of a request whose handling panicked.
+static PANICKED: MessageTemplate = MessageTemplate::checked(
+    "the tool failed while it served this request; nothing more is known of its effect",
+    &[],
+    Some("read the state before calling again"),
+    None,
+);
+
+/// What the server serves: the gate of the tool for HTTP, its server of MCP, its settings.
+pub(crate) struct HttpGate {
+    pub(crate) host: Arc<ToolHost>,
+    /// Its sources of the tool's registry: closed with the server, so that a call of HTTP still in
+    /// flight lets the registry go at once.
+    pub(crate) local: Arc<crate::local_gate::LocalGate>,
+    pub(crate) mcp: Mutex<McpServer>,
+    /// The box of the settings of its server of MCP: each new copy of `mcp.*` is posted there.
+    pub(crate) inbox: SettingsInbox,
+    /// The longest body read (`mcp.max_message_bytes`), as the last copy of `mcp.*` says it:
+    /// read by each request without locking the server of MCP.
+    pub(crate) max_message_bytes: AtomicU64,
+    /// `http.*`, as the registry published it last.
+    pub(crate) settings: Arc<Mutex<HttpSettings>>,
+    /// The threads of blocking of its executor: `McpSettings::blocking_threads`.
+    pub(crate) blocking_threads: usize,
+}
+
+impl HttpGate {
+    /// Posts a new copy of `mcp.*` to its server of MCP.
+    pub(crate) fn post(&self, settings: &McpSettings) {
+        self.max_message_bytes
+            .store(settings.max_message_bytes(), Ordering::Release);
+        self.inbox.post(settings);
+    }
+}
+
+impl std::fmt::Debug for HttpGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpGate").finish_non_exhaustive()
+    }
+}
+
+/// What the thread of the server shares with the tool.
+#[derive(Default)]
+struct Shared {
+    /// Raised: the loop ends at its next look.
+    stopped: AtomicBool,
+    /// Wakes the loop: its stop, or a connection that ended.
+    woken: Notify,
+    /// The connections served now.
+    connections: AtomicU64,
+}
+
+/// A server of HTTP that runs; stopped when dropped.
+pub(crate) struct HttpRunning {
+    address: SocketAddr,
+    gate: Arc<HttpGate>,
+    shared: Arc<Shared>,
+    /// Its announcement, written by [`HttpRunning::announce`], removed when it stops.
+    announcement: PathBuf,
+    /// The file of its token, removed when it stops.
+    token_file: PathBuf,
+}
+
+impl std::fmt::Debug for HttpRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpRunning")
+            .field("address", &self.address)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HttpRunning {
+    /// Its address.
+    pub(crate) fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    /// Writes its announcement, last: its clients find it from now on.
+    ///
+    /// # Errors
+    ///
+    /// The announcement could not be written in the private folder.
+    pub(crate) fn announce(&self) -> io::Result<()> {
+        let (announcement, token_file) = (&self.announcement, &self.token_file);
+        let said = serde_json::json!({
+            "pid": std::process::id(),
+            "address": self.address.to_string(),
+            "token_file": token_file.to_string_lossy(),
+        });
+        write_by_rename(announcement, said.to_string().as_bytes(), true)
+    }
+
+    /// What it serves.
+    pub(crate) fn gate(&self) -> &HttpGate {
+        &self.gate
+    }
+
+    /// The connections it serves now.
+    pub(crate) fn connections(&self) -> u64 {
+        self.shared.connections.load(Ordering::Acquire)
+    }
+}
+
+/// Its stop: its files removed first, then its loop told; its connections are cut by its thread,
+/// which waits for no call in flight. Never waits itself.
+impl Drop for HttpRunning {
+    fn drop(&mut self) {
+        for file in [&self.announcement, &self.token_file] {
+            let _removed = std::fs::remove_file(file);
+        }
+        self.shared.stopped.store(true, Ordering::Release);
+        self.shared.woken.notify_one();
+        // A call of HTTP that waits for the tool's registry is answered cut, and lets it go.
+        self.gate.local.close();
+        self.gate.host.close();
+    }
+}
+
+/// Makes `dir`, the private folder, its parents first, then the folder itself in 0700 when it is
+/// missing; an existing folder that is not the user's alone in 0700 is refused, the message
+/// saying which folder and why (the token is never written there).
+fn make_private_folder(dir: &Path) -> io::Result<()> {
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    t3dd_link::make_private(dir).map_err(|refused| {
+        io::Error::other(format!(
+            "the private folder {} is not used for the token of the server: {refused}",
+            dir.display()
+        ))
+    })
+}
+
+/// Starts the server of `gate` on the port `port` of `127.0.0.1` (0: one the system gives), its
+/// token written in `dir` once it listens; its announcement waits for [`HttpRunning::announce`],
+/// once the tool holds it as its server, so that no client finds it before `http.status` and
+/// `http.disable` do.
+pub(crate) fn start(gate: Arc<HttpGate>, port: u16, dir: &Path) -> io::Result<HttpRunning> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let address = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+    let token = SessionToken::draw().map_err(|_| io::Error::other("no random of the system"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(gate.blocking_threads)
+        .build()?;
+    let shared = Arc::new(Shared::default());
+    let token_file = dir.join(tool_token_file_name(std::process::id()));
+    let announcement = dir.join(tool_announcement_file_name(std::process::id()));
+    // The server is a value from here: a failure below stops it, its files removed.
+    let running = HttpRunning {
+        address,
+        gate: Arc::clone(&gate),
+        shared: Arc::clone(&shared),
+        announcement,
+        token_file: token_file.clone(),
+    };
+    let served_token = Arc::new(token);
+    let served = Served {
+        gate,
+        token: Arc::clone(&served_token),
+        shared,
+        port: address.port(),
+    };
+    std::thread::Builder::new()
+        .name(HTTP_THREAD.to_owned())
+        .spawn(move || {
+            runtime.block_on(accept(listener, served));
+            // Its connections and the calls they wait for are let go, never waited for.
+            runtime.shutdown_background();
+        })?;
+    make_private_folder(dir)?;
+    write_by_rename(&token_file, served_token.to_text().as_bytes(), true)?;
+    Ok(running)
+}
+
+/// What each connection of the server reads.
+#[derive(Clone)]
+struct Served {
+    gate: Arc<HttpGate>,
+    token: Arc<SessionToken>,
+    shared: Arc<Shared>,
+    port: u16,
+}
+
+/// `work` until it ends, `None` when the server is woken first (its stop, or a connection that
+/// ended) or is stopped already.
+async fn work_or_woken<T>(
+    shared: &Shared,
+    mut work: Pin<&mut impl Future<Output = T>>,
+) -> Option<T> {
+    let mut woken = pin!(shared.woken.notified());
+    // Enabled before the mark is read: a stop raised after the read wakes this wait.
+    woken.as_mut().enable();
+    if shared.stopped.load(Ordering::Acquire) {
+        return None;
+    }
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(done) = work.as_mut().poll(context) {
+            return Poll::Ready(Some(done));
+        }
+        woken.as_mut().poll(context).map(|()| None)
+    })
+    .await
+}
+
+/// `work` until it ends, `None` when the server stops first; a wake of another cause (a
+/// connection that ended) lets it go on.
+async fn unless_stopped<T>(shared: &Shared, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    loop {
+        if let Some(done) = work_or_woken(shared, work.as_mut()).await {
+            return Some(done);
+        }
+        if shared.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+    }
+}
+
+/// Counts a connection while it lives: given back when its task ends, or is dropped by the stop.
+struct Counted(Arc<Shared>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.connections.fetch_sub(1, Ordering::AcqRel);
+        self.0.woken.notify_one();
+    }
+}
+
+/// Accepts connections until the stop of the server, at most `http.max_connections` at once;
+/// each is served on a task of its own. An error of the system is said, and the loop accepts
+/// again after `http.accept_retry_ms`.
+async fn accept(listener: TcpListener, served: Served) {
+    let listener = match tokio::net::TcpListener::from_std(listener) {
+        Ok(listener) => listener,
+        Err(error) => {
+            t3dd_journal::journal!(
+                error,
+                crate::CHANNEL,
+                "the server of HTTP does not listen: {}",
+                error.to_string().as_str()
+            );
+            return;
+        }
+    };
+    let shared = Arc::clone(&served.shared);
+    loop {
+        // Room first: past the bound, the next connection waits at the door.
+        loop {
+            let most = locked(&served.gate.settings).max_connections();
+            if shared.connections.load(Ordering::Acquire) < most {
+                break;
+            }
+            let _woken = work_or_woken(&shared, pin!(std::future::pending::<()>())).await;
+            if shared.stopped.load(Ordering::Acquire) {
+                return;
+            }
+        }
+        let Some(accepted) = unless_stopped(&shared, listener.accept()).await else {
+            return;
+        };
+        let stream = match accepted {
+            Ok((stream, _peer)) => stream,
+            Err(error) => {
+                let retry = locked(&served.gate.settings).accept_retry();
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    "the server of HTTP could not accept a connection: {}; it accepts again in {} ms",
+                    error.to_string().as_str(),
+                    u64::try_from(retry.as_millis()).unwrap_or(u64::MAX)
+                );
+                if unless_stopped(&shared, tokio::time::sleep(retry))
+                    .await
+                    .is_none()
+                {
+                    return;
+                }
+                continue;
+            }
+        };
+        shared.connections.fetch_add(1, Ordering::AcqRel);
+        let counted = Counted(Arc::clone(&shared));
+        let served = served.clone();
+        tokio::spawn(async move {
+            let _counted = counted;
+            let idle = locked(&served.gate.settings).idle_timeout();
+            let rate = Arc::new(Mutex::new((Instant::now(), 0_u32)));
+            let service = hyper::service::service_fn(move |request| {
+                let (served, rate) = (served.clone(), Arc::clone(&rate));
+                async move {
+                    Ok::<_, std::convert::Infallible>(
+                        answer_or_internal(request, served, rate).await,
+                    )
+                }
+            });
+            let _served = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(idle)
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+        });
+    }
+}
+
+/// An answer of `status` with the body `body` of JSON.
+fn answer(status: StatusCode, body: String) -> Response<String> {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    if !response.body().is_empty() {
+        response.headers_mut().insert(
+            CONTENT_TYPE,
+            hyper::header::HeaderValue::from_static(JSON_TYPE),
+        );
+    }
+    response
+}
+
+/// `bytes` as a text, moved without a copy when they are UTF-8.
+fn text_of(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+/// Whether a header `Host` names the local loopback at `port`.
+fn local_host(host: &str, port: u16) -> bool {
+    let (name, given) = host.rsplit_once(':').unwrap_or((host, ""));
+    LOOPBACK_NAMES.contains(&name) && given.parse::<u16>().ok() == Some(port)
+}
+
+/// Whether a request of a connection passes its count of the second: counts it.
+fn within_rate(rate: &Mutex<(Instant, u32)>, most: u32) -> bool {
+    let mut rate = locked(rate);
+    if rate.0.elapsed() >= RATE_WINDOW {
+        *rate = (Instant::now(), 0);
+    }
+    rate.1 = rate.1.saturating_add(1);
+    rate.1 <= most
+}
+
+/// Whether the query of a route of a command asks a dry run: each pair split on `&`; `None` for
+/// any parameter but `dry_run`, or a value of it but `true` and `false` (C8).
+fn dry_run_of(query: Option<&str>) -> Option<bool> {
+    let mut dry_run = false;
+    for pair in query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+    {
+        let (name, value) = pair.split_once('=')?;
+        if name != t3dd_command::DRY_RUN_PARAMETER {
+            return None;
+        }
+        // `true` or `false`, nothing else.
+        dry_run = value.parse().ok()?;
+    }
+    Some(dry_run)
+}
+
+/// How a body was read.
+enum Read {
+    /// Whole, or cut one byte past the bound.
+    Body(Vec<u8>),
+    /// The connection failed within it.
+    Broken,
+    /// It did not come within `http.idle_timeout_ms`.
+    Silent,
+}
+
+/// The body of a request, read at most `most` bytes and one more: a body longer than `most` is
+/// read no further, and is known so by its length; each part waited for `idle` at most.
+async fn bounded_body(mut body: Incoming, most: usize, idle: Duration) -> Read {
+    let lower = usize::try_from(body.size_hint().lower()).unwrap_or(usize::MAX);
+    let mut read = Vec::with_capacity(lower.min(most.saturating_add(1)));
+    while read.len() <= most {
+        let next =
+            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context));
+        let Ok(frame) = tokio::time::timeout(idle, next).await else {
+            return Read::Silent;
+        };
+        match frame {
+            None => break,
+            Some(Ok(frame)) => {
+                if let Some(data) = frame.data_ref() {
+                    let room = most.saturating_add(1).saturating_sub(read.len());
+                    read.extend_from_slice(&data[..data.len().min(room)]);
+                }
+            }
+            Some(Err(_)) => return Read::Broken,
+        }
+    }
+    Read::Body(read)
+}
+
+/// Calls the host for `name` with `args`, on a thread of blocking: nothing of the server is held.
+/// `None` when the call panicked.
+async fn call_off_the_executor(host: Arc<ToolHost>, name: String, args: String) -> Option<Vec<u8>> {
+    tokio::task::spawn_blocking(move || host.call(&HostCall::new(&name, &args)))
+        .await
+        .ok()
+}
+
+/// The refusal of a request past the rate of its connection.
+static TOO_MANY: MessageTemplate = MessageTemplate::checked(
+    "more than {most} requests in a second on this connection",
+    &["most"],
+    Some("wait a second, or raise http.max_requests_per_s"),
+    Some("http.status"),
+);
+
+/// The refusal of a request that does not come from the local loopback, or from an origin
+/// admitted.
+static FORBIDDEN: MessageTemplate = MessageTemplate::checked(
+    "the request does not come from the local loopback at the port of the server, or from an origin of http.allowed_origins: {why}",
+    &["why"],
+    Some(
+        "call 127.0.0.1 at the port of the server; admit the origin of a page by http.allowed_origins",
+    ),
+    Some("http.status"),
+);
+
+/// The refusal of a request without the token of the server.
+static UNAUTHORIZED: MessageTemplate = MessageTemplate::checked(
+    "the request does not carry the bearer token of the server",
+    &[],
+    Some(
+        "send `Authorization: Bearer <token>`, the token read from the file t<pid>.http.token of the private folder",
+    ),
+    None,
+);
+
+/// The refusal of a request the server does not read.
+static BAD_REQUEST: MessageTemplate = MessageTemplate::checked(
+    "the request is not read: {why}",
+    &["why"],
+    Some("give the arguments as the body, and no parameter but dry_run=true or dry_run=false"),
+    None,
+);
+
+/// The refusal of a body that does not come in time.
+static BODY_TIMEOUT: MessageTemplate = MessageTemplate::checked(
+    "the body of the request did not come within {wait_ms} ms",
+    &["wait_ms"],
+    Some("send the body at once, or raise http.idle_timeout_ms"),
+    None,
+);
+
+/// The refusal of a body longer than the server reads.
+static BODY_TOO_LARGE: MessageTemplate = MessageTemplate::checked(
+    "the body of the request is longer than {most} bytes: it is not read further",
+    &["most"],
+    Some("make the arguments smaller, or raise mcp.max_message_bytes"),
+    None,
+);
+
+/// The refusal of a route the server does not serve.
+static ROUTE_UNKNOWN: MessageTemplate = MessageTemplate::checked(
+    "{method} {path} is no route of the server: POST /mcp, POST /v1/commands/<name>, GET /utcp",
+    &["method", "path"],
+    None,
+    None,
+);
+
+/// A kind of refusal of the server: its status of HTTP, the code of its envelope, its message.
+struct Refusal {
+    status: StatusCode,
+    code: t3dd_base::ErrorCode,
+    template: &'static MessageTemplate,
+}
+
+/// A request past the rate of its connection.
+static REFUSED_RATE: Refusal = Refusal {
+    status: StatusCode::TOO_MANY_REQUESTS,
+    code: HTTP_TOO_MANY_REQUESTS,
+    template: &TOO_MANY,
+};
+/// A request of another `Host` or `Origin`.
+static REFUSED_FORBIDDEN: Refusal = Refusal {
+    status: StatusCode::FORBIDDEN,
+    code: HTTP_FORBIDDEN,
+    template: &FORBIDDEN,
+};
+/// A request without the token.
+static REFUSED_UNAUTHORIZED: Refusal = Refusal {
+    status: StatusCode::UNAUTHORIZED,
+    code: HTTP_UNAUTHORIZED,
+    template: &UNAUTHORIZED,
+};
+/// A request not read.
+static REFUSED_BAD_REQUEST: Refusal = Refusal {
+    status: StatusCode::BAD_REQUEST,
+    code: HTTP_BAD_REQUEST,
+    template: &BAD_REQUEST,
+};
+/// A body that did not come in time.
+static REFUSED_BODY_TIMEOUT: Refusal = Refusal {
+    status: StatusCode::REQUEST_TIMEOUT,
+    code: HTTP_BODY_TIMEOUT,
+    template: &BODY_TIMEOUT,
+};
+/// A body too long.
+static REFUSED_BODY_TOO_LARGE: Refusal = Refusal {
+    status: StatusCode::PAYLOAD_TOO_LARGE,
+    code: HTTP_BODY_TOO_LARGE,
+    template: &BODY_TOO_LARGE,
+};
+/// A route not served.
+static REFUSED_ROUTE: Refusal = Refusal {
+    status: StatusCode::NOT_FOUND,
+    code: HTTP_ROUTE_UNKNOWN,
+    template: &ROUTE_UNKNOWN,
+};
+
+/// A refusal of the server of the kind `kind`, with an envelope of error (C9, review point 7):
+/// every answer of the server says why, in the format of every answer.
+fn refused(
+    host: &ToolHost,
+    kind: &Refusal,
+    values: Vec<(&'static str, String)>,
+) -> Response<String> {
+    answer(
+        kind.status,
+        text_of(host.refused(refusal_of(kind.code, kind.template, values))),
+    )
+}
+
+/// The answer of a request that panicked: `500`, with an envelope of error (C9).
+fn internal(host: &ToolHost) -> Response<String> {
+    answer(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        text_of(host.refused(refusal_of(codes::INTERNAL, &PANICKED, Vec::new()))),
+    )
+}
+
+/// Serves one request on a task of its own: one that panics is answered `500`, with an envelope
+/// of error.
+async fn answer_or_internal(
+    request: Request<Incoming>,
+    served: Served,
+    rate: Arc<Mutex<(Instant, u32)>>,
+) -> Response<String> {
+    let host = Arc::clone(&served.gate.host);
+    tokio::spawn(serve(request, served, rate))
+        .await
+        .unwrap_or_else(|_| internal(&host))
+}
+
+/// Serves one request.
+async fn serve(
+    request: Request<Incoming>,
+    served: Served,
+    rate: Arc<Mutex<(Instant, u32)>>,
+) -> Response<String> {
+    let gate = &served.gate;
+    let (parts, body) = request.into_parts();
+    let headers = &parts.headers;
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value: &hyper::header::HeaderValue| value.to_str().ok())
+    };
+    let origin = header(ORIGIN.as_str());
+    let (most_per_s, idle, origin_admitted) = {
+        let settings = locked(&gate.settings);
+        (
+            settings.max_requests_per_s(),
+            settings.idle_timeout(),
+            origin.is_none_or(|origin| settings.admits_origin(origin)),
+        )
+    };
+    let host = &gate.host;
+    if !within_rate(&rate, most_per_s) {
+        return refused(host, &REFUSED_RATE, vec![("most", most_per_s.to_string())]);
+    }
+    let not_admitted = if !header(HOST.as_str()).is_some_and(|host| local_host(host, served.port)) {
+        Some("its Host")
+    } else if !origin_admitted {
+        Some("its Origin")
+    } else {
+        None
+    };
+    if let Some(why) = not_admitted {
+        return refused(host, &REFUSED_FORBIDDEN, vec![("why", why.to_owned())]);
+    }
+    let bearer = header(AUTHORIZATION.as_str()).and_then(|given| given.strip_prefix(BEARER));
+    if !bearer.is_some_and(|given| served.token.matches(given.as_bytes())) {
+        let mut refused = refused(host, &REFUSED_UNAUTHORIZED, Vec::new());
+        refused.headers_mut().insert(
+            WWW_AUTHENTICATE,
+            hyper::header::HeaderValue::from_static("Bearer"),
+        );
+        return refused;
+    }
+    let method = &parts.method;
+    let path = parts.uri.path();
+    let most =
+        usize::try_from(gate.max_message_bytes.load(Ordering::Acquire)).unwrap_or(usize::MAX);
+    let body = match bounded_body(body, most, idle).await {
+        Read::Body(body) => body,
+        Read::Broken => {
+            return refused(
+                host,
+                &REFUSED_BAD_REQUEST,
+                vec![("why", "its body broke".to_owned())],
+            );
+        }
+        Read::Silent => {
+            return refused(
+                host,
+                &REFUSED_BODY_TIMEOUT,
+                vec![("wait_ms", idle.as_millis().to_string())],
+            );
+        }
+    };
+    if path == MCP_ROUTE {
+        return serve_mcp(
+            gate,
+            method.as_str(),
+            header("mcp-method"),
+            header("mcp-name"),
+            &body,
+        )
+        .await;
+    }
+    if body.len() > most {
+        return refused(
+            host,
+            &REFUSED_BODY_TOO_LARGE,
+            vec![("most", most.to_string())],
+        );
+    }
+    if method == Method::GET && path == MANUAL_ROUTE {
+        let Some(envelope) = call_off_the_executor(
+            Arc::clone(&gate.host),
+            GET_MANUAL.to_owned(),
+            "{}".to_owned(),
+        )
+        .await
+        else {
+            return internal(&gate.host);
+        };
+        let manual = t3dd_command::WrittenEnvelope::read(&envelope)
+            .and_then(|read| read.result_text(MANUAL_FIELD).map(str::to_owned));
+        return match manual {
+            Some(manual) => answer(StatusCode::OK, manual),
+            None => answer(StatusCode::INTERNAL_SERVER_ERROR, text_of(envelope)),
+        };
+    }
+    if method == Method::POST
+        && let Some(name) = path
+            .strip_prefix(COMMANDS_ROUTE)
+            .filter(|name| !name.is_empty())
+    {
+        let Some(dry_run) = dry_run_of(parts.uri.query()) else {
+            return refused(
+                host,
+                &REFUSED_BAD_REQUEST,
+                vec![(
+                    "why",
+                    "a parameter other than dry_run=true or dry_run=false".to_owned(),
+                )],
+            );
+        };
+        let args = if body.is_empty() {
+            "{}".to_owned()
+        } else {
+            text_of(body)
+        };
+        let call = crate::terminal::made_call_text(name, args, dry_run);
+        let Some(envelope) =
+            call_off_the_executor(Arc::clone(&gate.host), call.name, call.args).await
+        else {
+            return internal(&gate.host);
+        };
+        return answer(StatusCode::OK, text_of(envelope));
+    }
+    refused(
+        host,
+        &REFUSED_ROUTE,
+        vec![
+            ("method", method.as_str().to_owned()),
+            ("path", path.to_owned()),
+        ],
+    )
+}
+
+/// Serves one exchange of MCP: the server locked to read it and to make its answer, never while
+/// the host is called.
+async fn serve_mcp(
+    gate: &HttpGate,
+    method: &str,
+    mcp_method: Option<&str>,
+    mcp_name: Option<&str>,
+    body: &[u8],
+) -> Response<String> {
+    let exchange = HttpExchange {
+        method,
+        mcp_method,
+        mcp_name,
+        body,
+    };
+    let mut step = answer_http(&mut locked(&gate.mcp), &exchange);
+    loop {
+        match step {
+            HttpStep::Answered(reply) => {
+                let status =
+                    StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                return answer(status, text_of(reply.body));
+            }
+            HttpStep::Call(call) => {
+                let Ok(called) = tokio::task::spawn_blocking(move || call.call_host()).await else {
+                    return internal(&gate.host);
+                };
+                step = finish_http(&mut locked(&gate.mcp), called);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A private folder whose parents are missing is made; one open to others is refused, the
+    /// message naming it (point 4 of the second review).
+    #[cfg(unix)]
+    #[test]
+    fn the_private_folder_is_made_or_refused_by_name() -> t3dd_base::test_support::Outcome {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = t3dd_base::test_support::TestFolder::new("cli-http-private");
+        let deep = folder
+            .path()
+            .join("a")
+            .join("b")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
+        make_private_folder(&deep)?;
+        assert!(deep.is_dir());
+        let open = folder.path().join("open");
+        std::fs::create_dir(&open)?;
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755))?;
+        let refused = make_private_folder(&open)
+            .err()
+            .map(|error| error.to_string());
+        assert!(
+            refused.as_deref().is_some_and(
+                |said| said.contains(&open.display().to_string()) && said.contains("0700")
+            ),
+            "{refused:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_local_loopback_at_its_port_is_a_host() {
+        assert!(local_host("127.0.0.1:7400", 7400));
+        assert!(local_host("localhost:7400", 7400));
+        assert!(!local_host("127.0.0.1:7401", 7400));
+        assert!(!local_host("evil.example:7400", 7400));
+        assert!(!local_host("127.0.0.1", 7400));
+    }
+
+    #[test]
+    fn a_connection_past_its_rate_is_refused() {
+        let rate = Mutex::new((Instant::now(), 0));
+        assert!(within_rate(&rate, 2));
+        assert!(within_rate(&rate, 2));
+        assert!(!within_rate(&rate, 2));
+    }
+
+    /// A parameter beside `dry_run` is refused, never read as no dry run (C8).
+    #[test]
+    fn a_query_with_another_parameter_is_refused() {
+        assert_eq!(dry_run_of(None), Some(false));
+        assert_eq!(dry_run_of(Some("dry_run=true")), Some(true));
+        assert_eq!(dry_run_of(Some("dry_run=false")), Some(false));
+        assert_eq!(dry_run_of(Some("dry_run=true&x=1")), None);
+        assert_eq!(dry_run_of(Some("x=1&dry_run=true")), None);
+        assert_eq!(dry_run_of(Some("dry_run=yes")), None);
+        assert_eq!(dry_run_of(Some("dry_run")), None);
+    }
+
+    /// A server started is not announced before the tool holds it: no client finds it before
+    /// `http.status` says it on, or before `http.disable` can stop it; announced, its
+    /// announcement says its address, and it goes with the server.
+    #[test]
+    fn a_server_is_announced_only_once_held() -> t3dd_base::test_support::Outcome {
+        let folder = t3dd_base::test_support::TestFolder::new("cli-http-announced");
+        let gate = test_gate(&[&t3dd_command::CORE_SET])?;
+        let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
+        let running = start(gate, 0, &dir)?;
+        let announcement = dir.join(tool_announcement_file_name(std::process::id()));
+        assert!(!announcement.exists(), "announced before it is held");
+        running.announce()?;
+        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announcement)?)?;
+        assert_eq!(said["address"], running.address().to_string(), "{said}");
+        drop(running);
+        assert!(!announcement.exists(), "its announcement outlives it");
+        Ok(())
+    }
+
+    /// A gate of HTTP over a registry of the tests of `sets`, its source of the class `observe`.
+    fn test_gate(
+        sets: &[&'static t3dd_command::CommandSet],
+    ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
+        use t3dd_command::{AuthorKind, CallOrigin, Effect, Grants};
+        let registry = Arc::new(t3dd_command::test_support::test_registry(sets, Vec::new())?);
+        let local = Arc::new(crate::local_gate::LocalGate::open(
+            Arc::clone(&registry),
+            CallOrigin::Link,
+            Arc::new(|| Grants::NONE.grant(Effect::Observe)),
+            (AuthorKind::Agent, 1),
+            1,
+        )?);
+        let host = Arc::new(ToolHost::new(
+            Box::new(crate::local_gate::SharedGate(Arc::clone(&local))),
+            registry,
+            None,
+            None,
+            &crate::settings::CliSettings::default(),
+            None,
+        ));
+        let mcp = McpServer::new(
+            Box::new(crate::local_gate::SharedGate(Arc::clone(&host))),
+            McpSettings::default(),
+        );
+        let inbox = mcp.settings_inbox();
+        Ok(Arc::new(HttpGate {
+            host,
+            local,
+            mcp: Mutex::new(mcp),
+            inbox,
+            max_message_bytes: AtomicU64::new(0),
+            settings: Arc::new(Mutex::new(HttpSettings::default())),
+            blocking_threads: 1,
+        }))
+    }
+
+    /// The context of the tool the test of the stop reads, as `http.status` reads the tool's.
+    static CONTEXT_OF_TEST: std::sync::OnceLock<crate::commands::ToolContext> =
+        std::sync::OnceLock::new();
+
+    /// Where the command of the test is: 0 not called, 1 holding its source, 2 let go on.
+    static LOOK: (Mutex<u8>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+
+    /// Moves the command of the test to `step`, and tells whoever waits.
+    fn look_at(step: u8) {
+        *locked(&LOOK.0) = step;
+        LOOK.1.notify_all();
+    }
+
+    /// Waits until the command of the test is at `step`, the bound of a wait of the tests at most.
+    fn look_reached(step: u8) -> bool {
+        let (_reached, waited) = LOOK
+            .1
+            .wait_timeout_while(
+                locked(&LOOK.0),
+                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                |now| *now < step,
+            )
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        !waited.timed_out()
+    }
+
+    /// A command of the tests that reads the server of the tool, as `http.status` does, once the
+    /// test lets it.
+    #[t3dd_command::command_set]
+    mod look_commands {
+        use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
+
+        /// Read the server of the tool of the test once let go on.
+        #[command(name = "session.server.get", effect = observe, phase = immediate,
+                  scope = global, example(args = "{}"))]
+        fn server_look(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+            super::look_at(1);
+            let _reached = super::look_reached(2);
+            if let Some(context) = super::CONTEXT_OF_TEST.get() {
+                drop(super::locked(&context.http));
+            }
+            Ok(NoResult::default())
+        }
+    }
+
+    /// The stop of the tool while a call of its server of HTTP reads the server (`http.status`):
+    /// the server is taken, then let go once the lock is given back, so that the call ends and
+    /// the stop with it — never the two waiting for each other.
+    #[test]
+    fn the_stop_and_a_call_reading_the_server_never_wait_for_each_other()
+    -> t3dd_base::test_support::Outcome {
+        use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
+        let folder = TestFolder::new("cli-http-stop");
+        let gate = test_gate(&[&t3dd_command::CORE_SET, &look_commands::SET])?;
+        let running = start(
+            Arc::clone(&gate),
+            0,
+            &folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER),
+        )?;
+        let context = CONTEXT_OF_TEST.get_or_init(|| crate::commands::ToolContext {
+            private_dir: None,
+            private_folder_words: Vec::new(),
+            registry: std::sync::Weak::new(),
+            cli: Mutex::default(),
+            utcp: Mutex::default(),
+            http_settings: Arc::default(),
+            http_grants: Mutex::new(t3dd_command::Grants::NONE),
+            provider: Arc::default(),
+            mcp: Mutex::default(),
+            mcp_inbox: std::sync::OnceLock::new(),
+            host: Mutex::default(),
+            http_maker: std::sync::OnceLock::new(),
+            http: Mutex::new(None),
+            stops: Mutex::default(),
+        });
+        *locked(&context.http) = Some(running);
+        let (ended, heard) = std::sync::mpsc::channel();
+        let calling = Arc::clone(&gate);
+        let call_ended = ended.clone();
+        let _call = std::thread::spawn(move || {
+            let _answer = calling
+                .local
+                .call(&t3dd_mcp::HostCall::new("session.server.get", "{}"));
+            let _told = call_ended.send("call");
+        });
+        assert!(look_reached(1), "the call never held its source");
+        let _stop = std::thread::spawn(move || {
+            context.stop();
+            let _told = ended.send("stop");
+        });
+        // The server taken by the stop, the lock given back: the call may read it.
+        let taken = until_within(TEST_WAIT_LIMIT, Duration::from_millis(1), &mut || {
+            context.http.try_lock().is_ok_and(|server| server.is_none())
+        });
+        look_at(2);
+        assert!(
+            taken,
+            "the stop holds the lock of the server while it stops the server"
+        );
+        let mut done = Vec::new();
+        for _ in 0..2 {
+            done.push(heard.recv_timeout(TEST_WAIT_LIMIT)?);
+        }
+        done.sort_unstable();
+        assert_eq!(done, ["call", "stop"]);
+        Ok(())
+    }
+}

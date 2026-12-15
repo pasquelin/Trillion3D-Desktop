@@ -17,9 +17,6 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
-/// The result of a test that may fail on an error of the world.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
-
 /// A place.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, SameBits)]
 #[reflect(name = "move.position")]
@@ -124,12 +121,9 @@ impl Component for Mood {
 }
 
 impl Component for Holds {
-    const DECL: &'static ComponentDecl =
-        &ComponentDecl::of::<Holds>().with_relation(RelationDecl {
-            targets: RelationTargets::Many,
-            on_target_destroyed: OnTargetDestroyed::Remove,
-            ordered: false,
-        });
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Holds>().with_relation(
+        RelationDecl::unordered(RelationTargets::Many, OnTargetDestroyed::Remove),
+    );
 }
 
 /// The types of the module `move`.

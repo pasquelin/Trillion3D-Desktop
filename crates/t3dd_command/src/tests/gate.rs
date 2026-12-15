@@ -7,8 +7,9 @@ use crate::endpoint::{Grants, KeyLookup};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
+use t3dd_base::test_support::Outcome;
 
-fn ready(ticket: CallTicket) -> Result<Box<Envelope>, Box<dyn std::error::Error>> {
+fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
     ticket.ready().ok_or_else(|| "an envelope now".into())
 }
 
@@ -48,7 +49,7 @@ fn module_states_reported() -> Outcome {
 #[test]
 fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let refused = ready(registry.call(
         &mut source,
@@ -74,7 +75,7 @@ fn invalid_arguments_name_the_field_and_the_range() -> Outcome {
 #[test]
 fn call_never_panics() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let names: Vec<&str> = registry.decls().map(|decl| decl.name).collect();
     let pieces = [
@@ -95,15 +96,12 @@ fn call_never_panics() -> Outcome {
         "\"x\":",
         "{\"a\":{\"b\":[1,2",
     ];
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9_7f4a_7c15);
     for _ in 0..4000 {
-        t3dd_base::test_support::scattered(&mut state);
-        let pick =
-            |n: usize, s: u64| usize::try_from(s % u64::try_from(n).unwrap_or(1)).unwrap_or(0);
-        let name = names[pick(names.len(), state)];
+        let name = names[draws.below(names.len())];
         let mut args = String::new();
-        for round in 0..pick(8, state >> 8) {
-            args.push_str(pieces[pick(pieces.len(), state >> (round * 4))]);
+        for _ in 0..draws.below(8) {
+            args.push_str(pieces[draws.below(pieces.len())]);
         }
         let ticket = registry.call(&mut source, CallRequest::json(name, &args));
         if let CallTicket::Ready(envelope) = ticket {
@@ -135,7 +133,7 @@ fn u64_roundtrip_on_all_surfaces() -> Outcome {
         CallRequest::json("demo.read", "{\"seed\":12,\"small\":3}"),
     ))?;
     assert_eq!(refused.error_code(), Some(crate::codes::INVALID_ARGUMENTS));
-    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.read")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&registry.describe("demo.read")?)?;
     assert_eq!(
         describe["input_schema"]["properties"]["seed"]["type"],
         "string"
@@ -164,7 +162,7 @@ fn every_text_result_field_classified() -> Outcome {
 #[test]
 fn untrusted_text_never_in_descriptions() -> Outcome {
     let registry = registry()?;
-    let describe: serde_json::Value = serde_json::from_slice(registry.describe("demo.get_name")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&registry.describe("demo.get_name")?)?;
     assert_eq!(
         describe["result_schema"]["properties"]["name"]["x-t3dd-untrusted"],
         true
@@ -196,7 +194,7 @@ fn untrusted_text_never_in_descriptions() -> Outcome {
     let catalog = String::from_utf8_lossy(&registry.catalog().full).into_owned();
     assert!(!catalog.contains("ignore your instructions"));
     for decl in registry.decls() {
-        let described = String::from_utf8_lossy(registry.describe(decl.name)?).into_owned();
+        let described = String::from_utf8_lossy(&registry.describe(decl.name)?).into_owned();
         assert!(
             !described.contains("ignore your instructions"),
             "{}",
@@ -210,7 +208,7 @@ fn untrusted_text_never_in_descriptions() -> Outcome {
 #[test]
 fn destroy_needs_confirmation_then_applies() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.world.value = 7;
     let agent_grants = Grants::NONE
         .grant(Effect::Observe)
@@ -256,12 +254,10 @@ fn destroy_needs_confirmation_then_applies() -> Outcome {
     assert!(agent.approved.contains(&"demo.remove"));
     track.step(&registry);
     assert_eq!(track.world.value, 0);
-    let delivered = drain(&registry);
     assert!(
-        delivered
-            .iter()
-            .any(|envelope| envelope.invocation == asked.invocation
-                && envelope.status == Status::Done)
+        KeptAnswers::default()
+            .take(&registry, asked.invocation)
+            .is_some_and(|envelope| envelope.status == Status::Done)
     );
     // A class neither granted nor under confirmation.
     let denied = ready(registry.call(&mut agent, CallRequest::json("demo.set", "{\"value\":1}")))?;
@@ -272,7 +268,7 @@ fn destroy_needs_confirmation_then_applies() -> Outcome {
 #[test]
 fn retry_with_same_key_does_not_reapply() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     source.keep_request_keys(8, u64::MAX);
     let ticket = registry.call(
@@ -298,7 +294,7 @@ fn retry_with_same_key_does_not_reapply() -> Outcome {
 #[test]
 fn remote_origin_only_inputs() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut remote = CallSource::new(
         9,
         CallOrigin::Network,
@@ -520,7 +516,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
     let shipped = crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
         .map_err(|error| format!("the shipped table does not read: {error:?}"))?;
     assert!(shipped.contains(&pair));
-    let search = |registry: &Registry| -> Result<bool, Box<dyn std::error::Error>> {
+    let search = |registry: &Registry| -> Outcome<bool> {
         let found = ready(registry.call(
             &mut interface(),
             CallRequest::json("command.search", "{\"query\":\"revert\"}"),
@@ -540,7 +536,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
 #[test]
 fn author_set_by_gate() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut agent = CallSource::new(
         5,
         CallOrigin::Link,
@@ -559,7 +555,7 @@ fn author_set_by_gate() -> Outcome {
 
 #[test]
 fn session_info_says_the_project() -> Outcome {
-    let info = |registry: &Registry| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let info = |registry: &Registry| -> Outcome<serde_json::Value> {
         let mut source = interface();
         let envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
         Ok(serde_json::from_str(&envelope.to_json(registry))?)
@@ -572,7 +568,7 @@ fn session_info_says_the_project() -> Outcome {
     assert_eq!(named.project(), "demo");
     let said = info(&named)?;
     assert_eq!(said["result"]["project"], "demo", "{said}");
-    let describe: serde_json::Value = serde_json::from_slice(named.describe("session.info")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&named.describe("session.info")?)?;
     assert_eq!(
         describe["result_schema"]["properties"]["project"]["x-t3dd-untrusted"], true,
         "{describe}"
@@ -611,14 +607,14 @@ fn settings_applied_without_allocation() -> Outcome {
     let registry = registry()?;
     let mut values = settings();
     values.suggestions = 1;
-    let changed = crate::settings::CommandSettingsChanged::default()
+    let changed = crate::settings::CommandSettingsChanged::NONE
         .with(crate::settings::SettingField::Suggestions);
     let mut refused = crate::settings::CommandSettingsChanged::ALL;
     let allocations =
         allocation_counter::measure(|| refused = registry.apply_settings(&values, &changed))
             .count_total;
     assert_eq!(allocations, 0);
-    assert_eq!(refused, crate::settings::CommandSettingsChanged::default());
+    assert_eq!(refused, crate::settings::CommandSettingsChanged::NONE);
     // A path that is not text is refused with its code, at its write and in the checks of
     // the construction: `apply` receives a copy without it.
     #[cfg(unix)]
@@ -652,7 +648,7 @@ fn approved_call_outlives_its_time_and_is_approved_once() -> Outcome {
     let mut short = settings();
     short.confirmation_ttl_ms = 200;
     let registry = registry_past_bounds(&short, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.world.value = 7;
     let mut agent = agent_confirming_destroy();
     let asked = ready(registry.call(&mut agent, CallRequest::json("demo.remove", "{}")))?;
@@ -750,7 +746,7 @@ fn agent_under_confirmation() -> CallSource {
 #[test]
 fn a_call_again_with_a_key_in_flight_joins_the_first() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let args = value_args(3);
     let set = || CallRequest::json("demo.set", &args).key("k1");
@@ -805,7 +801,7 @@ fn a_call_again_while_its_job_runs_starts_no_second_job() -> Outcome {
 #[test]
 fn a_parked_call_again_asks_no_second_confirmation() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.world.value = 7;
     let mut agent = agent_under_confirmation();
     let remove = || CallRequest::json("demo.remove", "{}").key("rm");
@@ -847,7 +843,7 @@ fn a_parked_call_again_asks_no_second_confirmation() -> Outcome {
 #[test]
 fn a_full_table_of_keys_in_flight_says_busy() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     source.keep_request_keys(1, u64::MAX);
     let first_args = value_args(1);
@@ -887,7 +883,7 @@ fn a_key_keeps_no_busy_refusal() -> Outcome {
     let mut values = settings();
     values.inbound_capacity = capacity;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     for value in 0..capacity {
         let args = value_args(i64::from(value));
@@ -916,7 +912,7 @@ fn a_key_keeps_no_busy_refusal() -> Outcome {
 #[test]
 fn a_key_keeps_no_dry_run() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let args = value_args(5);
     let call = || CallRequest::json("demo.set", &args).key("plan");
@@ -954,7 +950,7 @@ fn a_dry_run_reads_no_kept_key() -> Outcome {
 #[test]
 fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let wrong = ready(registry.call(
         &mut source,
@@ -969,7 +965,7 @@ fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
             &mut source,
             CallRequest::json("demo.set", &args)
                 .key("fix")
-                .on(TrackId::from_raw(MAIN.to_raw() + 1)),
+                .on(TrackId::from_raw(TrackId::MAIN.to_raw() + 1)),
         ),
     )?;
     assert_eq!(elsewhere.error_code(), Some(codes::NOT_FOUND));
@@ -987,7 +983,7 @@ fn a_key_keeps_no_refusal_of_the_gate() -> Outcome {
 #[test]
 fn a_retryable_end_frees_its_key() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let args = value_args(7);
     let call = || CallRequest::json("demo.set", &args).key("again");
@@ -995,9 +991,9 @@ fn a_retryable_end_frees_its_key() -> Outcome {
         return Err("queued".into());
     };
     // Its end refused, worth retrying, as a boundary refuses a call it cannot take.
-    let mut end = Envelope::new(first, MAIN, source.origin, source.author);
+    let mut end = Envelope::new(first, TrackId::MAIN, source.origin, source.author);
     end.request_key = Some("again".to_owned());
-    end.fail(registry.busy(MAIN));
+    end.fail(registry.busy(TrackId::MAIN));
     source.remember(&end, 0);
     // Nothing ran: a call again runs.
     assert!(matches!(
@@ -1010,7 +1006,7 @@ fn a_retryable_end_frees_its_key() -> Outcome {
 #[test]
 fn kept_answers_stay_within_their_bytes() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     let bound = 100;
     source.keep_request_keys(KEYS, bound);
@@ -1077,7 +1073,7 @@ fn an_expired_confirmation_frees_its_key() -> Outcome {
 #[test]
 fn a_key_of_another_command_is_refused() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let args = value_args(8);
     let read = || CallRequest::json("demo.read", r#"{"seed":"1","small":2}"#).key("one");
@@ -1147,7 +1143,7 @@ fn park_removal(
     registry: &Registry,
     agent: &mut CallSource,
     key: &str,
-) -> Result<(Box<Envelope>, u64), Box<dyn std::error::Error>> {
+) -> Outcome<(Box<Envelope>, u64)> {
     let tokens = || -> Vec<u64> {
         let waiting = registry.confirmations.waiting(0);
         waiting.iter().map(|parked| parked.token).collect()
@@ -1215,7 +1211,7 @@ fn an_expired_confirmation_is_said_resolved() -> Outcome {
         .subscribe(crate::ids::SourceId::live(1), &[resolved])
         .ok_or("subscribed")?;
     let mut sorter = registry.event_sorter().ok_or("a sorter")?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.world.value = 7;
     let mut agent = agent_under_confirmation();
     let (asked, token) = park_removal(&registry, &mut agent, "late")?;
@@ -1300,7 +1296,7 @@ fn a_shrunk_table_tells_an_approved_call_the_truth() -> Outcome {
 #[test]
 fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
     let registry = registry()?;
-    let _track = Track::open(&registry, MAIN)?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let longest = usize::try_from(crate::gate::REQUEST_KEY_MAX_BYTES)?;
     let args = value_args(9);
@@ -1325,7 +1321,7 @@ fn a_key_longer_than_its_bound_is_refused_before_any_copy() -> Outcome {
 #[test]
 fn a_key_in_flight_outlives_a_table_set_to_zero() -> Outcome {
     let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = keeping();
     let args = value_args(4);
     let set = || CallRequest::json("demo.set", &args).key("zero");
@@ -1361,5 +1357,200 @@ fn a_kept_answer_holds_its_key_once() -> Outcome {
     let again = ready(registry.call(&mut source, call()))?;
     assert_eq!(again.invocation, first.invocation);
     assert_eq!(again.request_key.as_deref(), Some("once"));
+    Ok(())
+}
+
+/// The module a command of test switches.
+#[crate::command_args]
+#[reflect(name = "gi.switch_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SwitchArgs {
+    /// The module.
+    pub name: String,
+}
+
+fn gi_switch(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    Ok(Applied::Done)
+}
+
+/// A command that switches the module its argument `name` names, played at once.
+static GI_SWITCH: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Switch a module of test.",
+    desc!(SwitchArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(gi_switch),
+)
+.phase(Phase::Immediate)
+.global()
+.examples(&[Example {
+    args: "{\"name\":\"guarded\"}",
+    result: None,
+}])
+.plan(plan)
+.switches_module("name");
+
+static GI_SWITCH_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SWITCH],
+    topics: &[],
+};
+
+/// The modules of test whose switch needs the scope `admin`.
+static ADMIN_SWITCHED: &[ModuleName] = &[ModuleName("guarded")];
+
+/// A registry of the foundation and of the command that switches a module, `guarded` needing
+/// the scope `admin`.
+fn switching_registry() -> Result<Registry, crate::error::RegistrationError> {
+    let mut builder =
+        RegistryBuilder::new(DIRECTORY, &settings(), host(true)).admin_switched(ADMIN_SWITCHED);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&GI_SWITCH_SET)?;
+    builder.freeze()
+}
+
+/// A source of an agent of every class, with the scope `admin` or without.
+fn switching_source(number: u32, admin: bool) -> CallSource {
+    let grants = Grants::NONE.grant_all();
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        if admin { grants.grant_admin() } else { grants },
+        (AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+/// What a switch of `module` by `source` answers, in a dry run or not.
+fn switch(
+    registry: &Registry,
+    source: &mut CallSource,
+    module: &str,
+    dry_run: bool,
+) -> Outcome<Box<Envelope>> {
+    let args = format!("{{\"name\":\"{module}\"}}");
+    let request = CallRequest::json("gi.set", &args);
+    ready(registry.call(source, if dry_run { request.dry_run() } else { request }))
+}
+
+#[test]
+fn switching_an_admin_module_needs_admin() -> Outcome {
+    let registry = switching_registry()?;
+    let mut plain = switching_source(2, false);
+    let mut admin = switching_source(3, true);
+    for dry_run in [true, false] {
+        // Refused at the gate, before the command runs, dry run included.
+        let refused = switch(&registry, &mut plain, "guarded", dry_run)?;
+        assert_eq!(
+            refused.error_code(),
+            Some(codes::PERMISSION_DENIED),
+            "{refused:?}"
+        );
+        assert!(refused.to_json(&registry).contains("admin"));
+        let switched = switch(&registry, &mut admin, "guarded", dry_run)?;
+        assert_eq!(switched.status, Status::Done, "{switched:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn switching_a_plain_module_needs_no_admin() -> Outcome {
+    let registry = switching_registry()?;
+    let mut plain = switching_source(2, false);
+    let switched = switch(&registry, &mut plain, "plain", false)?;
+    assert_eq!(switched.status, Status::Done, "{switched:?}");
+    // A registry given no module whose switch needs `admin` refuses none.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&GI_SWITCH_SET)?;
+    let unguarded = builder.freeze()?;
+    let switched = switch(&unguarded, &mut plain, "guarded", false)?;
+    assert_eq!(switched.status, Status::Done, "{switched:?}");
+    Ok(())
+}
+
+/// The argument that names the module switched is a text of the arguments.
+static GI_SWITCH_BY_NUMBER: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Switch a module of test named by a number.",
+    desc!(ValueArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(gi_switch),
+)
+.phase(Phase::Immediate)
+.global()
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(plan)
+.switches_module("value");
+
+static GI_SWITCH_BY_NUMBER_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_SWITCH_BY_NUMBER],
+    topics: &[],
+};
+
+#[test]
+fn a_module_named_by_no_text_is_refused_at_the_registration() -> Outcome {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    let refused = builder
+        .add_set(&GI_SWITCH_BY_NUMBER_SET)
+        .err()
+        .ok_or("refused")?;
+    assert_eq!(refused.code(), codes::DECLARATION_INVALID, "{refused}");
+    Ok(())
+}
+
+#[test]
+fn capabilities_follow_the_installed_modules() -> Outcome {
+    let registry = registry()?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let mut source = interface();
+    // The host starts without a window: a command that needs one is refused.
+    assert_eq!(registry.capabilities(), Capabilities::NONE);
+    let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    // A module that gives a window installed: node S3 writes the set again, and the gate
+    // admits the command.
+    registry.set_capabilities(Capabilities::WINDOW);
+    assert_eq!(registry.capabilities(), Capabilities::WINDOW);
+    assert!(matches!(
+        registry.call(&mut source, CallRequest::json("demo.export", "{}")),
+        CallTicket::Queued(_)
+    ));
+    // A registry made again keeps the set in force: the modules installed did not change.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.after(&registry);
+    assert_eq!(builder.freeze()?.capabilities(), Capabilities::WINDOW);
+    // Stopped, or the capability withheld: refused again.
+    registry.set_capabilities(Capabilities::NONE);
+    let refused = ready(registry.call(&mut source, CallRequest::json("demo.export", "{}")))?;
+    assert_eq!(refused.error_code(), Some(codes::UNSUPPORTED_IN_MODE));
+    Ok(())
+}
+
+/// Every registry ranks the general codes any command may answer — those the gate writes for
+/// the modules among them —, a registry of no module included: the record of a call refused
+/// `module.blocked` or `module.starting` keeps its code.
+#[test]
+fn every_registry_ranks_the_codes_the_gate_writes_for_the_modules() -> Outcome {
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let registry = builder.freeze()?;
+    for code in codes::GENERAL {
+        assert_ne!(
+            registry.code_rank(**code),
+            crate::record::NO_CODE,
+            "{}",
+            code.as_str()
+        );
+    }
     Ok(())
 }

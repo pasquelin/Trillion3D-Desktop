@@ -3,6 +3,7 @@
 //! message; an attach to a host that never welcomes gives up.
 
 use std::sync::mpsc;
+use t3dd_base::test_support::Outcome;
 
 use super::*;
 
@@ -146,5 +147,29 @@ fn an_attach_to_a_host_that_never_welcomes_gives_up() -> Outcome {
         "{attached:?}"
     );
     assert!(host.join().map_err(|_| "the played host panicked")??);
+    Ok(())
+}
+
+/// A call that waits for an answer the host never sends ends `Interrupted` as soon as another
+/// thread cuts its connection: what the tool `t3dd` does to its relayed calls when it stops.
+#[test]
+fn a_connection_cut_from_another_thread_ends_the_call_that_waits() -> Outcome {
+    let played = PlayedHost::new("cut", LinkSettings::default().max_message_bytes)?;
+    let host = played.serve(|stream| {
+        welcome(stream)?;
+        ended(stream)
+    });
+    let mut client = played.attach(&ClientIdentity::default())?;
+    client.set_read_timeout(Some(READ_GUARD))?;
+    let cutter = client.cutter()?;
+    let waiting = std::thread::spawn(move || client.call(&ClientCall::new("a.b.get", "{}")));
+    cutter.cut();
+    let ended_call = waiting.join().map_err(|_| "the thread of the call fell")?;
+    assert!(
+        matches!(ended_call, Err(LinkError::Interrupted)),
+        "{ended_call:?}"
+    );
+    // The played host reads to the end of the connection, whatever the call left in it.
+    let _read = host.join().map_err(|_| "the played host fell")??;
     Ok(())
 }

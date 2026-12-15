@@ -34,7 +34,7 @@ fn holds(text: &str, part: &str) -> Result<(), String> {
 
 #[test]
 fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 21] = [
+    let cases: [(DeriveInput, &str); 26] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.light")]
@@ -244,6 +244,55 @@ fn refusals_of_the_syntax_name_what_is_refused() -> Result<(), String> {
                 }
             },
             "`bold` is not a display: `color`, `angle`, `length`, `slider` or `hidden`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(flatten, unit = "s")]
+                    counts: Counts,
+                }
+            },
+            "beside `flatten`, only `default`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(flatten, skip)]
+                    counts: Counts,
+                }
+            },
+            "a field is flattened or skipped, not both",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report(#[reflect(flatten)] Counts);
+            },
+            "a field by rank is not flattened",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.event")]
+                enum Event {
+                    Counted {
+                        #[reflect(flatten)]
+                        counts: Counts,
+                    },
+                }
+            },
+            "a field of a variant is not flattened",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.cue")]
+                struct Cue {
+                    #[reflect(timecode(format_field = "format"))]
+                    at: Timecode,
+                }
+            },
+            "no field `format` beside this one holds the format of the time code",
         ),
     ];
     for (input, expected) in &cases {
@@ -462,7 +511,7 @@ fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
 
 #[test]
 fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
-    let cases: [(DeriveInput, &str); 9] = [
+    let cases: [(DeriveInput, &str); 13] = [
         (
             parse_quote! {
                 #[reflect(name = "demo.cue")]
@@ -549,6 +598,55 @@ fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
                 }
             },
             "the field `title` of `Card` takes no `length`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(flatten)]
+                    hits: u64,
+                }
+            },
+            "the field `hits` of `Report` is flattened: its type is a structure of named fields",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(alias("tally"))]
+                    hits: u64,
+                    #[reflect(flatten)]
+                    counts: Counts,
+                }
+            },
+            "the name `tally` of a field of `Report` is also a name or a former name of the fields \
+             flattened from `counts`",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.report")]
+                struct Report {
+                    #[reflect(flatten)]
+                    counts: Counts,
+                    #[reflect(flatten)]
+                    timing: Timing,
+                }
+            },
+            "the fields flattened from `timing` and from `counts` into `Report` share a name or a \
+             former name",
+        ),
+        (
+            parse_quote! {
+                #[reflect(name = "demo.clip")]
+                struct Clip {
+                    #[reflect(timecode(format_field = "format"))]
+                    start: Timecode,
+                    #[reflect(flatten)]
+                    timing: Timing,
+                }
+            },
+            "no field `format` beside the field `start` of `Clip`, of its own or flattened, holds \
+             a `TimecodeFormat` for its time code",
         ),
     ];
     for (input, expected) in &cases {
@@ -667,4 +765,31 @@ fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
         &text,
         "the build setting `reflect.pattern.program_capacity`",
     )
+}
+
+#[test]
+fn a_structure_without_a_flattened_field_is_written_as_before() -> Result<(), String> {
+    // The derivation of a structure that flattens nothing names no joined descriptors: its
+    // ranks stay the arms of one `match`.
+    let plain = written(&parse_quote! {
+        #[reflect(name = "demo.plain")]
+        struct Plain {
+            hits: u64,
+        }
+    })?;
+    if plain.contains("FlattenedFields") {
+        return Err(format!(
+            "a structure without a flattened field joins: {plain}"
+        ));
+    }
+    let flat = written(&parse_quote! {
+        #[reflect(name = "demo.report")]
+        struct Report {
+            name: String,
+            #[reflect(flatten)]
+            counts: Counts,
+        }
+    })?;
+    holds(&flat, "FlattenedFields")?;
+    holds(&flat, "joined_fields")
 }

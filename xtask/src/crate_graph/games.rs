@@ -7,7 +7,7 @@
 //! `cargo metadata --locked` and without `--no-deps`: it runs no build script, and
 //! `--locked` makes it fail rather than rewrite the lock file. Only the dependencies a
 //! build links are followed: normal ones, and not those of a crate of procedural macros,
-//! built for the machine that compiles (`workspace.md` amendment 36). Cargo resolves the features of the whole workspace at once:
+//! built for the machine that compiles (`workspace.md` amendment 57). Cargo resolves the features of the whole workspace at once:
 //! a dependency a feature of another member turns on is in the graph too, which can only
 //! make the check stricter.
 //!
@@ -46,12 +46,6 @@ const SERVER_HOST: &str = "server";
 /// server host (`core.md` §3.12).
 const SERVER_MODULE: &str = "server";
 
-/// The feature of a game that every build for development turns on (`core.md` §3.2).
-const DEVELOPMENT_FEATURE: &str = "t3dd-development";
-
-/// The feature of a game that the output for test turns on alone (`core.md` §3.2).
-const TEST_FEATURE: &str = "t3dd-test";
-
 /// The helpers the crates of procedural macros share: only those crates take it
 /// (`workspace.md` amendment 33, point 2).
 pub const MACRO_SUPPORT_CRATE: &str = "t3dd_macro_support";
@@ -67,7 +61,7 @@ struct GameGraph {
     /// The packages the build links or builds for the game, the game left out, in the order
     /// of their names: its normal dependencies, the crates of procedural macros among them,
     /// but not the dependencies of those, built for the machine that compiles
-    /// (`workspace.md` amendment 36).
+    /// (`workspace.md` amendment 57).
     linked: Vec<Package>,
     /// The crates from the game to [`MACRO_SUPPORT_CRATE`], both included, when a path that
     /// goes through no crate of procedural macros reaches it.
@@ -334,9 +328,9 @@ fn marks(game: &Package) -> BTreeMap<&str, &'static str> {
         }
         let mark = if !dependency.optional {
             all
-        } else if turned_on_by(TEST_FEATURE, dependency.local_name()) {
+        } else if turned_on_by(t3dd_project::TEST_FEATURE, dependency.local_name()) {
             test
-        } else if turned_on_by(DEVELOPMENT_FEATURE, dependency.local_name()) {
+        } else if turned_on_by(t3dd_project::DEVELOPMENT_FEATURE, dependency.local_name()) {
             development
         } else {
             continue;
@@ -416,9 +410,9 @@ mod tests {
     /// and the effects.
     fn write_workspace(directory: &TemporaryDirectory) -> Result<()> {
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
-        )?;
+        );
         let modules = [
             ("scene", "\"game\", \"editor\", \"server\"", "", ""),
             ("window", "\"game\", \"editor\"", "", ""),
@@ -436,14 +430,14 @@ mod tests {
             directory.write(
                 &format!("crates/t3dd_{module}/Cargo.toml"),
                 &module_manifest(module, hosts, requires, dependencies),
-            )?;
-            directory.write(&format!("crates/t3dd_{module}/src/lib.rs"), "")?;
+            );
+            directory.write(&format!("crates/t3dd_{module}/src/lib.rs"), "");
         }
         directory.write(
             "crates/t3dd_tool/Cargo.toml",
             &package_manifest("t3dd_tool", "[package.metadata.t3dd]\nkind = \"tool\"\n"),
-        )?;
-        directory.write("crates/t3dd_tool/src/lib.rs", "")?;
+        );
+        directory.write("crates/t3dd_tool/src/lib.rs", "");
         directory.write(
             "games/client/Cargo.toml",
             &package_manifest(
@@ -457,7 +451,7 @@ mod tests {
                  t3dd_editing = { path = \"../../crates/t3dd_editing\", optional = true }\n\
                  t3dd_picker = { path = \"../../crates/t3dd_picker\", optional = true }\n",
             ),
-        )?;
+        );
         directory.write(
             "games/server/Cargo.toml",
             &package_manifest(
@@ -468,9 +462,9 @@ mod tests {
                  t3dd_window = { path = \"../../crates/t3dd_window\" }\n\
                  t3dd_effects = { path = \"../../crates/t3dd_effects\" }\n",
             ),
-        )?;
+        );
         for game in ["client", "server"] {
-            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
+            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n");
         }
         directory.generate_lock_file()
     }
@@ -485,7 +479,7 @@ mod tests {
     /// module that does not name it is refused, with the module.
     #[test]
     fn server_graph_refuses_client_module() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-server")?;
+        let directory = TemporaryDirectory::create("games-server");
         write_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -517,7 +511,7 @@ mod tests {
 
     #[test]
     fn a_game_takes_no_tool_and_no_module_wider_than_what_it_requires() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-client")?;
+        let directory = TemporaryDirectory::create("games-client");
         write_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -552,14 +546,14 @@ mod tests {
 
     #[test]
     fn an_editor_module_linked_by_a_game_is_refused() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-editor")?;
+        let directory = TemporaryDirectory::create("games-editor");
         write_workspace(&directory)?;
         // The editor tools, no longer optional.
         let manifest = directory
             .read("games/client/Cargo.toml")?
             .replace(", \"dep:t3dd_editing\"]", "]")
             .replace(", optional = true }\nt3dd_picker", " }\nt3dd_picker");
-        directory.write("games/client/Cargo.toml", &manifest)?;
+        directory.write("games/client/Cargo.toml", &manifest);
         directory.generate_lock_file()?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -587,9 +581,9 @@ mod tests {
     /// the tools, which reach them later; `on_windows` takes the library on Windows only.
     fn write_macro_workspace(directory: &TemporaryDirectory) -> Result<()> {
         directory.write(
-            "Cargo.toml",
+            crate::workspace::MANIFEST,
             "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\", \"games/*\"]\n",
-        )?;
+        );
         let taken =
             |name: &str, folder: &str| format!("{name} = {{ path = \"{folder}{name}\" }}\n");
         let crates = [
@@ -623,8 +617,8 @@ mod tests {
             directory.write(
                 &format!("crates/{name}/Cargo.toml"),
                 &package_manifest(name, tables),
-            )?;
-            directory.write(&format!("crates/{name}/src/lib.rs"), "")?;
+            );
+            directory.write(&format!("crates/{name}/src/lib.rs"), "");
         }
         let crates_folder = "../../crates/";
         let games = [
@@ -660,15 +654,15 @@ mod tests {
             directory.write(
                 &format!("games/{game}/Cargo.toml"),
                 &package_manifest(game, tables),
-            )?;
-            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n")?;
+            );
+            directory.write(&format!("games/{game}/src/main.rs"), "fn main() {}\n");
         }
         directory.generate_lock_file()
     }
 
     #[test]
     fn macro_support_reached_by_a_game_is_refused() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-macro-support-refused")?;
+        let directory = TemporaryDirectory::create("games-macro-support-refused");
         write_macro_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();
@@ -709,7 +703,7 @@ mod tests {
 
     #[test]
     fn macro_support_behind_a_macro_crate_is_accepted() -> Result<()> {
-        let directory = TemporaryDirectory::create("games-macro-support-accepted")?;
+        let directory = TemporaryDirectory::create("games-macro-support-accepted");
         write_macro_workspace(&directory)?;
         let (root, members) = members_of(&directory)?;
         let mut violations = Vec::new();

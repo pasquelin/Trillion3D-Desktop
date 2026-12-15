@@ -1,22 +1,93 @@
-//! Windowing and OS event pump.
+//! Windowing and OS event pump: the module `window`.
 //!
-//! Work package P2. Design: `docs/design/presentation.md`.
-//! It holds, so far, the band of the menu bar a header keeps free in the full screen of the
-//! system, computed from values the boundary read ([`menu_band`], 16.15 (a)), and the plan of the
-//! place of the buttons of the system in a row of the header, which the boundary follows
-//! ([`button_plan`], 16.16 (a)), and whether the giving back of a head held in full screen takes
-//! the window of the system's bar off the screen ([`full_screen_exit`], 16.17 (d)).
+//! Work package P2. Design: `docs/design/presentation.md` (§3.6, §3.7, §3.8, §3.20, §4, §9).
+//!
+//! The loop of the system's events runs on the main thread, given by the facade through its door
+//! (`core.md` amendment 46): only that thread speaks to the window system. Every other thread asks
+//! through a bounded queue of requests (`WindowClient`), which wakes the loop once per batch; the
+//! loop creates, changes and destroys the windows between two of its turns, dates each event at
+//! its receipt and writes it into the ring of the window that the module `input` offers. The table
+//! of the windows (`window.max` slots, reserved at the start) and the list of the displays are
+//! read by the commands without a lock. winit is one realisation of the contract (`WindowBackend`,
+//! `PumpHost`, `NativeWindows`, `DisplaySource`), not the contract: a console kit fills it too,
+//! and the conformance suite of the loop (`conformance`) is played by every realisation.
+//!
+//! It also holds the band of the menu bar a header keeps free in the full screen of the system,
+//! computed from values the boundary read ([`menu_band`], 16.15 (a)), the plan of the place of
+//! the buttons of the system in a row of the header, which the boundary follows ([`button_plan`],
+//! 16.16 (a)), and whether the giving back of a head held in full screen takes the window of the
+//! system's bar off the screen ([`full_screen_exit`], 16.17 (d)).
 
+pub mod backend;
 pub mod button_plan;
+pub mod client;
+pub(crate) mod commands;
+#[cfg(any(test, all(feature = "conformance", debug_assertions)))]
+pub mod conformance;
+pub mod cursor;
+pub mod display;
+pub(crate) mod facts;
 pub mod full_screen_exit;
+pub mod keepalive;
+pub mod line;
 pub mod menu_band;
+pub mod module;
+pub mod pump;
+pub mod settings;
+// The harness of a test of a window on the main thread, for the programs of tests of other crates,
+// under the two barriers of the rule of the test aids, where winit has a path.
+#[cfg(all(
+    any(test, all(feature = "test-support", debug_assertions)),
+    not(any(target_os = "tvos", target_os = "visionos"))
+))]
+pub mod test_support;
+pub(crate) mod translate;
+pub(crate) mod window;
+#[cfg(not(any(target_os = "tvos", target_os = "visionos")))]
+pub mod winit_backend;
 
-pub use button_plan::{
-    ButtonsOnRow, DetachedBarReading, DetachedBarValues, HeadDecision, HeadOnRow, HeadReadBack,
-    HeadReading, HeadWriting, HeldBarReading, PlaceBack, PlaceKept, RectPt, SystemButtonsRow,
-    TitleBarDecision, TitleBarReading, TitleBarWriting, button_group,
+pub use backend::{
+    LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
+    WindowBackend, WindowError,
 };
-pub use full_screen_exit::{
-    BarWindowReading, ContentPlace, GiveBackReading, bar_window_to_put_away,
+pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
+pub use client::{
+    AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowSpec, WindowView,
 };
+pub use cursor::{CursorIcon, CursorMode};
+pub use display::{
+    DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
+    DisplayTable, HdrCaps,
+};
+pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
+pub use keepalive::{HeldWindow, WindowKeepAlive};
+pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
+pub use module::{BackendMaker, MODULE, MODULE_NAME, WindowModule, window_client};
+pub use pump::{PumpOutlets, PumpProducers, WindowPump, WindowSettings};
+
+/// The error codes of the domain `window`.
+pub mod codes {
+    t3dd_base::error_codes! {
+        list LIST;
+        /// Every slot of the table of the windows is taken (`window.max`): the window is not
+        /// created. Destroy a window, or raise `window.max` (taken when the module starts again).
+        pub TABLE_FULL = "window.table_full";
+        /// No display is connected: a window cannot be created.
+        pub NO_DISPLAY = "window.no_display";
+        /// The window system refused to create or to change the window; the message says why.
+        pub SYSTEM_REFUSED = "window.system_refused";
+        /// This window no longer exists: `window.list` says which exist.
+        pub STALE_HANDLE = "window.stale_handle";
+        /// The queue of the requests to the loop is full (`window.request_capacity`): retry
+        /// after the next turn of the loop.
+        pub BUSY = "window.busy";
+        /// The loop of the system's events left on a fault: the message says which.
+        pub LOOP_FAILED = "window.loop_failed";
+        /// No display has the key given: `window.display.list` says which exist.
+        pub UNKNOWN_DISPLAY = "window.unknown_display";
+        /// The system does not give the focus to a window hidden or minimised: show it, or give it
+        /// back, in the same call.
+        pub FOCUS_REFUSED = "window.focus_refused";
+    }
+}

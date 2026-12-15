@@ -7,21 +7,21 @@ use core::sync::atomic::Ordering;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Instant;
-use t3dd_gpu::test_images::TestImages;
 
 use t3dd_base::HasErrorCode;
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
     BufferId, BufferRange, BufferRef, BufferUsage, DeviceObject, DeviceOptions, GpuDevice,
-    GpuError, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend, PassHeader, PassRegion,
-    QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing, ResourceState, ServiceNote,
-    SubmitBackend,
+    GpuError, GpuPoolSettings, ImageTape, MemoryKind, MetalApi, NativeQueue, ObjectBackend,
+    PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket, ReadbackRing,
+    ResourceState, ServiceNote, SubmitBackend,
 };
-
-use crate::table::widen;
 use t3dd_metal_bridge as bridge;
 
+use crate::table::widen;
 use crate::tests::{
-    AFTER_COPY, PATIENCE, buffer_desc, images, metal, open, reach, read_ticket, serve_until,
+    AFTER_COPY, buffer_desc, images, metal, open, reach, read_ticket, served_until,
 };
 
 /// The bytes of the buffer an image fills: enough that the card is still at it when the next
@@ -101,11 +101,15 @@ impl Card {
             BufferUsage::COPY_DESTINATION.with(BufferUsage::COPY_SOURCE),
         );
         // A service point at least: the ring of reading back becomes resident there.
-        serve_until(&device, "the buffers become resident", || {
-            [long, mark]
-                .iter()
-                .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
-        });
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                [long, mark]
+                    .iter()
+                    .all(|buffer| device.buffer_state(*buffer) == ResourceState::Ready)
+            },
+        );
         let images = images(&device);
         Some(Self {
             device,
@@ -391,13 +395,13 @@ fn a_refused_growth_is_said_and_not_retried() {
     let refused = metal.service().growth_refused;
     assert_eq!(
         refused.map(|refused| (refused.wanted, refused.error.code().as_str())),
-        Some((GROWN_PARTS, "gpu.table_full")),
+        Some((GROWN_PARTS, t3dd_gpu::codes::TABLE_FULL.as_str())),
     );
     // The capacity said is the value of the setting it names.
     assert!(
         matches!(
             refused.map(|refused| refused.error),
-            Some(GpuError::TableFull { capacity, setting: "gpu.pools.max_per_queue", .. })
+            Some(GpuError::TableFull { capacity, setting: GpuPoolSettings::MAX_PER_QUEUE_NAME, .. })
                 if capacity == metal.pools_per_queue.get()
         ),
         "{refused:?}"
@@ -414,9 +418,11 @@ fn a_refused_growth_is_said_and_not_retried() {
     // A native object destroyed: tried again, and made.
     let buffer = small_buffer(&device, BufferUsage::COPY_DESTINATION);
     assert_eq!(device.destroy(DeviceObject::Buffer(buffer)), Ok(()));
-    serve_until(&device, "the buffer is given back", || {
-        device.resource(DeviceObject::Buffer(buffer)).is_none()
-    });
+    served_until(
+        || device.serve_objects(),
+        "the buffer is given back",
+        || device.resource(DeviceObject::Buffer(buffer)).is_none(),
+    );
     assert_eq!(metal.service(), ServiceNote::default());
     assert_eq!(made(), GROWN_PARTS, "tried again after the destruction");
     // More parts wanted: made at the next service point.
@@ -492,11 +498,15 @@ fn epoch_advances_every_service_point_under_load() {
     let retired: Vec<BufferId> = (0..RETIRING_IMAGES)
         .map(|_| small_buffer(&card.device, BufferUsage::COPY_DESTINATION))
         .collect();
-    serve_until(&card.device, "the buffers become resident", || {
-        retired
-            .iter()
-            .all(|buffer| card.device.buffer_state(*buffer) == ResourceState::Ready)
-    });
+    served_until(
+        || card.device.serve_objects(),
+        "the buffers become resident",
+        || {
+            retired
+                .iter()
+                .all(|buffer| card.device.buffer_state(*buffer) == ResourceState::Ready)
+        },
+    );
     let first = card.device.completed(QueueRole::Main);
     let mut released = 0;
     for (image, buffer) in (0..RETIRING_IMAGES).zip(&retired) {
@@ -518,7 +528,7 @@ fn epoch_advances_every_service_point_under_load() {
         );
     }
     card.reach(first + u64::from(RETIRING_IMAGES));
-    let deadline = Instant::now() + PATIENCE;
+    let deadline = Instant::now() + TEST_WAIT_LIMIT;
     while released < RETIRING_IMAGES {
         assert!(
             Instant::now() < deadline,
@@ -561,7 +571,7 @@ fn leaked_guard_stalls_and_is_reported() {
         .unwrap_or_else(|error| panic!("a pool: {error:?}"));
     let leaked = realization
         .bridge()
-        .open_batch(&mut pool, bridge::BatchKind::Frame)
+        .open_batch(&mut pool, bridge::BatchKind::Image)
         .unwrap_or_else(|error| panic!("a batch: {error:?}"));
     // The guard is kept out of its batch: never submitted nor let go until the end of the test.
     let first = card.device.completed(QueueRole::Main);
@@ -570,7 +580,7 @@ fn leaked_guard_stalls_and_is_reported() {
     let mut image = 0_u32;
     // When the hold was first said: the images go on for `LEAK_WINDOW` after it.
     let mut said_at: Option<Instant> = None;
-    while began.elapsed() < PATIENCE
+    while began.elapsed() < TEST_WAIT_LIMIT
         && said_at.is_none_or(|at| at.elapsed() < LEAK_WINDOW || image < 2)
     {
         card.reach((first + u64::from(image) + 1).saturating_sub(KEPT_IN_FLIGHT));

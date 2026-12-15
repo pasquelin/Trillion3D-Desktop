@@ -2,8 +2,10 @@
 //! lock and the build (README.md, « Réglages »). The machine side's own settings are
 //! `bench-runner`'s.
 
-use crate::span::{FAMILIES, LARGEST_NOMINAL, NS_PER_SECOND, rate_text, span};
-use bench_runner::{Stop, setting_text, whole_setting};
+use crate::fields;
+use crate::span::{FAMILIES, LARGEST_NOMINAL, rate_text, span};
+use bench_runner::NANOS_PER_SECOND;
+use bench_runner::{Stop, known_names_in, setting_text, whole_setting};
 use serde_json::{Value, json};
 
 /// The parts, in the order they run by default.
@@ -15,13 +17,12 @@ const DEFAULT_SEED: u64 = 20_261_119;
 /// Samples of a series of T1 and T3, after the warm-up: the count of the other benches of P1;
 /// at least 10 in a measure (the demand), 1 in a trial.
 const DEFAULT_SAMPLES: u64 = 21;
-const LEAST_SAMPLES: u64 = 10;
 /// Rounds of warm-up of a group of T1 and of a format of T3, not kept: each round calls every
 /// form (or both conversions) once.
 const DEFAULT_WARMUP_ROUNDS: u64 = 2;
 const LEAST_WARMUP_ROUNDS: u64 = 1;
 /// The day of the demand, 24 h: the end of the indices of T1 `day_end`, the span of T2.
-const DEFAULT_DAY_SECONDS: u64 = 86_400;
+const DEFAULT_DAY_SECONDS: u64 = bench_runner::SECONDS_PER_DAY;
 
 /// The rates of T1: those of the demand. 120 is the default of a new game (DEC-116), 1000 the
 /// upper bound of `frame.sim.rate_hz`.
@@ -95,11 +96,6 @@ fn one_of<'a>(known: &'a [&'a str]) -> impl Fn(&str) -> Result<String, String> +
     }
 }
 
-/// The names of a list setting, each one of `known`, none twice; the default when unset.
-fn names(name: &str, default: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    items(name, default, one_of(known))
-}
-
 /// The items of a list setting, each read by `read`, none twice; the default when unset.
 fn items<T: PartialEq>(
     name: &str,
@@ -117,7 +113,7 @@ fn items_of<T: PartialEq>(
     read: impl Fn(&str) -> Result<T, String>,
 ) -> Result<Vec<T>, Stop> {
     let mut out = Vec::new();
-    for item in text.split(',').map(str::trim) {
+    for item in bench_runner::list_items(text) {
         let value = read(item).map_err(|why| Stop::Usage(format!("{name}: {why}")))?;
         if !out.contains(&value) {
             out.push(value);
@@ -184,17 +180,22 @@ pub fn rate(text: &str) -> Result<Fraction, String> {
             .parse::<u32>()
             .ok()
             .filter(|&n| n >= 1)
-            .ok_or_else(|| format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1"))
+            .ok_or_else(|| not_a_rate(text))
     };
     let (num, den) = (whole(num)?, whole(den)?);
     let common = gcd(num, den);
     let (num, den) = (num / common, den / common);
-    if u64::from(num) >= NS_PER_SECOND * u64::from(den) {
+    if u64::from(num) >= NANOS_PER_SECOND * u64::from(den) {
         return Err(format!(
             "'{text}': a period under one nanosecond cannot be told in whole nanoseconds"
         ));
     }
     Ok((num, den))
+}
+
+/// The refusal of `text`, which is no rate.
+fn not_a_rate(text: &str) -> String {
+    format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1")
 }
 
 /// The refusal of a decimal rate, with the form to write: the whole rate when the value is
@@ -204,7 +205,7 @@ fn decimal_hint(text: &str) -> String {
     let typed = text.trim();
     let digits = typed.split_once('.').map_or(0, |(_, d)| d.len());
     let Ok(value) = typed.parse::<f64>() else {
-        return format!("'{text}' is not a rate: two whole numbers from 1 to 2³² − 1");
+        return not_a_rate(text);
     };
     if value >= 1.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX) {
         return format!("'{text}' is a decimal; write the whole rate: {value:.0}");
@@ -229,7 +230,7 @@ fn decimal_hint(text: &str) -> String {
 
 /// A rate as the timed program reads it.
 fn rate_json((num, den): Fraction) -> Value {
-    json!({ "num": num, "den": den, "text": rate_text(num, den) })
+    json!({ fields::NUM: num, fields::DEN: den, "text": rate_text(num, den) })
 }
 
 /// A timecode format, `<rate>` or `<rate>:drop`: the images its code counts in a second (the
@@ -276,7 +277,9 @@ pub fn format(text: &str) -> Result<Value, String> {
     } else {
         0
     };
-    Ok(json!({ "num": num, "den": den, "nominal": nominal, "dropped": dropped, "text": written }))
+    Ok(
+        json!({ fields::NUM: num, fields::DEN: den, fields::NOMINAL: nominal, fields::DROPPED: dropped, "text": written }),
+    )
 }
 
 /// `<played>:<against>`, two rates.
@@ -299,6 +302,16 @@ pub fn variant_parts(parts: &[String], coverage: &[String]) -> Vec<String> {
     out
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `day_seconds`.
+const DAY_SECONDS_VAR: &str = "T3DD_PREP_TEMPS_DAY_SECONDS";
+/// The variable of the setting `t1_rates`.
+const T1_RATES_VAR: &str = "T3DD_PREP_TEMPS_T1_RATES";
+/// The variable of the setting `t2_played_against`.
+const T2_PLAYED_AGAINST_VAR: &str = "T3DD_PREP_TEMPS_T2_PLAYED_AGAINST";
+/// The variable of the setting `t3_days`.
+const T3_DAYS_VAR: &str = "T3DD_PREP_TEMPS_T3_DAYS";
+
 /// Where each group of T1 falls (`span.rs`, shared with the timed program), or the first one
 /// that would leave 64 bits: refused here, before the lock and the build.
 fn place_t1(
@@ -313,13 +326,13 @@ fn place_t1(
         for family in families {
             let at = span(family, num, den, start_index, day_seconds, calls).map_err(|why| {
                 Stop::Usage(format!(
-                    "T3DD_PREP_TEMPS_T1_RATES, _FAMILIES, _START_INDEX, _CALLS or \
-                     T3DD_PREP_TEMPS_DAY_SECONDS: {why}"
+                    "{T1_RATES_VAR}, _FAMILIES, _START_INDEX, _CALLS or \
+                     {DAY_SECONDS_VAR}: {why}"
                 ))
             })?;
             let mut written = at.written();
-            written["rate"] = json!(rate_text(num, den));
-            written["family"] = json!(family);
+            written[fields::RATE] = json!(rate_text(num, den));
+            written[fields::FAMILY] = json!(family);
             placed.push(written);
         }
     }
@@ -329,15 +342,17 @@ fn place_t1(
 /// Every setting of the bench, its default when unset; a trial lowers the least counts of a
 /// measure to one.
 pub fn read(trial: bool) -> Result<Settings, Stop> {
-    let mut parts = names("T3DD_PREP_TEMPS_PARTS", &PARTS.join(","), &PARTS)?;
     // Run in the order of the demand, whatever the order given.
-    parts.sort_by_key(|p| PARTS.iter().position(|q| q == p));
+    let parts: Vec<String> = known_names_in(&setting_text, "T3DD_PREP_TEMPS_PARTS", &PARTS)?
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let seed = whole_setting("T3DD_PREP_TEMPS_SEED", DEFAULT_SEED, 0)?;
-    let least = |measure: u64| if trial { 1 } else { measure };
+    let least = |measure: u64| bench_runner::least_in(trial, measure);
     let samples = whole_setting(
         "T3DD_PREP_TEMPS_SAMPLES",
         DEFAULT_SAMPLES,
-        least(LEAST_SAMPLES),
+        bench_runner::least_samples(trial),
     )?;
     let warmup_rounds = whole_setting(
         "T3DD_PREP_TEMPS_WARMUP_ROUNDS",
@@ -350,7 +365,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let (mut t1_coverage, mut t2_coverage, mut t3_coverage) = (Vec::new(), Vec::new(), Vec::new());
     let mut day_coverage = Vec::new();
     let day_seconds = covered_whole(
-        "T3DD_PREP_TEMPS_DAY_SECONDS",
+        DAY_SECONDS_VAR,
         DEFAULT_DAY_SECONDS,
         1,
         "day",
@@ -358,7 +373,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
 
     let t1_rates = covered(
-        "T3DD_PREP_TEMPS_T1_RATES",
+        T1_RATES_VAR,
         DEFAULT_T1_RATES,
         rate,
         "t1rates",
@@ -366,7 +381,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     let families = covered(
         "T3DD_PREP_TEMPS_T1_FAMILIES",
-        &FAMILIES.join(","),
+        &FAMILIES.join(bench_runner::LIST_SEPARATOR),
         one_of(&FAMILIES),
         "t1families",
         &mut t1_coverage,
@@ -384,14 +399,14 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         least(LEAST_T1_CALLS),
     )?;
     let mut t1 = json!({
-        "rates": t1_rates.iter().copied().map(rate_json).collect::<Vec<_>>(),
-        "families": families,
-        "start_index": start_index,
-        "calls": calls,
-        "day_seconds": day_seconds,
-        "samples": samples,
-        "warmup_rounds": warmup_rounds,
-        "seed": seed,
+        fields::RATES: t1_rates.iter().copied().map(rate_json).collect::<Vec<_>>(),
+        fields::FAMILIES: families,
+        fields::START_INDEX: start_index,
+        fields::CALLS: calls,
+        fields::DAY_SECONDS: day_seconds,
+        fields::SAMPLES: samples,
+        fields::WARMUP_ROUNDS: warmup_rounds,
+        fields::SEED: seed,
     });
     if runs("T1") {
         t1["groups_placed"] = json!(place_t1(
@@ -415,30 +430,24 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         "t2checkpoints",
         &mut t2_coverage,
     )?;
-    let against_text = setting_text("T3DD_PREP_TEMPS_T2_PLAYED_AGAINST")?
+    let against_text = setting_text(T2_PLAYED_AGAINST_VAR)?
         .unwrap_or_else(|| DEFAULT_T2_PLAYED_AGAINST.to_owned());
     let (played, against) = played_against(&against_text)
-        .map_err(|why| Stop::Usage(format!("T3DD_PREP_TEMPS_T2_PLAYED_AGAINST: {why}")))?;
+        .map_err(|why| Stop::Usage(format!("{T2_PLAYED_AGAINST_VAR}: {why}")))?;
     if Ok((played, against)) != played_against(DEFAULT_T2_PLAYED_AGAINST) {
         t2_coverage.push("t2against".to_owned());
     }
     let t2 = json!({
-        "rates": covered("T3DD_PREP_TEMPS_T2_RATES", DEFAULT_T2_RATES, rate, "t2rates", &mut t2_coverage)?
+        fields::RATES: covered("T3DD_PREP_TEMPS_T2_RATES", DEFAULT_T2_RATES, rate, "t2rates", &mut t2_coverage)?
             .into_iter().map(rate_json).collect::<Vec<_>>(),
-        "day_seconds": day_seconds,
-        "checkpoints_seconds": checkpoints,
-        "played": rate_json(played),
-        "against": rate_json(against),
-        "examples": whole_setting("T3DD_PREP_TEMPS_T2_EXAMPLES", DEFAULT_T2_EXAMPLES, 0)?,
+        fields::DAY_SECONDS: day_seconds,
+        fields::CHECKPOINTS_SECONDS: checkpoints,
+        fields::PLAYED: rate_json(played),
+        fields::AGAINST: rate_json(against),
+        fields::EXAMPLES: whole_setting("T3DD_PREP_TEMPS_T2_EXAMPLES", DEFAULT_T2_EXAMPLES, 0)?,
     });
 
-    let days = covered_whole(
-        "T3DD_PREP_TEMPS_T3_DAYS",
-        DEFAULT_T3_DAYS,
-        1,
-        "t3days",
-        &mut t3_coverage,
-    )?;
+    let days = covered_whole(T3_DAYS_VAR, DEFAULT_T3_DAYS, 1, "t3days", &mut t3_coverage)?;
     let minute_window = covered_whole(
         "T3DD_PREP_TEMPS_T3_MINUTE_WINDOW",
         DEFAULT_T3_MINUTE_WINDOW,
@@ -448,17 +457,17 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     )?;
     if days > LARGEST_DAYS {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_TEMPS_T3_DAYS: {days} is more days than a code gives apart ({LARGEST_DAYS})"
+            "{T3_DAYS_VAR}: {days} is more days than a code gives apart ({LARGEST_DAYS})"
         )));
     }
     let t3 = json!({
-        "formats": covered("T3DD_PREP_TEMPS_T3_FORMATS", DEFAULT_T3_FORMATS, format, "t3formats", &mut t3_coverage)?,
-        "values": whole_setting("T3DD_PREP_TEMPS_T3_VALUES", DEFAULT_T3_VALUES, least(LEAST_T3_VALUES))?,
-        "minute_window": minute_window,
-        "days": days,
-        "samples": samples,
-        "warmup_rounds": warmup_rounds,
-        "seed": seed,
+        fields::FORMATS: covered("T3DD_PREP_TEMPS_T3_FORMATS", DEFAULT_T3_FORMATS, format, "t3formats", &mut t3_coverage)?,
+        fields::VALUES: whole_setting("T3DD_PREP_TEMPS_T3_VALUES", DEFAULT_T3_VALUES, least(LEAST_T3_VALUES))?,
+        fields::MINUTE_WINDOW: minute_window,
+        fields::DAYS: days,
+        fields::SAMPLES: samples,
+        fields::WARMUP_ROUNDS: warmup_rounds,
+        fields::SEED: seed,
     });
 
     let mut coverage = Vec::new();
@@ -477,10 +486,10 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     let written = json!({
         "parts": parts,
         "coverage_differing_from_default": coverage,
-        "seed": seed,
-        "samples": samples,
-        "warmup_rounds": warmup_rounds,
-        "day_seconds": day_seconds,
+        fields::SEED: seed,
+        fields::SAMPLES: samples,
+        fields::WARMUP_ROUNDS: warmup_rounds,
+        fields::DAY_SECONDS: day_seconds,
         "t1": t1,
         "t2": t2,
         "t3": t3,
@@ -582,8 +591,7 @@ mod tests {
             let families: Vec<String> = families.iter().map(|f| (*f).to_owned()).collect();
             place_t1(rates, &families, start, 86_400, 1_000_000)
         };
-        let defaults: Vec<Fraction> = DEFAULT_T1_RATES
-            .split(',')
+        let defaults: Vec<Fraction> = bench_runner::list_items(DEFAULT_T1_RATES)
             .filter_map(|r| rate(r).ok())
             .collect();
         let placed = place(&defaults, &FAMILIES, DEFAULT_T1_START_INDEX);
@@ -602,9 +610,12 @@ mod tests {
 
     #[test]
     fn the_default_formats_and_rates_are_read() {
-        assert!(DEFAULT_T3_FORMATS.split(',').all(|f| format(f).is_ok()));
+        assert!(bench_runner::list_items(DEFAULT_T3_FORMATS).all(|f| format(f).is_ok()));
         for list in [DEFAULT_T1_RATES, DEFAULT_T2_RATES] {
-            assert!(list.split(',').all(|r| rate(r).is_ok()), "{list}");
+            assert!(
+                bench_runner::list_items(list).all(|r| rate(r).is_ok()),
+                "{list}"
+            );
         }
         assert_eq!(
             played_against(DEFAULT_T2_PLAYED_AGAINST),

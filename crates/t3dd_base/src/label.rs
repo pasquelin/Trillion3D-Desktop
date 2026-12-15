@@ -441,16 +441,15 @@ pub enum PhotometricUnit {
     Exposure,
 }
 
-impl PhotometricUnit {
-    /// Fixed (structure): every unit.
-    pub const ALL: [PhotometricUnit; 5] = [
-        Self::LuminousFlux,
-        Self::LuminousIntensity,
-        Self::Illuminance,
-        Self::Luminance,
-        Self::Exposure,
-    ];
+crate::define_choice_table!(PhotometricUnit {
+    LuminousFlux,
+    LuminousIntensity,
+    Illuminance,
+    Luminance,
+    Exposure
+} read);
 
+impl PhotometricUnit {
     /// The text form.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -641,34 +640,34 @@ mod tests {
     #[test]
     fn label_lists_are_whole() -> Outcome {
         check_keyword_list(
+            ColorSpace::Srgb,
             &ColorSpace::KNOWN,
-            10,
             |space| match space {
-                ColorSpace::Srgb => 0,
-                ColorSpace::LinearSrgb => 1,
-                ColorSpace::DisplayP3 => 2,
-                ColorSpace::LinearDisplayP3 => 3,
-                ColorSpace::Rec2020Linear => 4,
-                ColorSpace::Rec2100Pq => 5,
-                ColorSpace::Rec2100Hlg => 6,
-                ColorSpace::AcesCg => 7,
-                ColorSpace::Aces20651 => 8,
-                ColorSpace::CieXyzD65 => 9,
-                // Not in the list of known spaces: a rank past it.
-                ColorSpace::Named(_) => usize::MAX,
+                ColorSpace::Srgb => Some(ColorSpace::LinearSrgb),
+                ColorSpace::LinearSrgb => Some(ColorSpace::DisplayP3),
+                ColorSpace::DisplayP3 => Some(ColorSpace::LinearDisplayP3),
+                ColorSpace::LinearDisplayP3 => Some(ColorSpace::Rec2020Linear),
+                ColorSpace::Rec2020Linear => Some(ColorSpace::Rec2100Pq),
+                ColorSpace::Rec2100Pq => Some(ColorSpace::Rec2100Hlg),
+                ColorSpace::Rec2100Hlg => Some(ColorSpace::AcesCg),
+                ColorSpace::AcesCg => Some(ColorSpace::Aces20651),
+                ColorSpace::Aces20651 => Some(ColorSpace::CieXyzD65),
+                ColorSpace::CieXyzD65 => None,
+                // Not in the list of known spaces: never in the chain.
+                ColorSpace::Named(_) => None,
             },
             |space| space.known_text().unwrap_or_default(),
             ColorSpace::parse("unknown_space"),
         )?;
         check_keyword_list(
+            PhotometricUnit::LuminousFlux,
             &PhotometricUnit::ALL,
-            5,
             |unit| match unit {
-                PhotometricUnit::LuminousFlux => 0,
-                PhotometricUnit::LuminousIntensity => 1,
-                PhotometricUnit::Illuminance => 2,
-                PhotometricUnit::Luminance => 3,
-                PhotometricUnit::Exposure => 4,
+                PhotometricUnit::LuminousFlux => Some(PhotometricUnit::LuminousIntensity),
+                PhotometricUnit::LuminousIntensity => Some(PhotometricUnit::Illuminance),
+                PhotometricUnit::Illuminance => Some(PhotometricUnit::Luminance),
+                PhotometricUnit::Luminance => Some(PhotometricUnit::Exposure),
+                PhotometricUnit::Exposure => None,
             },
             PhotometricUnit::as_str,
             PhotometricUnit::parse("lumen"),

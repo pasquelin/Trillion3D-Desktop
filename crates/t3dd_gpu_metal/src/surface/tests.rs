@@ -2,7 +2,7 @@
 //! targets refused before any call of the boundary. The surface on a window is played by the
 //! example `p2-image-d-essai`, which shows its image on the screen (`--window`).
 
-use t3dd_gpu::{AccessMask, Layout, RuntimeImages, SurfaceDesc};
+use t3dd_gpu::{PassKinds, RuntimeImages, SurfaceDesc};
 
 use super::*;
 use crate::tests::name;
@@ -17,13 +17,6 @@ const READINGS: usize = 16;
 /// The rounding of the conversions between the two clocks, in nanoseconds of the engine.
 const ROUNDING_NS: u64 = 1_000;
 
-/// The last write of an output drawn by a render pass.
-const DRAWN: OutputLastWrite = OutputLastWrite {
-    layout: Layout::ColorTarget,
-    stages: StageMask::COLOR_OUTPUT,
-    accesses: AccessMask::COLOR_WRITE,
-};
-
 /// `copy_is_cut_from_the_last_write_of_its_output` under Metal (`docs/design/gpu.md` amendment
 /// 17 line 6): the realization asks the boundary, before the copy, the cut from the stages of the
 /// last write of the output to the copy; a write of a copy is waited for as a copy; a write the
@@ -32,27 +25,22 @@ const DRAWN: OutputLastWrite = OutputLastWrite {
 #[test]
 fn copy_is_cut_from_the_last_write_of_its_output() {
     assert_eq!(
-        entry_cut(DRAWN),
+        entry_cut(OutputLastWrite::COLOR_WRITE),
         Some(bridge::Cut {
-            before: bridge::PassStages::RENDER,
-            after: bridge::PassStages::COPY,
+            before: PassKinds::RENDER,
+            after: PassKinds::COPY,
         })
     );
-    let copied = OutputLastWrite {
-        layout: Layout::CopyDestination,
-        stages: StageMask::COPY,
-        accesses: AccessMask::COPY_WRITE,
-    };
     assert_eq!(
-        entry_cut(copied),
+        entry_cut(OutputLastWrite::COPY_WRITE),
         Some(bridge::Cut {
-            before: bridge::PassStages::COPY,
-            after: bridge::PassStages::COPY,
+            before: PassKinds::COPY,
+            after: PassKinds::COPY,
         })
     );
     let unseen = OutputLastWrite {
-        stages: StageMask(0),
-        ..DRAWN
+        stages: StageMask::NONE,
+        ..OutputLastWrite::COLOR_WRITE
     };
     assert_eq!(entry_cut(unseen), None);
 }
@@ -140,7 +128,7 @@ fn the_layer_counts_times_its_history_drops() {
     let time = |drawable_id, seconds| bridge::PresentedTime {
         drawable_id,
         seconds,
-        kind: bridge::PresentedKind::Shown,
+        kind: bridge::PresentedKind::Displayed,
     };
     for drawable in 0..WINDOW {
         note_pending(&mut book.pending, drawable, FrameIndex(drawable as u64));
@@ -202,17 +190,7 @@ fn entering_times_allocates_nothing() {
 /// synchronisation with the display off. `compose` and `direct` are refused by their name.
 #[test]
 fn the_layer_takes_what_it_announces() {
-    let desc = SurfaceDesc {
-        name: name(),
-        extent: [64, 64],
-        format: TextureFormat::Bgra8Unorm,
-        color_space: SurfaceColorSpace::Srgb,
-        extended_range: false,
-        opaque: true,
-        wants: FinalPath::Copy,
-        images: None,
-        present_mode: None,
-    };
+    let desc = SurfaceDesc::copied(name(), [64, 64], TextureFormat::Bgra8Unorm);
     let layer = layer_of(&desc, PresentMode::Fifo).unwrap_or_else(|error| panic!("{error}"));
     assert!(layer.display_sync);
     assert_eq!(layer.final_copy, bridge::FinalCopy::Copy);

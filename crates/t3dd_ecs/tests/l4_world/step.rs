@@ -5,14 +5,15 @@
 //! and never loses a record in silence.
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::test_support::Outcome;
 use t3dd_ecs::change::{LogReaderId, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, Holds, Outcome, Position, STRIDE, changed, executed, in_node, nodes, share_of,
-    step_versions, world,
+    Bundle, Holds, Position, STRIDE, changed, executed, in_node, nodes, share_of, step_versions,
+    world,
 };
 
 #[test]
@@ -550,7 +551,10 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
     let mut last = None;
     let read = world.log_since(WorldVersion(9), &mut |version, _| last = Some(version))?;
     assert!(read.gap.is_some());
-    assert!(read.records > 60_000, "{} records", read.records);
+    // The two rings of the log share `ecs.log.max_bytes`, each destruction written in both
+    // (docs/design/ecs.md amendment 31 point 45): of the 65 536 records the bound holds, some
+    // two thirds are left to the ring of every record.
+    assert!(read.records > 40_000, "{} records", read.records);
     assert_eq!(last, Some(boundary));
     // Counted once: the next step does not count it again.
     world.open_step(nodes(15), crate::track::next(&world))?;

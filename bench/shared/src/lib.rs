@@ -60,12 +60,18 @@
 pub mod arguments;
 mod busy_round;
 mod cache_line;
+mod checked_build;
 mod clock;
 mod cpu;
 mod date;
 mod fnv;
+mod launch;
 mod load_limit;
 mod noise;
+mod params_reader;
+// The frame of a bench that measures one crate on a head against its reference: two copies, two
+// builds, the launches in turn, the control « A against A », the noise rule and the issues.
+pub mod pair;
 mod profile;
 mod split_mix;
 // The aids the tests of the benches share, behind two barriers: the option `test-support`, which
@@ -78,35 +84,50 @@ pub mod timing;
 mod variables;
 mod variant;
 
-pub use busy_round::busy_round;
+pub use busy_round::{MMIX_INCREMENT, MMIX_MULTIPLIER, ROUNDS_PER_LOOK, busy_rounds};
 pub use cache_line::{
     CACHE_LINE_ELSEWHERE, CACHE_LINE_ON_MACOS, PAGE_READ_WITH, bytes_from, cache_line_by_sysctl,
     page_by_getconf,
 };
+pub use checked_build::{Built, CheckedBuild, Replays, printed_json};
 pub use clock::{
     DEFAULT_CLOCK_STEP_CHANGES, LEAST_CLOCK_STEP_CHANGES, MOST_CLOCK_STEP_CHANGES, ONE_STEP_FACTOR,
-    clock_step_ns,
+    clock_step_ns, clock_step_or_refusal,
 };
-pub use cpu::{AtLevel, CpuLevel, at_level, check_no_debug_assertions, machine_cpu};
-pub use date::{rfc3339_utc, utc_now, utc_stamp};
+pub use cpu::{
+    CpuLevel, PREPARATORY_CPU_LEVEL, check_no_debug_assertions, machine_cpu, named_level,
+};
+pub use date::{
+    SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, rfc3339_utc, utc_now, utc_stamp,
+};
 pub use fnv::{FNV_OFFSET_BASIS, fnv1a};
+pub use launch::{
+    DESCRIBE_OPTION, PART_OPTION, TimedLaunch, checked_program_exit, printed_launch, program_exit,
+    program_exit_with,
+};
 pub use load_limit::{
     CoreLevels, DEFAULT_SAME_LEVEL_PERCENT, DERIVED, LEAST_LOAD_LIMIT_PERCENT, LoadLimit,
-    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, load_limit_rule, machine_core_levels,
+    MOST_SAME_LEVEL_PERCENT, ONE_CORE_PERCENT, WHOLE_PERCENT, load_limit_rule, machine_core_levels,
 };
 pub use noise::{
-    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, GAP_NOT_MEASURED, Gap, IN_THE_NOISE,
-    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, noise_gap, noise_gap_of_means, noise_iqrs,
-    noise_rule_text, noise_rule_text_with_the_clock, noise_threshold,
+    BELOW_THE_CLOCK, DEFAULT_NOISE_IQR_PERMILLE, DESIGNED_NOT_MEASURED_HERE, Gap, IN_THE_NOISE,
+    LEAST_NOISE_IQR_PERMILLE, MOST_NOISE_IQR_PERMILLE, NOT_MEASURED, case_not_measured,
+    machine_blocked_here, noise_gap, noise_gap_of_means, noise_iqrs, noise_rule_text,
+    noise_rule_text_with_the_clock, noise_threshold,
+};
+pub use params_reader::{
+    MILLIS_PER_SECOND, NANOS_PER_MICRO, NANOS_PER_MILLI, NANOS_PER_SECOND, PARAMS, ParamsReader,
+    millis_to_nanos,
 };
 pub use profile::{
-    PINNED_RELEASE, PINNED_RELEASE_STRIP, back_to_root, cargo_line, config_args,
-    named_level_config, pinned_release_stripped, release_build_args, release_build_args_with,
-    released_program, replay_in,
+    GAME_RELEASE, PINNED_DEV, PINNED_GAME_RELEASE, PINNED_RELEASE, PINNED_RELEASE_STRIP,
+    REPOSITORY_CARGO_CONFIG, back_to_root, cargo_line, config_args, pinned_release_stripped,
+    release_build_args, release_build_args_with, released_program, replay_in,
 };
 /// The JSON library of the results, for a caller that hands a result to [`Session::finish`].
 pub use serde_json;
 pub use split_mix::{SPLIT_MIX_STEP, SplitMix64, order_by, shuffle_by};
+pub use thermal::notified_thermal_level;
 pub use thread_class::{CLASS_NAMES, CLASS_NOT_READ, thread_class};
 #[cfg(target_os = "macos")]
 pub use thread_class::{class_name, thread_class_raw};
@@ -120,12 +141,13 @@ pub use variant::{VariantOutput, variant_name};
 
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, thread};
 
@@ -144,8 +166,12 @@ pub struct Context {
     pub settings: MachineSettings,
 }
 
+/// The part of a run that most benches judge at rest ([`Context::not_at_rest_around`]): one
+/// launch of a measured program.
+pub const THE_LAUNCH: &str = "the launch";
+
 impl Context {
-    /// Why the machine was not at rest around a part `what` of the run (« the launch »), from
+    /// Why the machine was not at rest around a part `what` of the run ([`THE_LAUNCH`]), from
     /// its conditions `before` and `after` it ([`Machine::conditions`]): the rule a run is
     /// judged by, with the limits in force for this run; empty when at rest. A thermal pressure
     /// the system does not give is not held against the machine.
@@ -167,8 +193,12 @@ pub trait Bench {
     /// Result file of a measure, relative to the root of the repository.
     fn default_output(&self) -> &'static str;
     /// The command that launches the bench from the root of the repository, before its
-    /// arguments: written in the result.
-    fn launch(&self) -> &'static str;
+    /// arguments: written in the result, to be replayed. The line of the tool, [`launch_line`]:
+    /// a bench gives its own only to put words before it (variables, a command that bridles it),
+    /// its line still built on [`launch_line`], which `dev.bench.check` holds it to.
+    fn launch(&self) -> String {
+        launch_line(self.name())
+    }
     /// The folder of the bench's manifest (`env!("CARGO_MANIFEST_DIR")`): the root of the
     /// repository is the one that holds it.
     fn manifest_dir(&self) -> &'static str;
@@ -185,7 +215,79 @@ pub trait Bench {
     fn run(&mut self, context: &Context) -> Result<Value, Stop>;
 }
 
+/// The methods of an `impl Bench` that only name the bench, written once: [`Bench::name`], the
+/// name of the package of the crate that writes the macro (`env!("CARGO_PKG_NAME")`, which
+/// `bench_runner::main` holds to the name of its program and `dev.bench.check` to its folder),
+/// [`Bench::programs`] (`programs`), [`Bench::manifest_dir`], the folder of that manifest
+/// (`env!("CARGO_MANIFEST_DIR")`), both read where the macro is expanded, which a function of this
+/// crate could not read, and [`Bench::default_output`] when its file does not depend on the
+/// settings read (`default_output`, optional: a bench whose file the settings choose writes that
+/// method itself).
+#[macro_export]
+macro_rules! bench_identity {
+    ($(default_output: $output:expr,)? programs: $programs:expr $(,)?) => {
+        fn name(&self) -> &'static str {
+            env!("CARGO_PKG_NAME")
+        }
+
+        $(
+            fn default_output(&self) -> &'static str {
+                $output
+            }
+        )?
+
+        fn manifest_dir(&self) -> &'static str {
+            env!("CARGO_MANIFEST_DIR")
+        }
+
+        fn programs(&self) -> &'static [&'static str] {
+            $programs
+        }
+    };
+}
+
+/// The words that follow Cargo when `dev.bench.run` launches the bench `name` from the root of
+/// the repository, before the words of the bench: its project (`bench/<name>`), the versions of
+/// its lock file and never others (`--locked`), into its own build folder
+/// ([`BENCH_TARGET`]`/<name>`). The one writing of that launch: the tool runs these words, and
+/// [`launch_line`] writes them for the bench's result.
+pub fn launch_words(name: &str) -> Vec<String> {
+    vec![
+        "run".to_owned(),
+        "--locked".to_owned(),
+        "--manifest-path".to_owned(),
+        format!("{BENCH_FOLDER}/{name}/Cargo.toml"),
+        "--target-dir".to_owned(),
+        format!("{BENCH_TARGET}/{name}"),
+        "--".to_owned(),
+    ]
+}
+
+/// The launch of the bench `name` as a line ([`launch_words`] after Cargo), as its result writes
+/// it ([`Bench::launch`]).
+pub fn launch_line(name: &str) -> String {
+    format!("{CARGO} {}", launch_words(name).join(" "))
+}
+
+/// Fixed (format): the bytes of the word of four bytes the benches of `t3dd_gpu` fill and copy: a
+/// band fills one, and a copy of buffer holds whole ones (`FILL_ALIGN` of `t3dd_gpu`, which a test of
+/// `bench/timed-gpu` holds equal to this one, against the crate of the current tree); the
+/// command, which never links the crate, checks its settings with it.
+pub const WORD_BYTES: u64 = 4;
+
+/// Fixed (structure): the folder of the benches, under the root of the repository: the one of
+/// the tooling.
+pub const BENCH_FOLDER: &str = "bench";
+
+/// Fixed (structure): the folder where each bench builds, under the root of the repository
+/// (`target/bench/<name>`).
+pub const BENCH_TARGET: &str = "target/bench";
+
+/// Fixed (structure): the program that builds and runs a bench, and every build of the benches.
+pub const CARGO: &str = "cargo";
+
 /// Why a run stopped, and its exit status.
+#[derive(Debug)]
 pub enum Stop {
     /// 2: a command line or a setting not understood.
     Usage(String),
@@ -317,11 +419,12 @@ pub fn machine_lock() -> PathBuf {
 pub const RESULT_FORMAT: &str = "t3dd.bench-run.v1";
 
 /// The results of the benches, relative to the root of the repository.
-const RESULTS: &str = "bench/resultats";
-/// Their raw outputs, under [`RESULTS`], ignored by git.
-const RAW: &str = "brut";
+pub const RESULTS: &str = "bench/resultats";
+/// Their raw outputs, under [`RESULTS`], ignored by git: the raw folder of a run is
+/// `<RESULTS>/<RAW>/<name of the bench>/<date of the run>`.
+pub const RAW: &str = "brut";
 /// The result of a trial given no `--output`, in the raw folder of its run.
-const TRIAL_OUTPUT: &str = "trial.json";
+pub const TRIAL_OUTPUT: &str = "trial.json";
 /// Where a result set aside goes, in the raw folder of its run.
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
@@ -588,15 +691,79 @@ pub const ALLOWED: &str = "1";
 /// The value of [`ALLOW_COMPILERS`] that does not allow them, its default.
 pub const NOT_ALLOWED: &str = "0";
 
+/// What follows the name of a bench at the head of the line [`main`] says of it,
+/// `<name>: <message>`: how a tool that runs the bench finds that line among the others.
+pub const AFTER_THE_NAME: &str = ": ";
+
+/// Writes a line of progress on the error output, `<package>: <text>` ([`AFTER_THE_NAME`]), the
+/// package whose crate writes the macro naming itself (`env!("CARGO_PKG_NAME")`) and `text`
+/// written as `format!` writes it: the one writing of the head of such a line, for a bench and
+/// for the programs it measures.
+#[macro_export]
+macro_rules! say {
+    ($($text:tt)+) => {
+        eprintln!(
+            "{}{}{}",
+            env!("CARGO_PKG_NAME"),
+            $crate::AFTER_THE_NAME,
+            format_args!($($text)+)
+        )
+    };
+}
+
+/// The option of a bench that makes its run a trial.
+pub const TRIAL_OPTION: &str = "--trial";
+
+/// The option of a bench that names the file of its result, and the word of the launch of a
+/// measured program that names the file of its own.
+pub const OUTPUT_OPTION: &str = "--output";
+
 /// Runs `bench` with the machine side around it; the exit status of the process.
 pub fn main(bench: &mut dyn Bench) -> ExitCode {
-    match drive(bench) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(stop) => {
-            eprintln!("{}: {}", bench.name(), hide_personal(stop.message()));
-            ExitCode::from(stop.code())
+    let named = env::current_exe()
+        .map_err(|e| Stop::Failed(format!("the program of the bench is not found: {e}")))
+        .and_then(|program| named_as_its_program(bench.name(), &program));
+    match named.and_then(|()| drive(bench)) {
+        Ok(last_line) => {
+            // The last line, for a tool that runs the bench and gives where it wrote.
+            eprintln!("{last_line}");
+            ExitCode::SUCCESS
         }
+        Err(stop) => launch::ended(bench.name(), &hide_personal(stop.message()), stop.code()),
     }
+}
+
+/// What follows the name of a bench ([`AFTER_THE_NAME`]) at the head of the last line [`main`]
+/// says of a run that ended well: `<name>: result <file>`, the file of its result as a shell
+/// word, written as a replayed command writes it ([`output_word`]): from the root of the
+/// repository when it lies under it, from `"$HOME"` under the home directory, from the
+/// temporary folder through its variable; an absolute path out of them, with its personal paths
+/// hidden ([`hide_personal`]), then quoted.
+pub const RESULT_HEAD: &str = "result ";
+
+/// The last line of a run of the bench `name` that wrote `written`, in the repository whose root
+/// is `root`, the home directory being `home` ([`RESULT_HEAD`]).
+fn result_line(name: &str, written: &Path, root: &Path, home: Option<&Path>) -> String {
+    let word = place_word(written, root, home, |absolute| {
+        quote(&hide_personal(absolute))
+    });
+    format!("{name}{AFTER_THE_NAME}{RESULT_HEAD}{word}")
+}
+
+/// Refuses (2) a bench whose name `name` is not that of its program `program` (its file name,
+/// without its extension): the name of its package, which the check of the benches holds to be
+/// that of its folder. A tool that runs a bench finds the lines it says of itself
+/// (`<name>: …`, [`AFTER_THE_NAME`]) and its folder of build by the name of its folder.
+fn named_as_its_program(name: &str, program: &Path) -> Result<(), Stop> {
+    let stem = program.file_stem().map(|stem| stem.to_string_lossy());
+    if stem.as_deref() == Some(name) {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "the bench calls itself `{name}`, its program is `{}`: give it the name of its package, \
+         which is that of its folder",
+        program.display()
+    )))
 }
 
 /// The settings of the machine side, as read.
@@ -628,13 +795,11 @@ pub fn build_environment_or_stop(
     environment_or_stop(variables::process_environment(), refuses, records, what)
 }
 
-/// What a bench that builds one timed program keeps between its steps: the environment its
-/// build sees, the versions and the toolchain it was built with, the CPU level of the machine
-/// (read in its build) and what the program says it was compiled for.
+/// What a bench that builds one timed program keeps between its steps: the versions and the
+/// toolchain it was built with, the CPU level of the machine (read in its build) and what the
+/// program says it was compiled for.
 #[derive(Default)]
 pub struct TimedBuild {
-    /// The environment of the build, refused or recorded ([`rust_build_environment_or_stop`]).
-    pub environment: Map<String, Value>,
     /// The versions of what the program is built with.
     pub versions: Value,
     /// The toolchain of the build.
@@ -643,6 +808,84 @@ pub struct TimedBuild {
     pub cpu: Option<CpuLevel>,
     /// What the program says it was compiled for.
     pub compiled: Value,
+    /// The build, as a line that runs again from the root (`Built::replay`).
+    pub replay: String,
+}
+
+/// The timed program `part` (a text written in the source) of the bench whose crate writes the
+/// macro, named by its package (`env!("CARGO_PKG_NAME")`, the bench's name): its project in
+/// `bench/<bench>/<part>` ([`BENCH_FOLDER`]), built into `target/bench/<bench>-<part>`
+/// ([`BENCH_TARGET`]), the program `<bench>-<part>`, and the packages whose version its result
+/// records (`recorded`). The one writing of the names of a timed program from its bench's name, in
+/// a constant (`concat!`, which only texts written in the source take: a test holds the two
+/// folders to [`BENCH_FOLDER`] and [`BENCH_TARGET`]).
+#[macro_export]
+macro_rules! timed_program {
+    ($part:literal, $recorded:expr $(,)?) => {
+        $crate::TimedProgram {
+            bench: env!("CARGO_PKG_NAME"),
+            folder: $crate::timed_folder!($part),
+            build_folder: $crate::timed_build_folder!($part),
+            recorded_packages: $recorded,
+            program: $crate::timed_program_name!($part),
+        }
+    };
+}
+
+/// The result file of the bench whose crate writes the macro, relative to the root of the
+/// repository: `bench/resultats/<site>/<bench><end>.json` ([`RESULTS`]), `site` the folder of its
+/// building site (`"P1"`), `end` what names one of its results apart (`"-tour2"`; none by
+/// default), the bench named by its package (`env!("CARGO_PKG_NAME")`). The one writing of it, in
+/// a constant (`concat!`).
+#[macro_export]
+macro_rules! result_file {
+    ($site:literal) => {
+        $crate::result_file!($site, "")
+    };
+    ($site:literal, $end:literal) => {
+        concat!(
+            "bench/resultats/",
+            $site,
+            "/",
+            env!("CARGO_PKG_NAME"),
+            $end,
+            ".json"
+        )
+    };
+}
+
+/// The folder of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, or any other folder or file of the bench (a witness, its data), relative to
+/// the root of the repository: `bench/<bench>/<part>` ([`BENCH_FOLDER`]), the bench named by its
+/// package (`env!("CARGO_PKG_NAME")`). The one writing of it, in a constant (`concat!`), for
+/// [`timed_program!`], the frame of a bench of two builds (`pair::Frame`) and the benches.
+#[macro_export]
+macro_rules! timed_folder {
+    ($part:literal) => {
+        concat!("bench/", env!("CARGO_PKG_NAME"), "/", $part)
+    };
+}
+
+/// The build folder of the timed program `part` (a text written in the source) of the bench whose
+/// crate writes the macro, relative to the root of the repository: `target/bench/<bench>-<part>`
+/// ([`BENCH_TARGET`]), named after its program ([`timed_program_name!`]). The one writing of it, in
+/// a constant (`concat!`); a build of the same program in another form adds its own end to it.
+#[macro_export]
+macro_rules! timed_build_folder {
+    ($part:literal) => {
+        concat!("target/bench/", $crate::timed_program_name!($part))
+    };
+}
+
+/// The program of the timed program `part` (a text written in the source) of the bench whose crate
+/// writes the macro, as Cargo builds it and `ps` names it: `<bench>-<part>`, the bench named by its
+/// package. The one writing of it, in a constant (`concat!`), for [`timed_program!`] and the frame
+/// of a bench of two builds (`pair::Frame`).
+#[macro_export]
+macro_rules! timed_program_name {
+    ($part:literal) => {
+        concat!(env!("CARGO_PKG_NAME"), "-", $part)
+    };
 }
 
 /// The timed program of a bench, as [`TimedBuild::build_at_machine_level`] builds it: built for
@@ -667,18 +910,86 @@ impl TimedProgram<'_> {
         release_build_args(cpu, &back_to_root(self.folder, self.build_folder))
     }
 
-    /// The build at the level of `cpu`, as a line that runs again from the root.
-    pub fn replay(&self, cpu: &CpuLevel) -> String {
-        replay_in(self.folder, self.build_args(cpu))
-    }
-
     /// The program built, under the root `root`.
     pub fn program_path(&self, root: &Path) -> PathBuf {
         released_program(&root.join(self.build_folder), self.program)
     }
+
+    /// The command that launches the program built under `root` on its part `part`, given
+    /// `params` ([`add_part`]); the caller adds what else it gives.
+    pub fn part_command(&self, root: &Path, part: &str, params: &Value) -> Command {
+        let mut command = Command::new(self.program_path(root));
+        add_part(&mut command, part, &params.to_string());
+        command
+    }
+
+    /// The arguments of `cargo`, run in the folder of the program, that build its variant
+    /// `variant` for the host and at the level of `cpu`, into a folder of its own under the build
+    /// folder, with the pinned profile `pinned` and the features `features` (none when empty).
+    /// The one writing of the build of a variant of a timed program.
+    pub fn variant_build_args(
+        &self,
+        cpu: &CpuLevel,
+        variant: &str,
+        pinned: &[&str],
+        features: &str,
+    ) -> Vec<String> {
+        release_build_args_with(
+            &back_to_root(self.folder, &format!("{}/{variant}", self.build_folder)),
+            cpu.rustflags_config(),
+            pinned,
+            features,
+        )
+    }
+
+    /// The variant `variant` of the program built ([`variant_build_args`](Self::variant_build_args)),
+    /// under the root `root`.
+    pub fn variant_path(&self, root: &Path, variant: &str) -> PathBuf {
+        released_program(&root.join(self.build_folder).join(variant), self.program)
+    }
 }
 
+/// Where the CPU level of the build of a timed program is read, written in the result with it
+/// ([`TimedBuild::result_with`]).
+const TIMED_CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+
 impl TimedBuild {
+    /// `written`, the settings of the bench as its result writes them, with the environment its
+    /// build will see (`build_environment`): refused when a variable would change the build
+    /// ([`rust_build_environment_or_stop`]).
+    pub fn with_build_environment(mut written: Value) -> Result<Value, Stop> {
+        written["build_environment"] = json!(rust_build_environment_or_stop()?);
+        Ok(written)
+    }
+
+    /// The CPU level of the build, read by [`build_at_machine_level`](Self::build_at_machine_level).
+    pub fn cpu_level(&self) -> Result<&CpuLevel, Stop> {
+        read_before(&self.cpu, THE_CPU_LEVEL)
+    }
+
+    /// The result of a bench of one timed program: what its build was (`toolchain`,
+    /// `resolved_versions`, `cpu_level`, `build`, `compiled`), then the fields of `rest`, an
+    /// object, in their order.
+    pub fn result_with(&self, rest: Value) -> Result<Value, Stop> {
+        let cpu = self.cpu_level()?;
+        let mut result = Map::new();
+        result.insert("toolchain".into(), self.toolchain.clone());
+        result.insert("resolved_versions".into(), self.versions.clone());
+        result.insert(
+            "cpu_level".into(),
+            cpu.written_with_default_check(&self.compiled, TIMED_CPU_READ_IN),
+        );
+        result.insert("build".into(), json!(self.replay));
+        result.insert("compiled".into(), self.compiled.clone());
+        let Value::Object(rest) = rest else {
+            return Err(Stop::Failed(format!(
+                "the result of a timed program is an object, not {rest}"
+            )));
+        };
+        result.extend(rest);
+        Ok(Value::Object(result))
+    }
+
     /// Builds `timed` at the CPU level of the machine, the log of the build in `raw`: keeps the
     /// versions of the recorded packages, the toolchain, the CPU level and what the program says
     /// it was compiled for, refused when it is not the build asked for.
@@ -690,33 +1001,22 @@ impl TimedBuild {
         let folder = &context.root.join(timed.folder);
         self.versions = json!(recorded_versions(folder, timed.recorded_packages)?);
         let cpu = machine_cpu(folder).map_err(Stop::Failed)?;
-        self.toolchain = json!({
-            "rustc": cpu.version,
-            "cargo": text_in(folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
+        self.toolchain = cpu.toolchain()?;
         eprintln!(
             "{}: building the timed program for {} at the CPU level of the machine, {}",
             timed.bench, cpu.host, cpu.level
         );
-        let _seconds = logged_cargo(
+        let built = CheckedBuild {
             folder,
-            &timed.build_args(&cpu),
-            &context.raw.join("build.log"),
-            "the build",
-        )?;
-        let described = output_of(
-            timed.program,
-            Command::new(timed.program_path(&context.root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled = json_of("--describe", &described)?;
-        if let Err(why) = cpu.check_release_described(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the build is not the one asked for (host {}, level {}): {why}; it was compiled \
-                 for {compiled}",
-                cpu.host, cpu.level
-            )));
+            from_root: Some(timed.folder),
+            args: &timed.build_args(&cpu),
+            log: &context.raw.join("build.log"),
+            what: &cpu.build_named("the build"),
+            program: &timed.program_path(&context.root),
+            describe: &[DESCRIBE_OPTION],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        let compiled = built.compiled;
         // Said, not refused: on a machine whose level is the default, the build is right.
         if cpu.described_differing_from_default(&compiled).is_empty() {
             eprintln!(
@@ -726,6 +1026,7 @@ impl TimedBuild {
             );
         }
         self.compiled = compiled;
+        self.replay = built.replay;
         self.cpu = Some(cpu);
         Ok(())
     }
@@ -792,7 +1093,7 @@ pub fn mode_setting(
 }
 
 /// The whole numbers of the list setting `name` read from `lookup` (`default` when unset),
-/// comma-separated, each at least `least`, none twice, in the order given.
+/// comma-separated, each at least `least`, none twice, in the order given (`wholes_from`).
 pub fn wholes_setting_in(
     lookup: Lookup,
     name: &str,
@@ -800,14 +1101,29 @@ pub fn wholes_setting_in(
     least: u64,
 ) -> Result<Vec<u64>, Stop> {
     let text = lookup(name)?.unwrap_or_else(|| default.to_owned());
+    wholes_from(name, &text, least)
+}
+
+/// [`wholes_setting_in`], read from the environment, sorted: a list whose order means nothing.
+pub fn sorted_wholes_setting(name: &str, default: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    sorted_wholes_from(name, &text, least)
+}
+
+/// `wholes_from`, sorted: the reading of a list of whole numbers whose order means nothing, for
+/// a bench that reads its text elsewhere than in the environment.
+pub fn sorted_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    let mut values = wholes_from(name, text, least)?;
+    values.sort_unstable();
+    Ok(values)
+}
+
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// none twice, in the order given: the one reading of a list of whole numbers of the benches,
+/// to which a bench adds its own rule (an empty list allowed, an order) before or after it.
+pub(crate) fn wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
     let mut out: Vec<u64> = Vec::new();
-    for item in text.split(',').map(str::trim) {
-        let value: u64 = item
-            .parse()
-            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))?;
-        if value < least {
-            return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
-        }
+    for value in listed_wholes_from(name, text, least)? {
         if !out.contains(&value) {
             out.push(value);
         }
@@ -815,22 +1131,120 @@ pub fn wholes_setting_in(
     Ok(out)
 }
 
-/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
-/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
-pub fn known_names_in(lookup: Lookup, name: &str, known: &[&str]) -> Result<Vec<String>, Stop> {
-    let text = lookup(name)?.unwrap_or_else(|| known.join(LIST_SEPARATOR));
-    let given: Vec<&str> = text.split(LIST_SEPARATOR).map(str::trim).collect();
-    if let Some(unknown) = given.iter().find(|g| !known.contains(g)) {
+/// The whole numbers of `text`, the list setting `name`, comma-separated, each at least `least`,
+/// in the order given, a number given twice kept twice: for a list whose items are cases in
+/// turn, not a set (`wholes_from` for a set).
+pub fn listed_wholes_from(name: &str, text: &str, least: u64) -> Result<Vec<u64>, Stop> {
+    items_from::<u64>(name, text)
+        .map(|value| {
+            let value = value?;
+            if value < least {
+                return Err(Stop::Usage(format!("{name}: {value} is below {least}")));
+            }
+            Ok(value)
+        })
+        .collect()
+}
+
+/// The numbers of the list setting `name` read from the environment (`default` when unset),
+/// comma-separated, whole or not, in the order given.
+pub(crate) fn reals_setting(name: &str, default: &str) -> Result<Vec<f64>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    items_from(name, &text).collect()
+}
+
+/// `reals_setting`, each value from `lowest` to `highest`: the one reading of a list of numbers
+/// bounded on both sides, for every bench.
+pub fn bounded_reals_setting(
+    name: &str,
+    default: &str,
+    lowest: f64,
+    highest: f64,
+) -> Result<Vec<f64>, Stop> {
+    let list = reals_setting(name, default)?;
+    if let Some(past) = list.iter().find(|x| !(lowest..=highest).contains(*x)) {
         return Err(Stop::Usage(format!(
-            "{name}: unknown '{unknown}'; known: {}",
-            known.join(", ")
+            "{name} must hold numbers between {lowest} and {highest}, not {past}"
         )));
     }
+    Ok(list)
+}
+
+/// A setting of one number, whole or not, its default when unset, from `lowest` to `highest`
+/// (a number past them, or none, refused): the one reading of such a setting, for every bench.
+pub fn bounded_real_setting(
+    name: &str,
+    default: f64,
+    lowest: f64,
+    highest: f64,
+) -> Result<f64, Stop> {
+    let value = match setting_text(name)? {
+        None => default,
+        Some(text) => text
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| Stop::Usage(format!("{name} must be a number, not '{text}'")))?,
+    };
+    if !(lowest..=highest).contains(&value) {
+        return Err(Stop::Usage(format!(
+            "{name} must be between {lowest} and {highest}, not {value}"
+        )));
+    }
+    Ok(value)
+}
+
+/// The items of `text`, the list setting `name`, [`LIST_SEPARATOR`]-separated, each read as a `T`,
+/// in turn.
+fn items_from<'a, T: std::str::FromStr>(
+    name: &'a str,
+    text: &'a str,
+) -> impl Iterator<Item = Result<T, Stop>> + 'a {
+    list_items(text).map(move |item| {
+        item.parse()
+            .map_err(|_| Stop::Usage(format!("{name}: cannot read '{item}' in '{text}'")))
+    })
+}
+
+/// The names of the list setting `name` read from `lookup` (every name of `known` when unset),
+/// comma-separated, each one of `known`: kept in the order of `known`, none twice.
+pub fn known_names_in<'a>(
+    lookup: Lookup,
+    name: &str,
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
+    let given = names_given_in(lookup, name, known, known)?;
     Ok(known
         .iter()
+        .copied()
         .filter(|k| given.contains(k))
-        .map(|k| (*k).to_owned())
         .collect())
+}
+
+/// The names of the list setting `name` read from `lookup` (those of `default` when unset),
+/// comma-separated, each one of `known` (an unknown name refused, the known ones said): kept in
+/// the order given, none twice, each the one of `known`. The one check of a list of names of the
+/// benches, for a bench whose order is the one given ([`known_names_in`] for the order of
+/// `known`).
+pub fn names_given_in<'a>(
+    lookup: Lookup,
+    name: &str,
+    default: &[&str],
+    known: &[&'a str],
+) -> Result<Vec<&'a str>, Stop> {
+    let text = lookup(name)?.unwrap_or_else(|| default.join(LIST_SEPARATOR));
+    let mut given: Vec<&'a str> = Vec::new();
+    for item in list_items(&text) {
+        let Some(&found) = known.iter().find(|k| **k == item) else {
+            return Err(Stop::Usage(format!(
+                "{name}: unknown '{item}'; known: {}",
+                known.join(", ")
+            )));
+        };
+        if !given.contains(&found) {
+            given.push(found);
+        }
+    }
+    Ok(given)
 }
 
 /// [`whole_setting`], read from `lookup`.
@@ -858,8 +1272,15 @@ fn bounded_whole_in(
     at_most(name, whole_setting_in(lookup, name, default, least)?, most)
 }
 
-/// The value `value` of the setting `name`, at most `most`.
-fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
+/// A whole-number setting of a bench, its default when unset, from `least` to `most`: the one
+/// reading of a setting bounded on both sides, for every bench.
+pub fn bounded_whole_setting(name: &str, default: u64, least: u64, most: u64) -> Result<u64, Stop> {
+    bounded_whole_in(&setting_text, name, default, least, most)
+}
+
+/// The value `value` of the setting `name`, at most `most`: the one refusal of a setting past its
+/// bound, for every bench.
+pub fn at_most(name: &str, value: u64, most: u64) -> Result<u64, Stop> {
     if value > most {
         return Err(Stop::Usage(format!(
             "{name} must be at most {most}, not {value}"
@@ -883,13 +1304,18 @@ fn text_of(lookup: Lookup, setting: SettingName) -> Result<String, Stop> {
 /// writes and reads its lists with it too.
 pub const LIST_SEPARATOR: &str = ",";
 
+/// The items of a list written `text`, separated by [`LIST_SEPARATOR`], each trimmed: the one
+/// cutting of a list of the benches, a setting's or a word's of a command line: the empty text
+/// is one empty item, which its reader refuses (`arguments::word_list` for a command line, which
+/// admits an empty list).
+pub fn list_items(text: &str) -> impl Iterator<Item = &str> {
+    text.split(LIST_SEPARATOR).map(str::trim)
+}
+
 /// A list setting: names separated by commas, none empty.
 fn list_setting(lookup: Lookup, setting: SettingName) -> Result<Vec<String>, Stop> {
     let text = text_of(lookup, setting)?;
-    let names: Vec<String> = text
-        .split(LIST_SEPARATOR)
-        .map(|n| n.trim().to_owned())
-        .collect();
+    let names: Vec<String> = list_items(&text).map(str::to_owned).collect();
     if names.iter().any(String::is_empty) {
         return Err(Stop::Usage(format!(
             "{} must be names separated by commas, not '{text}'",
@@ -1055,25 +1481,35 @@ impl MachineSettings {
 
 /// The command line: `--trial`, `--output <file>`.
 fn arguments(args: &[String]) -> Result<(bool, Option<String>), Stop> {
-    let usage = "usage: [--trial] [--output <file>]";
+    let usage = format!("usage: [{TRIAL_OPTION}] [{OUTPUT_OPTION} <file>]");
     let (mut trial, mut output) = (false, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "--trial" => trial = true,
-            "--output" => match words.next() {
+            TRIAL_OPTION => trial = true,
+            OUTPUT_OPTION => match words.next() {
                 Some(file) if !file.is_empty() && !file.starts_with("--") => {
                     output = Some(file.clone());
                 }
-                _ => return Err(Stop::Usage(format!("--output needs a file; {usage}"))),
+                _ => {
+                    return Err(Stop::Usage(format!(
+                        "{OUTPUT_OPTION} needs a file; {usage}"
+                    )));
+                }
             },
-            other => return Err(Stop::Usage(format!("unknown argument '{other}'; {usage}"))),
+            other => {
+                return Err(Stop::Usage(format!(
+                    "{}; {usage}",
+                    unknown("argument", other)
+                )));
+            }
         }
     }
     Ok((trial, output))
 }
 
-fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
+/// Runs `bench`; the last line of its run, which names the file of its result ([`result_line`]).
+fn drive(bench: &mut dyn Bench) -> Result<String, Stop> {
     let args: Vec<String> = env::args().skip(1).collect();
     let (trial, given_output) = arguments(&args)?;
     check_maskable()?;
@@ -1102,7 +1538,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     let cooldown = settings.cooldown_seconds();
     let kept = settings.clone();
     let session = Session::open(&root, trial, settings, bench.programs(), &machine_lock())?;
-    fs::create_dir_all(&raw).map_err(|e| Stop::Failed(format!("{}: {e}", raw.display())))?;
+    fs::create_dir_all(&raw).map_err(failed_on(&raw))?;
     let context = Context {
         root: root.clone(),
         raw,
@@ -1122,7 +1558,13 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
     let replay_output = given_output.is_some().then_some(output.as_path());
     let about = About {
         bench: bench.name(),
-        command: replay_command(bench.launch(), trial, replay_output, &root, home.as_deref()),
+        command: replay_command(
+            &bench.launch(),
+            trial,
+            replay_output,
+            &root,
+            home.as_deref(),
+        ),
         measured_programs: bench.programs(),
         bench_settings,
     };
@@ -1134,7 +1576,7 @@ fn drive(bench: &mut dyn Bench) -> Result<(), Stop> {
             unwritten: &context.raw.join(UNWRITTEN_OUTPUT),
             who: bench.name(),
         })
-        .map(|_| ())
+        .map(|written| result_line(bench.name(), &written, &root, home.as_deref()))
 }
 
 /// The machine side of one run, from the lock to the result: taken by [`main`] around a bench,
@@ -1354,10 +1796,7 @@ impl Finished {
     /// `places.unwritten` when it cannot be written there. Gives the file written; the error of
     /// the run, or a failure naming what makes it unsound, when there is one.
     pub fn write(self, places: &Written) -> Result<PathBuf, Stop> {
-        let written = hide_personal(
-            &serde_json::to_string_pretty(&self.envelope)
-                .map_err(|e| Stop::Failed(e.to_string()))?,
-        ) + "\n";
+        let written = hidden_json(&self.envelope).map_err(Stop::Failed)?;
         let set_aside = self.error.is_some() || !self.integrity.is_empty();
         let target = if set_aside {
             places.failed
@@ -1435,7 +1874,7 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
 
     let mut not_at_rest = Vec::new();
     if seen.trial {
-        not_at_rest.push("a trial does not wait for a quiet machine".to_owned());
+        not_at_rest.push(TRIAL_NOT_AT_REST.to_owned());
     }
     if !seen.wait.quiet {
         not_at_rest.push(format!(
@@ -1466,6 +1905,8 @@ fn verdicts(seen: &Observed) -> (Vec<String>, Vec<String>, Vec<String>) {
     (not_at_rest, integrity, not_read)
 }
 
+/// Why a trial is never read at rest: it does not wait.
+const TRIAL_NOT_AT_REST: &str = "a trial does not wait for a quiet machine";
 /// The total load of the other programs in the conditions, in percent of one core; `null`
 /// when not read.
 const LOAD_PERCENT: &str = "load_percent";
@@ -1539,7 +1980,7 @@ fn conditions_not_at_rest(
 ) -> Vec<String> {
     let mut because = Vec::new();
     if trial {
-        because.push("a trial does not wait for a quiet machine".to_owned());
+        because.push(TRIAL_NOT_AT_REST.to_owned());
     }
     for &(when, conditions) in readings {
         match conditions[LOAD_PERCENT].as_u64() {
@@ -1574,30 +2015,52 @@ fn replay_command(
 ) -> String {
     let mut line = launch.to_owned();
     if trial {
-        line.push_str(" --trial");
+        line.push(' ');
+        line.push_str(TRIAL_OPTION);
     }
     if let Some(path) = output {
-        let shown = if let Ok(inside) = path.strip_prefix(root) {
-            quote(&inside.to_string_lossy())
-        } else if let Some(home) = home.filter(|h| h.parent().is_some())
-            && let Ok(inside) = path.strip_prefix(home)
-        {
-            format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
-        } else if let Some(inside) = temp_names()
-            .iter()
-            .find_map(|temp| path.strip_prefix(temp).ok())
-        {
-            // Under the temporary folder: written through its variable, so that the line
-            // replays where `hide_personal` would write `<temp>`, which a shell reads as a
-            // redirection.
-            format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
-        } else {
-            quote(&path.to_string_lossy())
-        };
-        line.push_str(" --output ");
-        line.push_str(&shown);
+        line.push(' ');
+        line.push_str(OUTPUT_OPTION);
+        line.push(' ');
+        line.push_str(&output_word(path, root, home));
     }
     line
+}
+
+/// The file of a result `path` as a replayed command writes it, a shell word that runs where it
+/// is replayed: relative to the root `root` when it is under it, from `"$HOME"` when it is under
+/// the home directory `home`, from `"${TMPDIR:-…}"` (`TEMP_IN_A_SHELL`) when it is under the
+/// system's temporary folder, absolute otherwise, quoted whole when it holds the home directory
+/// or the user's name, so that a result that hides them later never makes a redirection of it.
+/// The one writing of it, for a bench and for a tool that runs one.
+pub fn output_word(path: &Path, root: &Path, home: Option<&Path>) -> String {
+    place_word(path, root, home, quote_personal)
+}
+
+/// The word of the file `path`, as [`output_word`] writes it, an absolute path out of the home
+/// directory and of the temporary folder given to `absolute`.
+fn place_word(
+    path: &Path,
+    root: &Path,
+    home: Option<&Path>,
+    absolute: impl FnOnce(&str) -> String,
+) -> String {
+    if let Ok(inside) = path.strip_prefix(root) {
+        quote(&inside.to_string_lossy())
+    } else if let Some(home) = home.filter(|h| h.parent().is_some())
+        && let Ok(inside) = path.strip_prefix(home)
+    {
+        format!("\"$HOME\"/{}", quote(&inside.to_string_lossy()))
+    } else if let Some(inside) = temp_names()
+        .iter()
+        .find_map(|temp| path.strip_prefix(temp).ok())
+    {
+        // Under the temporary folder: written through its variable, so that the line replays
+        // where `hide_personal` would write `<temp>`, which a shell reads as a redirection.
+        format!("\"{TEMP_IN_A_SHELL}\"/{}", quote(&inside.to_string_lossy()))
+    } else {
+        absolute(&path.to_string_lossy())
+    }
 }
 
 /// The system's temporary folder as a shell writes it in a replayed command: `TMPDIR`, or,
@@ -1611,7 +2074,7 @@ const TEMP_IN_A_SHELL: &str = "${TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR)}";
 const TEMP_IN_A_SHELL: &str = "${TMPDIR:-/tmp}";
 
 /// The prefix of the variables of the engine and its tools, which a result records.
-const OWN_VARIABLE_PREFIX: &str = "T3DD_";
+pub const OWN_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// The variables of `variables` whose name starts with `prefix`, sorted by name: a result
 /// writes them in one order, whatever the order the shell gave them in.
@@ -1634,22 +2097,52 @@ fn variables_named(
 /// `text` into a file that does not exist yet: never over a file that appeared meanwhile.
 pub fn write_new(target: &Path, text: &str) -> Result<(), String> {
     if let Some(folder) = target.parent() {
-        fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        fs::create_dir_all(folder).map_err(io_failed_on(folder))?;
     }
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(target)
-        .map_err(|e| format!("{}: {e}", target.display()))?;
+        .map_err(io_failed_on(target))?;
     file.write_all(text.as_bytes())
-        .map_err(|e| format!("{}: {e}", target.display()))
+        .map_err(io_failed_on(target))
 }
 
 /// Writes `value` to `path`, one field per line, ending with a line break, in place of what was
-/// there: the output of a timed program, a raw result.
+/// there: the output of a timed program, a raw result. Streamed through a buffer, never built
+/// whole as a text first (a raw result is large).
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    fs::write(path, text + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    File::create(path)
+        .and_then(|mut file| stream_json(&mut file, value, true))
+        .map_err(io_failed_on(path))
+}
+
+/// The JSON of `file`, or why it is not read, the file named: the one reading of a JSON file of
+/// the benches (`TimedLaunch::params_file`, the control of `pair`, the output a measured program
+/// writes, a result read back).
+pub fn read_json(file: &Path) -> Result<Value, String> {
+    std::fs::read_to_string(file)
+        .map_err(|e| e.to_string())
+        .and_then(|text| serde_json::from_str::<Value>(&text).map_err(|e| e.to_string()))
+        .map_err(|e| said_on(file, &e))
+}
+
+/// Writes `value` to `out`, one field per line when `pretty`, ending with a line break: streamed
+/// through a buffer, never built whole as a text first (a raw result is large), the buffer
+/// emptied and its error returned. The one streamed writing of a JSON of the benches.
+pub(crate) fn stream_json(
+    out: &mut dyn std::io::Write,
+    value: &Value,
+    pretty: bool,
+) -> std::io::Result<()> {
+    let mut out = std::io::BufWriter::new(out);
+    if pretty {
+        serde_json::to_writer_pretty(&mut out, value)?;
+    } else {
+        serde_json::to_writer(&mut out, value)?;
+    }
+    writeln!(out)?;
+    out.flush()
 }
 
 /// `path` without its `.` and `..`, read as written (an absolute path).
@@ -1713,41 +2206,55 @@ impl MachineLock {
     /// The lock at `file`, or a refusal when another run holds it; the refusal names the
     /// process that holds it, read in its [`holder_file`].
     fn take(file: &Path) -> Result<MachineLock, Stop> {
-        let handle = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(file)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", file.display())))?;
+        let handle = locked_or_refused(file)?;
         let holder = holder_file(file);
-        match handle.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                let process = fs::read_to_string(&holder).unwrap_or_default();
-                let process = match process.trim() {
-                    "" => "not written yet".to_owned(),
-                    number => format!("process {number}"),
-                };
-                return Err(refused(
-                    Reason::MachineLocked,
-                    format!(
-                        "another bench holds the lock of the machine ({}), {process}",
-                        file.display()
-                    ),
-                ));
-            }
-            Err(TryLockError::Error(e)) => {
-                return Err(Stop::Failed(format!("{}: {e}", file.display())));
-            }
-        }
         // Written while the lock is held: no other run writes it meanwhile.
-        fs::write(&holder, std::process::id().to_string())
-            .map_err(|e| Stop::Failed(format!("{}: {e}", holder.display())))?;
+        fs::write(&holder, std::process::id().to_string()).map_err(failed_on(&holder))?;
         Ok(MachineLock {
             file: handle,
             holder,
         })
+    }
+}
+
+/// Whether the machine is free: refused, as `MachineLock` refuses, when another run holds the
+/// lock at `lock`, the process that holds it named; when it is free, the lock is released at
+/// once, and the process that names its holder left as it is. For a tool that must not build
+/// beside a measure, before it starts a bench that takes the lock itself: the bench refuses
+/// then if another run took it meanwhile.
+pub fn machine_free(lock: &Path) -> Result<(), Stop> {
+    let handle = locked_or_refused(lock)?;
+    // Released before the file is closed, as a [`MachineLock`] is.
+    handle.unlock().map_err(failed_on(lock))
+}
+
+/// The file `file`, opened and locked; refused when another run holds the lock, with the process
+/// that holds it, read in its [`holder_file`]: the one taking of the lock of the machine.
+fn locked_or_refused(file: &Path) -> Result<File, Stop> {
+    let handle = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)
+        .map_err(failed_on(file))?;
+    match handle.try_lock() {
+        Ok(()) => Ok(handle),
+        Err(TryLockError::WouldBlock) => {
+            let process = fs::read_to_string(holder_file(file)).unwrap_or_default();
+            let process = match process.trim() {
+                "" => "not written yet".to_owned(),
+                number => format!("process {number}"),
+            };
+            Err(refused(
+                Reason::MachineLocked,
+                format!(
+                    "another bench holds the lock of the machine ({}), {process}",
+                    file.display()
+                ),
+            ))
+        }
+        Err(TryLockError::Error(e)) => Err(failed_on(file)(e)),
     }
 }
 
@@ -1781,63 +2288,691 @@ struct Process {
     program: String,
 }
 
-/// Every process, from one `ps` read in the C locale.
+/// Numbers the files [`OutputFile`] takes in the temporary folder, so that two threads of one
+/// process never share one.
+static NEXT_OUTPUT_FILE: AtomicUsize = AtomicUsize::new(0);
+
+/// The start of the name of a file [`OutputFile`] takes in the temporary folder.
+const OUTPUT_FILE_PREFIX: &str = "bench-runner-output";
+
+/// Fixed (structure): how many names [`OutputFile::create`] tries before it gives up, each with
+/// the next number. A name already taken is one an earlier process of the same number left
+/// behind, so the next one is all but always free; past them, the reading goes through pipes.
+/// Any finite bound does: it only keeps a folder full of such names from being tried without
+/// end, and its value changes no result, the reading being the same through files or pipes; 8
+/// is far above the one or two names a leftover file ever costs.
+const OUTPUT_FILE_ATTEMPTS: usize = 8;
+
+/// A new file of the temporary folder that receives a stream of a program. It is removed as
+/// soon as it is open where the system allows it (Unix; Windows too, whose files the standard
+/// library opens with the sharing that allows it), so that nothing is left even when this
+/// process is stopped; a file that could not be removed then is removed when this is dropped.
+struct OutputFile {
+    file: File,
+    left: Option<PathBuf>,
+}
+
+impl OutputFile {
+    /// A new file of `folder` whose name ends with `stream`, never one that exists: a name taken
+    /// makes it try the next number, at most [`OUTPUT_FILE_ATTEMPTS`] times; the first other
+    /// error is given.
+    fn create(folder: &Path, stream: &str) -> std::io::Result<Self> {
+        let mut taken = std::io::Error::from(std::io::ErrorKind::AlreadyExists);
+        for _ in 0..OUTPUT_FILE_ATTEMPTS {
+            let number = NEXT_OUTPUT_FILE.fetch_add(1, Ordering::Relaxed);
+            let path = folder.join(format!(
+                "{OUTPUT_FILE_PREFIX}-{}-{number}-{stream}",
+                std::process::id()
+            ));
+            match OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let left = fs::remove_file(&path).is_err().then_some(path);
+                    return Ok(Self { file, left });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => taken = error,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(taken)
+    }
+
+    /// A second handle on the file, given to the program.
+    fn given(&self, program: &str) -> Result<File, String> {
+        self.file.try_clone().map_err(|e| format!("{program}: {e}"))
+    }
+
+    /// What the file holds, from its start, trimmed, a byte that is not text read as a
+    /// replacement character, as [`collect`] reads a stream.
+    fn text(&mut self, program: &str) -> Result<String, String> {
+        let mut bytes = Vec::new();
+        self.file
+            .seek(SeekFrom::Start(0))
+            .and_then(|_| self.file.read_to_end(&mut bytes))
+            .map_err(|e| format!("{program}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).trim().to_owned())
+    }
+}
+
+impl Drop for OutputFile {
+    fn drop(&mut self) {
+        if let Some(path) = &self.left {
+            // A file that cannot be removed is left to the system's own cleaning of its
+            // temporary folder: what was read does not depend on it.
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// What `command` printed, trimmed, read once it ended; its error, when it cannot run or fails,
+/// with what it wrote on its error stream, as [`output_of`] says it.
+///
+/// The output and the error stream go through two files of the temporary folder
+/// (`OutputFile`), never through pipes: the reading then waits for the end of `command` only.
+/// A pipe is read to its end, which comes when every process that holds its writing side closed
+/// it; on a system without an atomic close-on-exec pipe (macOS), a program another thread starts
+/// in the same instant inherits that side and keeps the reading waiting for as long as it runs
+/// (rust-lang/rust#95584). When the temporary folder takes no file (missing, read-only, full),
+/// the reading goes through pipes ([`output_of`]): it never depends on that folder.
+pub fn output_through_file(program: &str, command: &mut Command) -> Result<String, String> {
+    output_through_file_in(&env::temp_dir(), program, command)
+}
+
+/// [`output_through_file`], its files in `folder`: a test gives a folder that takes no file.
+fn output_through_file_in(
+    folder: &Path,
+    program: &str,
+    command: &mut Command,
+) -> Result<String, String> {
+    let (Ok(mut output), Ok(mut errors)) = (
+        OutputFile::create(folder, "out"),
+        OutputFile::create(folder, "err"),
+    ) else {
+        return output_of(program, command);
+    };
+    let status = command
+        .stdin(Stdio::null())
+        .stdout(output.given(program)?)
+        .stderr(errors.given(program)?)
+        .status()
+        .map_err(|e| format!("{program}: {e}"))?;
+    if !status.success() {
+        return Err(failed(program, status, &errors.text(program)?));
+    }
+    output.text(program)
+}
+
+/// The error of `program` that ended with `status`, having written `errors` on its error stream:
+/// the one form of [`collect`] and [`output_through_file`].
+fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
+    format!("{program}: {status}: {errors}")
+}
+
+/// Fixed (format): the columns of the listing of the load ([`processes`]): number, parent,
+/// `%cpu`, and the program last, which may hold spaces. No start: a `ps` that would write it
+/// another way never makes the load unreadable.
+const LOAD_COLUMNS: &str = "pid=,ppid=,%cpu=,comm=";
+
+/// Fixed (format): the columns of the listing of the stop of a tree on a Unix other than Linux
+/// (`ProcessList::read`): number, parent, and the start last (`lstart`), read whole, however
+/// many words `ps` writes it in.
+#[cfg(not(any(windows, target_os = "linux")))]
+const LINEAGE_COLUMNS: &str = "pid=,ppid=,lstart=";
+
+/// Fixed (standard): the time zone of a listing, UTC written as a POSIX `TZ` value: two readings
+/// write a start the same way, even when the time zone of the machine changes between them.
+const LISTING_TIME_ZONE: &str = "UTC0";
+
+/// Every process, from one `ps` ([`listing`]): a stop that reads the processes of a build is
+/// never held by a program that inherited its reading.
 fn processes() -> Result<Vec<Process>, String> {
-    let listing = output_of(
+    parsed(&listing(LOAD_COLUMNS)?)
+}
+
+/// The text of one `ps` that lists every process with `columns`, read in the C locale and in UTC,
+/// through a file ([`output_through_file`]).
+fn listing(columns: &str) -> Result<String, String> {
+    output_through_file(
         "ps",
         Command::new("ps")
-            .args(["-Ao", "pid=,ppid=,%cpu=,comm="])
-            .env("LC_ALL", "C"),
-    )?;
-    listing
-        .lines()
-        .filter(|line| !line.trim().is_empty())
+            .args(["-Ao", columns])
+            .env("LC_ALL", "C")
+            .env("TZ", LISTING_TIME_ZONE),
+    )
+}
+
+/// The processes of `listing`, the text of [`processes`] ([`LOAD_COLUMNS`]).
+fn parsed(listing: &str) -> Result<Vec<Process>, String> {
+    filled_lines(listing)
         .map(|line| {
-            let mut fields = line.split_whitespace();
-            let (Some(Ok(pid)), Some(Ok(ppid)), Some(Ok(cpu))) = (
-                fields.next().map(str::parse::<u32>),
-                fields.next().map(str::parse::<u32>),
-                fields.next().map(str::parse::<f64>),
-            ) else {
-                return Err(format!("cannot read the processes (read '{line}')"));
+            let (pid, ppid, mut rest) = numbered(line)?;
+            let Some(Ok(cpu)) = rest.next().map(str::parse::<f64>) else {
+                return Err(unread_line(line));
             };
-            let program = fields.collect::<Vec<_>>().join(" ");
             Ok(Process {
                 pid,
                 ppid,
                 cpu,
-                program,
+                program: rest.collect::<Vec<_>>().join(" "),
             })
         })
         .collect()
 }
 
-/// The process `root` and every process it started, at any depth, as `ps` lists them now (by
-/// number): what to stop to stop a command with what it started. Empty when `root` has ended.
-pub fn process_tree(root: u32) -> Result<BTreeSet<u32>, String> {
-    processes().map(|listing| tree_below(&listing, root))
+/// The lines of `listing` that hold something.
+fn filled_lines(listing: &str) -> impl Iterator<Item = &str> {
+    listing.lines().filter(|line| !line.trim().is_empty())
 }
 
-/// `root` and its descendants in `listing`, when `root` is in it.
-fn tree_below(listing: &[Process], root: u32) -> BTreeSet<u32> {
-    let mut tree = BTreeSet::new();
-    if !listing.iter().any(|p| p.pid == root) {
-        return tree;
+/// The number and the parent of a line of a listing of `ps` (its first two columns, in every
+/// listing of this crate), and the words that follow them.
+fn numbered(line: &str) -> Result<(u32, u32, std::str::SplitWhitespace<'_>), String> {
+    let mut fields = line.split_whitespace();
+    match (
+        fields.next().map(str::parse::<u32>),
+        fields.next().map(str::parse::<u32>),
+    ) {
+        (Some(Ok(pid)), Some(Ok(ppid))) => Ok((pid, ppid, fields)),
+        _ => Err(unread_line(line)),
     }
-    tree.insert(root);
+}
+
+/// The error of a line of a listing of the processes that does not read.
+fn unread_line(line: &str) -> String {
+    format!("cannot read the processes (read '{line}')")
+}
+
+/// A process as the stop of a tree reads it: its number and when it started, and the number of
+/// its parent, as the reading checked it (`ppid`) and as the system wrote it (`raw_ppid`).
+struct Lineage {
+    start: ProcessStart,
+    /// The parent, or the process's own number when the reading took the link for a stale one
+    /// (Windows: a listed parent created after its child).
+    ppid: u32,
+    /// The parent the system wrote, never unlinked: the parent a link to a process no longer
+    /// listed, or listed under another start, is judged by.
+    raw_ppid: u32,
+    /// Its time of creation as a number, when the listing gives one (Windows): read once, never
+    /// written as text and read again.
+    created: Option<u64>,
+}
+
+impl Lineage {
+    /// Whether this process is the child of one of `parents`. No parent is written as the
+    /// process's own number, a link never followed.
+    fn child_of(&self, parents: &BTreeSet<u32>) -> bool {
+        self.start.pid != self.ppid && parents.contains(&self.ppid)
+    }
+}
+
+/// A process seen at one reading: its number, and when it started. Two processes given the same
+/// number one after the other are two values: the second started later.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ProcessStart {
+    /// The number of the process.
+    pub pid: u32,
+    started: String,
+}
+
+/// A process the stop of a tree ended: its number and start, and an instant at or after its end,
+/// in the units of the starts of the listing of Windows (100 ns since 1601, in UTC).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedProcess {
+    /// The process, as the reading that showed it gave it.
+    pub start: ProcessStart,
+    /// An instant at or after its end, on the clock of the listing: the time of the first
+    /// reading made once its end was sent ([`ProcessList::read_at`]).
+    pub ended_by: u64,
+}
+
+/// The processes of the machine at one reading, each with its parent and its start: what the
+/// stop of a command and of what it started reads (`docs/design/workspace.md`, amendment 43). A
+/// signal goes only to a process listed by a reading made just before it with the start it had
+/// when it was first read ([`ProcessList::still_as_seen`]): a number the system gave again to
+/// another process in between is never signalled.
+pub struct ProcessList {
+    members: Vec<Lineage>,
+    /// The time of the reading, on the clock of its starts, when the listing gives it (Windows).
+    read_at: Option<u64>,
+}
+
+impl ProcessList {
+    /// The processes now, refused as unreadable when they do not hold this process: on Linux,
+    /// from the files of the system (`/proc/<pid>/stat`, `proc_lineage`); on Windows, from
+    /// the processes its management interface lists, read by PowerShell (`WINDOWS_LISTING`); on
+    /// another Unix, from one `ps` (`LINEAGE_COLUMNS`). `ps` and PowerShell through files
+    /// ([`output_through_file`]).
+    pub fn read() -> Result<Self, String> {
+        Self::read_here()?.holding(std::process::id())
+    }
+
+    /// The processes now, as this system lists them.
+    #[cfg(target_os = "linux")]
+    fn read_here() -> Result<Self, String> {
+        proc_lineage(Path::new(PROC_FOLDER)).map(|members| Self {
+            members,
+            read_at: None,
+        })
+    }
+
+    /// The processes now, as this system lists them.
+    #[cfg(windows)]
+    fn read_here() -> Result<Self, String> {
+        windows_list(&output_through_file(
+            "powershell",
+            Command::new("powershell").args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                WINDOWS_LISTING,
+            ]),
+        )?)
+    }
+
+    /// The processes now, as this system lists them.
+    #[cfg(not(any(windows, target_os = "linux")))]
+    fn read_here() -> Result<Self, String> {
+        Self::from_listing(&listing(LINEAGE_COLUMNS)?)
+    }
+
+    /// This list, when it holds the process `own`, the one that reads it: a list that does not
+    /// (empty, or cut short) is not one of the machine, and is refused as unreadable.
+    fn holding(self, own: u32) -> Result<Self, String> {
+        if self.members.iter().any(|p| p.start.pid == own) {
+            Ok(self)
+        } else {
+            Err(format!(
+                "cannot read the processes: the list does not hold this process ({own})"
+            ))
+        }
+    }
+
+    /// The processes `listing` holds, written as the listing of `ps` with `LINEAGE_COLUMNS`: on
+    /// each line the number, the parent, and the start, all the rest of the line, its words
+    /// joined by one space: what [`ProcessList::read`] reads of the machine on a Unix other than
+    /// Linux, or a test of a stop instead (`test_support::process_list`, behind the barriers of
+    /// the aids of the tests).
+    #[cfg(any(
+        test,
+        not(any(windows, target_os = "linux")),
+        all(feature = "test-support", debug_assertions)
+    ))]
+    fn from_listing(listing: &str) -> Result<Self, String> {
+        filled_lines(listing)
+            .map(|line| {
+                let (pid, ppid, rest) = numbered(line)?;
+                let started = rest.collect::<Vec<_>>().join(" ");
+                if started.is_empty() {
+                    return Err(unread_line(line));
+                }
+                Ok(Lineage {
+                    start: ProcessStart { pid, started },
+                    ppid,
+                    raw_ppid: ppid,
+                    created: None,
+                })
+            })
+            .collect::<Result<_, _>>()
+            .map(|members| Self {
+                members,
+                read_at: None,
+            })
+    }
+
+    /// The process `root` and every process it started, at any depth, each with its start: what
+    /// to stop to stop a command with what it started. Empty when `root` is not listed.
+    pub fn tree_below(&self, root: u32) -> BTreeSet<ProcessStart> {
+        let tree = tree_below(&self.members, root);
+        self.members
+            .iter()
+            .filter(|p| tree.contains(&p.start.pid))
+            .map(|p| p.start.clone())
+            .collect()
+    }
+
+    /// The time of this reading, on the clock of its starts, when the listing gives it (Windows).
+    pub fn read_at(&self) -> Option<u64> {
+        self.read_at
+    }
+
+    /// The process this reading lists under the number `pid`, with its start.
+    pub fn start_of(&self, pid: u32) -> Option<ProcessStart> {
+        self.members
+            .iter()
+            .find(|p| p.start.pid == pid)
+            .map(|p| p.start.clone())
+    }
+
+    /// The processes descending, at any depth, from the process `held` or from one of `ended`,
+    /// each with its start, `held` and `ended` left out: what is left of a tree once its
+    /// processes `ended` were ended, on Windows, whose starts are times of creation, numbers. A
+    /// start that is not a number links nothing.
+    ///
+    /// - A child of `held`, a process whose number no other process can take (one the caller
+    ///   holds open), is of the tree when created after `held_start`, when given.
+    /// - A child of a process of `ended`, by the parent the system wrote, is of the tree when
+    ///   created after it and, unless this reading still lists it with its start, no later than
+    ///   its `ended_by`; and, when this reading lists its number with another start, before that
+    ///   start: a process given the number of a parent once that parent ended was created after
+    ///   it ended, and so were its children.
+    /// - A child of a descendant found in this reading is of the tree when the reading kept the
+    ///   link (`ppid`) and it was created after it.
+    ///
+    /// One pass over the reading builds a table of the children of each parent, and the tree is
+    /// walked breadth first from `held` and `ended`: each process is looked at once.
+    pub fn descendants_of(
+        &self,
+        held: u32,
+        held_start: Option<&ProcessStart>,
+        ended: &[EndedProcess],
+    ) -> BTreeSet<ProcessStart> {
+        /// What a parent of the walk is, and what its children must meet.
+        enum Parent {
+            Held {
+                created: Option<u64>,
+            },
+            Ended {
+                created: u64,
+                ended_by: u64,
+                listed: Option<u64>,
+                still: bool,
+            },
+            Found {
+                index: usize,
+                created: u64,
+            },
+        }
+        let mut children: HashMap<u32, Vec<usize>> = HashMap::new();
+        let mut listed: HashMap<u32, usize> = HashMap::new();
+        for (index, process) in self.members.iter().enumerate() {
+            listed.insert(process.start.pid, index);
+            if process.raw_ppid != process.start.pid {
+                children.entry(process.raw_ppid).or_default().push(index);
+            }
+        }
+        let ended_starts: HashSet<&ProcessStart> = ended.iter().map(|gone| &gone.start).collect();
+        let parse = |start: &ProcessStart| start.started.parse::<u64>().ok();
+        let mut walk: VecDeque<(u32, Parent)> = VecDeque::new();
+        walk.push_back((
+            held,
+            Parent::Held {
+                created: held_start.and_then(parse),
+            },
+        ));
+        for gone in ended {
+            let Some(parent_at) = parse(&gone.start) else {
+                continue;
+            };
+            let now = listed
+                .get(&gone.start.pid)
+                .map(|&index| &self.members[index]);
+            walk.push_back((
+                gone.start.pid,
+                Parent::Ended {
+                    created: parent_at,
+                    ended_by: gone.ended_by,
+                    still: now.is_some_and(|p| p.start == gone.start),
+                    listed: now
+                        .filter(|p| p.start != gone.start)
+                        .and_then(|p| parse(&p.start)),
+                },
+            ));
+        }
+        let mut found = vec![false; self.members.len()];
+        while let Some((pid, parent)) = walk.pop_front() {
+            for &index in children.get(&pid).map(Vec::as_slice).unwrap_or_default() {
+                let process = &self.members[index];
+                if found[index]
+                    || process.start.pid == held
+                    || ended_starts.contains(&process.start)
+                {
+                    continue;
+                }
+                let Some(child_at) = process.created else {
+                    continue;
+                };
+                let of_the_tree = match parent {
+                    Parent::Held { created } => created.is_none_or(|at| at < child_at),
+                    Parent::Ended {
+                        created,
+                        ended_by,
+                        listed,
+                        still,
+                    } => {
+                        created < child_at
+                            && (still || child_at <= ended_by)
+                            && listed.is_none_or(|other| child_at < other)
+                    }
+                    Parent::Found { index: at, created } => {
+                        self.members[at].start.pid == process.ppid && created < child_at
+                    }
+                };
+                if of_the_tree {
+                    found[index] = true;
+                    walk.push_back((
+                        process.start.pid,
+                        Parent::Found {
+                            index,
+                            created: child_at,
+                        },
+                    ));
+                }
+            }
+        }
+        self.members
+            .iter()
+            .zip(found)
+            .filter(|(_, found)| *found)
+            .map(|(p, _)| p.start.clone())
+            .collect()
+    }
+
+    /// The processes this reading lists as children of one of `parents`, each with its start.
+    pub fn born_of(&self, parents: &BTreeSet<u32>) -> BTreeSet<ProcessStart> {
+        self.members
+            .iter()
+            .filter(|p| p.child_of(parents))
+            .map(|p| p.start.clone())
+            .collect()
+    }
+
+    /// The processes of `seen` this reading lists under the same number with the same start: the
+    /// ones still running. A process missing here has ended; a number listed with another start
+    /// was given again, to another process, and is left out.
+    pub fn still_as_seen(&self, seen: &BTreeSet<ProcessStart>) -> BTreeSet<ProcessStart> {
+        self.members
+            .iter()
+            .filter(|now| seen.contains(&now.start))
+            .map(|now| now.start.clone())
+            .collect()
+    }
+}
+
+/// Fixed (standard): the folder where Linux shows each process, one folder by number.
+#[cfg(target_os = "linux")]
+const PROC_FOLDER: &str = "/proc";
+
+/// Fixed (format): the field of `/proc/<pid>/stat` that holds the number of the parent, counted
+/// from 1 as `proc_pid_stat(5)` counts them.
+#[cfg(any(target_os = "linux", test))]
+const PARENT_FIELD: usize = 4;
+
+/// Fixed (format): the field of `/proc/<pid>/stat` that holds the start of the process,
+/// `starttime`, in ticks of the clock since the start of the system: exact, and the same at each
+/// reading.
+#[cfg(any(target_os = "linux", test))]
+const START_FIELD: usize = 22;
+
+/// Fixed (format): the first field of `/proc/<pid>/stat` after the name of the program (field 2,
+/// between parentheses), the state of the process: the first [`stat_fields_after_name`] gives.
+/// Fields are counted from 1, as `proc_pid_stat(5)` counts them.
+pub const STAT_FIRST_FIELD_AFTER_NAME: usize = 3;
+
+/// The number of the process (field 1) of a line of `/proc/<pid>/stat`, read as the system wrote
+/// it, in bytes, and its fields after the name of the program, the first of them field
+/// [`STAT_FIRST_FIELD_AFTER_NAME`]. The name, field 2, is between parentheses and may hold any
+/// byte, spaces, parentheses and bytes that are not text included: the line is cut at its last
+/// `)`, and only the number, before the first `(`, and what follows the name are read as text.
+/// None for a line without a number before a name between parentheses. The one reading of such a
+/// line, for the stop of a tree and for a bench that reads the time of a process.
+pub fn stat_fields_after_name(line: &[u8]) -> Option<(u32, std::str::SplitWhitespace<'_>)> {
+    let name_start = line.iter().position(|&byte| byte == b'(')?;
+    let name_end = line.iter().rposition(|&byte| byte == b')')?;
+    let pid = std::str::from_utf8(line.get(..name_start)?)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let after_name = std::str::from_utf8(line.get(name_end.checked_add(1)?..)?).ok()?;
+    (name_start < name_end).then(|| (pid, after_name.split_whitespace()))
+}
+
+/// The processes `folder` shows, a folder by number each holding its `stat` file, as Linux shows
+/// them under `/proc`: each read in one reading of its own file, in bytes, with its parent and
+/// its start together. A process that ends between the listing of the folder and the reading of
+/// its file is not listed.
+#[cfg(any(target_os = "linux", test))]
+fn proc_lineage(folder: &Path) -> Result<Vec<Lineage>, String> {
+    let entries = fs::read_dir(folder).map_err(io_failed_on(folder))?;
+    let mut members = Vec::new();
+    // One path and one buffer, reused for every process.
+    let mut path = folder.to_path_buf();
+    let mut bytes = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_failed_on(folder))?;
+        let name = entry.file_name();
+        if name.to_str().and_then(|n| n.parse::<u32>().ok()).is_none() {
+            continue;
+        }
+        path.push(&name);
+        path.push("stat");
+        bytes.clear();
+        // A file that no longer reads is a process that ended since the folder was listed.
+        let read = File::open(&path).and_then(|mut file| file.read_to_end(&mut bytes));
+        path.pop();
+        path.pop();
+        if read.is_ok() {
+            members.push(stat_lineage(&bytes)?);
+        }
+    }
+    Ok(members)
+}
+
+/// The process `/proc/<pid>/stat` describes in `line` ([`stat_fields_after_name`]).
+#[cfg(any(target_os = "linux", test))]
+fn stat_lineage(line: &[u8]) -> Result<Lineage, String> {
+    let unread = || unread_line(String::from_utf8_lossy(line).trim());
+    // The fields are walked once, in order: the parent comes before the start.
+    let (pid, mut fields) = stat_fields_after_name(line).ok_or_else(unread)?;
+    let ppid = fields
+        .nth(PARENT_FIELD - STAT_FIRST_FIELD_AFTER_NAME)
+        .and_then(|f| f.parse::<u32>().ok())
+        .ok_or_else(unread)?;
+    let started = fields
+        .nth(START_FIELD - PARENT_FIELD - 1)
+        .filter(|f| f.parse::<u64>().is_ok())
+        .ok_or_else(unread)?;
+    Ok(Lineage {
+        start: ProcessStart {
+            pid,
+            started: started.to_owned(),
+        },
+        ppid,
+        raw_ppid: ppid,
+        created: None,
+    })
+}
+
+/// `root` and its descendants in `listing`, by number, when `root` is in it.
+fn tree_below(listing: &[Lineage], root: u32) -> BTreeSet<u32> {
+    if !listing.iter().any(|p| p.start.pid == root) {
+        return BTreeSet::new();
+    }
+    descendants(listing, BTreeSet::from([root]))
+}
+
+/// `parents` and their descendants in `listing`, by number, `parents` listed or not.
+fn descendants(listing: &[Lineage], parents: BTreeSet<u32>) -> BTreeSet<u32> {
+    let mut tree = parents;
     // A process whose parent is in the tree is in it; read again until nothing is added, the
     // listing being in no order of parents.
     loop {
         let before = tree.len();
         for p in listing {
-            if p.pid != p.ppid && tree.contains(&p.ppid) {
-                tree.insert(p.pid);
+            if p.child_of(&tree) {
+                tree.insert(p.start.pid);
             }
         }
         if tree.len() == before {
             return tree;
         }
     }
+}
+
+/// Fixed (format): what PowerShell runs to list the processes on Windows: first the time of the
+/// reading, then on each line the number, the number of the parent, and the time of creation,
+/// all in units of 100 ns since 1601, in UTC (`ToFileTimeUtc`), on the one clock of the system,
+/// written the same way by two readings (a time of creation comes from a `CIM_DATETIME`, to the
+/// microsecond at best); 0 for a process the system gives no creation
+/// time (the idle process). The time of the reading is taken before the list: it is at or after
+/// the end of every process ended before the reading began.
+#[cfg(windows)]
+const WINDOWS_LISTING: &str = "[DateTime]::UtcNow.ToFileTimeUtc(); \
+     Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f \
+     $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { \
+     $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
+
+/// Fixed (standard): the mark of the order of the bytes that may open a text of Unicode, which
+/// Windows PowerShell writes at the head of an output in UTF-8: the one of the tooling.
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// The processes of `listing`, the text of `WINDOWS_LISTING`, and the time of the reading, its
+/// first line. Windows gives no other parent to
+/// a process whose parent ended: the number of the parent stays, and may name a later process
+/// given that number. A parent created after its child is such a stranger, and the child is then
+/// read as having no parent (the rule the documentation of `Win32_Process` gives for
+/// `ParentProcessId`): the rule that confirms a link on Windows, applied only when both times are
+/// known (0 is a time the system did not give).
+#[cfg(any(windows, test, all(feature = "test-support", debug_assertions)))]
+fn windows_list(listing: &str) -> Result<ProcessList, String> {
+    // PowerShell may open its output with a mark of the order of the bytes.
+    let mut lines = filled_lines(listing.strip_prefix(BYTE_ORDER_MARK).unwrap_or(listing));
+    let read_at = lines
+        .next()
+        .map(|line| line.trim().parse::<u64>().map_err(|_| unread_line(line)))
+        .transpose()?;
+    let read: Vec<(u32, u32, u64)> = lines
+        .map(|line| {
+            let (pid, ppid, mut rest) = numbered(line)?;
+            match (rest.next().map(str::parse::<u64>), rest.next()) {
+                (Some(Ok(created)), None) => Ok((pid, ppid, created)),
+                _ => Err(unread_line(line)),
+            }
+        })
+        .collect::<Result<_, _>>()?;
+    let created: HashMap<u32, u64> = read.iter().map(|&(pid, _, at)| (pid, at)).collect();
+    let members = read
+        .iter()
+        .map(|&(pid, ppid, at)| Lineage {
+            start: ProcessStart {
+                pid,
+                started: at.to_string(),
+            },
+            // No parent is written as the process's own number, a link `Lineage::child_of` never
+            // follows.
+            ppid: match created.get(&ppid) {
+                Some(&parent_at) if at != 0 && parent_at != 0 && parent_at > at => pid,
+                _ => ppid,
+            },
+            raw_ppid: ppid,
+            created: Some(at),
+        })
+        .collect();
+    Ok(ProcessList { members, read_at })
 }
 
 /// This process and the ones that launched it: a launcher that waits for the bench (a shell, a
@@ -2139,9 +3274,9 @@ pub fn machine_facts() -> Value {
     json!({
         "model": sysctl("hw.model"),
         "chip": sysctl("machdep.cpu.brand_string"),
-        "performance_cores": sysctl("hw.perflevel0.physicalcpu"),
+        "performance_cores": sysctl(PERFORMANCE_CORES_KEY),
         "efficiency_cores": sysctl("hw.perflevel1.physicalcpu"),
-        "memory_bytes": sysctl("hw.memsize"),
+        "memory_bytes": sysctl(MEMORY_BYTES_KEY),
         "os": { "name": sw("-productName"), "version": sw("-productVersion"), "build": sw("-buildVersion") },
     })
 }
@@ -2168,6 +3303,38 @@ pub fn git_command(folder: &Path) -> Command {
 /// What `program` prints, trimmed; its error, when it cannot run or fails.
 pub fn text(program: &str, args: &[&str]) -> Result<String, String> {
     output_of(program, Command::new(program).args(args))
+}
+
+/// The cases of `next`, a later run of the same `of` (a build, a variant), each with the case of
+/// `base` of the same rank, both runs holding `cases`: refused when one has none, when their
+/// counts differ, or when two cases of the same rank do not have the same `id`. A missing case is
+/// a failure, never a skip. The one pairing of the runs of the benches that merge them.
+pub fn paired_cases<'a>(
+    base: &'a mut Value,
+    next: &'a Value,
+    of: &str,
+) -> Result<Vec<(&'a mut Value, &'a Value)>, String> {
+    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
+    else {
+        return Err("a run has no cases".into());
+    };
+    if cases.len() != others.len() {
+        return Err(format!("two runs of a {of} have different cases"));
+    }
+    cases
+        .iter_mut()
+        .zip(others)
+        .map(|(case, other)| {
+            if case["id"] == other["id"] {
+                Ok((case, other))
+            } else {
+                Err(format!(
+                    "two runs differ: {} and {}",
+                    case["id"], other["id"]
+                ))
+            }
+        })
+        .collect()
 }
 
 /// Adds the samples of `other`, a later run of the same timing, to `timing`: its samples under
@@ -2216,6 +3383,18 @@ pub fn joined(values: &[u64], separator: &str) -> String {
         .join(separator)
 }
 
+/// The key of `sysctl` that gives the physical cores of the fastest level, on the systems of
+/// Apple.
+pub const PERFORMANCE_CORES_KEY: &str = "hw.perflevel0.physicalcpu";
+/// The key of `sysctl` that gives the logical cores of the fastest level, on the systems of Apple.
+pub const PERFORMANCE_LOGICAL_CORES_KEY: &str = "hw.perflevel0.logicalcpu";
+/// The key of `sysctl` that gives the count of levels of cores, on the systems of Apple.
+pub const CORE_LEVELS_KEY: &str = "hw.nperflevels";
+/// The key of `sysctl` that gives the cache line, in bytes (macOS and the BSDs).
+pub const CACHE_LINE_KEY: &str = "hw.cachelinesize";
+/// The key of `sysctl` that gives the memory of the machine, in bytes, on the systems of Apple.
+pub const MEMORY_BYTES_KEY: &str = "hw.memsize";
+
 /// The whole number the system gives for `key` (`sysctl -n`, on macOS and the BSDs); `None` when
 /// it is not read or not a number.
 pub fn sysctl_number(key: &str) -> Option<u64> {
@@ -2252,24 +3431,73 @@ fn start(program: &str, command: &mut Command) -> Result<Child, String> {
 
 /// What a started `program` prints, trimmed; its error, when it cannot run or fails.
 fn collect(program: &str, child: Result<Child, String>) -> Result<String, String> {
+    collect_with_errors(program, child).map(|(printed, _)| printed)
+}
+
+/// What a started `program` prints, then what it writes on its error output though it succeeds
+/// (a warning), both trimmed; its error, when it cannot run or fails.
+fn collect_with_errors(
+    program: &str,
+    child: Result<Child, String>,
+) -> Result<(String, String), String> {
     let output = child?
         .wait_with_output()
         .map_err(|e| format!("{program}: {e}"))?;
+    let errors = String::from_utf8_lossy(&output.stderr).trim().to_owned();
     if !output.status.success() {
-        return Err(format!(
-            "{program}: {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+        return Err(failed(program, output.status, &errors));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok((
+        String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        errors,
+    ))
 }
 
-/// What a step of a bench reads that an earlier step wrote (its settings, its parameters):
-/// refused when the earlier step did not run, which only a fault of the bench's order does.
-pub fn read_before<T>(slot: &Option<T>) -> Result<&T, Stop> {
-    slot.as_ref()
-        .ok_or_else(|| Stop::Failed("the settings were not read".into()))
+/// What a step of a bench reads that an earlier step wrote (`what`: the settings, the CPU level,
+/// a build): refused, `what` named, when that step did not run, which only a fault of the bench's
+/// order does (`not_read_before`).
+pub fn read_before<'a, T>(slot: &'a Option<T>, what: &str) -> Result<&'a T, Stop> {
+    slot.as_ref().ok_or_else(|| not_read_before(what))
+}
+
+/// Adds to `command` its part `part` and the settings `params` it is given ([`PART_OPTION`],
+/// [`PARAMS`]): the one writing of a launch of a part of a measured program, whatever launches
+/// it; the caller adds what else it gives.
+pub fn add_part<'c>(command: &'c mut Command, part: &str, params: &str) -> &'c mut Command {
+    command.args([PART_OPTION, part, PARAMS, params])
+}
+
+/// What names the settings of a bench, which [`Bench::settings`] read, in the refusal of
+/// [`read_before`]: the one name of them for every bench.
+pub const THE_SETTINGS: &str = "the settings";
+/// What names the CPU level of a build in the refusal of [`read_before`]: the one name of it for
+/// every bench.
+pub const THE_CPU_LEVEL: &str = "the CPU level";
+
+/// The refusal of a name of the kind `kind` (a part, a mode, a shape…) that is none of those
+/// known: `unknown <kind> '<name>'`, the one writing of it for the benches and their measured
+/// programs.
+pub fn unknown(kind: &str, name: &str) -> String {
+    format!("unknown {kind} '{name}'")
+}
+
+/// [`unknown`] in a measured program, which lists the words it knows at the head of its source:
+/// `unknown <kind> '<name>'; see the head of src/main.rs`.
+pub fn unknown_in_program(kind: &str, name: &str) -> String {
+    format!("{}; see the head of src/main.rs", unknown(kind, name))
+}
+
+/// [`unknown`], then the names known (`known`, as the caller lists them): `unknown <kind>
+/// '<name>'; known: <known>`.
+pub fn unknown_among(kind: &str, name: &str, known: &str) -> String {
+    format!("{}; known: {known}", unknown(kind, name))
+}
+
+/// The refusal of a step that reads `what` (the settings, the CPU level, a build) before the
+/// step that writes it ran: only a fault of the bench's order; `what` named, so that the fault
+/// is found.
+pub(crate) fn not_read_before(what: &str) -> Stop {
+    Stop::Failed(format!("{what}: read before the step that writes it ran"))
 }
 
 /// The JSON a program printed, read; refused with `what` it is when it is no JSON.
@@ -2291,7 +3519,7 @@ pub fn recorded_versions_with(
 ) -> Result<Vec<Value>, Stop> {
     let mut args = vec!["metadata", "--format-version", "1", "--locked"];
     args.extend_from_slice(more);
-    let metadata = text_in(folder, "cargo", &args).map_err(Stop::Failed)?;
+    let metadata = text_in(folder, CARGO, &args).map_err(Stop::Failed)?;
     let metadata = json_of("cargo metadata", &metadata)?;
     let mut versions: Vec<Value> = metadata["packages"]
         .as_array()
@@ -2304,18 +3532,35 @@ pub fn recorded_versions_with(
     Ok(versions)
 }
 
+/// Fixed (format): what starts a progress line of Cargo for a crate it compiles.
+const COMPILING: &str = "Compiling ";
+
+/// The crates a build of Cargo compiled, from the progress lines of its log `log`, in their order:
+/// the one reading of those lines of the benches.
+pub fn compiled_crates(log: &str) -> impl Iterator<Item = &str> {
+    log.lines()
+        .filter_map(|line| line.trim_start().strip_prefix(COMPILING))
+        .filter_map(|line| line.split_whitespace().next())
+}
+
+/// Runs `cargo`, `command` as its caller set it up, to its end: its seconds, wall clock, and what
+/// it said; refused when it does not start. The one timing of a build of Cargo of the benches.
+pub fn timed_cargo(command: &mut Command) -> Result<(f64, std::process::Output), Stop> {
+    let started = Instant::now();
+    let output = command.output().map_err(not_run(CARGO))?;
+    Ok((started.elapsed().as_secs_f64(), output))
+}
+
 /// Runs `cargo` with `args` in `folder` to its end, its standard input closed, and keeps what it
 /// said, output then errors, in `log`: its seconds, wall clock. A build that fails is refused,
 /// `what` failed, its log named.
 pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> Result<f64, Stop> {
-    let started = Instant::now();
-    let output = Command::new("cargo")
-        .args(args)
-        .current_dir(folder)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Stop::Failed(format!("cargo: {e}")))?;
-    let seconds = started.elapsed().as_secs_f64();
+    let (seconds, output) = timed_cargo(
+        Command::new(CARGO)
+            .args(args)
+            .current_dir(folder)
+            .stdin(Stdio::null()),
+    )?;
     let mut text = output.stdout;
     text.extend(output.stderr);
     fs::write(log, &text).map_err(failed_on(log))?;
@@ -2328,9 +3573,26 @@ pub fn logged_cargo(folder: &Path, args: &[String], log: &Path, what: &str) -> R
     Ok(seconds)
 }
 
+/// The refusal of the program `program` that could not be run, which names it.
+pub fn not_run(program: &str) -> impl FnOnce(std::io::Error) -> Stop + '_ {
+    move |e| Stop::Failed(format!("{program}: {e}"))
+}
+
+/// The words of the failure `e` on the file `path`, which name it: `<path>: <e>`, the one writing
+/// of them ([`failed_on`], [`io_failed_on`]).
+fn said_on(path: &Path, e: &dyn std::fmt::Display) -> String {
+    format!("{}: {e}", path.display())
+}
+
 /// The refusal of a failure on the file `path`, which names it.
 pub fn failed_on<E: std::fmt::Display>(path: &Path) -> impl FnOnce(E) -> Stop + '_ {
-    move |e| Stop::Failed(format!("{}: {e}", path.display()))
+    move |e| Stop::Failed(said_on(path, &e))
+}
+
+/// The words of a failure of the system on the file `path`, which name it, for what answers with
+/// words rather than a [`Stop`] (a measured program, a step that reads its own folder).
+pub fn io_failed_on(path: &Path) -> impl FnOnce(std::io::Error) -> String + '_ {
+    move |e| said_on(path, &e)
 }
 
 /// The order of `count` variants in run `run`: A, B, C, then B, C, A… so that no variant
@@ -2343,30 +3605,6 @@ pub fn variant_order(count: usize, run: usize) -> impl Iterator<Item = usize> {
 #[inline]
 pub fn whole_nanos(duration: Duration) -> u64 {
     u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
-}
-
-/// The arguments of a timed program in `args`, its command line with the program's name first
-/// (`std::env::args()`), each with its value: `--describe` has none, each of `valued` takes the
-/// word that follows it; any other word is refused.
-pub fn timed_arguments(
-    args: impl IntoIterator<Item = String>,
-    valued: &[&str],
-) -> Result<Vec<(String, String)>, String> {
-    let mut args = args.into_iter().skip(1);
-    let mut given = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == "--describe" {
-            given.push((arg, String::new()));
-        } else if valued.contains(&arg.as_str()) {
-            let value = args.next().ok_or_else(|| format!("{arg} needs a value"))?;
-            given.push((arg, value));
-        } else {
-            return Err(format!(
-                "unknown argument '{arg}'; see the head of src/main.rs"
-            ));
-        }
-    }
-    Ok(given)
 }
 
 /// The part `run` of `total` split over `runs`: the first runs take one more when it does not
@@ -2426,6 +3664,19 @@ pub fn check_maskable() -> Result<(), Stop> {
         }
     }
     Ok(())
+}
+
+/// `value` as a result writes it: one field per line, the personal paths hidden
+/// ([`hide_personal`]), ending with a line break. The one writing of a JSON the benches keep.
+pub(crate) fn hidden_json(value: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(value)
+        .map(|text| hide_personal(&text) + "\n")
+        .map_err(|e| e.to_string())
+}
+
+/// Writes `value` to `path` as a result writes it (`hidden_json`), in place of what was there.
+pub fn write_hidden_json(path: &Path, value: &Value) -> Result<(), String> {
+    hidden_json(value).and_then(|text| std::fs::write(path, text).map_err(io_failed_on(path)))
 }
 
 /// `text` with the system's temporary folder written `<temp>` (under both of its names: as the
@@ -2600,7 +3851,7 @@ impl Resolved {
 
 /// The folder the setting `setting` gives for a bench's files: its text, or the system's
 /// temporary folder when it is not set, made absolute against the current folder.
-pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
+fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
     let given = match setting_text(setting)? {
         Some(path) => PathBuf::from(path),
         None => env::temp_dir(),
@@ -2613,16 +3864,38 @@ pub fn given_folder(setting: &str) -> Result<PathBuf, Stop> {
         .join(given))
 }
 
+/// Fixed (structure): where Linux mounts its folder of devices, read for the levels of the cores
+/// (`load_limit`) and the thermal zones (`thermal`).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const DEVICES_ROOT: &str = "/sys";
+
+/// Fixed (structure): what starts the name of a bench's own folder outside the repository, the
+/// name of the bench following ([`own_folder_name`]).
+const OWN_FOLDER_PREFIX: &str = "t3dd-";
+
+/// The name of the own folder of the bench `bench` outside the repository: `t3dd-<bench>`, the
+/// one writing of it.
+pub fn own_folder_name(bench: &str) -> String {
+    format!("{OWN_FOLDER_PREFIX}{bench}")
+}
+
+/// The own folder of the bench `bench` ([`own_folder_name`]) in the folder the setting `setting`
+/// gives (`given_folder`: the system's temporary folder by default), resolved and refused
+/// inside the repository at `root` (`bench_folder_in`).
+pub fn bench_folder(root: &Path, setting: &str, bench: &str) -> Result<Resolved, Stop> {
+    bench_folder_in(
+        root,
+        setting,
+        &given_folder(setting)?,
+        &own_folder_name(bench),
+    )
+}
+
 /// The bench's own folder `name` in the folder `given` (absolute) that the setting `setting`
 /// gives, as the system will resolve it ([`resolved`]): refused with a `..` after a folder not
 /// made yet, or inside the repository at `root`. The bench's folder is the one compared, the one
 /// the bench makes and works in: a link of that name in `given` could lead into the repository.
-pub fn bench_folder(
-    root: &Path,
-    setting: &str,
-    given: &Path,
-    name: &str,
-) -> Result<Resolved, Stop> {
+fn bench_folder_in(root: &Path, setting: &str, given: &Path, name: &str) -> Result<Resolved, Stop> {
     let own = resolved(&given.join(name)).map_err(|e| Stop::Usage(format!("{setting}: {e}")))?;
     if in_repository(root, &own.folder) {
         return Err(Stop::Usage(format!(
@@ -2632,6 +3905,13 @@ pub fn bench_folder(
     }
     Ok(own)
 }
+
+/// Fixed (structure): the name of a run folder in a bench's own folder ([`RunFolder::make_marked`]):
+/// this, then the number of the process.
+const RUN_PREFIX: &str = "run-";
+/// Fixed (structure): what ends the name of the mark of a run folder, after a dot and the name of
+/// the bench ([`RunFolder::make_marked`]).
+const RUN_MARK_SUFFIX: &str = "-run";
 
 /// A run folder in a bench's own folder, removed when dropped, whatever the end of the run;
 /// then the folders that making the bench's folder made, the bench's folder among them, while
@@ -2647,23 +3927,22 @@ pub struct RunFolder {
 impl RunFolder {
     /// Makes the bench's folder, removes there the run folders an interrupted run left, then
     /// makes the run folder of this process and marks it, the same step: the run folder is
-    /// `prefix` then the number of the process, and its mark the empty file `marker` in it. A
-    /// left run folder is one whose name starts with `prefix` and that holds `marker`: never a
-    /// folder of another name, nor one without the mark. The bench holds the machine's lock
-    /// ([`main`]), so no other run of it is going on. `who` names the bench in a message; gives
-    /// the folder and the names removed.
+    /// `RUN_PREFIX` then the number of the process, and its mark the empty file `.<who>-run` in
+    /// it, `who` the bench, which a message names too. A left run folder is one whose name starts
+    /// with `RUN_PREFIX` and that holds the mark: never a folder of another name, nor one
+    /// without the mark. The bench holds the machine's lock ([`main`]), so no other run of it is
+    /// going on. Gives the folder and the names removed.
     pub fn make_marked(
         bench: &Resolved,
-        prefix: &str,
-        marker: &str,
         who: &'static str,
     ) -> Result<(RunFolder, Vec<String>), Stop> {
-        let run_name = format!("{prefix}{}", std::process::id());
-        let left = |own: &Path| remove_marked_runs(own, prefix, marker);
+        let run_name = format!("{RUN_PREFIX}{}", std::process::id());
+        let marker = format!(".{who}{RUN_MARK_SUFFIX}");
+        let left = |own: &Path| remove_marked_runs(own, RUN_PREFIX, &marker);
         let (folder, removed) = RunFolder::make_with(bench, &run_name, who, left)?;
-        let mark = folder.run.join(marker);
+        let mark = folder.run.join(&marker);
         // Dropped on a failure: the run folder is removed with it.
-        fs::write(&mark, "").map_err(|e| Stop::Failed(format!("{}: {e}", mark.display())))?;
+        fs::write(&mark, "").map_err(failed_on(&mark))?;
         Ok((folder, removed))
     }
 
@@ -2684,10 +3963,9 @@ impl RunFolder {
             bench: bench.clone(),
             who,
         };
-        fs::create_dir_all(own).map_err(|e| Stop::Failed(format!("{}: {e}", own.display())))?;
+        fs::create_dir_all(own).map_err(failed_on(own))?;
         let left = left_runs(own)?;
-        fs::create_dir(&folder.run)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", folder.run.display())))?;
+        fs::create_dir(&folder.run).map_err(failed_on(&folder.run))?;
         folder.run_made = true;
         Ok((folder, left))
     }
@@ -2729,8 +4007,7 @@ fn remove_marked_runs(own: &Path, prefix: &str, marker: &str) -> Result<Vec<Stri
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         if name.starts_with(prefix) && path.join(marker).is_file() {
-            fs::remove_dir_all(&path)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", path.display())))?;
+            fs::remove_dir_all(&path).map_err(failed_on(&path))?;
             removed.push(name);
         }
     }
@@ -2843,36 +4120,6 @@ fn identity(_path: &Path) -> Option<(u64, u64)> {
     None
 }
 
-/// The list `name` as a Rust source declares it (`const NAME: [&str; N] = ["A", OTHER];`), each
-/// item a string or the name of a `const OTHER: &str` of the same source; `None` when it is not
-/// found so. For the tests that keep a list of a bench together with its twin elsewhere in the
-/// repository, read as text: a list copied by hand drifts without one.
-pub fn listed_in_source(source: &str, name: &str) -> Option<Vec<String>> {
-    let body = declared(source, name)?;
-    let inner = body.strip_prefix('[')?.strip_suffix(']')?;
-    let without_comments: Vec<&str> = inner
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or(""))
-        .collect();
-    without_comments
-        .join("\n")
-        .split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(|item| match item.strip_prefix('"') {
-            Some(quoted) => quoted.strip_suffix('"').map(str::to_owned),
-            None => string_in_source(source, item),
-        })
-        .collect()
-}
-
-/// The string `name` as a Rust source declares it (`const NAME: &str = "...";`), `None` when it
-/// is not found so.
-pub fn string_in_source(source: &str, name: &str) -> Option<String> {
-    let body = declared(source, name)?;
-    Some(body.strip_prefix('"')?.strip_suffix('"')?.to_owned())
-}
-
 /// The whole number `name` as a Rust source declares it (`const NAME: usize = 12;`), `None`
 /// when it is not found so.
 pub fn whole_in_source(source: &str, name: &str) -> Option<u64> {
@@ -2901,9 +4148,102 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     sorted[low] + (sorted[high] - sorted[low]) * (at - at.floor())
 }
 
-/// Fixed (math): the ranks of the first quartile, the median, the third quartile and the 95th
-/// percentile, as fractions of the sorted samples.
-const SPREAD_RANKS: [f64; 4] = [0.25, 0.5, 0.75, 0.95];
+/// Fixed (structure): the least samples of a measure: a median and an interquartile range are read on
+/// ten at least (the demands of the preparatory benches of P1), the noise rule reading quartiles.
+const LEAST_SAMPLES: u64 = 10;
+/// Fixed (structure): the least of a count in a trial, which proves that the bench runs and
+/// measures nothing: one.
+const LEAST_IN_A_TRIAL: u64 = 1;
+/// Fixed (structure): the least values a 99th percentile is read on in a measure, 100: one value
+/// at least lies past it.
+pub const LEAST_P99_SAMPLES: u64 = 100;
+
+/// The least of a count of a run: one in a trial, `measure` in a measure; the one choice between
+/// the two for every bench.
+pub fn least_in(trial: bool, measure: u64) -> u64 {
+    if trial { LEAST_IN_A_TRIAL } else { measure }
+}
+
+/// The least samples of a run ([`least_in`]): ten in a measure.
+pub fn least_samples(trial: bool) -> u64 {
+    least_in(trial, LEAST_SAMPLES)
+}
+
+/// The count of the setting `name`, a whole number of one at least, or `None` when it is unset or
+/// [`DERIVED`], the count then read on the machine by the bench: the one reading of such a
+/// setting.
+pub fn derived_or_whole(name: &str) -> Result<Option<u64>, Stop> {
+    match setting_text(name)?.as_deref() {
+        None | Some(DERIVED) => Ok(None),
+        Some(text) => match text.parse::<u64>() {
+            Ok(n) if n >= 1 => Ok(Some(n)),
+            _ => Err(Stop::Usage(format!(
+                "{name} must be '{DERIVED}' or a whole number of one at least, not '{text}'"
+            ))),
+        },
+    }
+}
+
+/// Fixed (math): the quantile of the 10th percentile ([`quantile`]).
+pub const P10: f64 = 0.1;
+/// Fixed (math): the quantile of the median, the 50th percentile ([`quantile`]).
+pub const MEDIAN: f64 = 0.5;
+/// Fixed (math): the quantile of the lower quartile.
+pub const LOWER_QUARTILE: f64 = 0.25;
+/// Fixed (math): the quantile of the upper quartile.
+pub const UPPER_QUARTILE: f64 = 0.75;
+/// Fixed (math): the quantile of the 90th percentile.
+pub const P90: f64 = 0.9;
+/// Fixed (math): the quantile of the 95th percentile.
+pub const P95: f64 = 0.95;
+/// Fixed (math): the quantile of the 99th percentile.
+pub const P99: f64 = 0.99;
+/// Fixed (math): the quantile of the 99.9th percentile.
+pub const P999: f64 = 0.999;
+
+/// The first quartile, the median and the third quartile of `sorted` values ([`quantile`]), in
+/// that order: the one reading of the three for every summary of the benches.
+pub fn quartiles(sorted: &[f64]) -> (f64, f64, f64) {
+    (
+        quantile(sorted, LOWER_QUARTILE),
+        quantile(sorted, MEDIAN),
+        quantile(sorted, UPPER_QUARTILE),
+    )
+}
+
+/// The median and the interquartile range of `sorted` values ([`quartiles`]): the two numbers the
+/// noise rule reads.
+pub fn median_iqr(sorted: &[f64]) -> (f64, f64) {
+    let (q1, median, q3) = quartiles(sorted);
+    (median, q3 - q1)
+}
+
+/// The median and the interquartile range a summary writes (its fields `median` and `iqr`, as
+/// [`spread`] writes them), when it holds both as numbers: the one reading of them.
+pub fn written_median_iqr(summary: &Value) -> Option<(f64, f64)> {
+    written_with_iqr(summary, "median")
+}
+
+/// The median and the interquartile range a summary writes under the keys `p50` and `iqr`, when
+/// it holds both as numbers: the one reading of them.
+pub fn written_p50_iqr(summary: &Value) -> Option<(f64, f64)> {
+    written_with_iqr(summary, "p50")
+}
+
+/// The numbers of the list `list` a result writes, in its order, what is not a number left out;
+/// none when it is not a list: the one reading of such a list.
+pub fn written_numbers(list: &Value) -> Vec<f64> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect()
+}
+
+/// The figure under `key` and the interquartile range `iqr` of `summary`, both numbers.
+fn written_with_iqr(summary: &Value, key: &str) -> Option<(f64, f64)> {
+    Some((summary[key].as_f64()?, summary["iqr"].as_f64()?))
+}
 
 /// The spread of `samples`: median, quartiles, interquartile range, 95th percentile, extremes and
 /// count ([`quantile`]); `null` when there is none.
@@ -2913,13 +4253,13 @@ pub fn spread(samples: &[f64]) -> Value {
     }
     let mut sorted = samples.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let [q1, median, q3, p95] = SPREAD_RANKS.map(|rank| quantile(&sorted, rank));
+    let (q1, median, q3) = quartiles(&sorted);
     json!({
         "median": median,
         "q1": q1,
         "q3": q3,
         "iqr": q3 - q1,
-        "p95": p95,
+        "p95": quantile(&sorted, P95),
         "min": sorted[0],
         "max": sorted[sorted.len() - 1],
         "count": sorted.len(),
@@ -2958,72 +4298,41 @@ pub fn build_description() -> Value {
     })
 }
 
-/// The settings of one launch of a measured program, as its bench's command gives them (one
-/// JSON object, `--params`): the command owns every setting and its default; the program only
-/// reads what it is given, and a missing or malformed field is an error, never a default of its
-/// own.
-pub struct ParamsReader<'a>(pub &'a Value);
-
-impl<'a> ParamsReader<'a> {
-    /// The field `key`, read by `read`; `kind` names what it must be, for the error. A reading
-    /// of a type of the program's own goes through it.
-    pub fn field<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl FnOnce(&'a Value) -> Option<T>,
-    ) -> Result<T, String> {
-        let field = self
-            .0
-            .get(key)
-            .ok_or_else(|| format!("--params lacks '{key}'"))?;
-        read(field).ok_or_else(|| format!("--params: '{key}' is not {kind}"))
-    }
-
-    /// The list `key`, each value read by `read`; `kind` names what each must be, for the error.
-    pub fn list<T>(
-        &self,
-        key: &str,
-        kind: &str,
-        read: impl Fn(&'a Value) -> Option<T>,
-    ) -> Result<Vec<T>, String> {
-        self.field(key, "a list", Value::as_array)?
+/// Whether `described`, what a measured program says of its build (`--describe`), holds every
+/// field of `expected`, at any depth: each field there, whatever `expected` gives it (an
+/// expected `null` or `{}` does not pass for a field missing); a field of `expected` that is an
+/// object held when each of its own fields is; any other, when `described` has the same value
+/// there. The check of a
+/// build as its bench asked it, each bench giving its own fields as data (its options, the
+/// extensions of its level, no debug assertions).
+pub(crate) fn describes(described: &Value, expected: &Value) -> bool {
+    match expected.as_object() {
+        Some(fields) => fields
             .iter()
-            .map(|v| {
-                read(v).ok_or_else(|| format!("--params: '{key}' holds a value that is not {kind}"))
-            })
-            .collect()
+            .all(|(key, value)| described.get(key).is_some_and(|d| describes(d, value))),
+        None => described == expected,
     }
-
-    /// A whole number.
-    pub fn whole(&self, key: &str) -> Result<u64, String> {
-        self.field(key, "a whole number", Value::as_u64)
-    }
-
-    /// A list of whole numbers.
-    pub fn wholes(&self, key: &str) -> Result<Vec<u64>, String> {
-        self.list(key, "whole", Value::as_u64)
-    }
-
-    /// A text.
-    pub fn text(&self, key: &str) -> Result<String, String> {
-        self.field(key, "text", owned_text)
-    }
-
-    /// A list of texts.
-    pub fn texts(&self, key: &str) -> Result<Vec<String>, String> {
-        self.list(key, "text", owned_text)
-    }
-}
-
-/// The text of a value that is one.
-fn owned_text(value: &Value) -> Option<String> {
-    value.as_str().map(str::to_owned)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::TestFolder;
+
+    /// A list of whole numbers is read in the order given: as a set (each once), or as cases in
+    /// turn (each as often as given); a number under the least, or not a number, refused.
+    #[test]
+    fn a_list_of_whole_numbers_is_read_as_a_set_or_in_turn() {
+        assert_eq!(wholes_from("X", "4, 1,4", 1).ok(), Some(vec![4, 1]));
+        assert_eq!(
+            listed_wholes_from("X", "4, 1,4", 1).ok(),
+            Some(vec![4, 1, 4])
+        );
+        assert!(
+            matches!(listed_wholes_from("X", "4,0", 1), Err(Stop::Usage(m)) if m.contains("below"))
+        );
+        assert!(listed_wholes_from("X", "4,a", 1).is_err());
+    }
     use crate::test_support::owned;
 
     #[test]
@@ -3038,6 +4347,15 @@ mod tests {
             Err(Stop::Usage(_))
         ));
         assert!(matches!(known_names_in(&|_| Ok(None), "X", &known), Ok(n) if n == known));
+        // In the order given, the default when unset.
+        assert!(matches!(
+            names_given_in(&given("R4,R0,R4"), "X", &known, &known),
+            Ok(n) if n == ["R4", "R0"]
+        ));
+        assert!(matches!(
+            names_given_in(&|_| Ok(None), "X", &["R1"], &known),
+            Ok(n) if n == ["R1"]
+        ));
     }
 
     #[test]
@@ -3049,32 +4367,6 @@ mod tests {
         assert_eq!((0..4).map(|r| share_of_run(21, 4, r)).sum::<u64>(), 21);
         // No run counts as one: the whole total.
         assert_eq!(share_of_run(7, 0, 0), 7);
-    }
-
-    #[test]
-    fn a_timed_program_takes_its_arguments_and_refuses_the_rest() {
-        let valued = ["--params", "--part"];
-        assert_eq!(
-            timed_arguments(
-                owned(&["timed", "--describe", "--params", "a b", "--part", "x"]),
-                &valued
-            ),
-            Ok(vec![
-                ("--describe".to_owned(), String::new()),
-                ("--params".to_owned(), "a b".to_owned()),
-                ("--part".to_owned(), "x".to_owned()),
-            ])
-        );
-        assert_eq!(timed_arguments(owned(&["timed"]), &valued), Ok(Vec::new()));
-        // A word nobody declared, and a valued word with no value after it.
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--describe", "--speed"]), &valued),
-            Err("unknown argument '--speed'; see the head of src/main.rs".to_owned())
-        );
-        assert_eq!(
-            timed_arguments(owned(&["timed", "--part", "x", "--params"]), &valued),
-            Err("--params needs a value".to_owned())
-        );
     }
 
     /// The list kept is the one the git of the machine names: a git that adds a variable local
@@ -3109,34 +4401,6 @@ mod tests {
         let arguments: Vec<&OsStr> = command.get_args().collect();
         assert_eq!(arguments, ["--no-optional-locks", "-C", "/w"]);
         assert_eq!(command.get_current_dir(), None);
-    }
-
-    #[test]
-    fn a_missing_or_malformed_param_is_an_error() {
-        let v = json!({ "n": 3, "list": [1, 2], "name": "x", "names": ["a"], "bad": [-1] });
-        let r = ParamsReader(&v);
-        assert_eq!(r.whole("n"), Ok(3));
-        assert_eq!(r.wholes("list"), Ok(vec![1, 2]));
-        assert_eq!(r.text("name"), Ok("x".to_owned()));
-        assert_eq!(r.texts("names"), Ok(vec!["a".to_owned()]));
-        assert_eq!(
-            r.whole("missing"),
-            Err("--params lacks 'missing'".to_owned())
-        );
-        assert_eq!(
-            r.whole("name"),
-            Err("--params: 'name' is not a whole number".to_owned())
-        );
-        assert_eq!(
-            r.wholes("bad"),
-            Err("--params: 'bad' holds a value that is not whole".to_owned())
-        );
-        assert_eq!(
-            r.texts("list"),
-            Err("--params: 'list' holds a value that is not text".to_owned())
-        );
-        assert_eq!(r.texts("n"), Err("--params: 'n' is not a list".to_owned()));
-        assert_eq!(r.text("n"), Err("--params: 'n' is not text".to_owned()));
     }
 
     #[test]
@@ -3215,6 +4479,36 @@ mod tests {
         );
     }
 
+    /// A build is as asked when its description holds every field asked, at any depth.
+    #[test]
+    fn a_description_holds_the_fields_asked() {
+        let described = json!({
+            "target_features": { "bf16": true, "i8mm": false },
+            "simd": true,
+            "debug_assertions": false,
+        });
+        let asked = |expected: Value| describes(&described, &expected);
+        assert!(asked(json!({})));
+        assert!(asked(
+            json!({ "target_features": { "bf16": true }, "debug_assertions": false })
+        ));
+        assert!(!asked(json!({ "target_features": { "i8mm": true } })));
+        assert!(!asked(json!({ "simd": false })));
+        assert!(!asked(json!({ "glam": false })));
+        assert!(!describes(
+            &json!({}),
+            &json!({ "target_features": { "bf16": true } })
+        ));
+        // A field missing is never held, even where null or an empty object is expected.
+        assert!(!asked(json!({ "glam": null })));
+        assert!(!asked(json!({ "options": {} })));
+        assert!(asked(json!({ "target_features": {} })));
+        assert!(describes(
+            &json!({ "glam": null }),
+            &json!({ "glam": null })
+        ));
+    }
+
     /// The description names the build this test is: its debug assertions, its architecture,
     /// and the extensions the common check reads.
     #[test]
@@ -3284,31 +4578,50 @@ mod tests {
         assert_eq!(at(false, &listing_unread, &calm).len(), 1);
     }
 
+    /// The names of a timed program and of a result file are those of their bench, under the
+    /// folders of the tooling.
+    #[test]
+    fn a_timed_program_is_named_after_its_bench() {
+        let timed: TimedProgram<'static> = crate::timed_program!("timed", &[]);
+        let bench = env!("CARGO_PKG_NAME");
+        assert_eq!(timed.folder, format!("{BENCH_FOLDER}/{bench}/timed"));
+        assert_eq!(timed.build_folder, format!("{BENCH_TARGET}/{bench}-timed"));
+        assert_eq!(timed.program, format!("{bench}-timed"));
+        assert_eq!(timed.bench, bench);
+        assert_eq!(
+            crate::result_file!("P1"),
+            format!("{RESULTS}/P1/{bench}.json")
+        );
+        assert_eq!(
+            crate::result_file!("P1", "-x"),
+            format!("{RESULTS}/P1/{bench}-x.json")
+        );
+    }
+
     /// A run folder made marked removes the marked run folders of the bench left behind, and
     /// only them, and holds its own mark.
     #[test]
     fn a_marked_run_folder_removes_only_the_marked_runs_left() {
-        let base = env::temp_dir().join(format!("bench-runner-test-marked-{}", std::process::id()));
+        let base = TestFolder::new("test-marked");
         let own = base.join("own");
         let made = ["run-7", "run-8", "other-9"]
             .iter()
             .try_for_each(|name| fs::create_dir_all(own.join(name)))
-            .and_then(|()| fs::write(own.join("run-7").join(".mark"), ""))
-            .and_then(|()| fs::write(own.join("other-9").join(".mark"), ""));
+            .and_then(|()| fs::write(own.join("run-7").join(".test-run"), ""))
+            .and_then(|()| fs::write(own.join("other-9").join(".test-run"), ""));
         let run = resolved(&own)
             .map_err(Stop::Failed)
-            .and_then(|b| RunFolder::make_marked(&b, "run-", ".mark", "test"));
+            .and_then(|b| RunFolder::make_marked(&b, "test"));
         let removed = run.as_ref().ok().map(|(_, removed)| removed.clone());
         let marked = run
             .as_ref()
-            .is_ok_and(|(r, _)| r.path().join(".mark").is_file());
+            .is_ok_and(|(r, _)| r.path().join(".test-run").is_file());
         let named = run.as_ref().is_ok_and(|(r, _)| {
             r.path().file_name() == Some(format!("run-{}", std::process::id()).as_ref())
         });
         drop(run);
         let kept = (own.join("run-8").is_dir(), own.join("other-9").is_dir());
         let gone = !own.join("run-7").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(removed, Some(vec!["run-7".to_owned()]));
         assert!(marked && named && gone);
@@ -3325,8 +4638,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_scratch_folder_is_compared_with_the_repository_as_the_system_resolves_it() {
-        let base =
-            env::temp_dir().join(format!("bench-runner-test-resolve-{}", std::process::id()));
+        let base = TestFolder::new("test-resolve");
         let (repo, outside) = (base.join("repo"), base.join("outside"));
         let link = base.join("link");
         let made = fs::create_dir_all(&repo)
@@ -3359,7 +4671,6 @@ mod tests {
         // Folders not made yet are appended, as they are, to the canonical form.
         let deep = resolved(&outside.join("not-made/yet"));
         let canonical_outside = outside.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(found, cases);
         assert_eq!(back.map(|r| r.folder).ok(), canonical_base.ok());
@@ -3375,14 +4686,13 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn what_is_there_but_does_not_resolve_is_refused_with_its_own_error() {
-        let base = env::temp_dir().join(format!("bench-runner-test-broken-{}", std::process::id()));
+        let base = TestFolder::new("test-broken");
         let made = fs::create_dir_all(&base)
             .and_then(|()| std::os::unix::fs::symlink(base.join("nowhere"), base.join("dangling")))
             .and_then(|()| fs::write(base.join("file"), ""));
         let dangling = resolved(&base.join("dangling/x"));
         let through_a_file = resolved(&base.join("file/x"));
         let missing = resolved(&base.join("nowhere/x"));
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(
             dangling
@@ -3403,7 +4713,7 @@ mod tests {
 
     #[test]
     fn the_folders_made_are_removed_when_empty_and_never_one_that_existed() {
-        let base = env::temp_dir().join(format!("bench-runner-test-made-{}", std::process::id()));
+        let base = TestFolder::new("test-made");
         let made = fs::create_dir_all(base.join("kept"));
         let given = resolved(&base.join("kept/new/deeper/bench"));
         let folder = given.as_ref().map(|r| r.folder.clone()).unwrap_or_default();
@@ -3428,7 +4738,6 @@ mod tests {
         // A folder that existed: nothing is made, nothing removed.
         let existing =
             resolved(&base.join("kept")).map(|r| (r.first_missing.is_none(), r.remove_made()));
-        let _ = fs::remove_dir_all(&base);
         assert!(
             made.is_ok() && made_too.is_ok() && held.is_ok(),
             "{made:?} {made_too:?} {held:?}"
@@ -3448,20 +4757,19 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn the_folder_of_the_bench_is_the_one_compared_with_the_repository() {
-        let base = env::temp_dir().join(format!("bench-runner-test-own-{}", std::process::id()));
+        let base = TestFolder::new("test-own");
         let (repo, given) = (base.join("repo"), base.join("given"));
         let made = fs::create_dir_all(&repo)
             .and_then(|()| fs::create_dir_all(&given))
             .and_then(|()| std::os::unix::fs::symlink(&repo, given.join("own")));
         // The folder given is outside, the bench's folder in it a link into the repository.
-        let through_a_link = match bench_folder(&repo, "SETTING", &given, "own") {
+        let through_a_link = match bench_folder_in(&repo, "SETTING", &given, "own") {
             Err(Stop::Usage(message)) => Some(message),
             _ => None,
         };
         let canonical_repo = repo.canonicalize();
-        let elsewhere = bench_folder(&repo, "SETTING", &base.join("other"), "own");
+        let elsewhere = bench_folder_in(&repo, "SETTING", &base.join("other"), "own");
         let canonical_base = base.canonicalize();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         // The message says why, and names the folder compared, where the link leads, not the
         // folder given.
@@ -3482,7 +4790,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_leaves_nothing_it_made() {
-        let base = env::temp_dir().join(format!("bench-runner-test-run-{}", std::process::id()));
+        let base = TestFolder::new("test-run");
         let made = fs::create_dir_all(&base);
         let bench = resolved(&base.join("new/own"));
         let run = bench
@@ -3500,7 +4808,6 @@ mod tests {
             .and_then(|b| RunFolder::make_with(b, "run-1", "test", failing))
             .is_err();
         let gone_again = !base.join("new").exists();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(inside && gone);
         assert!(failed && gone_again);
@@ -3509,7 +4816,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_bench_folder_that_was_there_stays() {
-        let base = env::temp_dir().join(format!("bench-runner-test-there-{}", std::process::id()));
+        let base = TestFolder::new("test-there");
         let (plain, target, link) = (base.join("plain"), base.join("target"), base.join("link"));
         let made = fs::create_dir_all(&plain)
             .and_then(|()| fs::create_dir_all(&target))
@@ -3525,7 +4832,6 @@ mod tests {
         }
         // The link still leads to its folder, which a later run resolves.
         let resolves = resolved(&link).is_ok();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert_eq!(stayed, [true, true]);
         assert!(resolves);
@@ -3533,7 +4839,7 @@ mod tests {
 
     #[test]
     fn a_run_folder_never_made_is_not_reported() {
-        let base = env::temp_dir().join(format!("bench-runner-test-file-{}", std::process::id()));
+        let base = TestFolder::new("test-file");
         let made = fs::create_dir_all(&base).and_then(|()| fs::write(base.join("own"), ""));
         // The bench's folder is a file: the run folder in it is never made.
         let bench = resolved(&base.join("own"));
@@ -3558,7 +4864,6 @@ mod tests {
         // Said once: not again when it is dropped.
         made_once.run_made = false;
         let file_stays = base.join("own").is_file();
-        let _ = fs::remove_dir_all(&base);
         assert!(made.is_ok(), "{made:?}");
         assert!(failed && file_stays);
         assert_eq!(silent, None);
@@ -3725,20 +5030,11 @@ mod tests {
     }
 
     #[test]
-    fn lists_are_read_from_a_source() {
-        let source = "const ONE: &str = \"a=b,c\";\nconst LIST: [&str; 3] = [\n    \"x\", // first\n    ONE,\n    \"y\",\n];\n";
-        assert_eq!(string_in_source(source, "ONE").as_deref(), Some("a=b,c"));
+    fn wholes_are_read_from_a_source() {
+        let source = "const ONE: &str = \"a=b,c\";\n";
+        assert_eq!(whole_in_source(source, "MISSING"), None);
         assert_eq!(whole_in_source("pub const N: usize = 12;\n", "N"), Some(12));
         assert_eq!(whole_in_source(source, "ONE"), None);
-        assert_eq!(
-            listed_in_source(source, "LIST"),
-            Some(owned(&["x", "a=b,c", "y"]))
-        );
-        assert_eq!(listed_in_source(source, "MISSING"), None);
-        assert_eq!(
-            listed_in_source("const L: [&str; 1] = [NOWHERE];", "L"),
-            None
-        );
     }
 
     #[test]
@@ -3763,11 +5059,10 @@ mod tests {
             Err(Stop::Refused(m)) if m.ends_with("(trial_in_results)")
         ));
         // A result that exists is refused for its own reason.
-        let folder = scratch("output");
+        let folder = TestFolder::new("output");
         let existing = folder.join("x.json");
         assert!(fs::write(&existing, "").is_ok());
         let exists = check_output(root, &existing, false);
-        let _cleaned = fs::remove_dir_all(&folder);
         assert!(
             matches!(&exists, Err(Stop::Refused(m)) if m.ends_with("(result_exists)")),
             "{:?}",
@@ -3806,28 +5101,6 @@ mod tests {
             load_averages("{ 6.47 11.14 22.88 }"),
             json!([6.47, 11.14, 22.88])
         );
-    }
-
-    /// A folder of its own under the temporary folder, empty, for one test.
-    pub(crate) fn scratch(test: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
-        let _absent = fs::remove_dir_all(&folder);
-        assert!(fs::create_dir_all(&folder).is_ok());
-        folder
-    }
-
-    /// A folder of its own for one test, holding `files`: each a path under it and its text.
-    pub(crate) fn scratch_with(test: &str, files: &[(&str, &str)]) -> PathBuf {
-        let root = scratch(test);
-        for (path, text) in files {
-            let file = root.join(path);
-            let written = file
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&file, text));
-            assert!(written.is_ok(), "{written:?}");
-        }
-        root
     }
 
     fn process(pid: u32, cpu: f64, program: &str) -> Process {
@@ -4056,17 +5329,16 @@ mod tests {
 
     #[test]
     fn a_result_never_replaces_a_file() {
-        let folder = scratch("write-new");
+        let folder = TestFolder::new("write-new");
         let file = folder.join("deeper/result.json");
         assert!(write_new(&file, "one").is_ok());
         assert!(write_new(&file, "two").is_err());
         assert_eq!(fs::read_to_string(&file).ok().as_deref(), Some("one"));
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     #[test]
     fn the_lock_is_taken_once_and_released() {
-        let folder = scratch("lock");
+        let folder = TestFolder::new("lock");
         let file = folder.join("bench.flock");
         let me = std::process::id().to_string();
         let holder = folder.join("bench.flock.pid");
@@ -4089,7 +5361,83 @@ mod tests {
         assert!(!holder.exists());
         assert!(MachineLock::take(&file).is_ok());
         assert!(!holder.exists());
-        let _cleaned = fs::remove_dir_all(&folder);
+    }
+
+    /// The last line of a run that ended well names the bench, then the file of its result.
+    #[test]
+    fn the_last_line_of_a_run_names_its_result() {
+        let root = Path::new("/repository");
+        let home = Path::new("/somewhere/ann");
+        let head = format!("prep-ecs{AFTER_THE_NAME}{RESULT_HEAD}");
+        let line = |written: &Path| result_line("prep-ecs", written, root, Some(home));
+        // Under the root: from it.
+        let relative = Path::new("bench")
+            .join("resultats")
+            .join("P1")
+            .join("prep-ecs.json");
+        assert_eq!(
+            line(&root.join(&relative))
+                .strip_prefix(&head)
+                .map(PathBuf::from),
+            Some(relative)
+        );
+        // Under the home directory: from `"$HOME"`, never the home itself.
+        let mine = line(&home.join("results").join("x.json"));
+        assert!(mine.starts_with(&format!("{head}\"$HOME\"/")), "{mine}");
+        assert!(!mine.contains("/somewhere/ann"), "{mine}");
+        // Absolute, out of them: its personal paths hidden, quoted as one word.
+        if let Ok(real) = env::var("HOME")
+            && Path::new(&real).parent().is_some()
+        {
+            let elsewhere = line(&Path::new(&real).join("elsewhere.json"));
+            assert!(!elsewhere.contains(&real), "{elsewhere}");
+            assert!(
+                elsewhere.ends_with("'<home>/elsewhere.json'"),
+                "{elsewhere}"
+            );
+        }
+    }
+
+    /// A bench named as its program runs; one named otherwise is refused (2), by both names.
+    #[test]
+    fn a_bench_is_named_as_its_program() {
+        let program = Path::new("target").join("debug").join("prep-ecs");
+        assert!(named_as_its_program("prep-ecs", &program).is_ok());
+        assert!(named_as_its_program("prep-ecs", &program.with_extension("exe")).is_ok());
+        match named_as_its_program("prep-ecs-2", &program) {
+            Err(Stop::Usage(message)) => {
+                assert!(message.contains("`prep-ecs-2`"), "{message}");
+            }
+            _ => panic!("a bench named otherwise than its program is refused (2)"),
+        }
+    }
+
+    /// The machine seen free is left free, and its holder file untouched; held, it is refused as
+    /// a second take is, the holder named.
+    #[test]
+    fn the_machine_is_seen_free_or_held() {
+        let folder = TestFolder::new("lock-free");
+        let file = folder.join("bench.flock");
+        let holder = folder.join("bench.flock.pid");
+        assert!(machine_free(&file).is_ok());
+        assert!(!holder.exists());
+        assert!(
+            machine_free(&file).is_ok(),
+            "the lock seen free is not kept"
+        );
+        {
+            let held = MachineLock::take(&file);
+            assert!(held.is_ok());
+            match machine_free(&file) {
+                Err(Stop::Refused(message)) => {
+                    assert!(message.ends_with("(machine_locked)"), "{message}");
+                    let me = std::process::id();
+                    assert!(message.contains(&format!("process {me}")), "{message}");
+                }
+                _ => panic!("a held machine is refused"),
+            }
+        }
+        assert!(machine_free(&file).is_ok());
     }
 
     /// A lock dropped is released, even while another process shares its open file: what a
@@ -4099,7 +5447,7 @@ mod tests {
     fn a_lock_dropped_is_released_while_another_process_shares_its_file() {
         use std::process::Stdio;
 
-        let folder = scratch("lock-shared");
+        let folder = TestFolder::new("lock-shared");
         let file = folder.join("bench.flock");
         let Ok(held) = MachineLock::take(&file) else {
             panic!("the lock is taken");
@@ -4122,7 +5470,6 @@ mod tests {
         assert!(sharer.wait().is_ok());
         assert!(again.is_ok(), "the lock dropped is taken again");
         drop(again);
-        let _cleaned = fs::remove_dir_all(&folder);
     }
 
     /// The lock of the machine is in the temporary folder the system gives, whatever the
@@ -4453,9 +5800,14 @@ mod tests {
 
     #[test]
     fn the_tree_of_a_process_is_it_and_all_it_started() {
-        let with_parent = |pid, ppid| Process {
+        let with_parent = |pid, ppid| Lineage {
+            start: ProcessStart {
+                pid,
+                started: String::new(),
+            },
             ppid,
-            ..process(pid, 0.0, "x")
+            raw_ppid: ppid,
+            created: None,
         };
         // Listed in no order of parents: a grandchild before its parent.
         let listing = [
@@ -4472,6 +5824,353 @@ mod tests {
         assert_eq!(tree_below(&listing, 60), BTreeSet::from([60]));
         // Ended: nothing to stop.
         assert!(tree_below(&listing, 99).is_empty());
+    }
+
+    /// A start as `ps` writes it in the C locale and in UTC: a day of one digit is padded with a
+    /// space.
+    const LISTED_START: &str = "Sat Dec  5 13:40:01 2026";
+
+    #[test]
+    fn a_line_of_the_load_gives_a_program_with_spaces() {
+        let read = parsed("  42     1   0.5 /Applications/My Tool.app/tool --flag\n\n7 0 0.0 sh\n");
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let fields: Vec<_> = read
+            .unwrap_or_default()
+            .iter()
+            .map(|p| (p.pid, p.ppid, p.program.clone()))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                (42, 1, "/Applications/My Tool.app/tool --flag".to_owned()),
+                (7, 0, "sh".to_owned()),
+            ]
+        );
+        assert!(parsed("42 1 x sh").is_err());
+        assert!(parsed("x 1 0.5 sh").is_err());
+    }
+
+    #[test]
+    fn a_line_of_the_lineage_gives_its_whole_start() {
+        let read = ProcessList::from_listing(&format!(
+            "  42     1 {LISTED_START}  \n\n7 0 Sat Dec 12 01:02:03 2026\n"
+        ));
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let starts: Vec<_> = read
+            .map(|list| list.members)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| (p.start.pid, p.ppid, p.start.started))
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                (42, 1, "Sat Dec 5 13:40:01 2026".to_owned()),
+                (7, 0, "Sat Dec 12 01:02:03 2026".to_owned()),
+            ]
+        );
+        // A line without its start, or whose number is not one, does not read.
+        assert!(ProcessList::from_listing("42 1").is_err());
+        assert!(ProcessList::from_listing("x 1 Sat Dec 5 13:40:01 2026").is_err());
+    }
+
+    #[test]
+    fn a_number_listed_again_with_another_start_is_not_as_seen() {
+        let first = ProcessList::from_listing(&format!(
+            "10 1 {LISTED_START}\n\
+             42 10 {LISTED_START}\n\
+             43 10 {LISTED_START}\n"
+        ));
+        assert!(first.is_ok(), "{:?}", first.as_ref().err());
+        let seen = first.map(|list| list.tree_below(10)).unwrap_or_default();
+        assert_eq!(seen.iter().map(|p| p.pid).collect::<Vec<_>>(), [10, 42, 43]);
+        // 42 ended and its number went to another program, started later, whose parent is not in
+        // the tree; 43 ended.
+        let again = ProcessList::from_listing(&format!(
+            "10 1 {LISTED_START}\n\
+             42 1 Sat Dec  5 13:40:02 2026\n"
+        ));
+        assert!(again.is_ok(), "{:?}", again.as_ref().err());
+        let kept = again
+            .map(|list| list.still_as_seen(&seen))
+            .unwrap_or_default();
+        assert_eq!(kept.iter().map(|p| p.pid).collect::<Vec<_>>(), [10]);
+    }
+
+    /// The members of the Windows listing `listing` ([`windows_list`]), none when it does not
+    /// read, its reading said by the test.
+    fn windows_members(listing: &str) -> Vec<Lineage> {
+        let read = windows_list(listing);
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        read.map(|list| list.members).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_parent_created_after_its_child_is_not_its_parent_on_windows() {
+        // 20 ended, and its number went to a later process: its child 30 keeps the number 20 as
+        // its parent, which the system still writes. 40 is a true child of 10.
+        let read = windows_members("900\r\n10 4 100\r\n20 4 300\r\n30 20 200\r\n40 10 150\r\n");
+        assert_eq!(tree_below(&read, 20), BTreeSet::from([20]));
+        assert_eq!(tree_below(&read, 10), BTreeSet::from([10, 40]));
+        assert_eq!(
+            read.iter()
+                .map(|p| (p.start.started.as_str(), p.raw_ppid))
+                .collect::<Vec<_>>(),
+            [("100", 4), ("300", 4), ("200", 20), ("150", 10)]
+        );
+        assert!(windows_list("900\n10 4").is_err());
+        assert!(windows_list("900\n10 4 100 extra").is_err());
+        assert!(windows_list("not a time\n10 4 100").is_err());
+        assert_eq!(
+            windows_list("900\n10 4 100").map(|list| list.read_at),
+            Ok(Some(900))
+        );
+    }
+
+    #[test]
+    fn a_mark_of_the_order_of_the_bytes_does_not_hide_the_time_of_the_reading_on_windows() {
+        let read = windows_list("\u{feff}900\r\n10 4 100\r\n40 10 150\r\n");
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let read = read.ok();
+        assert_eq!(read.as_ref().and_then(ProcessList::read_at), Some(900));
+        assert_eq!(
+            tree_below(&read.map(|list| list.members).unwrap_or_default(), 10),
+            BTreeSet::from([10, 40])
+        );
+    }
+
+    #[test]
+    fn a_time_of_creation_not_given_never_unlinks_a_parent_on_windows() {
+        // 4 has no time (0): its child 10 keeps it. 20 has no time: its parent 10 keeps it, even
+        // created later than the 0 it reads.
+        let read = windows_members("900\n4 0 0\n10 4 100\n20 10 0\n");
+        assert_eq!(tree_below(&read, 4), BTreeSet::from([4, 10, 20]));
+    }
+
+    /// Fixed (test): how many fields Linux writes on a line of `/proc/<pid>/stat`
+    /// (`proc_pid_stat(5)`, up to `exit_code`, field 52).
+    const STAT_FIELDS: usize = 52;
+
+    /// The `stat` file of the process `pid`, child of `ppid`, started at the tick `start`, its
+    /// program named `name`, as Linux writes it: [`STAT_FIELDS`] fields, the start the 22nd.
+    fn stat_text(pid: u32, name: &str, ppid: u32, start: u64) -> String {
+        let mut fields = vec![pid.to_string(), format!("({name})"), "S".to_owned()];
+        fields.push(ppid.to_string());
+        while fields.len() < START_FIELD - 1 {
+            fields.push("0".to_owned());
+        }
+        fields.push(start.to_string());
+        while fields.len() < STAT_FIELDS {
+            fields.push("0".to_owned());
+        }
+        fields.join(" ") + "\n"
+    }
+
+    #[test]
+    fn a_stat_file_is_read_from_the_last_parenthesis_of_its_name() {
+        let read = stat_lineage(stat_text(42, "my ) (odd) S 9 9 prog", 7, 123_456).as_bytes());
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let read = read.map(|p| (p.start.pid, p.ppid, p.start.started));
+        assert_eq!(read, Ok((42, 7, "123456".to_owned())));
+        assert!(stat_lineage(b"42 (cut) S 7").is_err());
+        assert!(stat_lineage(b"no name at all").is_err());
+        assert!(stat_lineage(b"42 ) S (").is_err());
+    }
+
+    /// The `stat` line of [`stat_text`], the program named by bytes that are not text.
+    fn stat_bytes_not_text(pid: u32, ppid: u32, start: u64) -> Vec<u8> {
+        stat_text(pid, "a\u{1}b", ppid, start)
+            .into_bytes()
+            .into_iter()
+            .map(|byte| if byte == 1 { NOT_TEXT_BYTE } else { byte })
+            .collect()
+    }
+
+    /// Fixed (test): a byte that never opens nor continues a character of UTF-8.
+    const NOT_TEXT_BYTE: u8 = 0xFF;
+
+    #[test]
+    fn a_stat_line_whose_name_is_not_text_is_read() {
+        let line = stat_bytes_not_text(42, 7, 99);
+        assert!(std::str::from_utf8(&line).is_err());
+        let read = stat_lineage(&line).map(|p| (p.start.pid, p.ppid, p.start.started));
+        assert_eq!(read, Ok((42, 7, "99".to_owned())));
+    }
+
+    #[test]
+    fn the_processes_of_a_proc_folder_are_read_from_their_stat_files() {
+        let folder = TestFolder::with(
+            "proc-lineage",
+            &[
+                ("1/stat", &stat_text(1, "init", 0, 1)),
+                ("42/stat", &stat_text(42, "cargo", 1, 500)),
+                ("43/stat", &stat_text(43, "rust c", 42, 501)),
+                ("self/stat", &stat_text(43, "rust c", 42, 501)),
+                ("meminfo", "not a process"),
+            ],
+        );
+        // A folder of a process that ended before its file was read.
+        let ended = fs::create_dir_all(folder.join("44"));
+        assert!(ended.is_ok(), "{ended:?}");
+        // A program named by bytes that are not text.
+        let odd = fs::create_dir_all(folder.join("45"))
+            .and_then(|()| fs::write(folder.join("45/stat"), stat_bytes_not_text(45, 43, 502)));
+        assert!(odd.is_ok(), "{odd:?}");
+        let read = proc_lineage(&folder);
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let read = read.unwrap_or_default();
+        assert_eq!(tree_below(&read, 42), BTreeSet::from([42, 43, 45]));
+        let mut starts: Vec<_> = read.iter().map(|p| p.start.started.clone()).collect();
+        starts.sort();
+        assert_eq!(starts, ["1", "500", "501", "502"]);
+    }
+
+    #[test]
+    fn a_list_that_does_not_hold_this_process_is_unreadable() {
+        let empty = ProcessList::from_listing("").and_then(|list| list.holding(7));
+        assert!(empty.is_err());
+        let without = ProcessList::from_listing(&format!("10 1 {LISTED_START}\n"))
+            .and_then(|list| list.holding(7));
+        assert!(without.is_err());
+        let with = ProcessList::from_listing(&format!("10 1 {LISTED_START}\n7 1 {LISTED_START}\n"))
+            .and_then(|list| list.holding(7));
+        assert!(with.is_ok());
+    }
+
+    #[test]
+    fn the_children_of_given_parents_are_born_of_them() {
+        let read = ProcessList::from_listing(&format!(
+            "10 1 {LISTED_START}\n42 10 {LISTED_START}\n43 42 {LISTED_START}\n50 1 {LISTED_START}\n"
+        ));
+        assert!(read.is_ok(), "{:?}", read.as_ref().err());
+        let born = read
+            .map(|list| list.born_of(&BTreeSet::from([10, 50])))
+            .unwrap_or_default();
+        assert_eq!(born.iter().map(|p| p.pid).collect::<Vec<_>>(), [42]);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn two_readings_give_a_running_process_the_same_start() {
+        let first = ProcessList::read();
+        assert!(first.is_ok(), "{:?}", first.as_ref().err());
+        let seen = first
+            .map(|list| list.tree_below(std::process::id()))
+            .unwrap_or_default();
+        assert!(seen.iter().any(|p| p.pid == std::process::id()));
+        let again = ProcessList::read();
+        assert!(again.is_ok(), "{:?}", again.as_ref().err());
+        let kept = again
+            .map(|list| list.still_as_seen(&seen))
+            .unwrap_or_default();
+        assert!(kept.iter().any(|p| p.pid == std::process::id()));
+    }
+
+    /// Fixed (test): how long the program a test leaves holding an output sleeps, in seconds: far
+    /// past any reading that does not wait for it, so that still running it proves the reading
+    /// did not wait. Stopped by the test once it looked. Written here, not taken from the
+    /// `LEFT_RUNNING_SECONDS` of the tests of `xtask`: `xtask` depends on this crate, never the
+    /// other way, so this crate cannot reach it.
+    #[cfg(unix)]
+    const HOLDER_SLEEP_SECONDS: u64 = 120;
+
+    /// Fixed (test): the longest the test waits for the reading: only the bound of a defect, far
+    /// above a reading that does not wait for the holder and far below its sleep, so that a
+    /// reading that waits for it fails at once, not when the holder ends.
+    #[cfg(unix)]
+    const READING_DEFECT_WAIT: Duration = Duration::from_secs(30);
+
+    /// The output of a program is read once the program ended, even while a program it left
+    /// running holds that output, as a program started by another thread holds a pipe it
+    /// inherited: proved by a condition, the holder still running when the reading answers, not
+    /// by a duration; a reading that waits for the holder fails at the bound of a defect.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_holding_the_output_does_not_hold_its_reading() {
+        let folder = TestFolder::new("holder");
+        let number = folder.join("holder");
+        let (done, ended) = std::sync::mpsc::channel();
+        let given = number.clone();
+        let reading = thread::spawn(move || {
+            let _sent = done.send(output_through_file(
+                "sh",
+                Command::new("sh")
+                    .arg("-c")
+                    .arg(format!(
+                        "echo listed; sleep {HOLDER_SLEEP_SECONDS} & echo $! > \"$1\""
+                    ))
+                    .arg("sh")
+                    .arg(&given),
+            ));
+        });
+        let read = ended.recv_timeout(READING_DEFECT_WAIT);
+        let holder = fs::read_to_string(&number).unwrap_or_default();
+        let holder = holder.trim();
+        let signalled = |signal: &str| {
+            !holder.is_empty()
+                && Command::new("kill")
+                    .args([signal, "--", holder])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+        };
+        let still_running = signalled("-0");
+        let _stopped = signalled("-KILL");
+        // The holder stopped, a reading that waited for it ends: the thread is not left behind.
+        let _joined = reading.join();
+        assert!(
+            !holder.is_empty(),
+            "the program wrote no number of its holder"
+        );
+        assert_eq!(
+            read.ok(),
+            Some(Ok("listed".to_owned())),
+            "the reading did not answer within {READING_DEFECT_WAIT:?}"
+        );
+        assert!(
+            still_running,
+            "the reading waited for the program that held the output"
+        );
+    }
+
+    /// A program that fails through files is said with its status and its error stream, in the
+    /// form of a reading through pipes.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_read_through_files_says_the_error_stream() {
+        let failing = output_through_file(
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
+    }
+
+    /// A temporary folder that takes no file sends the reading back to pipes: the output and
+    /// the error stream of the program are read all the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_file_reads_through_pipes() {
+        let folder = TestFolder::new("no-file");
+        let missing = folder.join("missing");
+        let printed = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo listed"]),
+        );
+        let failing = output_through_file_in(
+            &missing,
+            "sh",
+            Command::new("sh").args(["-c", "echo refused >&2; exit 3"]),
+        );
+        assert_eq!(printed, Ok("listed".to_owned()));
+        assert!(
+            failing.as_ref().is_err_and(|e| e.ends_with(": refused")),
+            "{failing:?}"
+        );
     }
 
     #[test]

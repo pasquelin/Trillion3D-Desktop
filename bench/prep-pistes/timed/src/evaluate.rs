@@ -8,7 +8,9 @@ use crate::curves::{Forms, IN, Kind, OUT, Rate, Shape, TickForm};
 use crate::eval::{
     self, Common, Reading, Seconds, bezier_parameter, bezier_residual, seconds_place, ticks_place,
 };
-use crate::params::Params;
+use crate::fields;
+use crate::params::TrackParams;
+use bench_runner::ParamsReader;
 use bench_runner::SplitMix64;
 use bench_runner::timing::{self, Call, Timed};
 use serde_json::{Value, json};
@@ -27,9 +29,9 @@ pub const FORMS: [Form; 3] = [Form::Ticks, Form::F32, Form::F64];
 impl Form {
     pub fn name(self) -> &'static str {
         match self {
-            Form::Ticks => "ticks",
-            Form::F32 => "f32-seconds",
-            Form::F64 => "f64-seconds",
+            Form::Ticks => fields::TICKS,
+            Form::F32 => fields::F32_SECONDS,
+            Form::F64 => fields::F64_SECONDS,
         }
     }
 }
@@ -209,7 +211,7 @@ fn agreement(
     seed: u64,
 ) -> Value {
     let (shape, k) = (&data.shape, data.shape.keys);
-    let mut rng = SplitMix64::labelled(seed, "agreement");
+    let mut rng = SplitMix64::labelled(seed, fields::AGREEMENT);
     let (mut f32s, mut f64s) = (Agreement::default(), Agreement::default());
     let mut residual = 0.0f32;
     let mut cursor = 0;
@@ -243,24 +245,23 @@ fn agreement(
     json!({
         "images_checked": frames,
         "values_checked_per_form": frames * shape.curves() as u64,
-        "f32-seconds": f32s.to_json(),
-        "f64-seconds": f64s.to_json(),
+        fields::F32_SECONDS: f32s.to_json(),
+        fields::F64_SECONDS: f64s.to_json(),
         "bezier_largest_residual": if shape.kinds.contains(&Kind::Bezier) { json!(residual) } else { Value::Null },
     })
 }
 
-pub fn run(p: &Params) -> Result<Value, String> {
-    let curves = p.count("curves")?;
-    let keys = p.count("keys")?;
-    let kinds = p.kinds("kinds")?;
-    let readings = p.readings("readings")?;
-    let curve_rates = p.rates("curve_rates")?;
-    let frame_rate = p.rate("frame_rate")?;
-    let seconds = p.whole("seconds")?;
-    let bezier_steps = u32::try_from(p.whole("bezier_steps")?)
-        .map_err(|_| "the parameter bezier_steps is too large".to_owned())?;
-    let check_frames = p.whole("check_frames")?;
-    let seed = p.whole("seed")?;
+pub fn run(p: &ParamsReader) -> Result<Value, String> {
+    let curves = p.count(fields::CURVES)?;
+    let keys = p.count(fields::KEYS)?;
+    let kinds = p.kinds(fields::KINDS)?;
+    let readings = p.readings(fields::READINGS)?;
+    let curve_rates = p.rates(fields::CURVE_RATES)?;
+    let frame_rate = p.rate(fields::FRAME_RATE)?;
+    let seconds = p.whole(fields::SECONDS)?;
+    let bezier_steps = p.whole_u32(fields::BEZIER_STEPS)?;
+    let check_frames = p.whole(fields::CHECK_FRAMES)?;
+    let seed = p.whole(fields::SEED)?;
     let protocol = p.protocol()?;
     if u32::try_from(keys).is_err() {
         return Err(format!("{keys} keys: a cursor is a u32"));
@@ -318,7 +319,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
                     pass,
                 });
             }
-            let timed = timing::measure("prep-pistes-timed", &mut cases, protocol, &label)?;
+            let timed = timing::measure(env!("CARGO_PKG_NAME"), &mut cases, protocol, &label)?;
             drop(cases);
 
             // The sequential reading against the random one at its last image: the same bits.
@@ -337,7 +338,7 @@ pub fn run(p: &Params) -> Result<Value, String> {
                         .count();
                     sequential_equals_random.insert(
                         form.name().into(),
-                        json!({ "image": play.last, "values_differing": differing }),
+                        json!({ "image": play.last, fields::VALUES_DIFFERING: differing }),
                     );
                 }
             }
@@ -345,32 +346,32 @@ pub fn run(p: &Params) -> Result<Value, String> {
                 .iter()
                 .zip(timed)
                 .map(|((form, reading), mut entry)| {
-                    entry["form"] = json!(form.name());
-                    entry["reading"] = json!(reading.name());
+                    entry[fields::FORM] = json!(form.name());
+                    entry[fields::READING] = json!(reading.name());
                     entry
                 })
                 .collect();
             groups.push(json!({
-                "curve_rate": rate.text(),
-                "kind": kind.name(),
-                "last_tick": data.shape.last_tick(),
-                "cases": cases,
-                "agreement": agreement(&data, &c, frame_rate, images, check_frames, seed),
-                "sequential_equals_random": sequential_equals_random,
+                fields::CURVE_RATE: rate.text(),
+                fields::KIND: kind.name(),
+                fields::LAST_TICK: data.shape.last_tick(),
+                fields::CASES: cases,
+                fields::AGREEMENT: agreement(&data, &c, frame_rate, images, check_frames, seed),
+                fields::SEQUENTIAL_EQUALS_RANDOM: sequential_equals_random,
             }));
         }
     }
     Ok(json!({
-        "clock_step_ns": clock_step_ns,
-        "clock_step_changes": changes,
-        "curves": curves,
-        "keys": keys,
-        "frame_rate": frame_rate.text(),
-        "seconds": seconds,
+        fields::CLOCK_STEP_NS: clock_step_ns,
+        fields::CLOCK_STEP_CHANGES: changes,
+        fields::CURVES: curves,
+        fields::KEYS: keys,
+        fields::FRAME_RATE: frame_rate.text(),
+        fields::SECONDS: seconds,
         "images": images,
-        "bezier_steps": bezier_steps,
-        "data_ranges": crate::curves::data_ranges(),
-        "groups": groups,
+        fields::BEZIER_STEPS: bezier_steps,
+        fields::DATA_RANGES: crate::curves::data_ranges(),
+        fields::GROUPS: groups,
     }))
 }
 

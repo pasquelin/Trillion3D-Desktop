@@ -26,6 +26,7 @@
 //! while the poster takes from it. Under the noise, point 5 cannot pay at a post; past it, it may, and only
 //! the head against the reference, point 5 coded, tells its share.
 
+use crate::fields;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -35,8 +36,8 @@ use std::time::Instant;
 use serde_json::json;
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
-    AttachedId, AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, ExclusiveTask,
-    FrameTask, GraphSlot, NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, Scheduler,
+    AttachedId, AttachedRole, AttachedThread, Band, ExclusiveOutcome, ExclusiveTask, FrameTask,
+    GraphSlot, NodeKind, NodeSpec, OrderConstraint, PlanInput, RunInput, Scheduler,
     SchedulerConfig, TaskContext, TaskFault, TaskKind, TaskPayload, TaskSettings, WorkPlan,
 };
 use t3dd_topology::CpuTopology;
@@ -47,6 +48,9 @@ use crate::common::{
     self, Lots, Played, count, counted, counted_at, per_unit, refused_lot, spin_until,
 };
 use crate::pump::PumpOutcome as _;
+
+/// The refusal of a conductor attached without a place among the participants.
+const NO_PLACE: &str = "the conductor has no place of participant";
 
 /// The task of the bench's posts: it counts itself.
 static COUNT_POSTED: TaskKind = TaskKind {
@@ -84,9 +88,9 @@ impl Path {
     /// Its name, in the settings and the result.
     pub fn name(self) -> &'static str {
         match self {
-            Path::BoundNodes => "bound-nodes",
-            Path::InboxWaiting => "inbox-waiting",
-            Path::InboxAway => "inbox-away",
+            Path::BoundNodes => fields::BOUND_NODES,
+            Path::InboxWaiting => fields::INBOX_WAITING,
+            Path::InboxAway => fields::INBOX_AWAY,
         }
     }
 }
@@ -177,10 +181,8 @@ pub fn play(path: Path, bound: &Bound, topology: &CpuTopology) -> Result<Played,
     let config = config(path, bound);
     let scheduler = common::started(&config, topology, bound.workers, path.name())?;
     let written = format!("{config:?}");
-    let played = scheduler
-        .attach_current_thread(AttachedRole::Main, CoreOccupancy::DuringFrame)
-        .map_err(|e| format!("attaching the conductor: {e}"))
-        .and_then(|conductor| match path {
+    let played =
+        common::attach_conductor(&scheduler, AttachedRole::Main).and_then(|conductor| match path {
             Path::BoundNodes => bound_nodes(&scheduler, conductor, bound, written),
             Path::InboxWaiting | Path::InboxAway => {
                 inbox_posts(&scheduler, conductor, path, bound, written)
@@ -199,9 +201,7 @@ fn bound_nodes(
     bound: &Bound,
     scheduler_config: String,
 ) -> Result<Played, String> {
-    let me = conductor
-        .id()
-        .ok_or("the conductor has no place of participant")?;
+    let me = conductor.id().ok_or(NO_PLACE)?;
     let mut nodes = Vec::new();
     for _ in 0..bound.nodes {
         // The free node of the pair, at this place of the graph.
@@ -255,7 +255,7 @@ fn bound_nodes(
         table: json!({
             "pairs": bound.nodes,
             "runs_per_lot": bound.rounds,
-            "workers": bound.workers,
+            fields::WORKERS: bound.workers,
         }),
         scheduler_config,
     })
@@ -440,9 +440,7 @@ fn inbox_posts(
     bound: &Bound,
     scheduler_config: String,
 ) -> Result<Played, String> {
-    let to = conductor
-        .id()
-        .ok_or("the conductor has no place of participant")?;
+    let to = conductor.id().ok_or(NO_PLACE)?;
     let hold = match path {
         Path::InboxWaiting => Some(common::install(
             scheduler,
@@ -495,7 +493,7 @@ fn inbox_posts(
         table: json!({
             "posts_per_lot": bound.posts,
             "untimed_first_post": first_post,
-            "workers": bound.workers,
+            fields::WORKERS: bound.workers,
             "conductor": match path {
                 Path::InboxWaiting => "waits for a run held open, spinning, woken by an untimed first post",
                 _ => "away from the scheduler, waiting on a condition variable of the system",
@@ -509,12 +507,12 @@ fn inbox_posts(
 pub fn run(params: &ParamsReader) -> Result<serde_json::Value, String> {
     let paths = common::paths_of(params, Path::ALL, Path::name)?;
     let bound = Bound {
-        workers: common::narrow(params, "workers")?,
-        nodes: common::narrow(params, "nodes")?,
-        rounds: params.whole("rounds")?,
-        posts: common::narrow(params, "posts")?,
+        workers: params.whole_u32(fields::WORKERS)?,
+        nodes: params.whole_u32(fields::NODES)?,
+        rounds: params.whole(fields::ROUNDS)?,
+        posts: params.whole_u32(fields::POSTS)?,
         lots: Lots::read(params)?,
-        pump_budget_ns: params.whole("pump_budget_ns")?,
+        pump_budget_ns: params.whole(fields::PUMP_BUDGET_NS)?,
     };
     let changes = common::clock_step_changes(params)?;
     let topology = common::machine()?;

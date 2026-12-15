@@ -8,6 +8,7 @@ mod host;
 mod lots;
 mod outputs;
 mod reserves;
+mod rest;
 mod settings;
 mod simulated;
 mod wait;

@@ -5,7 +5,7 @@
 //! From the root of the repository:
 //!
 //! ```text
-//! cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- [--trial] [--output <file>]
+//! cargo run --locked --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur -- [--trial] [--output <file>]
 //! ```
 //!
 //! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
@@ -27,33 +27,43 @@
 //!   the main one (`SECOND_PASS_OUTPUT`);
 //! - it applies the demand's rules to what was measured (`rules.rs`).
 
+// The candidates of part D, one file for both.
+#[path = "../probe/src/candidates.rs"]
+mod candidates;
 // The probe's conversion of a count of a `Duration`, one file for both.
 #[path = "../probe/src/count.rs"]
 mod count;
+// The fields of the probe's parts that the rules read, one file for both.
+#[path = "../probe/src/fields.rs"]
+mod fields;
+// The names of the runs of part A, one file for both.
+#[path = "../probe/src/mixes.rs"]
+mod mixes;
 mod params;
+// The percentiles of a summary, one file for both.
+#[path = "../probe/src/percentiles.rs"]
+mod percentiles;
+// The options the command gives the probe, one file for both.
+#[path = "../probe/src/probe_options.rs"]
+mod probe_options;
 mod rules;
 mod weight;
 
 use bench_runner::{
-    Bench, Context, PINNED_RELEASE, SplitMix64, Stop, output_of, recorded_versions, text_in,
+    Bench, CheckedBuild, Context, SplitMix64, Stop, TimedProgram, named_level, recorded_versions,
+    text_in,
 };
 use params::{PREFIX, Params, Run};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitCode};
 use std::time::{Duration, Instant};
 
-/// The folder of the measured program, relative to the root, and its build folder.
-const PROBE: &str = "bench/prep-ordonnanceur/probe";
-const PROBE_BUILD: &str = "target/bench/prep-ordonnanceur-probe";
-const PROBE_PROGRAM: &str = "prep-ordonnanceur-probe";
-/// The level of the measuring machine (the demand: `-C target-cpu=apple-m2`).
-const PROBE_CPU: &str = "apple-m2";
-
-/// A failure on `path`.
-fn failed(path: &Path, error: impl std::fmt::Display) -> Stop {
-    Stop::Failed(format!("{}: {error}", path.display()))
-}
+/// The measured program: its folder, its build folder and its name.
+const PROBE_BUILD: TimedProgram<'static> = bench_runner::timed_program!("probe", &[]);
+/// The folder of the measured program, relative to the root, and its name.
+const PROBE: &str = PROBE_BUILD.folder;
+const PROBE_PROGRAM: &str = PROBE_BUILD.program;
 
 /// The programs the bench runs and measures, as `ps` names them.
 const MEASURED_PROGRAMS: &[&str] = &[PROBE_PROGRAM, "prep-ordonnanceur-weight"];
@@ -64,19 +74,19 @@ const WANTED: [&str; 17] = [
     "objc2-foundation",
     "objc2",
     "sysctl",
-    "rayon-core",
-    "chili",
-    "crossbeam-deque",
+    fields::RAYON_CORE,
+    fields::CHILI,
+    fields::CROSSBEAM_DEQUE,
     "crossbeam-queue",
     "crossbeam-utils",
     "crossbeam-epoch",
     "stats_alloc",
     "serde_json",
     "libc",
-    "forte",
+    fields::FORTE,
     "bevy_tasks",
     "async-executor",
-    "st3",
+    fields::ST3,
 ];
 
 #[derive(Default)]
@@ -84,6 +94,9 @@ struct PrepOrdonnanceur {
     params: Option<Params>,
     versions: Value,
     toolchain: Value,
+    /// The build of the probe, as a line that runs again from the root: built for the host and
+    /// at the level read in the build.
+    probe_build: Option<String>,
     energy_at_build: Value,
 }
 
@@ -91,55 +104,51 @@ fn main() -> ExitCode {
     bench_runner::main(&mut PrepOrdonnanceur::default())
 }
 
-/// A command of the bench, from the root of the repository: what `before` sets or types, then
-/// the command of a measure, written once.
-macro_rules! launch {
-    ($before:literal) => {
-        concat!(
-            $before,
-            "cargo run --manifest-path bench/prep-ordonnanceur/Cargo.toml --target-dir target/bench/prep-ordonnanceur --"
+const MAIN_OUTPUT: &str = bench_runner::result_file!("P1");
+/// The result of the remeasure on a calm machine, and the reference of the speed probe.
+const CALM_OUTPUT: &str = bench_runner::result_file!("P1", "-calme");
+/// The result of the second half of part E, the low power mode on (E2 alone), beside the main one.
+const LOW_POWER_OUTPUT: &str = bench_runner::result_file!("P1", "-basse-consommation");
+/// The result of the second pass alone (C4, C5 and D2nd), beside the main one: the main result
+/// was measured before it (the demand, « Seconde passe (2026-11-18) »).
+const SECOND_PASS_OUTPUT: &str = bench_runner::result_file!("P1", "-tour2");
+
+/// What the command of `run` sets or types before the line of the tool
+/// (`bench_runner::launch_line`): the low power mode on, E2 alone; the second pass alone (C4, C5
+/// and D2nd); the remeasures before the gate of `ordonnanceur.md` (§3.25, §12), each by its name
+/// in `RUN`: on a calm machine (A with its service series and the speed probe, A5, B, B4 with its
+/// two methods, C with its fitting series, D); a launch already bridled, the maintainer typing
+/// `taskpolicy` before `cargo`, never the bench; E2 again, on mains power.
+fn run_command(run: Run) -> String {
+    let parts = || {
+        format!(
+            "{PREFIX}{}={} ",
+            params::PARTS_SETTING,
+            params::parts_of(run)
         )
     };
+    let named = || format!("{PREFIX}{}={} ", params::RUN_SETTING, params::run_name(run));
+    match run {
+        Run::Main => String::new(),
+        Run::LowPower | Run::SecondPass => parts(),
+        Run::Calm | Run::LowPowerOnMains => named(),
+        Run::BridledUtility => format!("{}taskpolicy -c utility ", named()),
+        Run::BridledBackground => format!("{}taskpolicy -b ", named()),
+    }
 }
 
-/// The command of a measure.
-const LAUNCH: &str = launch!("");
-const MAIN_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur.json";
-/// The command of the second half of part E, the low power mode on: E2 alone, and its own
-/// result beside the main one.
-const LOW_POWER_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=E2 ");
-const LOW_POWER_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-basse-consommation.json";
-/// The command of the second pass alone (C4, C5 and D2nd), and its own result beside the main
-/// one: the main result was measured before it (the demand, « Seconde passe (2026-11-18) »).
-const SECOND_PASS_LAUNCH: &str = launch!("T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd ");
-const SECOND_PASS_OUTPUT: &str = "bench/resultats/P1/prep-ordonnanceur-tour2.json";
-
-/// The command and the result of `run`. The remeasures before the gate of `ordonnanceur.md`
-/// (§3.25, §12) each have theirs: on a calm machine (A with its service series and the speed
-/// probe, A5, B, B4 with its two methods, C with its fitting series, D); a launch already
-/// bridled, the maintainer typing `taskpolicy` before `cargo`, never the bench; E2 again, on
-/// mains power.
-fn run_command(run: Run) -> (&'static str, &'static str) {
+/// The result of `run`: each remeasure has its own.
+fn run_output(run: Run) -> &'static str {
     match run {
-        Run::Main => (LAUNCH, MAIN_OUTPUT),
-        Run::LowPower => (LOW_POWER_LAUNCH, LOW_POWER_OUTPUT),
-        Run::SecondPass => (SECOND_PASS_LAUNCH, SECOND_PASS_OUTPUT),
-        Run::Calm => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=calm "),
-            "bench/resultats/P1/prep-ordonnanceur-calme.json",
-        ),
-        Run::BridledUtility => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility "),
-            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-utility.json",
-        ),
-        Run::BridledBackground => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b "),
-            "bench/resultats/P1/prep-ordonnanceur-bride-au-lancement-background.json",
-        ),
-        Run::LowPowerOnMains => (
-            launch!("T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains "),
-            "bench/resultats/P1/prep-ordonnanceur-basse-consommation-secteur.json",
-        ),
+        Run::Main => MAIN_OUTPUT,
+        Run::LowPower => LOW_POWER_OUTPUT,
+        Run::SecondPass => SECOND_PASS_OUTPUT,
+        Run::Calm => CALM_OUTPUT,
+        Run::BridledUtility => bench_runner::result_file!("P1", "-bride-au-lancement-utility"),
+        Run::BridledBackground => {
+            bench_runner::result_file!("P1", "-bride-au-lancement-background")
+        }
+        Run::LowPowerOnMains => bench_runner::result_file!("P1", "-basse-consommation-secteur"),
     }
 }
 
@@ -156,7 +165,7 @@ impl PrepOrdonnanceur {
     /// says so. Under `taskpolicy -b` nothing read tells (the main thread reads interactive, A5):
     /// not verified, the result says so. The bench never bridles anything itself.
     fn bridle_as_wanted(&self, state: &Value, trial: bool) -> Result<(), Stop> {
-        let reads_utility = state["class_of_the_main_thread"] == "utility";
+        let reads_utility = state[fields::CLASS_OF_THE_MAIN_THREAD] == fields::UTILITY;
         let wants_utility = self.run_asked() == Run::BridledUtility;
         if reads_utility == wants_utility {
             return Ok(());
@@ -164,7 +173,7 @@ impl PrepOrdonnanceur {
         let message = match self.run_asked() {
             Run::BridledUtility => format!(
                 "this run measures a launch bridled by `taskpolicy -c utility`, and the main thread of the measured program reads {}: launch it as README.md says (« Remesures »)",
-                state["class_of_the_main_thread"]
+                state[fields::CLASS_OF_THE_MAIN_THREAD]
             ),
             Run::BridledBackground => "this run measures a launch bridled by `taskpolicy -b`, and the main thread of the measured program reads the utility class: `taskpolicy -c utility` was typed instead? launch it as README.md says (« Remesures »)".to_owned(),
             _ => "the main thread of the measured program reads the utility class: the launch is bridled (`taskpolicy -c utility`?), and this run is not the run of a bridled launch; launch it as README.md says".to_owned(),
@@ -172,7 +181,7 @@ impl PrepOrdonnanceur {
         if !trial {
             return Err(Stop::Refused(message));
         }
-        eprintln!("prep-ordonnanceur: trial: {message}");
+        bench_runner::say!("trial: {message}");
         Ok(())
     }
 
@@ -187,8 +196,9 @@ impl PrepOrdonnanceur {
         match probe_reference(context, p, None) {
             Ok(_) => Ok(()),
             Err(why) => Err(Stop::Refused(format!(
-                "this run plays the speed probe against the unbridled reference and the ratio of the levels of cores of the calm result: {why}; replay command 6 first ({}RUN=calm, README.md « Commandes de la mesure »)",
-                params::PREFIX
+                "this run plays the speed probe against the unbridled reference and the ratio of the levels of cores of the calm result: {why}; replay command 6 first ({PREFIX}{}={}, README.md « Commandes de la mesure »)",
+                params::RUN_SETTING,
+                params::run_name(Run::Calm)
             ))),
         }
     }
@@ -199,14 +209,14 @@ impl PrepOrdonnanceur {
     }
 
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params)
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 
     /// Whether the low power mode read in `state` is the one this command measures with; when
     /// not, refused, but for a trial, which goes on and says so. The mode is only read: the
     /// maintainer alone switches it.
     fn low_power_as_wanted(&self, state: &Value, trial: bool) -> Result<(), Stop> {
-        let low_power = state["low_power_mode"] == json!(true);
+        let low_power = state[fields::LOW_POWER_MODE] == json!(true);
         let wants_low_power = self.low_power_command();
         if low_power == wants_low_power {
             return Ok(());
@@ -222,35 +232,9 @@ impl PrepOrdonnanceur {
         if !trial {
             return Err(Stop::Refused(message.to_owned()));
         }
-        eprintln!("prep-ordonnanceur: trial: {message}");
+        bench_runner::say!("trial: {message}");
         Ok(())
     }
-}
-
-/// The arguments of the build of the probe, run in its folder.
-fn probe_build_args() -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(PROBE, PROBE_BUILD),
-        bench_runner::named_level_config(PROBE_CPU),
-        &PINNED_RELEASE,
-        "",
-    )
-}
-
-/// The build of the probe, as a line that runs again from the root of the repository.
-fn replay_probe_build() -> String {
-    bench_runner::replay_in(PROBE, probe_build_args())
-}
-
-fn probe_program(root: &Path) -> PathBuf {
-    bench_runner::released_program(&root.join(PROBE_BUILD), PROBE_PROGRAM)
-}
-
-/// Whether the probe was built as asked: the extensions of the M2, no debug assertions.
-fn built_as_asked(compiled: &Value) -> bool {
-    compiled["target_features"]["bf16"] == json!(true)
-        && compiled["target_features"]["i8mm"] == json!(true)
-        && compiled["debug_assertions"] == json!(false)
 }
 
 /// One launch of the probe: `part` with `args`, under `prefix` (`taskpolicy …`) when given;
@@ -263,7 +247,7 @@ fn probe(
     prefix: &[&str],
 ) -> Result<Value, Stop> {
     let output = context.raw.join(format!("{label}.json"));
-    let program = probe_program(&context.root);
+    let program = PROBE_BUILD.program_path(&context.root);
     let mut command = match prefix.split_first() {
         Some((first, rest)) => {
             let mut c = Command::new(first);
@@ -272,20 +256,22 @@ fn probe(
         }
         None => Command::new(&program),
     };
-    command.arg(part).arg("--output").arg(&output);
+    command
+        .arg(part)
+        .arg(bench_runner::OUTPUT_OPTION)
+        .arg(&output);
     for (name, value) in args {
         command.arg(format!("--{name}")).arg(value);
     }
     let status = command
         .status()
-        .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM}: {e}")))?;
+        .map_err(bench_runner::not_run(PROBE_PROGRAM))?;
     if !status.success() {
         return Err(Stop::Failed(format!(
             "the probe failed on {label} ({status})"
         )));
     }
-    let read = std::fs::read_to_string(&output).map_err(|e| failed(&output, e))?;
-    serde_json::from_str(&read).map_err(|e| Stop::Failed(format!("{label}: {e}")))
+    bench_runner::read_json(&output).map_err(|e| Stop::Failed(format!("{label}: {e}")))
 }
 
 /// The probe's options `(option, setting)`, each given the text of its setting.
@@ -296,6 +282,19 @@ fn forwarded(p: &Params, pairs: &[(&'static str, &str)]) -> Vec<(&'static str, S
         .collect()
 }
 
+/// The settings of the probe's part A in A5 and A5start: those of part A at its slice, no mode nor
+/// thread count, the mix in the utility class alone, without the frame threads alone beside it.
+fn a5_args(p: &Params) -> Vec<(&'static str, String)> {
+    let mut args = placement_args(p, params::A_SLICE_US_SETTING);
+    args.extend([
+        (fields::MODES, String::new()),
+        (fields::THREADS, String::new()),
+        (fields::MIXES, mixes::MIX_UTILITY.to_owned()),
+        (fields::FRAME_ALONE_BESIDE_MIXES, "no".to_owned()),
+    ]);
+    args
+}
+
 /// The settings of the probe's part A, but the modes, the thread counts, the mixes, the
 /// kernel and the calibration; its slice from `slice`, `A_SLICE_US` or, in Aservice,
 /// `A_SERVICE_SLICE_US`.
@@ -303,16 +302,22 @@ fn placement_args(p: &Params, slice: &str) -> Vec<(&'static str, String)> {
     forwarded(
         p,
         &[
-            ("mix-frame-threads", "A_MIX_FRAME_THREADS"),
-            ("mix-service-threads", "A_MIX_SERVICE_THREADS"),
-            ("warmup-ms", "A_WARMUP_MS"),
-            ("measure-ms", "A_MEASURE_MS"),
-            ("slice-us", slice),
-            ("chunk", "A_CHUNK"),
-            ("interrupt-factor", "A_INTERRUPT_FACTOR"),
-            ("pause-ms", "A_PAUSE_MS"),
-            ("calibration-ms", "A_CALIBRATION_MS"),
-            ("least-separation", "A_LEAST_SEPARATION"),
+            (
+                fields::MIX_FRAME_THREADS,
+                params::A_MIX_FRAME_THREADS_SETTING,
+            ),
+            (
+                fields::MIX_SERVICE_THREADS,
+                params::A_MIX_SERVICE_THREADS_SETTING,
+            ),
+            (fields::WARMUP_MS, params::A_WARMUP_MS_SETTING),
+            (fields::MEASURE_MS, params::A_MEASURE_MS_SETTING),
+            (fields::SLICE_US_OPTION, slice),
+            (fields::CHUNK, params::A_CHUNK_SETTING),
+            (fields::INTERRUPT_FACTOR, params::A_INTERRUPT_FACTOR_SETTING),
+            (fields::PAUSE_MS, params::A_PAUSE_MS_SETTING),
+            (fields::CALIBRATION_MS, params::A_CALIBRATION_MS_SETTING),
+            (fields::LEAST_SEPARATION, params::A_LEAST_SEPARATION_SETTING),
         ],
     )
 }
@@ -322,20 +327,47 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
     forwarded(
         p,
         &[
-            ("probe-count", "PROBE_COUNT"),
-            ("probe-iterations", "PROBE_ITERATIONS"),
-            ("probe-resolution-multiple", "PROBE_RESOLUTION_MULTIPLE"),
-            ("probe-calibration-runs", "PROBE_CALIBRATION_RUNS"),
-            ("probe-most-iterations", "PROBE_MOST_ITERATIONS"),
-            ("probe-interval-ms", "PROBE_INTERVAL_MS"),
-            ("probe-warm-us", "PROBE_WARM_US"),
-            ("probe-confirmations", "PROBE_CONFIRMATIONS"),
-            ("probe-levels-margin", "PROBE_LEVELS_MARGIN"),
-            ("probe-level-calibration-ms", "PROBE_LEVEL_CALIBRATION_MS"),
+            (probe_options::COUNT, params::PROBE_COUNT_SETTING),
+            (probe_options::ITERATIONS, params::PROBE_ITERATIONS_SETTING),
+            (
+                probe_options::RESOLUTION_MULTIPLE,
+                params::RESOLUTION_MULTIPLE_SETTING,
+            ),
+            (
+                probe_options::CALIBRATION_RUNS,
+                params::PROBE_CALIBRATION_RUNS_SETTING,
+            ),
+            (
+                probe_options::MOST_ITERATIONS,
+                params::PROBE_MOST_ITERATIONS_SETTING,
+            ),
+            (
+                probe_options::INTERVAL_MS,
+                params::PROBE_INTERVAL_MS_SETTING,
+            ),
+            (probe_options::WARM_US, params::PROBE_WARM_US_SETTING),
+            (
+                probe_options::CONFIRMATIONS,
+                params::PROBE_CONFIRMATIONS_SETTING,
+            ),
+            (probe_options::LEVELS_MARGIN, params::LEVELS_MARGIN_SETTING),
+            (
+                probe_options::LEVEL_CALIBRATION_MS,
+                probe_options::LEVEL_CALIBRATION_SETTING,
+            ),
             // The rule of part A that tells an interrupted loop of the saturated measure.
-            ("probe-interrupt-factor", "A_INTERRUPT_FACTOR"),
-            ("probe-level-least-durations", "PROBE_LEVEL_LEAST_DURATIONS"),
-            ("probe-level-most-room-bytes", "PROBE_LEVEL_MOST_ROOM_BYTES"),
+            (
+                probe_options::INTERRUPT_FACTOR,
+                params::A_INTERRUPT_FACTOR_SETTING,
+            ),
+            (
+                probe_options::LEVEL_LEAST_DURATIONS,
+                probe_options::LEVEL_LEAST_DURATIONS_SETTING,
+            ),
+            (
+                probe_options::LEVEL_MOST_ROOM_BYTES,
+                probe_options::LEVEL_MOST_ROOM_BYTES_SETTING,
+            ),
         ],
     )
 }
@@ -343,14 +375,12 @@ fn probe_args(p: &Params) -> Vec<(&'static str, String)> {
 /// The main result (`E2_MAIN_RESULT`), when found: E2 compares with it, and a launch already
 /// bridled classes its slices by its reference speeds.
 fn main_result(context: &Context, p: &Params) -> Option<Value> {
-    read_result(context, p.text("E2_MAIN_RESULT"))
+    read_result(context, p.text(params::E2_MAIN_RESULT_SETTING))
 }
 
 /// The result at `path` (relative to the root of the repository, or absolute), when found.
 fn read_result(context: &Context, path: &str) -> Option<Value> {
-    std::fs::read_to_string(context.root.join(path))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
+    bench_runner::read_json(&context.root.join(path)).ok()
 }
 
 /// The unbridled reference of the speed probe and the ratio of the levels of cores of its
@@ -369,7 +399,7 @@ fn probe_reference(
     let (aprobe, source) = match this_run {
         Some(aprobe) => (aprobe, "this run".to_owned()),
         None => {
-            let path = p.text("PROBE_REFERENCE_RESULT");
+            let path = p.text(params::PROBE_REFERENCE_RESULT_SETTING);
             found = read_result(context, path).ok_or_else(|| {
                 format!(
                     "the calm result {path} is not found (or not readable): no unbridled reference"
@@ -377,7 +407,7 @@ fn probe_reference(
             })?;
             let commit = found["commit"].as_str().unwrap_or("unknown");
             (
-                &found["result"]["parts"]["Aprobe"]["result"],
+                &found[fields::RESULT]["parts"]["Aprobe"][fields::RESULT],
                 format!("the calm result {path}, commit {commit}"),
             )
         }
@@ -386,11 +416,14 @@ fn probe_reference(
         .map(|(iterations, best_ns, ratio, read_as)| {
             let from = format!("part Aprobe of {source}");
             vec![
-                ("probe-reference-iterations", iterations.to_string()),
-                ("probe-reference-ns", best_ns.to_string()),
-                ("probe-reference-source", from.clone()),
-                ("probe-level-ratio", ratio.to_string()),
-                ("probe-level-ratio-source", format!("{from}: {read_as}")),
+                (probe_options::REFERENCE_ITERATIONS, iterations.to_string()),
+                (probe_options::REFERENCE_NS, best_ns.to_string()),
+                (probe_options::REFERENCE_SOURCE, from.clone()),
+                (probe_options::LEVEL_RATIO, ratio.to_string()),
+                (
+                    probe_options::LEVEL_RATIO_SOURCE,
+                    format!("{from}: {read_as}"),
+                ),
             ]
         })
         .map_err(|why| format!("{source} has no ratio of the levels of cores: {why}"))
@@ -402,13 +435,13 @@ fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
     if aprobe.is_null() {
         return Err("it has no part Aprobe".to_owned());
     }
-    if let Some(blocked) = aprobe.get("blocked") {
-        let reason = aprobe["blocked_reason"]
+    if let Some(blocked) = aprobe.get(fields::BLOCKED) {
+        let reason = aprobe[fields::BLOCKED_REASON]
             .as_str()
             .unwrap_or("the clock too coarse");
         // What its measure of the ratio said, every reason joined: a list, or a lone text (an
         // older result).
-        let said = &aprobe["threshold"]["level_ratio_measure"]["why"];
+        let said = &aprobe[fields::THRESHOLD][fields::LEVEL_RATIO_MEASURE][fields::WHY];
         let why: Vec<&str> = match said.as_str() {
             Some(alone) => vec![alone],
             None => said
@@ -428,16 +461,16 @@ fn reference_of(aprobe: &Value) -> Result<(u64, f64, f64, String), String> {
             blocked.as_str().unwrap_or("no reason given")
         ));
     }
-    let reference = &aprobe["unbridled_reference"];
+    let reference = &aprobe[fields::UNBRIDLED_REFERENCE];
     let (Some(iterations), Some(best_ns)) = (
-        reference["iterations"].as_u64(),
-        reference["best_ns"].as_f64(),
+        reference[fields::ITERATIONS].as_u64(),
+        reference[fields::BEST_NS].as_f64(),
     ) else {
         return Err("its Aprobe gave no unbridled reference".to_owned());
     };
     let (Some(ratio), Some(read_as)) = (
-        reference["levels_ratio"].as_f64(),
-        reference["levels_ratio_read_as"].as_str(),
+        reference[fields::LEVELS_RATIO].as_f64(),
+        reference[fields::LEVELS_RATIO_READ_AS].as_str(),
     ) else {
         return Err(
             "it precedes the ratio measured with the probe's loop (no unbridled_reference.levels_ratio or levels_ratio_read_as)"
@@ -474,19 +507,25 @@ fn probe_args_with_reference(
 /// length to a long one.
 fn aprobe_args(p: &Params) -> Vec<(&'static str, String)> {
     let mut args = probe_args(p);
-    args.push(("load-threads", p.text("PROBE_LOAD_THREADS").to_owned()));
+    args.push((
+        fields::LOAD_THREADS,
+        p.text(params::PROBE_LOAD_THREADS_SETTING).to_owned(),
+    ));
     let run = p.run();
-    args.push(("unbridled", unbridled_flag(run).to_owned()));
+    args.push((fields::UNBRIDLED, unbridled_flag(run).to_owned()));
     if run == Run::Calm {
         args.extend(forwarded(
             p,
             &[
-                ("probe-level-starts", "PROBE_LEVEL_STARTS"),
+                (probe_options::LEVEL_STARTS, params::LEVEL_STARTS_SETTING),
                 (
-                    "probe-level-long-calibration-ms",
-                    "PROBE_LEVEL_LONG_CALIBRATION_MS",
+                    probe_options::LEVEL_LONG_CALIBRATION_MS,
+                    params::LEVEL_LONG_CALIBRATION_SETTING,
                 ),
-                ("probe-level-start-pause-ms", "PROBE_LEVEL_START_PAUSE_MS"),
+                (
+                    probe_options::LEVEL_START_PAUSE_MS,
+                    params::LEVEL_START_PAUSE_SETTING,
+                ),
             ],
         ));
     }
@@ -515,7 +554,7 @@ fn refuses_without_reference(run: Run) -> bool {
 
 /// The kernel and the reference speeds of the main result's part A, when it has them.
 fn main_references(main: Option<&Value>) -> Option<(String, String)> {
-    main.and_then(|m| references_of(&m["result"]["parts"]["A"]["result"]))
+    main.and_then(|m| references_of(&m[fields::RESULT]["parts"]["A"][fields::RESULT]))
 }
 
 /// The mixes of part A, each run next to its frame threads alone (the probe draws the side from
@@ -525,30 +564,35 @@ const MIXES: &str = "mix-utility,mix-background";
 /// The kernel and the two reference speeds of a part A result, as the probe's `--kernel` and
 /// `--references` take them: those of its operative calibration.
 fn references_of(a: &Value) -> Option<(String, String)> {
-    if a["method_operative"] != json!(true) {
+    if a[fields::METHOD_OPERATIVE] != json!(true) {
         return None;
     }
-    let calibration = a["calibrations"]
+    let calibration = a[fields::CALIBRATIONS]
         .as_array()?
         .iter()
-        .find(|c| c["operative"] == json!(true))?;
-    let figures = &calibration["figures"];
-    let p = figures["performance_reference"]["iterations_per_second"]["p50"].as_f64()?;
-    let e = figures["efficiency_reference"]["iterations_per_second"]["p50"].as_f64()?;
-    Some((a["kernel_used"].as_str()?.to_owned(), format!("{p},{e}")))
+        .find(|c| c[fields::OPERATIVE] == json!(true))?;
+    let figures = &calibration[fields::FIGURES];
+    let p = figures[fields::PERFORMANCE_REFERENCE][fields::ITERATIONS_PER_SECOND][fields::P50]
+        .as_f64()?;
+    let e = figures[fields::EFFICIENCY_REFERENCE][fields::ITERATIONS_PER_SECOND][fields::P50]
+        .as_f64()?;
+    Some((
+        a[fields::KERNEL_USED].as_str()?.to_owned(),
+        format!("{p},{e}"),
+    ))
 }
 
 /// The `taskpolicy` options of a bridle of A5.
 fn bridle(name: &str) -> &'static [&'static str] {
     match name {
-        "background" => &["taskpolicy", "-b"],
-        _ => &["taskpolicy", "-c", "utility"],
+        fields::BACKGROUND => &["taskpolicy", "-b"],
+        _ => &["taskpolicy", "-c", fields::UTILITY],
     }
 }
 
 /// The seed of the order of the series, as the probe's `--seed` takes it.
 fn seed(p: &Params) -> (&'static str, String) {
-    ("seed", p.text("ORDER_SEED").to_owned())
+    (fields::SEED, p.text(params::ORDER_SEED_SETTING).to_owned())
 }
 
 /// The launches of B4's start `start`, in their order: each pair of a count of round trips and a
@@ -571,14 +615,20 @@ fn b4_launch_order<T: Clone>(launches: &[T], start: u64) -> Vec<T> {
 /// and its method and carrying its launch's failed poses, the process of each, and their failed
 /// poses together (none counted when a launch lacks its count).
 fn b4_start(order: &[Value], launches: Vec<Value>) -> Value {
-    let processes: Vec<Value> = launches.iter().map(|l| l["process"].clone()).collect();
-    let pose_failures: Option<u64> = launches.iter().map(|l| l["pose_failures"].as_u64()).sum();
+    let processes: Vec<Value> = launches
+        .iter()
+        .map(|l| l[fields::PROCESS].clone())
+        .collect();
+    let pose_failures: Option<u64> = launches
+        .iter()
+        .map(|l| l[fields::POSE_FAILURES].as_u64())
+        .sum();
     // Each calibration carries the failed poses of its launch: a rule reads them by method.
     let calibrations: Vec<Value> = launches
         .iter()
         .flat_map(|l| {
-            let failures = l["pose_failures"].clone();
-            l["calibrations"]
+            let failures = l[fields::POSE_FAILURES].clone();
+            l[fields::CALIBRATIONS]
                 .as_array()
                 .cloned()
                 .unwrap_or_default()
@@ -591,12 +641,12 @@ fn b4_start(order: &[Value], launches: Vec<Value>) -> Value {
         .collect();
     let mut start = launches.into_iter().next().unwrap_or_else(|| json!({}));
     if let Some(fields) = start.as_object_mut() {
-        fields.remove("process");
+        fields.remove(fields::PROCESS);
     }
     start["launch_order"] = json!(order);
     start["processes"] = json!(processes);
-    start["pose_failures"] = json!(pose_failures);
-    start["calibrations"] = json!(calibrations);
+    start[fields::POSE_FAILURES] = json!(pose_failures);
+    start[fields::CALIBRATIONS] = json!(calibrations);
     start
 }
 
@@ -605,7 +655,8 @@ fn still_running(load: &mut Child) -> Result<(), Stop> {
     match load.try_wait() {
         Ok(None) => Ok(()),
         Ok(Some(status)) => Err(Stop::Failed(format!(
-            "the load of B4 ended before its starts were done ({status}): raise {PREFIX}B4_LOAD_LIMIT_S"
+            "the load of B4 ended before its starts were done ({status}): raise {PREFIX}{}",
+            params::B4_LOAD_LIMIT_S_SETTING
         ))),
         Err(e) => Err(Stop::Failed(format!("the load of B4: {e}"))),
     }
@@ -613,23 +664,26 @@ fn still_running(load: &mut Child) -> Result<(), Stop> {
 
 impl PrepOrdonnanceur {
     fn part_a(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        let mut args = placement_args(p, "A_SLICE_US");
+        let mut args = placement_args(p, params::A_SLICE_US_SETTING);
         args.extend(forwarded(
             p,
             &[
-                ("modes", "A_MODES"),
-                ("threads", "A_THREADS"),
-                ("kernel", "A_KERNEL"),
-                ("saturation-threads", "A_SATURATION_THREADS"),
+                (fields::MODES, params::A_MODES_SETTING),
+                (fields::THREADS, params::A_THREADS_SETTING),
+                (fields::KERNEL, params::A_KERNEL_SETTING),
+                (
+                    fields::SATURATION_THREADS,
+                    params::A_SATURATION_THREADS_SETTING,
+                ),
             ],
         ));
         args.extend([
-            ("mixes", MIXES.to_owned()),
-            ("frame-alone-beside-mixes", "yes".to_owned()),
-            ("calibrate", "yes".to_owned()),
+            (fields::MIXES, MIXES.to_owned()),
+            (fields::FRAME_ALONE_BESIDE_MIXES, "yes".to_owned()),
+            (fields::CALIBRATE, "yes".to_owned()),
             seed(p),
         ]);
-        probe(context, "a-placement", "placement", &args, &[])
+        probe(context, "a-placement", fields::PLACEMENT, &args, &[])
     }
 
     /// A5: the mix under each bridle, and the speed probe there against the unbridled reference
@@ -647,42 +701,44 @@ impl PrepOrdonnanceur {
             }));
         };
         let probe_options = probe_args_with_reference(p, probe_reference(context, p, aprobe));
-        let mut bridles = p.names("A5_BRIDLES");
-        let order_seed: u64 = p.whole("ORDER_SEED");
+        let mut bridles = p.names(params::A5_BRIDLES_SETTING);
+        let order_seed: u64 = p.whole(params::ORDER_SEED_SETTING)?;
         SplitMix64::new(order_seed).shuffle(&mut bridles);
         let mut runs = Vec::new();
         for name in &bridles {
             let prefix = bridle(name);
-            let mut args = placement_args(p, "A_SLICE_US");
+            let mut args = a5_args(p);
             args.extend([
-                ("modes", String::new()),
-                ("threads", String::new()),
-                ("mixes", "mix-utility".to_owned()),
-                ("frame-alone-beside-mixes", "no".to_owned()),
-                ("calibrate", "no".to_owned()),
-                ("kernel", kernel.clone()),
-                ("saturation-threads", "0".to_owned()),
-                ("references", references.clone()),
+                (fields::CALIBRATE, "no".to_owned()),
+                (fields::KERNEL, kernel.clone()),
+                (fields::SATURATION_THREADS, "0".to_owned()),
+                (fields::REFERENCES, references.clone()),
                 seed(p),
             ]);
             // The speed probe, after the mix, in the bridled process.
             if let Ok(options) = &probe_options {
                 args.extend(options.iter().cloned());
             }
-            let result = probe(context, &format!("a5-{name}"), "placement", &args, prefix)?;
+            let result = probe(
+                context,
+                &format!("a5-{name}"),
+                fields::PLACEMENT,
+                &args,
+                prefix,
+            )?;
             runs.push(json!({
                 "bridle": name,
                 "command_prefix": prefix.join(" "),
-                "result": result,
+                fields::RESULT: result,
             }));
         }
         Ok(json!({
-            "kernel": kernel,
-            "references": references,
+            fields::KERNEL: kernel,
+            fields::REFERENCES: references,
             "speed_probe_not_played": probe_options.err(),
-            "order_seed": order_seed,
-            "order": "the bridles in the order they ran (drawn from the seed)",
-            "runs": runs,
+            fields::ORDER_SEED: order_seed,
+            fields::ORDER: "the bridles in the order they ran (drawn from the seed)",
+            fields::RUNS: runs,
         }))
     }
 
@@ -695,29 +751,35 @@ impl PrepOrdonnanceur {
             }));
         };
         // Aservice's own slice, for its frame and service threads alike.
-        let mut args = placement_args(p, "A_SERVICE_SLICE_US");
+        let mut args = placement_args(p, params::A_SERVICE_SLICE_US_SETTING);
         args.extend([
-            ("modes", String::new()),
-            ("threads", String::new()),
-            ("mixes", String::new()),
-            ("frame-alone-beside-mixes", "no".to_owned()),
-            ("calibrate", "no".to_owned()),
-            ("kernel", kernel),
-            ("saturation-threads", "0".to_owned()),
-            ("references", references),
-            ("service-series", p.text("A_SERVICE_SERIES").to_owned()),
-            ("image-period-us", format!("{}", p.image_period_us())),
-            ("imaging-share", p.text("A_IMAGING_SHARE").to_owned()),
+            (fields::MODES, String::new()),
+            (fields::THREADS, String::new()),
+            (fields::MIXES, String::new()),
+            (fields::FRAME_ALONE_BESIDE_MIXES, "no".to_owned()),
+            (fields::CALIBRATE, "no".to_owned()),
+            (fields::KERNEL, kernel),
+            (fields::SATURATION_THREADS, "0".to_owned()),
+            (fields::REFERENCES, references),
+            (
+                fields::SERVICE_SERIES_OPTION,
+                p.text(params::A_SERVICE_SERIES_SETTING).to_owned(),
+            ),
+            (fields::IMAGE_PERIOD_US, p.image_period_us()?.to_string()),
+            (
+                fields::IMAGING_SHARE,
+                p.text(params::A_IMAGING_SHARE_SETTING).to_owned(),
+            ),
             seed(p),
         ]);
-        probe(context, "a-service", "placement", &args, &[])
+        probe(context, "a-service", fields::PLACEMENT, &args, &[])
     }
 
     /// Aprobe: the speed probe on the machine as it is, then beside a load on every logical
     /// processor; the ratio of the levels of its threshold measured in its play, by the saturated
     /// method with its loop (never part A's kernel: `ordonnanceur.md` §3.25 point 3).
     fn part_aprobe(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
-        probe(context, "a-probe", "throttle", &aprobe_args(p), &[])
+        probe(context, "a-probe", fields::THROTTLE, &aprobe_args(p), &[])
     }
 
     /// A5start: in a launch the maintainer bridled, the mix of A5 and the speed probe, classed by
@@ -725,30 +787,26 @@ impl PrepOrdonnanceur {
     fn part_a5start(&self, context: &Context, p: &Params) -> Result<Value, Stop> {
         let main = main_result(context, p);
         let main_references = main_references(main.as_ref());
-        let mut args = placement_args(p, "A_SLICE_US");
+        let mut args = a5_args(p);
         args.extend([
-            ("modes", String::new()),
-            ("threads", String::new()),
-            ("mixes", "mix-utility".to_owned()),
-            ("frame-alone-beside-mixes", "no".to_owned()),
             (
-                "saturation-threads",
-                p.text("A_SATURATION_THREADS").to_owned(),
+                fields::SATURATION_THREADS,
+                p.text(params::A_SATURATION_THREADS_SETTING).to_owned(),
             ),
             seed(p),
         ]);
         match &main_references {
             Some((kernel, references)) => args.extend([
-                ("calibrate", "no".to_owned()),
-                ("kernel", kernel.clone()),
-                ("references", references.clone()),
+                (fields::CALIBRATE, "no".to_owned()),
+                (fields::KERNEL, kernel.clone()),
+                (fields::REFERENCES, references.clone()),
             ]),
             None => args.extend([
-                ("calibrate", "yes".to_owned()),
-                ("kernel", p.text("A_KERNEL").to_owned()),
+                (fields::CALIBRATE, "yes".to_owned()),
+                (fields::KERNEL, p.text(params::A_KERNEL_SETTING).to_owned()),
             ]),
         }
-        let placement = probe(context, "a5start", "placement", &args, &[])?;
+        let placement = probe(context, "a5start", fields::PLACEMENT, &args, &[])?;
         // The speed probe twice, on the machine as it is: against the unbridled reference (a
         // bridle posed after its start), and against its own, taken bridled (the launch already
         // bridled: a limit of the design, never a rate of detection).
@@ -758,20 +816,26 @@ impl PrepOrdonnanceur {
         // and the ratio, measured in its play with its loop (blocked when it is not measured).
         // Neither play gives an unbridled reference: this launch is bridled.
         let beside = [
-            ("load-threads", "0".to_owned()),
-            ("unbridled", "no".to_owned()),
+            (fields::LOAD_THREADS, "0".to_owned()),
+            (fields::UNBRIDLED, "no".to_owned()),
         ];
         let against_the_unbridled =
             match probe_args_with_reference(p, probe_reference(context, p, None)) {
                 Ok(mut asked) => {
                     asked.extend(beside.iter().cloned());
-                    probe(context, "a5start-probe-unbridled", "throttle", &asked, &[])?
+                    probe(
+                        context,
+                        "a5start-probe-unbridled",
+                        fields::THROTTLE,
+                        &asked,
+                        &[],
+                    )?
                 }
                 Err(why) => why,
             };
         let mut own = probe_args(p);
         own.extend(beside);
-        let launched_bridled = probe(context, "a5start-probe-own", "throttle", &own, &[])?;
+        let launched_bridled = probe(context, "a5start-probe-own", fields::THROTTLE, &own, &[])?;
         let run = self.run_asked();
         Ok(json!({
             "bridle_asked": match run {
@@ -782,13 +846,13 @@ impl PrepOrdonnanceur {
                 Run::BridledUtility => "verified: the main thread of the measured program reads the utility class (the run refuses otherwise)",
                 _ => rules::BRIDLE_NOT_VERIFIED,
             },
-            "speed_probe_against_the_unbridled_reference": against_the_unbridled,
-            "speed_probe_launched_bridled": launched_bridled,
-            "main_result": p.text("E2_MAIN_RESULT"),
+            rules::SPEED_PROBE_AGAINST_UNBRIDLED: against_the_unbridled,
+            rules::SPEED_PROBE_LAUNCHED_BRIDLED: launched_bridled,
+            "main_result": p.text(params::E2_MAIN_RESULT_SETTING),
             "main_result_found": main.is_some(),
             "main_result_commit": main.as_ref().map(|m| m["commit"].clone()),
             "classed_by": if main_references.is_some() { "the main result's references" } else { "a calibration taken bridled" },
-            "placement": placement,
+            fields::PLACEMENT: placement,
         }))
     }
 
@@ -796,20 +860,23 @@ impl PrepOrdonnanceur {
         let mut args = forwarded(
             p,
             &[
-                ("primitives", "B_PRIMITIVES"),
-                ("pairs", "B_PAIRS"),
-                ("sleeps-us", "B_SLEEPS_US"),
-                ("wakes", "B_WAKES"),
-                ("warmup-wakes", "B_WARMUP_WAKES"),
-                ("waker-spin-us", "B_WAKER_SPIN_US"),
-                ("burst-sizes", "B_BURST_SIZES"),
-                ("burst-rounds", "B_BURST_ROUNDS"),
-                ("burst-warmup-rounds", "B_BURST_WARMUP_ROUNDS"),
-                ("burst-sleep-us", "B_BURST_SLEEP_US"),
+                (fields::PRIMITIVES, params::B_PRIMITIVES_SETTING),
+                (fields::PAIRS, params::B_PAIRS_SETTING),
+                (fields::SLEEPS_US, params::B_SLEEPS_US_SETTING),
+                (fields::WAKES, params::B_WAKES_SETTING),
+                (fields::WARMUP_WAKES, params::B_WARMUP_WAKES_SETTING),
+                (fields::WAKER_SPIN_US, params::B_WAKER_SPIN_US_SETTING),
+                (fields::BURST_SIZES, params::B_BURST_SIZES_SETTING),
+                (fields::BURST_ROUNDS, params::B_BURST_ROUNDS_SETTING),
+                (
+                    fields::BURST_WARMUP_ROUNDS,
+                    params::B_BURST_WARMUP_ROUNDS_SETTING,
+                ),
+                (fields::BURST_SLEEP_US, params::B_BURST_SLEEP_US_SETTING),
             ],
         );
         args.push(seed(p));
-        probe(context, "b-wake", "wake", &args, &[])
+        probe(context, "b-wake", fields::WAKE, &args, &[])
     }
 
     /// Part B4; `conditions_before` are the conditions read before the part, before its calm
@@ -823,17 +890,23 @@ impl PrepOrdonnanceur {
         let args = forwarded(
             p,
             &[
-                ("spread-factor", "B4_SPREAD_FACTOR"),
-                ("fallback-percentile", "B4_FALLBACK_PERCENTILE"),
-                ("frame-rate", "FRAME_RATE"),
-                ("spin-fraction-denominator", "SPIN_FRACTION_DENOMINATOR"),
-                ("waker-spin-us", "B_WAKER_SPIN_US"),
+                (fields::SPREAD_FACTOR, params::B4_SPREAD_FACTOR_SETTING),
+                (
+                    fields::FALLBACK_PERCENTILE,
+                    params::B4_FALLBACK_PERCENTILE_SETTING,
+                ),
+                (fields::FRAME_RATE, params::FRAME_RATE_SETTING),
+                (
+                    probe_options::SPIN_FRACTION_DENOMINATOR,
+                    params::SPIN_FRACTION_SETTING,
+                ),
+                (fields::WAKER_SPIN_US, params::B_WAKER_SPIN_US_SETTING),
             ],
         );
-        let round_trips = p.wholes("B4_ROUND_TRIPS");
+        let round_trips = p.wholes(params::B4_ROUND_TRIPS_SETTING)?;
         // The two methods: back to back (0), and each wake after a short sleep
         // (`ordonnanceur.md` §3.25 point 5).
-        let methods = [0, p.whole("B4_ASLEEP_US")];
+        let methods = [0, p.whole(params::B4_ASLEEP_US_SETTING)?];
         // Every pair of a count of round trips and a method, one launch each.
         let pairs: Vec<(u64, u64)> = round_trips
             .iter()
@@ -848,24 +921,24 @@ impl PrepOrdonnanceur {
             for &(trips, asleep) in &order {
                 let mut asked = args.clone();
                 asked.extend([
-                    ("round-trips", trips.to_string()),
-                    ("asleep-us", asleep.to_string()),
+                    (fields::ROUND_TRIPS_OPTION, trips.to_string()),
+                    (fields::ASLEEP_US_OPTION, asleep.to_string()),
                 ]);
                 launches.push(probe(
                     context,
                     &format!("b4-{state}-{start}-{trips}-asleep-{asleep}"),
-                    "calibrate",
+                    fields::CALIBRATE,
                     &asked,
                     &[],
                 )?);
             }
             let order: Vec<Value> = order
                 .iter()
-                .map(|(trips, asleep)| json!({ "round_trips": trips, "asleep_us": asleep }))
+                .map(|(trips, asleep)| json!({ fields::ROUND_TRIPS: trips, fields::ASLEEP_US: asleep }))
                 .collect();
             Ok(b4_start(&order, launches))
         };
-        let starts = p.whole("B4_STARTS");
+        let starts = p.whole(params::B4_STARTS_SETTING)?;
         let mut calm = Vec::new();
         for start in 0..starts {
             calm.push(one_start("calm", start)?);
@@ -878,18 +951,20 @@ impl PrepOrdonnanceur {
             conditions_before,
             &conditions_before_load,
         );
-        let threads = p.whole("B4_LOAD_THREADS");
+        let threads = p.whole(params::B4_LOAD_THREADS_SETTING)?;
         // The load runs until stopped; its own limit only bounds a load left behind by a
         // command stopped meanwhile.
-        let mut load = Command::new(probe_program(&context.root))
-            .arg("burn")
-            .arg("--output")
+        let mut load = Command::new(PROBE_BUILD.program_path(&context.root))
+            .arg(fields::BURN)
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(context.raw.join("b4-load.json"))
             .args(["--threads", &threads.to_string()])
-            .args(["--seconds", p.text("B4_LOAD_LIMIT_S")])
+            .args(["--seconds", p.text(params::B4_LOAD_LIMIT_S_SETTING)])
             .spawn()
             .map_err(|e| Stop::Failed(format!("{PROBE_PROGRAM} burn: {e}")))?;
-        std::thread::sleep(Duration::from_millis(p.whole("B4_LOAD_SETTLE_MS")));
+        std::thread::sleep(Duration::from_millis(
+            p.whole(params::B4_LOAD_SETTLE_MS_SETTING)?,
+        ));
         // The load is watched: still running before the first loaded start and after each.
         let mut loaded = Vec::new();
         let mut run_loaded_starts = || -> Result<(), Stop> {
@@ -913,10 +988,10 @@ impl PrepOrdonnanceur {
                 "not_at_rest_because": calm_not_at_rest,
                 "conditions": "before: the part's conditions_before; after: load.conditions_before",
             },
-            "load": {
-                "threads": threads,
-                "class": "none asked",
-                "settle_ms": p.whole("B4_LOAD_SETTLE_MS"),
+            fields::LOAD: {
+                fields::THREADS: threads,
+                fields::CLASS: "none asked",
+                fields::SETTLE_MS: p.whole(params::B4_LOAD_SETTLE_MS_SETTING)?,
                 "conditions_before": conditions_before_load,
                 "conditions_under_load": conditions_under_load,
             },
@@ -929,51 +1004,62 @@ impl PrepOrdonnanceur {
         let mut args = forwarded(
             p,
             &[
-                ("sizes", "C_SIZES"),
-                ("frames", "C_FRAMES"),
-                ("warmup-frames", "C_WARMUP_FRAMES"),
-                ("stealers", "C_STEALERS"),
-                ("producers", "C_PRODUCERS"),
-                ("consumers", "C_CONSUMERS"),
-                ("items", "C_ITEMS"),
-                ("capacity", "C_CAPACITY"),
-                ("packet-items", "C_PACKET_ITEMS"),
-                ("packet-ops", "C_PACKET_OPS"),
-                ("packet-room", "C_PACKET_ROOM"),
+                (fields::SIZES, params::C_SIZES_SETTING),
+                (fields::FRAMES, params::C_FRAMES_SETTING),
+                (fields::WARMUP_FRAMES, params::C_WARMUP_FRAMES_SETTING),
+                (fields::STEALERS, params::C_STEALERS_SETTING),
+                (fields::PRODUCERS, params::C_PRODUCERS_SETTING),
+                (fields::CONSUMERS, params::C_CONSUMERS_SETTING),
+                (fields::ITEMS, params::C_ITEMS_SETTING),
+                (fields::CAPACITY, params::C_CAPACITY_SETTING),
+                (fields::PACKET_ITEMS, params::C_PACKET_ITEMS_SETTING),
+                (fields::PACKET_OPS, params::C_PACKET_OPS_SETTING),
+                (fields::PACKET_ROOM, params::C_PACKET_ROOM_SETTING),
             ],
         );
         args.push(seed(p));
-        probe(context, "c-queues", "queues", &args, &[])
+        probe(context, "c-queues", fields::QUEUES, &args, &[])
     }
 
     /// Part C4 or C5 (`load`): one launch of the probe.
     fn part_stealing(&self, context: &Context, p: &Params, load: &str) -> Result<Value, Stop> {
         let (frames, warmup, size) = match load {
-            "C4" => ("C4_FRAMES", "C4_WARMUP_FRAMES", ("blocks", "C4_BLOCKS")),
-            _ => ("C5_FRAMES", "C5_WARMUP_FRAMES", ("tasks", "C5_TASKS")),
+            fields::C4 => (
+                params::C4_FRAMES_SETTING,
+                params::C4_WARMUP_FRAMES_SETTING,
+                (fields::BLOCKS, params::C4_BLOCKS_SETTING),
+            ),
+            _ => (
+                params::C5_FRAMES_SETTING,
+                params::C5_WARMUP_FRAMES_SETTING,
+                (fields::TASKS, params::C5_TASKS_SETTING),
+            ),
         };
         let mut args = forwarded(
             p,
             &[
-                ("queues", "C45_QUEUES"),
-                ("participants", "C45_PARTICIPANTS"),
-                ("frames", frames),
-                ("warmup-frames", warmup),
+                (fields::QUEUES, params::C45_QUEUES_SETTING),
+                (fields::PARTICIPANTS, params::C45_PARTICIPANTS_SETTING),
+                (fields::FRAMES, frames),
+                (fields::WARMUP_FRAMES, warmup),
                 size,
             ],
         );
         // A block of C4 costs the work of one chunk of D1: the first two numbers of its shape.
-        let shape = p.wholes("D_SHAPE");
+        let shape = p.wholes(params::D_SHAPE_SETTING)?;
         args.extend([
-            ("load", load.to_owned()),
-            ("chunk-len", shape.first().copied().unwrap_or(0).to_string()),
-            ("fmas", shape.get(1).copied().unwrap_or(0).to_string()),
+            (fields::LOAD, load.to_owned()),
+            (
+                fields::CHUNK_LEN,
+                shape.first().copied().unwrap_or(0).to_string(),
+            ),
+            (fields::FMAS, shape.get(1).copied().unwrap_or(0).to_string()),
             seed(p),
         ]);
         probe(
             context,
             &format!("{}-stealing", load.to_lowercase()),
-            "stealing",
+            fields::STEALING,
             &args,
             &[],
         )
@@ -986,15 +1072,15 @@ impl PrepOrdonnanceur {
         // the cores of the fastest level work, the count its efficiency is read at.
         let (threads, candidates, ramp, label) = if second {
             (
-                "D2ND_THREADS",
-                "D2ND_CANDIDATES",
+                params::D2ND_THREADS_SETTING,
+                params::D2ND_CANDIDATES_SETTING,
                 rules::SECOND_PASS_EFFICIENCY_THREADS.to_owned(),
                 "d2nd-pools",
             )
         } else {
             (
-                "D_THREADS",
-                "D_CANDIDATES",
+                params::D_THREADS_SETTING,
+                params::D_CANDIDATES_SETTING,
                 rules::AT_THREADS.to_string(),
                 "d-pools",
             )
@@ -1002,42 +1088,54 @@ impl PrepOrdonnanceur {
         let mut args = forwarded(
             p,
             &[
-                ("threads", threads),
-                ("candidates", candidates),
-                ("loads", "D_LOADS"),
-                ("chunks", "D_CHUNKS"),
-                ("frames", "D_FRAMES"),
-                ("warmup-frames", "D_WARMUP_FRAMES"),
-                ("pose-passes", "D_POSE_PASSES"),
-                ("settle-ms", "D_SETTLE_MS"),
-                ("pause-ms", "D_PAUSE_MS"),
+                (fields::THREADS, threads),
+                (fields::CANDIDATES, candidates),
+                (fields::LOADS, params::D_LOADS_SETTING),
+                (fields::CHUNKS, params::D_CHUNKS_SETTING),
+                (fields::FRAMES, params::D_FRAMES_SETTING),
+                (fields::WARMUP_FRAMES, params::D_WARMUP_FRAMES_SETTING),
+                (fields::POSE_PASSES, params::D_POSE_PASSES_SETTING),
+                (fields::SETTLE_MS_OPTION, params::D_SETTLE_MS_SETTING),
+                (fields::PAUSE_MS, params::D_PAUSE_MS_SETTING),
             ],
         );
         // The five numbers of the shape, in their order (checked when read).
-        let shape = ["chunk-len", "fmas", "leaf-chunks", "chains", "chain-len"];
+        let shape = [
+            fields::CHUNK_LEN,
+            fields::FMAS,
+            fields::LEAF_CHUNKS,
+            fields::CHAINS,
+            fields::CHAIN_LEN,
+        ];
         args.extend(
             shape
                 .into_iter()
-                .zip(p.wholes("D_SHAPE"))
+                .zip(p.wholes(params::D_SHAPE_SETTING)?)
                 .map(|(option, value)| (option, value.to_string())),
         );
-        args.extend([("ramp-threads", ramp), seed(p)]);
-        probe(context, label, "pools", &args, &[])
+        args.extend([(fields::RAMP_THREADS, ramp), seed(p)]);
+        probe(context, label, fields::POOLS, &args, &[])
     }
 
     fn part_e(&self, context: &Context, p: &Params, costs: bool) -> Result<Value, Stop> {
-        let reads = p.wholes("E_READS");
+        let reads = p.wholes(params::E_READS_SETTING)?;
         let args = [
-            ("reads", reads.first().copied().unwrap_or(1).to_string()),
             (
-                "warmup-reads",
+                fields::READS,
+                reads.first().copied().unwrap_or(1).to_string(),
+            ),
+            (
+                fields::WARMUP_READS,
                 reads.get(1).copied().unwrap_or(0).to_string(),
             ),
-            ("batch-reads", p.text("E_BATCH_READS").to_owned()),
-            ("costs", if costs { "yes" } else { "no" }.to_owned()),
+            (
+                fields::BATCH_READS,
+                p.text(params::E_BATCH_READS_SETTING).to_owned(),
+            ),
+            (fields::COSTS, if costs { "yes" } else { "no" }.to_owned()),
         ];
         let label = if costs { "e-topology" } else { "e2-topology" };
-        probe(context, label, "topology", &args, &[])
+        probe(context, label, fields::TOPOLOGY, &args, &[])
     }
 
     /// E2: with the low power mode on, what the topology reads, and part A at one thread
@@ -1047,28 +1145,31 @@ impl PrepOrdonnanceur {
         let topology = self.part_e(context, p, false)?;
         let main = main_result(context, p);
         let main_references = main_references(main.as_ref());
-        let mut args = placement_args(p, "A_SLICE_US");
+        let mut args = placement_args(p, params::A_SLICE_US_SETTING);
         args.extend(forwarded(
             p,
             &[
-                ("modes", "A_MODES"),
-                ("threads", "E2_A_THREADS"),
-                ("saturation-threads", "A_SATURATION_THREADS"),
+                (fields::MODES, params::A_MODES_SETTING),
+                (fields::THREADS, params::E2_A_THREADS_SETTING),
+                (
+                    fields::SATURATION_THREADS,
+                    params::A_SATURATION_THREADS_SETTING,
+                ),
             ],
         ));
         args.extend([
-            ("mixes", String::new()),
-            ("frame-alone-beside-mixes", "no".to_owned()),
-            ("calibrate", "yes".to_owned()),
+            (fields::MIXES, String::new()),
+            (fields::FRAME_ALONE_BESIDE_MIXES, "no".to_owned()),
+            (fields::CALIBRATE, "yes".to_owned()),
             seed(p),
         ]);
         // The kernel of the main result, when found, so that the two read the same speeds.
         match &main_references {
             Some((kernel, references)) => {
-                args.push(("kernel", kernel.clone()));
-                args.push(("references", references.clone()));
+                args.push((fields::KERNEL, kernel.clone()));
+                args.push((fields::REFERENCES, references.clone()));
             }
-            None => args.push(("kernel", p.text("A_KERNEL").to_owned())),
+            None => args.push((fields::KERNEL, p.text(params::A_KERNEL_SETTING).to_owned())),
         }
         // The speed probe, the low power mode on, against the unbridled reference: a slowdown
         // that is not a bridle.
@@ -1076,46 +1177,43 @@ impl PrepOrdonnanceur {
         if let Ok(options) = &probe_options {
             args.extend(options.iter().cloned());
         }
-        let placement = probe(context, "e2-placement", "placement", &args, &[])?;
+        let placement = probe(context, "e2-placement", fields::PLACEMENT, &args, &[])?;
         let main_values = main
             .as_ref()
-            .map(|m| m["result"]["parts"]["E"]["result"]["values"].clone());
+            .map(|m| m[fields::RESULT]["parts"]["E"][fields::RESULT][fields::VALUES].clone());
         Ok(json!({
-            "main_result": p.text("E2_MAIN_RESULT"),
+            "main_result": p.text(params::E2_MAIN_RESULT_SETTING),
             "main_result_found": main.is_some(),
             "main_result_commit": main.as_ref().map(|m| m["commit"].clone()),
             "main_values": main_values,
             "speed_probe_not_played": probe_options.err(),
-            "topology": topology,
-            "placement": placement,
+            fields::TOPOLOGY: topology,
+            fields::PLACEMENT: placement,
         }))
     }
 }
 
 /// The energy state as the probe reads it, kept as `energy-<when>.json`.
 fn energy(context: &Context, when: &str) -> Result<Value, Stop> {
-    probe(context, &format!("energy-{when}"), "energy", &[], &[])
+    probe(context, &format!("energy-{when}"), fields::ENERGY, &[], &[])
 }
 
 impl Bench for PrepOrdonnanceur {
-    fn name(&self) -> &'static str {
-        "prep-ordonnanceur"
+    bench_runner::bench_identity! {
+        programs: MEASURED_PROGRAMS,
     }
 
     fn default_output(&self) -> &'static str {
-        run_command(self.run_asked()).1
+        run_output(self.run_asked())
     }
 
-    fn launch(&self) -> &'static str {
-        run_command(self.run_asked()).0
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    /// What the run sets before, then the line of the tool.
+    fn launch(&self) -> String {
+        format!(
+            "{}{}",
+            run_command(self.run_asked()),
+            bench_runner::launch_line(self.name())
+        )
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -1132,34 +1230,29 @@ impl Bench for PrepOrdonnanceur {
         let root = &context.root;
         let folder = root.join(PROBE);
         let mut versions = json!({ "probe": recorded_versions(&folder, &WANTED)? });
-        self.toolchain = json!({
-            "rustc": text_in(&folder, "rustc", &["-vV"]).map_err(Stop::Failed)?,
-            "cargo": text_in(&folder, "cargo", &["-V"]).map_err(Stop::Failed)?,
-        });
-        eprintln!("prep-ordonnanceur: building the probe");
-        bench_runner::logged_cargo(
-            &folder,
-            &probe_build_args(),
-            &context.raw.join("build-probe.log"),
-            "the build of the probe",
-        )?;
-        let described = output_of(
-            PROBE_PROGRAM,
-            Command::new(probe_program(root)).arg("--describe"),
-        )
-        .map_err(Stop::Failed)?;
-        let compiled: Value =
-            serde_json::from_str(&described).map_err(|e| Stop::Failed(e.to_string()))?;
-        if !built_as_asked(&compiled) {
-            return Err(Stop::Failed(format!(
-                "the probe is not built as asked (level {PROBE_CPU}, no debug assertions): \
-                 {compiled}"
-            )));
+        // The level of the build, read by the compiler on this machine, never assumed (its
+        // `rustc -vV` is the toolchain's): a level this machine does not run is refused before
+        // the build.
+        let cpu = named_level(&folder, bench_runner::PREPARATORY_CPU_LEVEL)?;
+        self.toolchain = cpu.toolchain()?;
+        bench_runner::say!("building the probe");
+        // At the level read, its extensions on exactly as the compiler sets them there, no debug
+        // assertions (DEC-148).
+        let built = CheckedBuild {
+            folder: &folder,
+            from_root: Some(PROBE),
+            args: &PROBE_BUILD.build_args(&cpu),
+            log: &context.raw.join("build-probe.log"),
+            what: &cpu.build_named("the build of the probe"),
+            program: &PROBE_BUILD.program_path(root),
+            describe: &[bench_runner::DESCRIBE_OPTION],
         }
+        .run(&|compiled| cpu.check_release_described(compiled))?;
+        self.probe_build = Some(built.replay);
         if self.params()?.has_part("F") {
             let witness = root.join(weight::WITNESS);
             versions["weight"] = json!(recorded_versions(&witness, &WANTED)?);
-            text_in(&witness, "cargo", &["fetch", "--locked"]).map_err(Stop::Failed)?;
+            text_in(&witness, bench_runner::CARGO, &["fetch", "--locked"]).map_err(Stop::Failed)?;
         }
         self.versions = versions;
 
@@ -1171,37 +1264,37 @@ impl Bench for PrepOrdonnanceur {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let energy_at_start = energy(context, "start")?;
+        let energy_at_start = energy(context, fields::START)?;
         // Read again after the pause and the wait of the machine side: the mode may have been
         // switched since the build.
         self.low_power_as_wanted(&energy_at_start, context.trial)?;
         let p = self.params()?;
-        let pause = Duration::from_secs(p.whole("PAUSE_BETWEEN_PARTS_S"));
+        let pause = Duration::from_secs(p.whole(params::PAUSE_BETWEEN_PARTS_S_SETTING)?);
         let mut parts = Map::new();
         // What the parts that read part A read when it gave nothing.
         let no_result = Value::Null;
-        for (index, part) in p.names("PARTS").into_iter().enumerate() {
+        for (index, part) in p.names(params::PARTS_SETTING).into_iter().enumerate() {
             if index > 0 {
                 std::thread::sleep(pause);
             }
-            eprintln!("prep-ordonnanceur: part {part}");
+            bench_runner::say!("part {part}");
             let conditions_before = context.machine.conditions();
             let started = Instant::now();
             // What part A gave, read by Aservice and A5.
-            let a = parts.get("A").map_or(&no_result, |v| &v["result"]);
+            let a = parts.get("A").map_or(&no_result, |v| &v[fields::RESULT]);
             let result = match part {
                 "A" => self.part_a(context, p)?,
                 "Aservice" => self.part_aservice(context, p, a)?,
                 "Aprobe" => self.part_aprobe(context, p)?,
                 "A5" => {
-                    let aprobe = parts.get("Aprobe").map(|v| &v["result"]);
+                    let aprobe = parts.get("Aprobe").map(|v| &v[fields::RESULT]);
                     self.part_a5(context, p, a, aprobe)?
                 }
                 "A5start" => self.part_a5start(context, p)?,
                 "B" => self.part_b(context, p)?,
                 "B4" => self.part_b4(context, p, &conditions_before)?,
                 "C" => self.part_c(context, p)?,
-                "C4" | "C5" => self.part_stealing(context, p, part)?,
+                fields::C4 | fields::C5 => self.part_stealing(context, p, part)?,
                 "D" => self.part_d(context, p, false)?,
                 "D2nd" => self.part_d(context, p, true)?,
                 "E" => self.part_e(context, p, true)?,
@@ -1213,24 +1306,26 @@ impl Bench for PrepOrdonnanceur {
                 part.to_owned(),
                 json!({
                     "conditions_before": conditions_before,
-                    "seconds": started.elapsed().as_secs_f64(),
-                    "result": result,
+                    fields::SECONDS: started.elapsed().as_secs_f64(),
+                    fields::RESULT: result,
                 }),
             );
         }
         let energy_at_end = energy(context, "end")?;
-        if energy_at_end["low_power_mode"] != energy_at_start["low_power_mode"] && !context.trial {
+        if energy_at_end[fields::LOW_POWER_MODE] != energy_at_start[fields::LOW_POWER_MODE]
+            && !context.trial
+        {
             return Err(Stop::Failed(
                 "the low power mode changed during the run: its figures mix two states".into(),
             ));
         }
         let parts = Value::Object(parts);
-        let verdicts = rules::decide(&parts, p);
+        let verdicts = rules::decide(&parts, p)?;
         Ok(json!({
-            "probe_build": replay_probe_build(),
+            "probe_build": bench_runner::read_before(&self.probe_build, "the build of the probe")?,
             "toolchain": self.toolchain,
             "resolved_versions": self.versions,
-            "energy": {
+            fields::ENERGY: {
                 "at_build": self.energy_at_build,
                 "at_start": energy_at_start,
                 "at_end": energy_at_end,
@@ -1245,7 +1340,62 @@ impl Bench for PrepOrdonnanceur {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_runner::test_support::pinned_profile_mismatch;
+
+    use bench_runner::PINNED_RELEASE;
+    use bench_runner::test_support::{self, pinned_profile_mismatch};
+
+    #[test]
+    fn each_run_types_the_words_it_typed_before() {
+        let typed = [
+            (Run::Main, ""),
+            (Run::LowPower, "T3DD_PREP_ORDONNANCEUR_PARTS=E2 "),
+            (Run::SecondPass, "T3DD_PREP_ORDONNANCEUR_PARTS=C4,C5,D2nd "),
+            (Run::Calm, "T3DD_PREP_ORDONNANCEUR_RUN=calm "),
+            (
+                Run::BridledUtility,
+                "T3DD_PREP_ORDONNANCEUR_RUN=bridled-utility taskpolicy -c utility ",
+            ),
+            (
+                Run::BridledBackground,
+                "T3DD_PREP_ORDONNANCEUR_RUN=bridled-background taskpolicy -b ",
+            ),
+            (
+                Run::LowPowerOnMains,
+                "T3DD_PREP_ORDONNANCEUR_RUN=low-power-on-mains ",
+            ),
+        ];
+        for (run, words) in typed {
+            assert_eq!(run_command(run), words, "{run:?}");
+        }
+    }
+
+    /// The command of `run`, as the bench writes it (`Bench::launch`), for settings that name it
+    /// (`RUN`).
+    fn launch_of(run: Run) -> String {
+        let name = params::RUNS
+            .iter()
+            .find(|(r, _, _)| *r == run)
+            .map_or("", |(_, name, _)| *name);
+        let read = params::read_in(false, &|key| {
+            Ok((key == format!("{}RUN", params::PREFIX)).then(|| name.to_owned()))
+        });
+        PrepOrdonnanceur {
+            params: read.ok(),
+            ..PrepOrdonnanceur::default()
+        }
+        .launch()
+    }
+
+    /// The probe is built for the host read, at its level, never for a host written here.
+    #[test]
+    fn the_probe_is_built_for_the_host_read() {
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
+        let line = bench_runner::replay_in(PROBE, PROBE_BUILD.build_args(&cpu));
+        assert!(line.contains(
+            "'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
+        ));
+        assert!(!line.contains("aarch64"));
+    }
 
     /// The release profile pinned by `--config` is the one of the probe's manifest, and of the
     /// root's (T-BUILD-1).
@@ -1264,8 +1414,9 @@ mod tests {
 
     #[test]
     fn the_low_power_command_replays_its_part() {
-        assert!(LOW_POWER_LAUNCH.ends_with(LAUNCH));
-        assert!(LOW_POWER_LAUNCH.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
+        let low_power = launch_of(Run::LowPower);
+        assert!(low_power.ends_with(&launch_of(Run::Main)));
+        assert!(low_power.starts_with(&format!("{}PARTS=E2 ", params::PREFIX)));
     }
 
     #[test]
@@ -1372,7 +1523,7 @@ mod tests {
             .map(|p| aprobe_args(&p))
         };
         let asks = |run: &str| {
-            options(run).map(|args| args.iter().any(|(o, _)| *o == "probe-level-starts"))
+            options(run).map(|args| args.iter().any(|(o, _)| *o == probe_options::LEVEL_STARTS))
         };
         assert_eq!(asks("calm"), Some(true));
         for run in [
@@ -1388,7 +1539,7 @@ mod tests {
         // The calm run's: the pause between two starts too.
         assert!(options("calm").is_some_and(|args| {
             args.iter()
-                .any(|(o, v)| *o == "probe-level-start-pause-ms" && v == "10")
+                .any(|(o, v)| *o == probe_options::LEVEL_START_PAUSE_MS && v == "10")
         }));
     }
 
@@ -1436,13 +1587,16 @@ mod tests {
     #[test]
     fn each_run_has_a_result_of_its_own_and_replays_itself() {
         let runs = params::RUNS.map(|(run, name, _)| (run, name));
-        let mut outputs: Vec<&str> = runs.iter().map(|(r, _)| run_command(*r).1).collect();
+        let mut outputs: Vec<&str> = runs.iter().map(|(r, _)| run_output(*r)).collect();
         outputs.sort_unstable();
         outputs.dedup();
         assert_eq!(outputs.len(), runs.len());
         for (run, name) in runs {
-            let launch = run_command(run).0;
-            assert!(launch.ends_with(LAUNCH), "{name}");
+            let launch = launch_of(run);
+            assert!(
+                launch.ends_with(&bench_runner::launch_line(env!("CARGO_PKG_NAME"))),
+                "{name}"
+            );
             // A run named by RUN says so; the two of the parts alone keep their command.
             if !matches!(run, Run::Main | Run::LowPower | Run::SecondPass) {
                 assert!(
@@ -1452,22 +1606,15 @@ mod tests {
             }
         }
         // The bridle is in the command, typed by the maintainer.
-        assert!(
-            run_command(Run::BridledUtility)
-                .0
-                .contains(" taskpolicy -c utility cargo ")
-        );
-        assert!(
-            run_command(Run::BridledBackground)
-                .0
-                .contains(" taskpolicy -b cargo ")
-        );
+        assert!(launch_of(Run::BridledUtility).contains(" taskpolicy -c utility cargo "));
+        assert!(launch_of(Run::BridledBackground).contains(" taskpolicy -b cargo "));
     }
 
     #[test]
     fn the_second_pass_writes_its_own_result_and_replays_its_parts() {
-        assert!(SECOND_PASS_LAUNCH.ends_with(LAUNCH));
-        assert!(SECOND_PASS_LAUNCH.starts_with(&format!(
+        let second_pass = launch_of(Run::SecondPass);
+        assert!(second_pass.ends_with(&launch_of(Run::Main)));
+        assert!(second_pass.starts_with(&format!(
             "{}PARTS={} ",
             params::PREFIX,
             params::SECOND_PASS.join(",")
@@ -1483,22 +1630,13 @@ mod tests {
         };
         let second = bench("C4,C5,D2nd");
         assert_eq!(second.default_output(), SECOND_PASS_OUTPUT);
-        assert_eq!(second.launch(), SECOND_PASS_LAUNCH);
+        assert_eq!(second.launch(), second_pass);
         // With parts of the first pass, one run, the main result.
         let together = bench("C,C4,C5,D,D2nd");
         assert_eq!(together.default_output(), MAIN_OUTPUT);
-        assert_eq!(together.launch(), LAUNCH);
+        assert_eq!(together.launch(), launch_of(Run::Main));
         assert_eq!(bench("E2").default_output(), LOW_POWER_OUTPUT);
         assert_ne!(SECOND_PASS_OUTPUT, MAIN_OUTPUT);
-    }
-
-    #[test]
-    fn a_build_is_checked_against_what_was_asked() {
-        let compiled = |m2: bool, debug: bool| json!({ "target_features": { "bf16": m2, "i8mm": m2 }, "debug_assertions": debug });
-        assert!(built_as_asked(&compiled(true, false)));
-        assert!(!built_as_asked(&compiled(false, false)));
-        assert!(!built_as_asked(&compiled(true, true)));
-        assert!(!built_as_asked(&json!({})));
     }
 
     #[test]

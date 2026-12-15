@@ -30,18 +30,22 @@ use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_module::{ModuleHost, PrepareInputs};
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{Address, FactSet, Lookup, SettingKey, SettingsRegistry};
+use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
+use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
+use super::loading::LoadingTopics;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
-use super::source::{FacadeServices, RecipeCompiler};
+use super::source::{ConductorRest, FacadeServices, FacadeSorter, RecipeCompiler};
 use super::world::{WorldFacts, main_rate, main_rules, main_types, main_world};
-use super::{Engine, ExitCause, Running};
+use super::{ExitCause, LocalEngine, Running};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
+use crate::engine_commands::tracks::TrackAsks;
+use crate::events::HostSorter;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 use crate::tasks::upkeep::PumpParts;
@@ -49,6 +53,10 @@ use crate::tasks::upkeep::PumpParts;
 /// Fixed (format): the name of the main track, under which its settings per world resolve; the
 /// name of the main output is the same word.
 const MAIN_TRACK_NAME: &str = "main";
+
+/// Fixed (format): the name a track born without one shows in the table of the tracks; its
+/// settings are resolved under no name.
+const UNNAMED_TRACK_NAME: &str = "track";
 
 /// The values of the conductor, as the frozen registry resolved them.
 fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
@@ -70,19 +78,44 @@ fn conductor_sets(registry: &SettingsRegistry) -> FrameConductorSettings {
     }
 }
 
-/// The registry of commands wakes the conductor: a call waits for its service.
-struct ConductorWaker(WakeHandle);
+/// The registry of commands wakes the conductor: a call waits for its service. An emitter of
+/// events on another thread wakes it only when it waits past an interval from now
+/// (`ConductorRest`): a conductor that does not wait sorts at the end of its cycle, or at its
+/// look before its next wait; one that wakes within the interval sorts then. The wake raises no
+/// mark: the cycle it brings launches no lot for the events (`docs/design/core.md` amendment
+/// 66).
+struct ConductorWaker {
+    /// The wake of the conductor.
+    handle: WakeHandle,
+    /// The wait of the conductor, as the emitters read it.
+    rest: Arc<ConductorRest>,
+}
 
 impl ServiceWaker for ConductorWaker {
     fn wake(&self) {
-        self.0.wake();
+        self.handle.wake();
+    }
+
+    fn wake_for_events(&self) {
+        if self.rest.wake_needed() {
+            self.handle.wake();
+        }
     }
 }
 
+/// The template of `module.*.initial_state`, by its declaration, around the name of the module.
+const INITIAL_STATE_PARTS: (&str, &str) =
+    t3dd_settings::key_template_parts(t3dd_module::ModuleStateSettings::INITIAL_STATE_NAME);
+
 /// Whether the module `module` starts on: `module.<name>.initial_state`, as the registry resolved
 /// it for the launch.
-fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
-    let name = format!("module.{}.initial_state", module.0);
+pub(super) fn initially_on(registry: &SettingsRegistry, module: ModuleName) -> bool {
+    let name = format!(
+        "{head}{module}{tail}",
+        head = INITIAL_STATE_PARTS.0,
+        module = module.0,
+        tail = INITIAL_STATE_PARTS.1
+    );
     match registry.decl_index().lookup(&name) {
         Lookup::Found { key, .. } => registry
             .effective(key, Address::Common)
@@ -98,6 +131,7 @@ fn prepare_modules(
     host: &mut ModuleHost,
     service: &mut SettingsService,
     parts: &PrepareParts<'_>,
+    conductor: &mut FrameConductor,
 ) -> Result<(), EngineError> {
     let declared_sets: Vec<(ModuleName, Vec<&'static t3dd_settings::SettingSetDecl>)> = host
         .declarations()
@@ -132,36 +166,37 @@ fn prepare_modules(
             apply_facts(service.borrow_mut().registry_mut(), facts);
         }
     };
+    // The wait is cooperative (§3.7): the conductor plays the preparations no worker took yet,
+    // on its own attachment.
+    let mut help = super::helping(
+        conductor,
+        parts.scheduler,
+        "the start waits for its preparations",
+    );
     host.prepare_all(
         &parts.scheduler.job_spawner(),
         &parts.scheduler.task_opener(),
         &on,
         &mut inputs,
         &mut between_ranks,
+        &mut help,
     )
 }
 
 /// The settings the counts of passes of generation 1 are read in: the index of the build, and the
-/// count the registry resolved for each setting of passes a system of a module names. Node S3
-/// reads them again for every later recipe.
+/// count the registry resolved for each setting of passes a system every world brings itself or a
+/// system of a module names (docs/design/ecs.md amendment 46 point 2). Node S3 reads them again
+/// for every later recipe.
 pub(super) fn pass_counts(host: &ModuleHost, registry: &SettingsRegistry) -> OwnedStepSettings {
-    let index = Arc::new(registry.decl_index().clone());
-    let mut counts: Vec<(SettingKey, u32)> = Vec::new();
-    for (_, declared) in host.declarations() {
-        for system in declared.systems() {
-            // A setting of passes refused is said by the compilation of the recipe.
-            let Ok(Some(key)) = system.passes_setting(&index) else {
-                continue;
-            };
-            if counts.iter().any(|(held, _)| *held == key) {
-                continue;
-            }
-            if let Some(count) = registry.common_count(key) {
-                counts.push((key, count));
-            }
-        }
-    }
-    OwnedStepSettings { index, counts }
+    let mut settings = OwnedStepSettings {
+        index: Arc::new(registry.decl_index().clone()),
+        counts: Vec::new(),
+    };
+    let mut systems = host
+        .declarations()
+        .flat_map(|(_, declared)| declared.systems().iter().copied());
+    settings.read_counts(&mut systems, &|key| registry.common_count(key));
+    settings
 }
 
 /// The pump of a start still on its way: dropped while raised — a start refused once the pump is
@@ -172,7 +207,8 @@ struct PumpOnRefusal(bool);
 impl Drop for PumpOnRefusal {
     fn drop(&mut self) {
         if self.0 {
-            crate::tasks::upkeep::stop_pump();
+            // No conductor left to play it: the task in flight is awaited asleep.
+            crate::tasks::upkeep::stop_pump(&mut || false);
         }
     }
 }
@@ -232,7 +268,7 @@ struct PrepareParts<'a> {
 /// A value of the conductor out of its bounds, a wait the target does not carry
 /// (`frame.wait_method_unavailable`), the thread already attached, a preparation that failed, the
 /// graphs of generation 1 refused, the main track refused.
-pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
+pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineError> {
     let StartParts {
         clock,
         commands,
@@ -250,6 +286,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         modules,
         status_board,
         pressure,
+        signals,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -271,6 +308,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         role,
         &RoleMeans::of(&commands, host.declarations().map(|(module, _)| module)),
     )?;
+    // The one sorter of the events of the host, taken by its service at its birth.
+    let sorter = HostSorter::taken(&commands)?;
     let sets = conductor_sets(registry);
     let settings = FrameSettings::read(&sets)?;
     let helpers = resolved::<FrameWaitHelperSettings>(registry, FrameWaitHelperSettings::DECL);
@@ -295,7 +334,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     // Before any preparation is posted: a module that publishes or asks wakes the conductor.
     let board = host.board();
     board.set_wake(conductor.wake_handle());
-    let _first = commands.set_service_waker(Box::new(ConductorWaker(conductor.wake_handle())));
+    let rest = Arc::new(ConductorRest::new(commands.clock()));
+    let _first = commands.set_service_waker(Box::new(ConductorWaker {
+        handle: conductor.wake_handle(),
+        rest: Arc::clone(&rest),
+    }));
     host.attach_commands(Arc::clone(&commands));
     prepare_modules(
         &mut host,
@@ -305,7 +348,17 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
             scheduler: &scheduler,
             clock,
         },
+        conductor,
     )?;
+    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
+    // start is installed, and closes once every module that holds it said it done
+    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
+    host.open_first_loading(Box::new(LoadingTopics::new(
+        Arc::clone(&commands),
+        service.registry(),
+        modules.into_iter(),
+    )));
     // The reading of the pressure: a timer of the scheduler, not the conductor's.
     let mut pressure = PressureTimer::start(
         pressure,
@@ -320,6 +373,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
     let wait_out = Arc::new(WaitOut::new());
     let journal_file = Arc::new(AtomicBool::new(socle.holds_journal_file()));
     let post_retry = Arc::new(AtomicU64::new(post_retry_ns(service.registry())));
+    // The panics of the workers the facade reads, counted from here, before the waker of the
+    // host is given: a panic from now on — a task of the measure of the propagation below
+    // included — is read at the first cycle of the conductor.
+    let panics = crate::tasks::upkeep::WorkerPanicWatch::new(&scheduler);
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`core.md` amendment 30 point 2 (c)).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
@@ -366,23 +423,11 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         },
     );
     let mut world = main_world(&types, &rules)?;
-    // The costs of the propagation on this machine, when the main world propagates: the measure
-    // the process keeps, or one posted on the workers of the frame now, off every step.
-    let measure = if PropagationMeasure::wanted(&types) {
-        Some(PropagationMeasure::start(
-            registry,
-            (rules, &topology),
-            Arc::clone(&board),
-            &scheduler,
-        )?)
-    } else {
-        t3dd_journal::journal!(
-            info,
-            "engine",
-            "the costs of the propagation are not measured: the main world holds no placement"
-        );
-        None
-    };
+    // The costs of the propagation on this machine, every main world propagating (`ecs.md`
+    // amendment 27 point 6): the measure the process keeps, or one posted on the workers of the
+    // frame now, off every step.
+    let measure =
+        PropagationMeasure::start(registry, (rules, &topology), Arc::clone(&board), &scheduler)?;
     let target = OwnedStepTarget {
         world: world.id(),
         types: Arc::new(types),
@@ -398,6 +443,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         compiler: scheduler.graph_compiler(),
         commands: Arc::clone(&commands),
         cases,
+        outputs: conductor.output_board(),
     });
     let compiled = recipes.compile(&recipe);
     let generation = recipe.generation();
@@ -413,7 +459,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         .service
         .take()
         .ok_or_else(|| error::part("the main track", &"the recipe gave no graph of service"))?
-        .bind()
+        .bind(&mut world)
         .map_err(|refused| refused.error)?;
     let name = t3dd_collections::intern(MAIN_TRACK_NAME)
         .map_err(|refused| error::part("the main track", &refused))?;
@@ -470,14 +516,29 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         task_values,
         pressure,
         post_retry,
+        panics,
     );
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
-    services.measure = measure;
+    services.measure = Some(measure);
+    services.events = Some(FacadeSorter { sorter, rest });
+    // Every world born on a track of its own is made with the rules of the main world, on a
+    // track of the step mode of the main track, at its rate unless the birth asks another
+    // (`core.md` amendment 59).
+    if let Some(asks) = t3dd_command::published::<Arc<TrackAsks>>(&commands) {
+        let unnamed = t3dd_collections::intern(UNNAMED_TRACK_NAME)
+            .map_err(|refused| error::part("the tracks born", &refused))?;
+        services.births = Some(WorldBirths::new(
+            Arc::clone(asks),
+            (rules, spec),
+            key,
+            unnamed,
+        ));
+    }
     pump_held.0 = false;
     services.main = Some(main);
     let conductor = on_refusal.started()?;
-    Ok(Engine {
+    Ok(LocalEngine {
         running: Some(Running {
             conductor,
             services,
@@ -486,7 +547,66 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<Engine, EngineError> {
         }),
         main,
         journal_file,
+        journal_closed_by: None,
         cause: ExitCause::Asked,
+        run_said_a_panic: false,
+        signals,
         _journal_wake: journal_wake,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::PoisonError;
+
+    use t3dd_base::test_support::TestFolder;
+    use t3dd_settings::Lookup;
+
+    use super::super::NO_MARK;
+    use super::super::tests::launch_in;
+    use super::{pass_counts, with_conductor};
+    use crate::boot::files::host_storage;
+    use crate::boot::{ConductorLaunch, start_parts};
+    use crate::service_only::test_host::ONE_AT_A_TIME;
+
+    /// Fixed (test): a count of passes of the propagation other than its declared default.
+    const PASSES: u32 = 5;
+
+    /// The host inscribes `ecs.spatial.*`, and the counts of the launch hold the one of the
+    /// propagation, which every world brings, as the registry resolves it: the graph of the
+    /// main track compiles it in that many passes, never refused (docs/design/ecs.md amendment
+    /// 46 point 2).
+    #[test]
+    fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
+        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = TestFolder::new("t3dd-passes");
+        // Written by the project, the one source the setting takes.
+        let project = format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n\"ecs.spatial.depth_passes\" = {PASSES}\n"
+        );
+        let launch = launch_in(folder.path(), Some(&project));
+        let conductor = ConductorLaunch {
+            present: &[],
+            directory: &[],
+            mark: NO_MARK,
+            seed: None,
+            host_offers: Vec::new(),
+        };
+        let parts = start_parts(&launch, &conductor, host_storage)
+            .unwrap_or_else(|error| panic!("the host starts: {}", crate::error_text(&error)));
+        let registry = parts.service.registry();
+        let Lookup::Found { key, .. } = registry
+            .decl_index()
+            .lookup(t3dd_ecs::settings::EcsSpatialSettings::DEPTH_PASSES_NAME)
+        else {
+            panic!("the host inscribes the settings of the placement");
+        };
+        let Some(host) = parts.modules.as_ref() else {
+            panic!("the host of the modules is born");
+        };
+        assert_eq!(pass_counts(host, registry).count(key), Some(PASSES));
+        let engine = with_conductor(parts)
+            .unwrap_or_else(|error| panic!("the engine starts: {}", crate::error_text(&error)));
+        drop(engine);
+    }
 }

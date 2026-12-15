@@ -2,13 +2,64 @@
 //! with a default for a measure and a shorter one for a trial. All are read and checked before
 //! the lock and the build; one not understood stops the run (exit status 2).
 
+use crate::candidates::CANDIDATES;
+use crate::fields;
 use crate::rules;
-use bench_runner::{Stop, setting_text};
+use bench_runner::{DERIVED, Stop, list_items, setting_text};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
 /// The prefix of every setting of this bench.
 pub const PREFIX: &str = "T3DD_PREP_ORDONNANCEUR_";
+
+/// The length of `items` joined by commas: the room [`joined`] writes them in.
+const fn joined_len(items: &[&str]) -> usize {
+    let mut len = items.len().saturating_sub(1);
+    let mut index = 0;
+    while index < items.len() {
+        len += items[index].len();
+        index += 1;
+    }
+    len
+}
+
+/// `items` joined by commas, at compile time, in a room of `N` bytes ([`joined_len`]).
+const fn joined<const N: usize>(items: &[&str]) -> [u8; N] {
+    let mut out = [0; N];
+    let (mut at, mut index) = (0, 0);
+    while index < items.len() {
+        if index > 0 {
+            out[at] = b',';
+            at += 1;
+        }
+        let bytes = items[index].as_bytes();
+        let mut byte = 0;
+        while byte < bytes.len() {
+            out[at] = bytes[byte];
+            at += 1;
+            byte += 1;
+        }
+        index += 1;
+    }
+    out
+}
+
+/// The text of the bytes [`joined`] writes: whole texts and commas, so always text.
+const fn joined_str(bytes: &'static [u8]) -> &'static str {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => panic!("texts joined by commas are text"),
+    }
+}
+
+/// A list of names joined by commas, made at compile time from the list itself: a default that
+/// names every item of a list is never written a second time beside it.
+macro_rules! joined_text {
+    ($items:expr) => {{
+        const BYTES: [u8; joined_len($items)] = joined($items);
+        joined_str(&BYTES)
+    }};
+}
 
 /// What a setting holds.
 #[derive(Clone, Copy)]
@@ -43,7 +94,7 @@ pub enum Kind {
 }
 
 /// The words of [`Kind::Counts`] that are not numbers (the probe's `participants.rs`).
-pub const COUNT_WORDS: [&str; 2] = ["fast", "all"];
+pub const COUNT_WORDS: [&str; 2] = [fields::FAST, fields::ALL];
 
 /// One setting: its name after [`PREFIX`], its default for a measure and for a trial, what it
 /// holds, and what it means (written in README.md, the table « Réglages »).
@@ -56,7 +107,20 @@ pub struct Setting {
 
 /// The parts, in the order a run takes them.
 pub const PARTS: [&str; 15] = [
-    "A", "Aservice", "Aprobe", "A5", "A5start", "B", "B4", "C", "C4", "C5", "D", "D2nd", "E", "F",
+    "A",
+    "Aservice",
+    "Aprobe",
+    "A5",
+    "A5start",
+    "B",
+    "B4",
+    "C",
+    fields::C4,
+    fields::C5,
+    "D",
+    "D2nd",
+    "E",
+    "F",
     "E2",
 ];
 
@@ -82,11 +146,14 @@ pub enum Run {
     LowPowerOnMains,
 }
 
+/// The parts of the main measure, the default of `PARTS`.
+const MAIN_PARTS: &str = "A,A5,B,B4,C,D,E,F";
+
 /// Each run: its name in `RUN`, its parts.
 pub const RUNS: [(Run, &str, &str); 7] = [
-    (Run::Main, "main", "A,A5,B,B4,C,D,E,F"),
+    (Run::Main, "main", MAIN_PARTS),
     (Run::LowPower, "low-power", "E2"),
-    (Run::SecondPass, "second-pass", "C4,C5,D2nd"),
+    (Run::SecondPass, "second-pass", joined_text!(&SECOND_PASS)),
     (Run::Calm, "calm", "A,Aservice,Aprobe,A5,B,B4,C,D"),
     (Run::BridledUtility, "bridled-utility", "A5start"),
     (Run::BridledBackground, "bridled-background", "A5start"),
@@ -104,13 +171,13 @@ pub const RUNS: [(Run, &str, &str); 7] = [
 /// slice. Given, the setting wins (REG-5, `docs/regles/10-tout-reglable.md`). For a trial and
 /// a measure alike.
 const RUN_DEFAULTS: [(Run, &str, &str); 2] = [
-    (Run::Calm, "A_SLICE_US", "2000"),
-    (Run::Calm, "A_SERVICE_SLICE_US", "1000"),
+    (Run::Calm, A_SLICE_US_SETTING, "2000"),
+    (Run::Calm, A_SERVICE_SLICE_US_SETTING, "1000"),
 ];
 
 /// The names `RUN` takes: `auto`, then those of [`RUNS`], taken from it.
 const RUN_NAMES: [&str; RUNS.len() + 1] = {
-    let mut names = ["auto"; RUNS.len() + 1];
+    let mut names = [DERIVED; RUNS.len() + 1];
     let mut index = 0;
     while index < RUNS.len() {
         names[index + 1] = RUNS[index].1;
@@ -118,6 +185,13 @@ const RUN_NAMES: [&str; RUNS.len() + 1] = {
     }
     names
 };
+
+/// The name of `run` in `RUN`.
+pub fn run_name(run: Run) -> &'static str {
+    RUNS.iter()
+        .find(|(r, _, _)| *r == run)
+        .map_or("", |(_, name, _)| name)
+}
 
 /// The run named `name` in `RUN`, and its parts; none for `auto`.
 fn named_run(name: &str) -> Option<(Run, &'static str)> {
@@ -127,45 +201,53 @@ fn named_run(name: &str) -> Option<(Run, &'static str)> {
 }
 
 /// The service series of part Aservice (the probe's `placement.rs`).
-pub const SERVICE_SERIES: [&str; 3] = ["economy", "idle", "idle-while-imaging"];
+pub const SERVICE_SERIES: [&str; 3] = [fields::ECONOMY, fields::IDLE, fields::IDLE_WHILE_IMAGING];
 /// The parts of the second pass of the demand (« Seconde passe (2026-11-18) »): C4 and C5, and
 /// part D again with the candidates of the second pass. Run alone, they write a result of their
 /// own beside the main one; a measure runs the three together.
-pub const SECOND_PASS: [&str; 3] = ["C4", "C5", "D2nd"];
+pub const SECOND_PASS: [&str; 3] = [fields::C4, fields::C5, "D2nd"];
 /// The deque of Chase and Lev, the form C4 and C5 read the others against (T-NON-11).
-pub const CHASE_LEV: &str = "crossbeam-deque";
+pub const CHASE_LEV: &str = fields::CROSSBEAM_DEQUE;
 /// The fixed-capacity stealing queue C4 reads against Chase and Lev.
-pub const FIXED_CAPACITY: &str = "st3";
+pub const FIXED_CAPACITY: &str = fields::ST3;
 /// The queues of C4 and C5 (the probe's `stealing.rs`).
 pub const QUEUES: [&str; 2] = [CHASE_LEV, FIXED_CAPACITY];
-/// The candidates of part D2nd: those of D, and those of the second pass.
-pub const SECOND_PASS_CANDIDATES: [&str; 7] = [
-    "sequential",
-    "rayon-core",
-    "rayon-core-scope",
-    "chili",
-    "forte",
-    "forte-scope",
-    "bevy-tasks",
-];
+/// How many of [`CANDIDATES`] part D plays, the first ones: the second pass (D2nd) plays them all.
+const D_CANDIDATE_COUNT: usize = 4;
+/// The candidates of part D, the first of [`CANDIDATES`]: the second pass adds the others.
+const D_CANDIDATES: &[&str] = CANDIDATES.split_at(D_CANDIDATE_COUNT).0;
+/// The default of `D_CANDIDATES`, in a measure as in a trial: every candidate of part D.
+const D_CANDIDATES_DEFAULT: &str = joined_text!(D_CANDIDATES);
+/// The default of `D2ND_CANDIDATES`, in a measure as in a trial: every candidate of part D2nd.
+const D2ND_CANDIDATES_DEFAULT: &str = joined_text!(&CANDIDATES);
+/// The default of `A_MODES`, in a measure as in a trial: every mode of part A.
+const A_MODES_DEFAULT: &str = joined_text!(&MODES);
+/// The default of `A_SERVICE_SERIES`, in a measure as in a trial: every series.
+const A_SERVICE_SERIES_DEFAULT: &str = joined_text!(&SERVICE_SERIES);
+/// The default of `B_PAIRS`, in a measure as in a trial: every pair.
+const B_PAIRS_DEFAULT: &str = joined_text!(&PAIRS);
 /// The modes of part A (the demand's table), by the probe's names.
 pub const MODES: [&str; 8] = [
-    "none",
-    "interactive",
-    "interactive-4",
-    "user-initiated",
-    "default",
-    "utility",
-    "background",
-    "round-robin-47",
+    fields::NONE,
+    fields::INTERACTIVE,
+    fields::INTERACTIVE_4,
+    fields::USER_INITIATED,
+    fields::DEFAULT,
+    fields::UTILITY,
+    fields::BACKGROUND,
+    fields::ROUND_ROBIN_47,
 ];
 /// The ways A5 bridles the process (`taskpolicy`): background (`-b`), utility clamp
 /// (`-c utility`).
-pub const BRIDLES: [&str; 2] = ["background", "utility"];
+pub const BRIDLES: [&str; 2] = [fields::BACKGROUND, fields::UTILITY];
 /// The pairs of part B, waker then sleeper.
-pub const PAIRS: [&str; 3] = ["frame-frame", "frame-service", "service-frame"];
+pub const PAIRS: [&str; 3] = [
+    fields::FRAME_FRAME,
+    fields::FRAME_SERVICE,
+    fields::SERVICE_FRAME,
+];
 /// The loads of part D.
-pub const LOADS: [&str; 4] = ["D1", "D2", "D3", "D4"];
+pub const LOADS: [&str; 4] = [fields::D1, fields::D2, fields::D3, fields::D4];
 
 /// The most means of packets of an outcome without bound of C2 and C3 on a thread
 /// (`C_PACKET_ROOM`): 2^20, eight megabytes a thread and an outcome, far above what a median
@@ -176,6 +258,21 @@ pub const MOST_PACKET_ROOM: u64 = 1 << 20;
 /// of what the settings are, not settings (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_PROBE_ITERATIONS: u64 = 256;
 const MOST_PROBE_ITERATIONS: u64 = 1 << 20;
+// The settings of the probe's levels that the command reads and forwards, each named once; those
+// the probe's words name too are in `probe_options`.
+/// The starts of the comparison of the calm run.
+pub const LEVEL_STARTS_SETTING: &str = "PROBE_LEVEL_STARTS";
+/// The long measure of that comparison.
+pub const LEVEL_LONG_CALIBRATION_SETTING: &str = "PROBE_LEVEL_LONG_CALIBRATION_MS";
+/// The pause between two starts.
+pub const LEVEL_START_PAUSE_SETTING: &str = "PROBE_LEVEL_START_PAUSE_MS";
+/// The margin between the levels of cores.
+pub const LEVELS_MARGIN_SETTING: &str = "PROBE_LEVELS_MARGIN";
+/// The share of a period the waker of B4 spins, as the denominator of a fraction of it.
+pub const SPIN_FRACTION_SETTING: &str = "SPIN_FRACTION_DENOMINATOR";
+/// The resolutions of the clock a probe lasts at least.
+pub const RESOLUTION_MULTIPLE_SETTING: &str = "PROBE_RESOLUTION_MULTIPLE";
+
 /// The bounds of the saturated measure of the ratio of the levels of cores, in milliseconds, those
 /// of `task.throttle.level_calibration_ms` in the design: part of what the setting is, not a
 /// setting.
@@ -203,99 +300,288 @@ pub const LEAST_PACKET_ROOM: u64 = 16;
 /// ever begun), not a setting (README.md, « Ce qui n'est pas un réglage »).
 const LEAST_SERVICE_SLICES_PER_IMAGE: u32 = 2;
 
+// The names of the settings written more than once, each written here once.
+/// The setting `RUN`.
+pub const RUN_SETTING: &str = "RUN";
+/// The setting `PARTS`.
+pub const PARTS_SETTING: &str = "PARTS";
+/// The setting `PAUSE_BETWEEN_PARTS_S`.
+pub const PAUSE_BETWEEN_PARTS_S_SETTING: &str = "PAUSE_BETWEEN_PARTS_S";
+/// The setting `ORDER_SEED`.
+pub const ORDER_SEED_SETTING: &str = "ORDER_SEED";
+/// The setting `A_MODES`.
+pub const A_MODES_SETTING: &str = "A_MODES";
+/// The setting `A_THREADS`.
+pub const A_THREADS_SETTING: &str = "A_THREADS";
+/// The setting `A_MIX_FRAME_THREADS`.
+pub const A_MIX_FRAME_THREADS_SETTING: &str = "A_MIX_FRAME_THREADS";
+/// The setting `A_MIX_SERVICE_THREADS`.
+pub const A_MIX_SERVICE_THREADS_SETTING: &str = "A_MIX_SERVICE_THREADS";
+/// The setting `A_WARMUP_MS`.
+pub const A_WARMUP_MS_SETTING: &str = "A_WARMUP_MS";
+/// The setting `A_MEASURE_MS`.
+pub const A_MEASURE_MS_SETTING: &str = "A_MEASURE_MS";
+/// The setting `A_SLICE_US`.
+pub const A_SLICE_US_SETTING: &str = "A_SLICE_US";
+/// The setting `A_CHUNK`.
+pub const A_CHUNK_SETTING: &str = "A_CHUNK";
+/// The setting `A_INTERRUPT_FACTOR`.
+pub const A_INTERRUPT_FACTOR_SETTING: &str = "A_INTERRUPT_FACTOR";
+/// The setting `A_PAUSE_MS`.
+pub const A_PAUSE_MS_SETTING: &str = "A_PAUSE_MS";
+/// The setting `A_CALIBRATION_MS`.
+pub const A_CALIBRATION_MS_SETTING: &str = "A_CALIBRATION_MS";
+/// The setting `A_LEAST_SEPARATION`.
+pub const A_LEAST_SEPARATION_SETTING: &str = "A_LEAST_SEPARATION";
+/// The setting `A_KERNEL`.
+pub const A_KERNEL_SETTING: &str = "A_KERNEL";
+/// The setting `A_SATURATION_THREADS`.
+pub const A_SATURATION_THREADS_SETTING: &str = "A_SATURATION_THREADS";
+/// The setting `A5_BRIDLES`.
+pub const A5_BRIDLES_SETTING: &str = "A5_BRIDLES";
+/// The setting `E2_A_THREADS`.
+pub const E2_A_THREADS_SETTING: &str = "E2_A_THREADS";
+/// The setting `A_SERVICE_SERIES`.
+pub const A_SERVICE_SERIES_SETTING: &str = "A_SERVICE_SERIES";
+/// The setting `A_IMAGING_SHARE`.
+pub const A_IMAGING_SHARE_SETTING: &str = "A_IMAGING_SHARE";
+/// The setting `A_SERVICE_SLICE_US`.
+pub const A_SERVICE_SLICE_US_SETTING: &str = "A_SERVICE_SLICE_US";
+/// The setting `PROBE_ITERATIONS`.
+pub const PROBE_ITERATIONS_SETTING: &str = "PROBE_ITERATIONS";
+/// The setting `PROBE_MOST_ITERATIONS`.
+pub const PROBE_MOST_ITERATIONS_SETTING: &str = "PROBE_MOST_ITERATIONS";
+/// The setting `PROBE_CALIBRATION_RUNS`.
+pub const PROBE_CALIBRATION_RUNS_SETTING: &str = "PROBE_CALIBRATION_RUNS";
+/// The setting `PROBE_COUNT`.
+pub const PROBE_COUNT_SETTING: &str = "PROBE_COUNT";
+/// The setting `PROBE_INTERVAL_MS`.
+pub const PROBE_INTERVAL_MS_SETTING: &str = "PROBE_INTERVAL_MS";
+/// The setting `PROBE_WARM_US`.
+pub const PROBE_WARM_US_SETTING: &str = "PROBE_WARM_US";
+/// The setting `PROBE_CONFIRMATIONS`.
+pub const PROBE_CONFIRMATIONS_SETTING: &str = "PROBE_CONFIRMATIONS";
+/// The setting `PROBE_LOAD_THREADS`.
+pub const PROBE_LOAD_THREADS_SETTING: &str = "PROBE_LOAD_THREADS";
+/// The setting `PROBE_REFERENCE_RESULT`.
+pub const PROBE_REFERENCE_RESULT_SETTING: &str = "PROBE_REFERENCE_RESULT";
+/// The setting `B_PRIMITIVES`.
+pub const B_PRIMITIVES_SETTING: &str = "B_PRIMITIVES";
+/// The setting `B_PAIRS`.
+pub const B_PAIRS_SETTING: &str = "B_PAIRS";
+/// The setting `B_SLEEPS_US`.
+pub const B_SLEEPS_US_SETTING: &str = "B_SLEEPS_US";
+/// The setting `B_WAKES`.
+pub const B_WAKES_SETTING: &str = "B_WAKES";
+/// The setting `B_WARMUP_WAKES`.
+pub const B_WARMUP_WAKES_SETTING: &str = "B_WARMUP_WAKES";
+/// The setting `B_WAKER_SPIN_US`.
+pub const B_WAKER_SPIN_US_SETTING: &str = "B_WAKER_SPIN_US";
+/// The setting `B_BURST_SIZES`.
+pub const B_BURST_SIZES_SETTING: &str = "B_BURST_SIZES";
+/// The setting `B_BURST_ROUNDS`.
+pub const B_BURST_ROUNDS_SETTING: &str = "B_BURST_ROUNDS";
+/// The setting `B_BURST_WARMUP_ROUNDS`.
+pub const B_BURST_WARMUP_ROUNDS_SETTING: &str = "B_BURST_WARMUP_ROUNDS";
+/// The setting `B_BURST_SLEEP_US`.
+pub const B_BURST_SLEEP_US_SETTING: &str = "B_BURST_SLEEP_US";
+/// The setting `B4_STARTS`.
+pub const B4_STARTS_SETTING: &str = "B4_STARTS";
+/// The setting `B4_ROUND_TRIPS`.
+pub const B4_ROUND_TRIPS_SETTING: &str = "B4_ROUND_TRIPS";
+/// The setting `B4_SPREAD_FACTOR`.
+pub const B4_SPREAD_FACTOR_SETTING: &str = "B4_SPREAD_FACTOR";
+/// The setting `B4_FALLBACK_PERCENTILE`.
+pub const B4_FALLBACK_PERCENTILE_SETTING: &str = "B4_FALLBACK_PERCENTILE";
+/// The setting `B4_ASLEEP_US`.
+pub const B4_ASLEEP_US_SETTING: &str = "B4_ASLEEP_US";
+/// The setting `B4_LOAD_THREADS`.
+pub const B4_LOAD_THREADS_SETTING: &str = "B4_LOAD_THREADS";
+/// The setting `B4_LOAD_SETTLE_MS`.
+pub const B4_LOAD_SETTLE_MS_SETTING: &str = "B4_LOAD_SETTLE_MS";
+/// The setting `B4_LOAD_LIMIT_S`.
+pub const B4_LOAD_LIMIT_S_SETTING: &str = "B4_LOAD_LIMIT_S";
+/// The setting `FRAME_RATE`.
+pub const FRAME_RATE_SETTING: &str = "FRAME_RATE";
+/// The setting `C_SIZES`.
+pub const C_SIZES_SETTING: &str = "C_SIZES";
+/// The setting `C_FRAMES`.
+pub const C_FRAMES_SETTING: &str = "C_FRAMES";
+/// The setting `C_WARMUP_FRAMES`.
+pub const C_WARMUP_FRAMES_SETTING: &str = "C_WARMUP_FRAMES";
+/// The setting `C_STEALERS`.
+pub const C_STEALERS_SETTING: &str = "C_STEALERS";
+/// The setting `C_PRODUCERS`.
+pub const C_PRODUCERS_SETTING: &str = "C_PRODUCERS";
+/// The setting `C_CONSUMERS`.
+pub const C_CONSUMERS_SETTING: &str = "C_CONSUMERS";
+/// The setting `C_ITEMS`.
+pub const C_ITEMS_SETTING: &str = "C_ITEMS";
+/// The setting `C_CAPACITY`.
+pub const C_CAPACITY_SETTING: &str = "C_CAPACITY";
+/// The setting `C_PACKET_ITEMS`.
+pub const C_PACKET_ITEMS_SETTING: &str = "C_PACKET_ITEMS";
+/// The setting `C_PACKET_OPS`.
+pub const C_PACKET_OPS_SETTING: &str = "C_PACKET_OPS";
+/// The setting `C_PACKET_ROOM`.
+pub const C_PACKET_ROOM_SETTING: &str = "C_PACKET_ROOM";
+/// The setting `C45_QUEUES`.
+pub const C45_QUEUES_SETTING: &str = "C45_QUEUES";
+/// The setting `C45_PARTICIPANTS`.
+pub const C45_PARTICIPANTS_SETTING: &str = "C45_PARTICIPANTS";
+/// The setting `C4_BLOCKS`.
+pub const C4_BLOCKS_SETTING: &str = "C4_BLOCKS";
+/// The setting `C4_FRAMES`.
+pub const C4_FRAMES_SETTING: &str = "C4_FRAMES";
+/// The setting `C4_WARMUP_FRAMES`.
+pub const C4_WARMUP_FRAMES_SETTING: &str = "C4_WARMUP_FRAMES";
+/// The setting `C5_TASKS`.
+pub const C5_TASKS_SETTING: &str = "C5_TASKS";
+/// The setting `C5_FRAMES`.
+pub const C5_FRAMES_SETTING: &str = "C5_FRAMES";
+/// The setting `C5_WARMUP_FRAMES`.
+pub const C5_WARMUP_FRAMES_SETTING: &str = "C5_WARMUP_FRAMES";
+/// The setting `D_THREADS`.
+pub const D_THREADS_SETTING: &str = "D_THREADS";
+/// The setting `D_CANDIDATES`.
+pub const D_CANDIDATES_SETTING: &str = "D_CANDIDATES";
+/// The setting `D_LOADS`.
+pub const D_LOADS_SETTING: &str = "D_LOADS";
+/// The setting `D_CHUNKS`.
+pub const D_CHUNKS_SETTING: &str = "D_CHUNKS";
+/// The setting `D_SHAPE`.
+pub const D_SHAPE_SETTING: &str = "D_SHAPE";
+/// The setting `D_FRAMES`.
+pub const D_FRAMES_SETTING: &str = "D_FRAMES";
+/// The setting `D_WARMUP_FRAMES`.
+pub const D_WARMUP_FRAMES_SETTING: &str = "D_WARMUP_FRAMES";
+/// The setting `D_POSE_PASSES`.
+pub const D_POSE_PASSES_SETTING: &str = "D_POSE_PASSES";
+/// The setting `D_SETTLE_MS`.
+pub const D_SETTLE_MS_SETTING: &str = "D_SETTLE_MS";
+/// The setting `D_PAUSE_MS`.
+pub const D_PAUSE_MS_SETTING: &str = "D_PAUSE_MS";
+/// The setting `D2ND_CANDIDATES`.
+pub const D2ND_CANDIDATES_SETTING: &str = "D2ND_CANDIDATES";
+/// The setting `D2ND_THREADS`.
+pub const D2ND_THREADS_SETTING: &str = "D2ND_THREADS";
+/// The setting `E_READS`.
+pub const E_READS_SETTING: &str = "E_READS";
+/// The setting `E_BATCH_READS`.
+pub const E_BATCH_READS_SETTING: &str = "E_BATCH_READS";
+/// The setting `F_REPEATS`.
+pub const F_REPEATS_SETTING: &str = "F_REPEATS";
+/// The setting `E2_MAIN_RESULT`.
+pub const E2_MAIN_RESULT_SETTING: &str = "E2_MAIN_RESULT";
+
 const SETTINGS: [Setting; 95] = [
-    s("RUN", "auto", "auto", Kind::Name(&RUN_NAMES)),
-    s(
-        "PARTS",
-        "A,A5,B,B4,C,D,E,F",
-        "A,A5,B,B4,C,D,E,F",
-        Kind::Names(&PARTS),
-    ),
-    s("PAUSE_BETWEEN_PARTS_S", "10", "0", Kind::Whole(0)),
-    s("ORDER_SEED", "auto", "auto", Kind::Seed),
+    s(RUN_SETTING, DERIVED, DERIVED, Kind::Name(&RUN_NAMES)),
+    s(PARTS_SETTING, MAIN_PARTS, MAIN_PARTS, Kind::Names(&PARTS)),
+    s(PAUSE_BETWEEN_PARTS_S_SETTING, "10", "0", Kind::Whole(0)),
+    s(ORDER_SEED_SETTING, DERIVED, DERIVED, Kind::Seed),
     // A
     s(
-        "A_MODES",
-        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
-        "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47",
+        A_MODES_SETTING,
+        A_MODES_DEFAULT,
+        A_MODES_DEFAULT,
         Kind::Names(&MODES),
     ),
-    s("A_THREADS", "1,4,8,12,16", "1,4,8", Kind::Wholes(1)),
-    s("A_MIX_FRAME_THREADS", "8", "2", Kind::Whole(1)),
-    s("A_MIX_SERVICE_THREADS", "4", "1", Kind::Whole(1)),
-    s("A_WARMUP_MS", "2000", "20", Kind::Whole(0)),
-    s("A_MEASURE_MS", "10000", "100", Kind::Whole(1)),
-    s("A_SLICE_US", "200", "200", Kind::Whole(1)),
-    s("A_CHUNK", "256", "256", Kind::Whole(1)),
-    s("A_INTERRUPT_FACTOR", "2", "2", Kind::Real(1.0, 1e6)),
-    s("A_PAUSE_MS", "1000", "10", Kind::Whole(0)),
-    s("A_CALIBRATION_MS", "5000", "100", Kind::Whole(1)),
-    s("A_LEAST_SEPARATION", "1.5", "1.5", Kind::Real(1.0, 1e6)),
+    s(A_THREADS_SETTING, "1,4,8,12,16", "1,4,8", Kind::Wholes(1)),
+    s(A_MIX_FRAME_THREADS_SETTING, "8", "2", Kind::Whole(1)),
+    s(A_MIX_SERVICE_THREADS_SETTING, "4", "1", Kind::Whole(1)),
+    s(A_WARMUP_MS_SETTING, "2000", "20", Kind::Whole(0)),
+    s(A_MEASURE_MS_SETTING, "10000", "100", Kind::Whole(1)),
+    s(A_SLICE_US_SETTING, "200", "200", Kind::Whole(1)),
+    s(A_CHUNK_SETTING, "256", "256", Kind::Whole(1)),
+    s(A_INTERRUPT_FACTOR_SETTING, "2", "2", Kind::Real(1.0, 1e6)),
+    s(A_PAUSE_MS_SETTING, "1000", "10", Kind::Whole(0)),
+    s(A_CALIBRATION_MS_SETTING, "5000", "100", Kind::Whole(1)),
     s(
-        "A_KERNEL",
-        "auto",
-        "auto",
-        Kind::Names(&["auto", "chain", "throughput"]),
+        A_LEAST_SEPARATION_SETTING,
+        "1.5",
+        "1.5",
+        Kind::Real(1.0, 1e6),
     ),
-    s("A_SATURATION_THREADS", "auto", "auto", Kind::WholeOrAuto(0)),
     s(
-        "A5_BRIDLES",
+        A_KERNEL_SETTING,
+        DERIVED,
+        DERIVED,
+        Kind::Names(&[DERIVED, fields::CHAIN, fields::THROUGHPUT]),
+    ),
+    s(
+        A_SATURATION_THREADS_SETTING,
+        DERIVED,
+        DERIVED,
+        Kind::WholeOrAuto(0),
+    ),
+    s(
+        A5_BRIDLES_SETTING,
         "background,utility",
         "background,utility",
         Kind::Names(&BRIDLES),
     ),
-    s("E2_A_THREADS", "8", "2", Kind::Whole(1)),
+    s(E2_A_THREADS_SETTING, "8", "2", Kind::Whole(1)),
     // Aservice: the frame threads compute images at FRAME_RATE, this share of each period
     s(
-        "A_SERVICE_SERIES",
-        "economy,idle,idle-while-imaging",
-        "economy,idle,idle-while-imaging",
+        A_SERVICE_SERIES_SETTING,
+        A_SERVICE_SERIES_DEFAULT,
+        A_SERVICE_SERIES_DEFAULT,
         Kind::Names(&SERVICE_SERIES),
     ),
-    s("A_IMAGING_SHARE", "0.5", "0.5", Kind::Real(0.01, 0.99)),
+    s(
+        A_IMAGING_SHARE_SETTING,
+        "0.5",
+        "0.5",
+        Kind::Real(0.01, 0.99),
+    ),
     // The slice of Aservice's frame and service threads, at most half an image's computing part.
-    s("A_SERVICE_SLICE_US", "200", "200", Kind::Whole(1)),
+    s(A_SERVICE_SLICE_US_SETTING, "200", "200", Kind::Whole(1)),
     // The speed probe against a bridled process (Aprobe, A5, A5start, E2), its bounds those of
     // the design (`ordonnanceur.md`, `task.throttle.*`): the loop from 256 iterations, doubled up
     // to the declared most, 1 048 576
     s(
-        "PROBE_ITERATIONS",
+        PROBE_ITERATIONS_SETTING,
         "256",
         "256",
         Kind::WholeIn(LEAST_PROBE_ITERATIONS, MOST_PROBE_ITERATIONS),
     ),
     s(
-        "PROBE_MOST_ITERATIONS",
+        PROBE_MOST_ITERATIONS_SETTING,
         "1048576",
         "1048576",
         Kind::WholeIn(LEAST_PROBE_ITERATIONS, MOST_PROBE_ITERATIONS),
     ),
     s(
-        "PROBE_RESOLUTION_MULTIPLE",
+        RESOLUTION_MULTIPLE_SETTING,
         "100",
         "100",
         Kind::Real(10.0, 10_000.0),
     ),
-    s("PROBE_CALIBRATION_RUNS", "16", "5", Kind::Whole(1)),
-    s("PROBE_COUNT", "1000", "30", Kind::Whole(1)),
-    s("PROBE_INTERVAL_MS", "2", "1", Kind::Whole(0)),
-    s("PROBE_WARM_US", "1000", "1000", Kind::Whole(0)),
-    s("PROBE_CONFIRMATIONS", "3", "3", Kind::Whole(1)),
-    s("PROBE_LEVELS_MARGIN", "0.25", "0.25", Kind::Real(0.1, 4.0)),
+    s(PROBE_CALIBRATION_RUNS_SETTING, "16", "5", Kind::Whole(1)),
+    s(PROBE_COUNT_SETTING, "1000", "30", Kind::Whole(1)),
+    s(PROBE_INTERVAL_MS_SETTING, "2", "1", Kind::Whole(0)),
+    s(PROBE_WARM_US_SETTING, "1000", "1000", Kind::Whole(0)),
+    s(PROBE_CONFIRMATIONS_SETTING, "3", "3", Kind::Whole(1)),
+    s(LEVELS_MARGIN_SETTING, "0.25", "0.25", Kind::Real(0.1, 4.0)),
     // The saturated measure of the ratio of the levels of cores, with the probe's loop: its
     // duration, bounded as the design bounds `task.throttle.level_calibration_ms`
     s(
-        "PROBE_LEVEL_CALIBRATION_MS",
+        crate::probe_options::LEVEL_CALIBRATION_SETTING,
         "20",
         "20",
         Kind::WholeIn(LEAST_LEVEL_CALIBRATION_MS, MOST_LEVEL_CALIBRATION_MS),
     ),
     // The fewest durations a participant of that measure keeps for its median to set the
     // duration an interrupted loop is told against
-    s("PROBE_LEVEL_LEAST_DURATIONS", "64", "64", Kind::Whole(1)),
+    s(
+        crate::probe_options::LEVEL_LEAST_DURATIONS_SETTING,
+        "64",
+        "64",
+        Kind::Whole(1),
+    ),
     // The most bytes the rooms of its participants take together: past it, refused (64 MiB)
     s(
-        "PROBE_LEVEL_MOST_ROOM_BYTES",
+        crate::probe_options::LEVEL_MOST_ROOM_BYTES_SETTING,
         "67108864",
         "67108864",
         Kind::WholeIn(1, MOST_LEVEL_ROOM_BYTES),
@@ -304,153 +590,188 @@ const SETTINGS: [Setting; 95] = [
     // one, compared by a variant of the common rule, with the clock's margin (`ordonnanceur.md`
     // §3.25 point 3); 5, the fewest odd
     // count whose quartiles are values observed, for about 4.1 s (4 pauses and 5 × 20 ms)
-    s("PROBE_LEVEL_STARTS", "5", "5", Kind::WholeIn(2, 1_000)),
+    s(LEVEL_STARTS_SETTING, "5", "5", Kind::WholeIn(2, 1_000)),
     // At most ten minutes of every core busy: past it, the comparison would weigh on the run
     s(
-        "PROBE_LEVEL_LONG_CALIBRATION_MS",
+        LEVEL_LONG_CALIBRATION_SETTING,
         "10000",
         "2000",
         Kind::WholeIn(1, 600_000),
     ),
     // The pause between two starts, the machine back to rest (as A_PAUSE_MS between two series)
     s(
-        "PROBE_LEVEL_START_PAUSE_MS",
+        LEVEL_START_PAUSE_SETTING,
         "1000",
         "10",
         Kind::WholeIn(0, 60_000),
     ),
-    s("PROBE_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
     s(
-        "PROBE_REFERENCE_RESULT",
-        "bench/resultats/P1/prep-ordonnanceur-calme.json",
-        "bench/resultats/P1/prep-ordonnanceur-calme.json",
+        PROBE_LOAD_THREADS_SETTING,
+        DERIVED,
+        DERIVED,
+        Kind::WholeOrAuto(1),
+    ),
+    s(
+        PROBE_REFERENCE_RESULT_SETTING,
+        crate::CALM_OUTPUT,
+        crate::CALM_OUTPUT,
         Kind::Path,
     ),
     // B
     s(
-        "B_PRIMITIVES",
+        B_PRIMITIVES_SETTING,
         "std-park,parker,spin",
         "std-park,parker,spin",
-        Kind::Names(&["std-park", "parker", "spin"]),
+        Kind::Names(&[fields::STD_PARK, fields::PARKER, fields::SPIN]),
     ),
     s(
-        "B_PAIRS",
-        "frame-frame,frame-service,service-frame",
-        "frame-frame,frame-service,service-frame",
+        B_PAIRS_SETTING,
+        B_PAIRS_DEFAULT,
+        B_PAIRS_DEFAULT,
         Kind::Names(&PAIRS),
     ),
     s(
-        "B_SLEEPS_US",
+        B_SLEEPS_US_SETTING,
         "50,1000,16000,200000",
         "50,1000,16000",
         Kind::Wholes(1),
     ),
     s(
-        "B_WAKES",
+        B_WAKES_SETTING,
         "100000,20000,1250,100",
         "1000,1000,10",
         Kind::Wholes(1),
     ),
-    s("B_WARMUP_WAKES", "100,100,10,5", "5,5,2", Kind::Wholes(1)),
-    s("B_WAKER_SPIN_US", "1000", "1000", Kind::Whole(0)),
-    s("B_BURST_SIZES", "1,2,4,7", "1,7", Kind::Wholes(1)),
-    s("B_BURST_ROUNDS", "5000", "50", Kind::Whole(1)),
-    s("B_BURST_WARMUP_ROUNDS", "100", "5", Kind::Whole(1)),
-    s("B_BURST_SLEEP_US", "1000", "1000", Kind::Whole(1)),
-    // B4
-    s("B4_STARTS", "30", "2", Kind::Whole(1)),
-    s("B4_ROUND_TRIPS", "200,400", "200,400", Kind::Wholes(1)),
-    s("B4_SPREAD_FACTOR", "4", "4", Kind::Real(1.0, 1e6)),
-    s("B4_FALLBACK_PERCENTILE", "10", "10", Kind::Real(0.0, 100.0)),
-    s("B4_ASLEEP_US", "50", "50", Kind::Whole(1)),
-    s("B4_LOAD_THREADS", "auto", "auto", Kind::WholeOrAuto(1)),
-    s("B4_LOAD_SETTLE_MS", "1000", "100", Kind::Whole(0)),
-    s("B4_LOAD_LIMIT_S", "600", "60", Kind::Whole(1)),
-    s("FRAME_RATE", "120", "120", Kind::Real(1.0, 1e4)),
     s(
-        "SPIN_FRACTION_DENOMINATOR",
-        "256",
-        "256",
-        Kind::Real(1.0, 1e9),
+        B_WARMUP_WAKES_SETTING,
+        "100,100,10,5",
+        "5,5,2",
+        Kind::Wholes(1),
     ),
+    s(B_WAKER_SPIN_US_SETTING, "1000", "1000", Kind::Whole(0)),
+    s(B_BURST_SIZES_SETTING, "1,2,4,7", "1,7", Kind::Wholes(1)),
+    s(B_BURST_ROUNDS_SETTING, "5000", "50", Kind::Whole(1)),
+    s(B_BURST_WARMUP_ROUNDS_SETTING, "100", "5", Kind::Whole(1)),
+    s(B_BURST_SLEEP_US_SETTING, "1000", "1000", Kind::Whole(1)),
+    // B4
+    s(B4_STARTS_SETTING, "30", "2", Kind::Whole(1)),
+    s(
+        B4_ROUND_TRIPS_SETTING,
+        "200,400",
+        "200,400",
+        Kind::Wholes(1),
+    ),
+    s(B4_SPREAD_FACTOR_SETTING, "4", "4", Kind::Real(1.0, 1e6)),
+    s(
+        B4_FALLBACK_PERCENTILE_SETTING,
+        "10",
+        "10",
+        Kind::Real(0.0, 100.0),
+    ),
+    s(B4_ASLEEP_US_SETTING, "50", "50", Kind::Whole(1)),
+    s(
+        B4_LOAD_THREADS_SETTING,
+        DERIVED,
+        DERIVED,
+        Kind::WholeOrAuto(1),
+    ),
+    s(B4_LOAD_SETTLE_MS_SETTING, "1000", "100", Kind::Whole(0)),
+    s(B4_LOAD_LIMIT_S_SETTING, "600", "60", Kind::Whole(1)),
+    s(FRAME_RATE_SETTING, "120", "120", Kind::Real(1.0, 1e4)),
+    s(SPIN_FRACTION_SETTING, "256", "256", Kind::Real(1.0, 1e9)),
     // C
     s(
-        "C_SIZES",
+        C_SIZES_SETTING,
         "32,64,200,1000",
         "32,64,200,1000",
         Kind::Wholes(1),
     ),
-    s("C_FRAMES", "10000", "200", Kind::Whole(1)),
-    s("C_WARMUP_FRAMES", "100", "10", Kind::Whole(0)),
-    s("C_STEALERS", "7", "7", Kind::Whole(0)),
-    s("C_PRODUCERS", "1,4,12", "1,4,12", Kind::Wholes(1)),
-    s("C_CONSUMERS", "8", "8", Kind::Whole(1)),
-    s("C_ITEMS", "1200000", "12000", Kind::Whole(1)),
-    s("C_CAPACITY", "1024", "1024", Kind::Whole(1)),
-    s("C_PACKET_ITEMS", "1000", "1000", Kind::Whole(1)),
-    s("C_PACKET_OPS", "1000", "100", Kind::Whole(1)),
+    s(C_FRAMES_SETTING, "10000", "200", Kind::Whole(1)),
+    s(C_WARMUP_FRAMES_SETTING, "100", "10", Kind::Whole(0)),
+    s(C_STEALERS_SETTING, "7", "7", Kind::Whole(0)),
+    s(C_PRODUCERS_SETTING, "1,4,12", "1,4,12", Kind::Wholes(1)),
+    s(C_CONSUMERS_SETTING, "8", "8", Kind::Whole(1)),
+    s(C_ITEMS_SETTING, "1200000", "12000", Kind::Whole(1)),
+    s(C_CAPACITY_SETTING, "1024", "1024", Kind::Whole(1)),
+    s(C_PACKET_ITEMS_SETTING, "1000", "1000", Kind::Whole(1)),
+    s(C_PACKET_OPS_SETTING, "1000", "100", Kind::Whole(1)),
     s(
-        "C_PACKET_ROOM",
+        C_PACKET_ROOM_SETTING,
         "1024",
         "64",
         Kind::EvenIn(LEAST_PACKET_ROOM, MOST_PACKET_ROOM),
     ),
     // C4 and C5
     s(
-        "C45_QUEUES",
+        C45_QUEUES_SETTING,
         "crossbeam-deque,st3",
         "crossbeam-deque,st3",
         Kind::Names(&QUEUES),
     ),
     s(
-        "C45_PARTICIPANTS",
+        C45_PARTICIPANTS_SETTING,
         "1,2,4,fast,all",
         "1,2,4,fast,all",
         Kind::Counts,
     ),
-    s("C4_BLOCKS", "64,1024", "64,1024", Kind::Wholes(1)),
-    s("C4_FRAMES", "1000", "20", Kind::Whole(2)),
-    s("C4_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
+    s(C4_BLOCKS_SETTING, "64,1024", "64,1024", Kind::Wholes(1)),
+    s(C4_FRAMES_SETTING, "1000", "20", Kind::Whole(2)),
+    s(C4_WARMUP_FRAMES_SETTING, "100", "3", Kind::Whole(0)),
     s(
-        "C5_TASKS",
+        C5_TASKS_SETTING,
         "1048576",
         "16384",
         Kind::WholeIn(1, MOST_C5_TASKS),
     ),
-    s("C5_FRAMES", "100", "4", Kind::Whole(2)),
-    s("C5_WARMUP_FRAMES", "10", "1", Kind::Whole(0)),
+    s(C5_FRAMES_SETTING, "100", "4", Kind::Whole(2)),
+    s(C5_WARMUP_FRAMES_SETTING, "10", "1", Kind::Whole(0)),
     // D
-    s("D_THREADS", "1,2,4,8,12", "1,2", Kind::Wholes(1)),
+    s(D_THREADS_SETTING, "1,2,4,8,12", "1,2", Kind::Wholes(1)),
     s(
-        "D_CANDIDATES",
-        "sequential,rayon-core,rayon-core-scope,chili",
-        "sequential,rayon-core,rayon-core-scope,chili",
-        Kind::Names(&["sequential", "rayon-core", "rayon-core-scope", "chili"]),
+        D_CANDIDATES_SETTING,
+        D_CANDIDATES_DEFAULT,
+        D_CANDIDATES_DEFAULT,
+        Kind::Names(D_CANDIDATES),
     ),
-    s("D_LOADS", "D1,D2,D3,D4", "D1,D2,D3,D4", Kind::Names(&LOADS)),
-    s("D_CHUNKS", "1024", "64", Kind::Whole(1)),
-    s("D_SHAPE", "256,16,1,8,25", "256,16,1,8,25", Kind::Wholes(1)),
-    s("D_FRAMES", "1000", "20", Kind::Whole(1)),
-    s("D_WARMUP_FRAMES", "100", "3", Kind::Whole(0)),
-    s("D_POSE_PASSES", "100", "100", Kind::Whole(1)),
-    s("D_SETTLE_MS", "100", "100", Kind::Whole(0)),
-    s("D_PAUSE_MS", "8", "8", Kind::Whole(0)),
+    s(
+        D_LOADS_SETTING,
+        "D1,D2,D3,D4",
+        "D1,D2,D3,D4",
+        Kind::Names(&LOADS),
+    ),
+    s(D_CHUNKS_SETTING, "1024", "64", Kind::Whole(1)),
+    s(
+        D_SHAPE_SETTING,
+        "256,16,1,8,25",
+        "256,16,1,8,25",
+        Kind::Wholes(1),
+    ),
+    s(D_FRAMES_SETTING, "1000", "20", Kind::Whole(1)),
+    s(D_WARMUP_FRAMES_SETTING, "100", "3", Kind::Whole(0)),
+    s(D_POSE_PASSES_SETTING, "100", "100", Kind::Whole(1)),
+    s(D_SETTLE_MS_SETTING, "100", "100", Kind::Whole(0)),
+    s(D_PAUSE_MS_SETTING, "8", "8", Kind::Whole(0)),
     // D2nd: the other settings of D are its own too
     s(
-        "D2ND_CANDIDATES",
-        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
-        "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks",
-        Kind::Names(&SECOND_PASS_CANDIDATES),
+        D2ND_CANDIDATES_SETTING,
+        D2ND_CANDIDATES_DEFAULT,
+        D2ND_CANDIDATES_DEFAULT,
+        Kind::Names(&CANDIDATES),
     ),
-    s("D2ND_THREADS", "1,2,4,fast,all", "1,2,fast", Kind::Counts),
-    // E and F
-    s("E_READS", "1000,10", "20,2", Kind::Wholes(1)),
-    s("E_BATCH_READS", "100", "100", Kind::Whole(1)),
-    s("F_REPEATS", "5", "1", Kind::Whole(1)),
     s(
-        "E2_MAIN_RESULT",
-        "bench/resultats/P1/prep-ordonnanceur.json",
-        "bench/resultats/P1/prep-ordonnanceur.json",
+        D2ND_THREADS_SETTING,
+        "1,2,4,fast,all",
+        "1,2,fast",
+        Kind::Counts,
+    ),
+    // E and F
+    s(E_READS_SETTING, "1000,10", "20,2", Kind::Wholes(1)),
+    s(E_BATCH_READS_SETTING, "100", "100", Kind::Whole(1)),
+    s(F_REPEATS_SETTING, "5", "1", Kind::Whole(1)),
+    s(
+        E2_MAIN_RESULT_SETTING,
+        crate::MAIN_OUTPUT,
+        crate::MAIN_OUTPUT,
         Kind::Path,
     ),
 ];
@@ -482,22 +803,31 @@ impl Params {
         self.values.get(name).map_or("", String::as_str)
     }
 
-    /// The whole number `name` (checked when read).
-    pub fn whole(&self, name: &str) -> u64 {
-        self.text(name).parse().unwrap_or(0)
+    /// The whole number `name` (checked when read): refused, named, when it is not one, which
+    /// only a setting read as another kind than it was checked as does.
+    pub fn whole(&self, name: &str) -> Result<u64, Stop> {
+        Self::number(name, self.text(name))
     }
 
-    /// The whole numbers of `name`.
-    pub fn wholes(&self, name: &str) -> Vec<u64> {
-        self.text(name)
-            .split(',')
-            .filter_map(|w| w.trim().parse().ok())
+    /// The whole numbers of `name`, in the order given, each refused as [`Params::whole`].
+    pub fn wholes(&self, name: &str) -> Result<Vec<u64>, Stop> {
+        list_items(self.text(name))
+            .map(|item| Self::number(name, item))
             .collect()
     }
 
-    /// The real number `name`.
-    pub fn real(&self, name: &str) -> f64 {
-        self.text(name).parse().unwrap_or(f64::NAN)
+    /// The real number `name`, refused as [`Params::whole`].
+    pub fn real(&self, name: &str) -> Result<f64, Stop> {
+        Self::number(name, self.text(name))
+    }
+
+    /// `text`, a number of the setting `name`, or the refusal that names both.
+    fn number<T: std::str::FromStr>(name: &str, text: &str) -> Result<T, Stop> {
+        text.trim().parse().map_err(|_| {
+            Stop::Failed(format!(
+                "{PREFIX}{name}: '{text}' is not the number the bench reads there"
+            ))
+        })
     }
 
     /// The names of `name`.
@@ -506,22 +836,22 @@ impl Params {
     }
 
     pub fn has_part(&self, part: &str) -> bool {
-        self.names("PARTS").contains(&part)
+        self.names(PARTS_SETTING).contains(&part)
     }
 
     /// The period of an image at `FRAME_RATE`, in whole µs: the one handed to the probe, whose
     /// computing part (× `A_IMAGING_SHARE`) bounds a slice of Aservice.
-    pub fn image_period_us(&self) -> f64 {
-        (1e6 / self.real("FRAME_RATE")).round()
+    pub fn image_period_us(&self) -> Result<f64, Stop> {
+        Ok((1e6 / self.real(FRAME_RATE_SETTING)?).round())
     }
 
     /// The run: the one named by `RUN`; `auto`, the one the parts say (E2 alone, the low power
     /// mode; the parts of the second pass alone, the second pass; otherwise the main measure).
     pub fn run(&self) -> Run {
-        if let Some((run, _)) = named_run(self.text("RUN")) {
+        if let Some((run, _)) = named_run(self.text(RUN_SETTING)) {
             return run;
         }
-        let parts = self.names("PARTS");
+        let parts = self.names(PARTS_SETTING);
         if parts == ["E2"] {
             Run::LowPower
         } else if only_second_pass(&parts) {
@@ -549,7 +879,7 @@ pub fn read(trial: bool) -> Result<Params, Stop> {
 
 /// The names of a list separated by commas, trimmed, the empty ones left out.
 fn split_names(text: &str) -> impl Iterator<Item = &str> {
-    text.split(',').map(str::trim).filter(|n| !n.is_empty())
+    list_items(text).filter(|n| !n.is_empty())
 }
 
 /// [`read`], from `lookup`.
@@ -573,15 +903,15 @@ pub fn read_in(
         values.insert(setting.name, text);
     }
     // A run named takes its own defaults, and its own parts, where they are not given.
-    if let Some((run, parts)) = values.get("RUN").and_then(|r| named_run(r.as_str())) {
+    if let Some((run, parts)) = values.get(RUN_SETTING).and_then(|r| named_run(r.as_str())) {
         let unset = |name: &str| !given.contains_key(&format!("{PREFIX}{name}"));
         for (_, name, value) in RUN_DEFAULTS.iter().filter(|(r, _, _)| *r == run) {
             if unset(name) {
                 values.insert(name, (*value).to_owned());
             }
         }
-        if unset("PARTS") {
-            values.insert("PARTS", parts.to_owned());
+        if unset(PARTS_SETTING) {
+            values.insert(PARTS_SETTING, parts.to_owned());
         }
     }
     let params = Params { values, given };
@@ -599,7 +929,7 @@ fn only_second_pass(parts: &[&str]) -> bool {
 }
 
 /// The parts of `run`.
-fn parts_of(run: Run) -> &'static str {
+pub fn parts_of(run: Run) -> &'static str {
     RUNS.iter()
         .find(|(r, _, _)| *r == run)
         .map_or("", |(_, _, parts)| parts)
@@ -610,15 +940,15 @@ fn parts_of(run: Run) -> &'static str {
 /// The main run left to `auto` keeps the parts asked.
 fn run_whole(p: &Params) -> Result<(), Stop> {
     let run = p.run();
-    if run == Run::Main && p.text("RUN") == "auto" {
+    if run == Run::Main && p.text(RUN_SETTING) == DERIVED {
         return Ok(());
     }
-    let parts = p.names("PARTS");
+    let parts = p.names(PARTS_SETTING);
     let own: Vec<&str> = split_names(parts_of(run)).collect();
     if parts != own {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: a measure of this run ({PREFIX}RUN) runs {} (a trial may run fewer)",
-            own.join(",")
+            "{PREFIX}{PARTS_SETTING}: a measure of this run ({PREFIX}{RUN_SETTING}) runs {} (a trial may run fewer)",
+            own.join(bench_runner::LIST_SEPARATOR)
         )));
     }
     Ok(())
@@ -650,7 +980,7 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                 )));
             }
         }
-        Ok(list.join(","))
+        Ok(list.join(bench_runner::LIST_SEPARATOR))
     };
     match kind {
         Kind::Whole(least) => Ok(whole(text, least)?.to_string()),
@@ -671,13 +1001,11 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             }
             Ok(value.to_string())
         }
-        Kind::Wholes(least) => {
-            let list = text
-                .split(',')
-                .map(|item| whole(item, least).map(|v| v.to_string()))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(list.join(","))
-        }
+        // In the order given, a number given twice kept twice (`B_WARMUP_WAKES`).
+        Kind::Wholes(least) => Ok(bench_runner::joined(
+            &bench_runner::listed_wholes_from(variable, text, least)?,
+            bench_runner::LIST_SEPARATOR,
+        )),
         Kind::Real(least, most) => {
             let value: f64 = text
                 .parse()
@@ -696,14 +1024,14 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             ))),
         },
         Kind::WholeOrAuto(least) => {
-            if text == "auto" {
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            if text == DERIVED {
+                let threads = bench_runner::pair::units_or_one();
                 return Ok(threads.to_string());
             }
             Ok(whole(text, least)?.to_string())
         }
         Kind::Seed => {
-            if text == "auto" {
+            if text == DERIVED {
                 // The clock: any number will do, the result writes it.
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -719,10 +1047,8 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
             Ok(text.to_owned())
         }
         Kind::Counts => {
-            let list = text
-                .split(',')
+            let list = list_items(text)
                 .map(|item| {
-                    let item = item.trim();
                     if COUNT_WORDS.contains(&item) {
                         return Ok(item.to_owned());
                     }
@@ -734,111 +1060,117 @@ fn check(variable: &str, kind: Kind, text: &str) -> Result<String, Stop> {
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(list.join(","))
+            Ok(list.join(bench_runner::LIST_SEPARATOR))
         }
     }
 }
 
 /// What a setting alone cannot check.
 fn coherent(p: &Params) -> Result<(), Stop> {
-    let parts = p.names("PARTS");
+    let parts = p.names(PARTS_SETTING);
     let places: Vec<Option<usize>> = parts
         .iter()
         .map(|part| PARTS.iter().position(|known| known == part))
         .collect();
     if places.windows(2).any(|w| w[0] >= w[1]) {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: each part once, in the order {}",
-            PARTS.join(",")
+            "{PREFIX}{PARTS_SETTING}: each part once, in the order {}",
+            PARTS.join(bench_runner::LIST_SEPARATOR)
         )));
     }
     if parts.contains(&"E2") && parts.len() > 1 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: E2 runs alone, the low power mode on (README.md, « Partie E »)"
+            "{PREFIX}{PARTS_SETTING}: E2 runs alone, the low power mode on (README.md, « Partie E »)"
         )));
     }
     for needs_a in ["A5", "Aservice"] {
         if parts.contains(&needs_a) && !parts.contains(&"A") {
             return Err(Stop::Usage(format!(
-                "{PREFIX}PARTS: {needs_a} needs A in the same run (its reference speeds)"
+                "{PREFIX}{PARTS_SETTING}: {needs_a} needs A in the same run (its reference speeds)"
             )));
         }
     }
     if parts.contains(&"A5start") && parts.len() > 1 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: A5start runs alone, in a launch the maintainer bridles (README.md, « Remesures »)"
+            "{PREFIX}{PARTS_SETTING}: A5start runs alone, in a launch the maintainer bridles (README.md, « Remesures »)"
         )));
     }
     let run = p.run();
     let bridled = matches!(run, Run::BridledUtility | Run::BridledBackground);
     if bridled != parts.contains(&"A5start") {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: A5start runs in a bridled run, and a bridled run runs A5start ({PREFIX}RUN=bridled-utility or bridled-background)"
+            "{PREFIX}{PARTS_SETTING}: A5start runs in a bridled run, and a bridled run runs A5start ({PREFIX}{RUN_SETTING}=bridled-utility or bridled-background)"
         )));
     }
     if matches!(run, Run::LowPower | Run::LowPowerOnMains) != parts.contains(&"E2") {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PARTS: E2 runs in a run of the low power mode, and such a run runs E2"
+            "{PREFIX}{PARTS_SETTING}: E2 runs in a run of the low power mode, and such a run runs E2"
         )));
     }
     // An image's computing part holds at least LEAST_SERVICE_SLICES_PER_IMAGE slices of Aservice.
-    let most_slice_us =
-        p.image_period_us() * p.real("A_IMAGING_SHARE") / f64::from(LEAST_SERVICE_SLICES_PER_IMAGE);
-    if p.has_part("Aservice") && p.whole("A_SERVICE_SLICE_US") as f64 > most_slice_us {
+    let most_slice_us = p.image_period_us()? * p.real(A_IMAGING_SHARE_SETTING)?
+        / f64::from(LEAST_SERVICE_SLICES_PER_IMAGE);
+    if p.has_part("Aservice") && p.whole(A_SERVICE_SLICE_US_SETTING)? as f64 > most_slice_us {
         return Err(Stop::Usage(format!(
-            "{PREFIX}A_SERVICE_SLICE_US must be at most the part of an image that computes in Aservice divided by {LEAST_SERVICE_SLICES_PER_IMAGE} ({most_slice_us:.0} µs: {PREFIX}FRAME_RATE and {PREFIX}A_IMAGING_SHARE); longer, a little lateness and no slice is ever begun"
+            "{PREFIX}{A_SERVICE_SLICE_US_SETTING} must be at most the part of an image that computes in Aservice divided by {LEAST_SERVICE_SLICES_PER_IMAGE} ({most_slice_us:.0} µs: {PREFIX}{FRAME_RATE_SETTING} and {PREFIX}{A_IMAGING_SHARE_SETTING}); longer, a little lateness and no slice is ever begun"
         )));
     }
-    if p.whole("PROBE_MOST_ITERATIONS") < p.whole("PROBE_ITERATIONS") {
+    if p.whole(PROBE_MOST_ITERATIONS_SETTING)? < p.whole(PROBE_ITERATIONS_SETTING)? {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PROBE_MOST_ITERATIONS must be at least {PREFIX}PROBE_ITERATIONS: the calibration starts at the length declared"
+            "{PREFIX}{PROBE_MOST_ITERATIONS_SETTING} must be at least {PREFIX}{PROBE_ITERATIONS_SETTING}: the calibration starts at the length declared"
         )));
     }
     // The comparison is played by Aprobe of the calm run only: only there is it checked.
     if p.run() == Run::Calm
         && p.has_part("Aprobe")
-        && p.whole("PROBE_LEVEL_LONG_CALIBRATION_MS") <= p.whole("PROBE_LEVEL_CALIBRATION_MS")
+        && p.whole(LEVEL_LONG_CALIBRATION_SETTING)?
+            <= p.whole(crate::probe_options::LEVEL_CALIBRATION_SETTING)?
     {
         return Err(Stop::Usage(format!(
-            "{PREFIX}PROBE_LEVEL_LONG_CALIBRATION_MS must be longer than {PREFIX}PROBE_LEVEL_CALIBRATION_MS: the long measure is what the short ones are compared to"
+            "{PREFIX}{LEVEL_LONG_CALIBRATION_SETTING} must be longer than {PREFIX}{}: the long measure is what the short ones are compared to",
+            crate::probe_options::LEVEL_CALIBRATION_SETTING
         )));
     }
-    if p.real("A_INTERRUPT_FACTOR") <= 1.0 {
+    if p.real(A_INTERRUPT_FACTOR_SETTING)? <= 1.0 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}A_INTERRUPT_FACTOR must be above 1: at 1, a slice of the asked duration is interrupted"
+            "{PREFIX}{A_INTERRUPT_FACTOR_SETTING} must be above 1: at 1, a slice of the asked duration is interrupted"
         )));
     }
-    if p.whole("B4_LOAD_LIMIT_S").saturating_mul(1_000) <= p.whole("B4_LOAD_SETTLE_MS") {
+    if p.whole(B4_LOAD_LIMIT_S_SETTING)?.saturating_mul(1_000)
+        <= p.whole(B4_LOAD_SETTLE_MS_SETTING)?
+    {
         return Err(Stop::Usage(format!(
-            "{PREFIX}B4_LOAD_LIMIT_S must outlast {PREFIX}B4_LOAD_SETTLE_MS: the load would end before the starts it loads"
+            "{PREFIX}{B4_LOAD_LIMIT_S_SETTING} must outlast {PREFIX}{B4_LOAD_SETTLE_MS_SETTING}: the load would end before the starts it loads"
         )));
     }
-    if p.names("A_KERNEL").len() != 1 {
+    if p.names(A_KERNEL_SETTING).len() != 1 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}A_KERNEL: one name is expected"
+            "{PREFIX}{A_KERNEL_SETTING}: one name is expected"
         )));
     }
-    let sleeps = p.wholes("B_SLEEPS_US").len();
-    if p.wholes("B_WAKES").len() != sleeps || p.wholes("B_WARMUP_WAKES").len() != sleeps {
+    let sleeps = p.wholes(B_SLEEPS_US_SETTING)?.len();
+    if p.wholes(B_WAKES_SETTING)?.len() != sleeps
+        || p.wholes(B_WARMUP_WAKES_SETTING)?.len() != sleeps
+    {
         return Err(Stop::Usage(format!(
-            "{PREFIX}B_SLEEPS_US, {PREFIX}B_WAKES and {PREFIX}B_WARMUP_WAKES must have as many items"
+            "{PREFIX}{B_SLEEPS_US_SETTING}, {PREFIX}{B_WAKES_SETTING} and {PREFIX}{B_WARMUP_WAKES_SETTING} must have as many items"
         )));
     }
-    if p.wholes("D_SHAPE").len() != 5 {
+    if p.wholes(D_SHAPE_SETTING)?.len() != 5 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}D_SHAPE: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
+            "{PREFIX}{D_SHAPE_SETTING}: five numbers are expected (elements per chunk, multiply-adds per element, chunks per leaf, chains, tasks per chain)"
         )));
     }
     // When C runs, every size of C1 keeps at least one full packet of frames: the smallest size
     // has the longest packet.
     if p.has_part("C")
-        && let Some(least) = p.wholes("C_SIZES").into_iter().min()
+        && let Some(least) = p.wholes(C_SIZES_SETTING)?.into_iter().min()
     {
-        let packet_items = p.whole("C_PACKET_ITEMS");
+        let packet_items = p.whole(C_PACKET_ITEMS_SETTING)?;
         let packet_frames = packet_items.div_ceil(least);
-        if p.whole("C_FRAMES") < packet_frames {
+        if p.whole(C_FRAMES_SETTING)? < packet_frames {
             return Err(Stop::Usage(format!(
-                "{PREFIX}C_FRAMES must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}C_PACKET_ITEMS = {packet_items}"
+                "{PREFIX}{C_FRAMES_SETTING} must hold at least one packet of frames at every size: {packet_frames} frames at {least} items and {PREFIX}{C_PACKET_ITEMS_SETTING} = {packet_items}"
             )));
         }
     }
@@ -846,23 +1178,23 @@ fn coherent(p: &Params) -> Result<(), Stop> {
     // producers have the smallest share), and every consumer one of pops, on its share of the
     // items taken (they take them as they come: the share is what each takes on average).
     if p.has_part("C") {
-        let (items, packet_ops) = (p.whole("C_ITEMS"), p.whole("C_PACKET_OPS"));
-        let most_producers = p.wholes("C_PRODUCERS").into_iter().max();
-        let consumers = Some(p.whole("C_CONSUMERS"));
+        let (items, packet_ops) = (p.whole(C_ITEMS_SETTING)?, p.whole(C_PACKET_OPS_SETTING)?);
+        let most_producers = p.wholes(C_PRODUCERS_SETTING)?.into_iter().max();
+        let consumers = Some(p.whole(C_CONSUMERS_SETTING)?);
         for (count, role) in [(most_producers, "producer"), (consumers, "consumer")] {
             if let Some(count) = count
                 && packet_ops > items / count
             {
                 let share = items / count;
                 return Err(Stop::Usage(format!(
-                    "{PREFIX}C_PACKET_OPS must be at most the share of a {role} of C2 and C3: {share} items at {count} {role}s and {PREFIX}C_ITEMS = {items}, not {packet_ops}"
+                    "{PREFIX}{C_PACKET_OPS_SETTING} must be at most the share of a {role} of C2 and C3: {share} items at {count} {role}s and {PREFIX}{C_ITEMS_SETTING} = {items}, not {packet_ops}"
                 )));
             }
         }
     }
-    if p.wholes("E_READS").len() != 2 {
+    if p.wholes(E_READS_SETTING)?.len() != 2 {
         return Err(Stop::Usage(format!(
-            "{PREFIX}E_READS: two numbers are expected (reads kept, reads of warm-up)"
+            "{PREFIX}{E_READS_SETTING}: two numbers are expected (reads kept, reads of warm-up)"
         )));
     }
     Ok(())
@@ -884,66 +1216,74 @@ fn read_by_the_rules() -> Vec<(&'static str, &'static str, Vec<String>)> {
     sleeps.dedup();
     vec![
         (
-            "A_THREADS",
+            A_THREADS_SETTING,
             "A",
             numbers(&[rules::AT_THREADS, rules::ORIENTATION_THREADS]),
         ),
-        ("A_MODES", "A", names(&rules::MODES_READ)),
+        (A_MODES_SETTING, "A", names(&rules::MODES_READ)),
         (
-            "A_MIX_FRAME_THREADS",
+            A_MIX_FRAME_THREADS_SETTING,
             "A",
             numbers(&[rules::MIX_FRAME_THREADS]),
         ),
         (
-            "A_MIX_SERVICE_THREADS",
+            A_MIX_SERVICE_THREADS_SETTING,
             "A",
             numbers(&[rules::MIX_SERVICE_THREADS]),
         ),
-        ("B_PRIMITIVES", "B", names(&[rules::B1])),
-        ("B_PAIRS", "B", names(&PAIRS)),
-        ("B_SLEEPS_US", "B", numbers(&sleeps)),
-        ("B_BURST_SIZES", "B", numbers(&[rules::CHAIN_SLEEPERS])),
+        (B_PRIMITIVES_SETTING, "B", names(&[rules::B1])),
+        (B_PAIRS_SETTING, "B", names(&PAIRS)),
+        (B_SLEEPS_US_SETTING, "B", numbers(&sleeps)),
         (
-            "B4_ROUND_TRIPS",
+            B_BURST_SIZES_SETTING,
+            "B",
+            numbers(&[rules::CHAIN_SLEEPERS]),
+        ),
+        (
+            B4_ROUND_TRIPS_SETTING,
             "B4",
             numbers(&rules::CALIBRATION_ROUND_TRIPS),
         ),
         // The short sleep of B4 is read against B1 asleep as long.
         (
-            "B4_ASLEEP_US",
+            B4_ASLEEP_US_SETTING,
             "B4",
             numbers(&[rules::CALIBRATION_SLEEP_US]),
         ),
-        ("C_SIZES", "C", numbers(&rules::C1_RULE_SIZES)),
-        ("C_PRODUCERS", "C", numbers(&[rules::C3_PRODUCERS])),
-        ("D_THREADS", "D", numbers(&[rules::AT_THREADS])),
-        ("D_CANDIDATES", "D", names(&[rules::SEQUENTIAL])),
-        ("D_LOADS", "D", names(&LOADS)),
-        ("A_SERVICE_SERIES", "Aservice", names(&SERVICE_SERIES)),
+        (C_SIZES_SETTING, "C", numbers(&rules::C1_RULE_SIZES)),
+        (C_PRODUCERS_SETTING, "C", numbers(&[rules::C3_PRODUCERS])),
+        (D_THREADS_SETTING, "D", numbers(&[rules::AT_THREADS])),
+        (D_CANDIDATES_SETTING, "D", names(&[fields::SEQUENTIAL])),
+        (D_LOADS_SETTING, "D", names(&LOADS)),
+        (A_SERVICE_SERIES_SETTING, "Aservice", names(&SERVICE_SERIES)),
         (
-            "A_MIX_FRAME_THREADS",
+            A_MIX_FRAME_THREADS_SETTING,
             "Aservice",
             numbers(&[rules::MIX_FRAME_THREADS]),
         ),
         (
-            "A_MIX_SERVICE_THREADS",
+            A_MIX_SERVICE_THREADS_SETTING,
             "Aservice",
             numbers(&[rules::MIX_SERVICE_THREADS]),
         ),
-        ("C4_BLOCKS", "C4", numbers(&rules::C4_RULE_BLOCKS)),
-        ("C45_QUEUES", "C4", names(&[CHASE_LEV])),
-        ("C45_QUEUES", "C5", names(&[CHASE_LEV])),
         (
-            "D2ND_CANDIDATES",
+            C4_BLOCKS_SETTING,
+            fields::C4,
+            numbers(&rules::C4_RULE_BLOCKS),
+        ),
+        (C45_QUEUES_SETTING, fields::C4, names(&[CHASE_LEV])),
+        (C45_QUEUES_SETTING, fields::C5, names(&[CHASE_LEV])),
+        (
+            D2ND_CANDIDATES_SETTING,
             "D2nd",
             names(&rules::SECOND_PASS_BAR_CANDIDATES),
         ),
         (
-            "D2ND_THREADS",
+            D2ND_THREADS_SETTING,
             "D2nd",
             names(&[rules::SECOND_PASS_EFFICIENCY_THREADS]),
         ),
-        ("D_LOADS", "D2nd", names(&LOADS)),
+        (D_LOADS_SETTING, "D2nd", names(&LOADS)),
     ]
 }
 
@@ -973,6 +1313,26 @@ fn holds_what_the_rules_read(p: &Params) -> Result<(), Stop> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_defaults_made_from_their_lists_are_the_texts_written_before() {
+        assert_eq!(
+            D_CANDIDATES_DEFAULT,
+            "sequential,rayon-core,rayon-core-scope,chili"
+        );
+        assert_eq!(
+            D2ND_CANDIDATES_DEFAULT,
+            "sequential,rayon-core,rayon-core-scope,chili,forte,forte-scope,bevy-tasks"
+        );
+        assert_eq!(
+            A_MODES_DEFAULT,
+            "none,interactive,interactive-4,user-initiated,default,utility,background,round-robin-47"
+        );
+        assert_eq!(A_SERVICE_SERIES_DEFAULT, "economy,idle,idle-while-imaging");
+        assert_eq!(B_PAIRS_DEFAULT, "frame-frame,frame-service,service-frame");
+        assert_eq!(parts_of(Run::SecondPass), "C4,C5,D2nd");
+        assert_eq!(joined_text!(&[] as &[&str]), "");
+    }
+
     fn with(pairs: &[(&str, &str)], trial: bool) -> Result<Params, Stop> {
         let table: Vec<(String, String)> = pairs
             .iter()
@@ -986,6 +1346,20 @@ mod tests {
         })
     }
 
+    /// A setting read as another kind than it was checked as is refused, named, never read as
+    /// 0 or as nothing: only a fault of the bench does it.
+    #[test]
+    fn a_setting_read_as_another_kind_is_refused() {
+        let read = with(&[], true);
+        assert!(read.is_ok());
+        let Ok(p) = read else { return };
+        let refused = |stop: Stop| stop.message().contains(&format!("{PREFIX}PARTS"));
+        assert!(p.whole("PARTS").is_err_and(refused));
+        assert!(p.wholes("PARTS").is_err_and(refused));
+        assert!(p.real("PARTS").is_err_and(refused));
+        assert!(p.whole("ORDER_SEED").is_ok());
+    }
+
     #[test]
     fn defaults_are_valid_for_a_measure_and_a_trial() {
         for trial in [false, true] {
@@ -993,7 +1367,7 @@ mod tests {
             assert!(read.is_ok(), "trial {trial}");
         }
         let measure = with(&[], false);
-        assert!(measure.is_ok_and(|p| p.wholes("A_THREADS") == vec![1, 4, 8, 12, 16]));
+        assert!(measure.is_ok_and(|p| p.wholes("A_THREADS").ok() == Some(vec![1, 4, 8, 12, 16])));
     }
 
     #[test]
@@ -1080,10 +1454,14 @@ mod tests {
         assert!(usage(with(&[("D2ND_THREADS", "many")], false)));
         assert!(usage(with(&[("C45_QUEUES", "bwos")], false)));
         assert!(usage(with(&[("C4_FRAMES", "1")], false)));
-        assert!(with(&[("ORDER_SEED", "42")], false).is_ok_and(|p| p.whole("ORDER_SEED") == 42));
+        assert!(
+            with(&[("ORDER_SEED", "42")], false)
+                .is_ok_and(|p| p.whole("ORDER_SEED").ok() == Some(42))
+        );
         assert!(usage(with(&[("ORDER_SEED", "x")], false)));
         assert!(
-            with(&[("B4_LOAD_THREADS", "3")], false).is_ok_and(|p| p.whole("B4_LOAD_THREADS") == 3)
+            with(&[("B4_LOAD_THREADS", "3")], false)
+                .is_ok_and(|p| p.whole("B4_LOAD_THREADS").ok() == Some(3))
         );
     }
 
@@ -1217,8 +1595,9 @@ mod tests {
             .is_ok()
         );
         // One setting read from the settings given, none when they are refused.
-        let whole =
-            |name: &str, pairs: &[(&str, &str)]| with(pairs, true).ok().map(|p| p.whole(name));
+        let whole = |name: &str, pairs: &[(&str, &str)]| {
+            with(pairs, true).ok().and_then(|p| p.whole(name).ok())
+        };
         // The calm remeasure's slice of A, ten times longer, unless given; no longer bound by an
         // image, part A having none.
         let slice = |pairs: &[(&str, &str)]| whole("A_SLICE_US", pairs);

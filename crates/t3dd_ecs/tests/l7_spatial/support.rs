@@ -4,26 +4,25 @@
 
 use t3dd_ecs::spatial::{
     GlobalPlacement, HierarchyLinks, PROPAGATE, ParentLink, Placement, PropagationCosts,
-    SPATIAL_RESOURCES, SPATIAL_TYPES,
+    SPATIAL_TYPES,
 };
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, ReflectedValues, SameBits, SystemDecl,
     TestWorld, World,
 };
 
+use t3dd_base::test_support::Outcome;
+
 pub use crate::shared::{
-    DIRTY_TREES, LEVELS, Outcome, first_inexact, forest, is_exact, page_rules, placement, read,
-    recursive, spawn,
+    DIRTY_TREES, LEVELS, first_inexact, forest, is_exact, page_rules, placement, read, spawn,
 };
 
 use crate::runner::Shape;
 
-/// A test world of the types of `components` (those of the module `spatial` among them) and of
-/// the resources of `spatial`, that keeps its hierarchy; small chunks put a tree across many.
+/// A test world of the types of `components`, which keeps its hierarchy as every world does;
+/// small chunks put a tree across many.
 pub fn world_of(components: &[&'static ComponentSet]) -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(components, &[&SPATIAL_RESOURCES], &page_rules())?;
-    world.keep_hierarchy()?;
-    Ok(world)
+    TestWorld::new(components, &[], &page_rules())
 }
 
 /// A test world of the module `spatial` alone (`world_of`).

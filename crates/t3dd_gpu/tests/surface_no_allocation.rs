@@ -14,19 +14,21 @@ use t3dd_base::{FrameIndex, NanoDuration};
 use t3dd_collections::intern;
 use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::{
-    AccessMask, AdapterId, DeviceOptions, FinalPath, FinalStep, GpuDevice, GpuSurface, GpuSystem,
-    Layout, MemoryKind, OutputLastWrite, StageMask, SurfaceColorSpace, SurfaceDesc, SurfaceTarget,
-    TextureDesc, TextureFormat, TextureId, TextureUsage,
+    AccessMask, AdapterId, DeviceOptions, FinalStep, GpuDevice, GpuSurface, GpuSystem, Layout,
+    OutputLastWrite, StageMask, SurfaceDesc, SurfaceTarget, TextureDesc, TextureFormat, TextureId,
+    TextureUsage,
 };
 
 t3dd_alloc::install_counting_allocator!();
 
 /// Fixed (test): the side of the surface and of its output, in pixels.
 const SIDE: u32 = 4;
-/// Fixed (test): the turns run before the window opens, per background case of the main queue
-/// of the reference, so that each case, taken in turn by the presents, was used and its lock
-/// made.
-const WARM_TURNS_PER_CASE: u64 = 2;
+/// Fixed (test): the turns run before the window opens, per image let go, so that what is made
+/// once is made: an image let go and taken back twice. Far fewer than the background cases of
+/// the reference (`gpu.pools.max_per_queue` per queue): the case a present gives back is the one
+/// the next takes (`docs/design/gpu.md` amendment 51), and a round of every case before the
+/// window would hide a case taken cold once warm.
+const WARM_TURNS_PER_LET_GO: u64 = 2;
 /// Fixed (test): the turns run with the window open.
 const COUNTED_TURNS: u64 = 128;
 /// Fixed (test): an image is let go without a present every this many turns.
@@ -39,8 +41,8 @@ const NO_WAIT: NanoDuration = NanoDuration(0);
 const COPIED: FinalStep<'static> = FinalStep::Copy {
     last_write: OutputLastWrite {
         layout: Layout::Undefined,
-        stages: StageMask(0),
-        accesses: AccessMask(0),
+        stages: StageMask::NONE,
+        accesses: AccessMask::NONE,
     },
 };
 
@@ -79,37 +81,21 @@ fn a_present_turn_allocates_nothing() {
     let name = intern("test").unwrap_or_else(|_| panic!("a name"));
     let output = device
         .create_texture(
-            &TextureDesc {
-                width: SIDE,
-                height: SIDE,
-                mips: 1,
-                layers: 1,
-                samples: 1,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsage::COPY_SOURCE,
-                kind: MemoryKind::Device,
+            &TextureDesc::one_level(
+                [SIDE, SIDE],
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::COPY_SOURCE,
                 account,
                 name,
-            },
+            ),
             None,
         )
         .unwrap_or_else(|error| panic!("an output: {error}"));
-    let desc = SurfaceDesc {
-        name,
-        extent: [SIDE, SIDE],
-        format: TextureFormat::Rgba8Unorm,
-        color_space: SurfaceColorSpace::Srgb,
-        extended_range: false,
-        opaque: true,
-        wants: FinalPath::Copy,
-        images: None,
-        present_mode: None,
-    };
+    let desc = SurfaceDesc::copied(name, [SIDE, SIDE], TextureFormat::Rgba8Unorm);
     let mut surface = device
         .create_surface(SurfaceTarget::Offscreen, &desc)
         .unwrap_or_else(|error| panic!("a surface: {error}"));
-    // The background cases of a queue: `gpu.pools.max_per_queue`.
-    let warm = WARM_TURNS_PER_CASE * u64::from(options.tapes.pools.max_per_queue);
+    let warm = WARM_TURNS_PER_LET_GO * LET_GO_EVERY;
     for frame in 0..warm {
         turn(&mut surface, &device, output, frame);
     }

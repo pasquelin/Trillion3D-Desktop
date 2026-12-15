@@ -16,24 +16,43 @@
 //!   supposes either.
 //! - **Settings at extraction**: the sets the preparation of the render declares are copied
 //!   into the slot when their version advanced, and only then.
+//! - **The channels of the modules**: a system of the phase `publish` writes a channel through
+//!   `ChannelOut`, one case per block of its query and a head case, reserved at its plan; node 10
+//!   hands the cases over to the slot without a copy, in two families of lanes per channel, and
+//!   moves the cursor of the channels, which `PublishSince` reads.
 
 mod channel;
+mod channel_out;
+mod consumer;
 mod lanes;
 mod node;
 mod record;
+mod registry;
 mod saturation;
 mod sets;
 mod settings_copy;
+mod since;
 
-pub use channel::{ChannelDecls, ChannelsFull, PublishChannel, SlotChannels};
+pub use channel::{ChannelRank, PublishChannel, SlotChannels, StepLanes};
+pub(crate) use channel_out::ChannelHost;
+pub use channel_out::{ChannelFill, ChannelOut, ChannelRemovals, ChannelValue};
+pub use consumer::{
+    ChannelRanks, ConsumerKey, ConsumerReserve, ConsumerTracks, ConsumerWants, FeedReport,
+    SlotConsumer, SlotFeed, TakenSlot, TakenSlots, TakenStep,
+};
+pub(crate) use consumer::{FeedEntry, Package, Taking};
+pub(crate) use lanes::TrimShare;
 pub use lanes::{Lanes, PublishedStep, PublishedSteps, SegmentEnds, SlotPublication};
-pub(crate) use node::{Publication, PublishFeed, say_cases_short};
+pub(crate) use node::{Publication, PublishCursor, PublishFeed, say_cases_short};
 pub use record::{
     TRANSFORM_RECORD_ALIGN, TRANSFORM_RECORD_BYTES, TransformRecord, flags, split_position,
 };
+pub use registry::ChannelRegistry;
+pub(crate) use registry::type_mismatch_of_rank;
 pub use saturation::copy_saturation_threads;
 pub use sets::{CpuInterpolated, DISPLAY_SET_TYPES, LatePresented};
 pub use settings_copy::{CopyRefused, SettingsExtraction, SlotSettings};
+pub use since::PublishSince;
 
 /// The codes of the domain `frame` that the publication of the steps gives.
 pub mod codes {
@@ -48,5 +67,26 @@ pub mod codes {
         /// A world that publishes holds no copy of `frame.publish`, a fault of its
         /// construction: its first step fails, never published under a value made up.
         pub PUBLISH_SETTINGS_MISSING = "frame.publish_settings_missing";
+        /// Every rank of the registry of the channels is taken (`frame.channels.max`), or a
+        /// consumer wants more channels than `frame.consumers.max_channels`, or a channel its
+        /// reserve has no room for: the declaration, or the inscription, is refused.
+        pub CHANNELS_FULL = "frame.channels_full";
+        /// A channel declared again under its name with another type, or the lanes a consumer
+        /// gives for a channel not of the type it is declared with.
+        pub CHANNEL_TYPE_MISMATCH = "frame.channel_type_mismatch";
+        /// A consumer of another key already takes the same family of lanes on a track it
+        /// follows, or the same channel: its inscription is refused, the key that holds the
+        /// taking named.
+        pub CONSUMER_CONFLICT = "frame.consumer_conflict";
+        /// The stage holds `frame.consumers.max_per_stage` consumers already, or every place of a
+        /// consumer is held: the inscription is refused.
+        pub CONSUMERS_FULL = "frame.consumers_full";
+        /// A system writes a channel (`ChannelOut`, `PublishSince`) in a graph without the
+        /// publication of its world or without the board of the outputs
+        /// (`StepTemplate::with_channels`): it rests, and never runs. Information, said once per
+        /// graph in the journal; built without any host (outside the template of a step), once per
+        /// building of a system, a repeat after a second building of the same system noted and
+        /// not treated (`frame.md` amendment 58 point 24 (c)).
+        pub CHANNEL_OUT_IDLE = "frame.channel_out_idle";
     }
 }

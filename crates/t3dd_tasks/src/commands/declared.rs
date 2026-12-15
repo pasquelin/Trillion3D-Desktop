@@ -16,7 +16,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
     };
 
-    use crate::commands::topics::{TaskEventWords, system_resumed};
+    use crate::commands::topics::system_resumed;
     use t3dd_topology::codes::TOPOLOGY_INVALID;
     use t3dd_topology::{
         CpuTopology, LevelDescription, TopologyDescription, WorkerRules, plan_workers,
@@ -345,9 +345,15 @@ mod set {
 
     /// Nodes of one graph: band, accesses, successors, last plan and time, cost, overruns.
     ///
-    /// Each node also says whether it is suspended. The batches it ran are those of the last
-    /// run ended. Each parallel node gives the work plan it last kept (blocks, rows, blocks per
-    /// batch), or none. A plan is cleared when its step planned nothing and, at the end of a
+    /// Each node also says whether it is suspended, whether it is switched off, and since its
+    /// graph was compiled, over the runs ended, the steps it ran (`runs`), those it skipped
+    /// (`skips`: held, its module absent, its plan nothing, its bound thread gone, its task
+    /// refused or its input taken before it ran, its run failed or ended before it) and its time
+    /// summed over the runs it ran timed
+    /// (`total_ns`, absent until one). A reading made while a run ends may count its steps as
+    /// skips until its runs are counted. The batches it ran are those of the last run ended.
+    /// Each parallel node gives the work plan it last kept (blocks, rows, blocks per batch), or
+    /// none. A plan is cleared when its step planned nothing and, at the end of a
     /// run, when the node ran no batch in it. Read while a run is under way, the plan may come
     /// from that run and the batches from the run before. The time of a node is that of its
     /// batches, or of its exclusive run, summed over the last run ended (0 for a node that did
@@ -416,11 +422,11 @@ mod set {
         Ok(found)
     }
 
-    /// Relaunch a system suspended after a panic: it runs again from the next step.
+    /// Relaunch a system suspended after a panic, unless it is switched off.
     ///
-    /// The system keeps what it wrote before its panic; it is suspended again at its next
-    /// panic. Emits `task.system_resumed` once per graph. Under the scope `admin` (amendment 25
-    /// point 13).
+    /// It runs again from the next step; a resume never switches a system on. The system keeps
+    /// what it wrote before its panic; it is suspended again at its next panic. Emits
+    /// `task.system_resumed` once per graph. Under the scope `admin` (amendment 25 point 13).
     #[command(
         name = "task.system.resume",
         effect = control,
@@ -584,93 +590,98 @@ mod set {
 
     /// A system suspended after a panic runs again from the next step.
     ///
-    /// Its slot, generation and node, and the heads of the hashes of its name and module.
+    /// Its slot, generation and node, and the heads of the hashes of its name and module:
+    /// `{slot, generation, node, name, module}`, the name and the module by the first eight
+    /// bytes of the hash of their text.
     #[event_topic(name = "task.system_resumed")]
-    pub type SystemResumed = TaskEventWords;
+    pub type SystemResumed;
 
     /// The speed probe sees the process bridled.
     ///
-    /// The ratio of the last probe, its age, the factor and the ratio of the levels.
+    /// The ratio of the last probe, its age, the factor and the ratio of the levels: `{ratio,
+    /// age_ns, factor, level_ratio, main_thread}`, each real by its bits, 0 when absent,
+    /// `main_thread` 0 unknown, 1 says no, 2 says yes.
     #[event_topic(name = "task.throttled")]
-    pub type Throttled = TaskEventWords;
+    pub type Throttled;
 
     /// The speed probe no longer sees the process bridled.
     ///
     /// The words of `task.throttled`.
     #[event_topic(name = "task.unthrottled")]
-    pub type Unthrottled = TaskEventWords;
+    pub type Unthrottled;
 
     /// A system was suspended after a panic: it plans nothing from the next step.
     ///
     /// Its slot, generation and node, the heads of the hashes of its name and module, and the
     /// mark of its step; `task.status` lists it, `task.system.resume` relaunches it.
     #[event_topic(name = "task.system_suspended")]
-    pub type SystemSuspended = TaskEventWords;
+    pub type SystemSuspended;
 
     /// The system did not take the class asked for a thread of the scheduler.
     ///
     /// The place of the thread in `task.thread.list`, the rank of the class asked, and the
     /// refusals so far.
     #[event_topic(name = "task.thread.class_refused")]
-    pub type ClassRefused = TaskEventWords;
+    pub type ClassRefused;
 
     /// A reading of the topology changed what the process may use.
     ///
     /// The changes so far; `task.topology.get` reads the new topology.
     #[event_topic(name = "task.topology.changed")]
-    pub type TopologyChanged = TaskEventWords;
+    pub type TopologyChanged;
 
     /// The numbers of workers applied changed.
     ///
-    /// The workers of the frame and of the service, the blocking tasks allowed, the changes.
+    /// The workers of the frame and of the service, the blocking tasks allowed, the changes, the
+    /// waited workers.
     #[event_topic(name = "task.workers.changed")]
-    pub type WorkersChanged = TaskEventWords;
+    pub type WorkersChanged;
 
     /// A batch of a node passed its budget.
     ///
     /// Its slot, generation and node, the heads of its name and module, its longest batch in
     /// nanoseconds; at most one per `task.overflow_report_interval_ms`.
     #[event_topic(name = "task.batch_overran")]
-    pub type BatchOverran = TaskEventWords;
+    pub type BatchOverran;
 
     /// A run of a graph ended in failure.
     ///
     /// Its slot, generation and failing node, the heads of its name and module.
     #[event_topic(name = "task.run.failed")]
-    pub type RunFailed = TaskEventWords;
+    pub type RunFailed;
 
     /// A graph was installed in its slot.
     ///
     /// Its slot, generation and version.
     #[event_topic(name = "task.graph.installed")]
-    pub type GraphInstalled = TaskEventWords;
+    pub type GraphInstalled;
 
     /// A full shelf refused a token of a job, of a lane or of the retirement of graphs, kept for later.
     ///
     /// The tokens refused so far; at most one per `task.overflow_report_interval_ms`.
     #[event_topic(name = "task.overflowed")]
-    pub type Overflowed = TaskEventWords;
+    pub type Overflowed;
 
     /// A priming task was played by every thread counted.
     ///
     /// The heads of the hashes of its module and of its task, its number, and the threads that
     /// played it.
     #[event_topic(name = "task.priming.played")]
-    pub type PrimingPlayed = TaskEventWords;
+    pub type PrimingPlayed;
 
     /// A priming task gave a fault or panicked, and was withdrawn.
     ///
     /// The heads of the hashes of its module, of its task and of its fault, its number, its
     /// participant, and 1 for a panic.
     #[event_topic(name = "task.priming.failed")]
-    pub type PrimingFailed = TaskEventWords;
+    pub type PrimingFailed;
 
     /// A step of a job passed its budget.
     ///
     /// The overruns so far and the head of the hash of the last job's name; at most one per
     /// `task.overflow_report_interval_ms`.
     #[event_topic(name = "task.step_overran")]
-    pub type StepOverran = TaskEventWords;
+    pub type StepOverran;
 
     /// The frontier of a worker caught a panic.
     ///
@@ -681,5 +692,5 @@ mod set {
     /// panics the frontiers caught so far; changes that come together are told once, with the
     /// last one's words.
     #[event_topic(name = "task.worker_panicked")]
-    pub type WorkerPanicked = TaskEventWords;
+    pub type WorkerPanicked;
 }

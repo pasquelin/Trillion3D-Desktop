@@ -3,15 +3,17 @@
 //! crates): the frozen types of a list of modules, the key of a type, the versions of a step, a
 //! step closed by one node, a declaration of a system written by hand and never built, a value
 //! given to a bundle, bundles of one and two values and of none, the machine of the tests (with a cache of its own size or not) and a world of given types on
-//! it.
+//! it, the bytes the structure log of a world holds, and the global placement of an entity
+//! computed from its root (ecs.md amendment 61).
 
 use t3dd_tasks::NodeRank;
 
 use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::spatial::{GlobalPlacement, Placement};
 use crate::{
     BuiltSystem, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentKey,
-    ComponentSet, EcsError, EcsFacts, EcsRules, FrozenTypes, SystemClasses, SystemDecl,
-    SystemSetup, TypeRegistry, World,
+    ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle, FrozenTypes, SystemClasses,
+    SystemDecl, SystemSetup, TypeRegistry, World,
 };
 
 /// The machine of most tests: a first-level cache of 128 KiB, pages of 4 KiB, 16 GiB allowed
@@ -47,6 +49,13 @@ pub fn test_world(types: TypeRegistry) -> Result<World, EcsError> {
     World::new(&types.freeze()?, &test_rules())
 }
 
+/// The bytes the structure log of `world` holds, its two rings and its table: what a test of the
+/// memory of the world sets apart from the rest. `Busy` while the log is borrowed.
+pub fn log_held(world: &World) -> Result<u64, EcsError> {
+    use crate::registry::error::BorrowNow;
+    Ok(world.cells.log.shared()?.held())
+}
+
 /// A world of the types of the modules `sets`, declared in this order, under the rules of the
 /// machine of the tests.
 pub fn world_of_sets(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
@@ -77,10 +86,7 @@ pub fn close_step(world: &mut World, step: VersionRange) -> bool {
 
 /// The versions of the step of base `base` and `nodes` nodes.
 pub fn step_versions(base: u64, nodes: u64) -> VersionRange {
-    VersionRange {
-        start: WorldVersion(base),
-        end: WorldVersion(base + nodes),
-    }
+    VersionRange::starting(WorldVersion(base), nodes)
 }
 
 /// Builds nothing: a declaration written by hand that is refused before it is built.
@@ -114,6 +120,54 @@ pub const fn system_by_hand(
         destroys_with: None,
         passes,
     }
+}
+
+/// The global placement of `entity` computed from its root, parent before child, by the one
+/// composition (`GlobalPlacement::of_root`, `then_local`), each placement read through the
+/// reflection: what the tests check every form of the propagation against, to the bit, never by
+/// the propagation itself. A node without `Placement` (a group) has the neutral one.
+pub fn placement_from_root(
+    world: &World,
+    entity: EntityHandle,
+) -> Result<GlobalPlacement, EcsError> {
+    placement_from_root_of(world, type_key::<Placement>(world)?, entity)
+}
+
+/// `placement_from_root`, the key of `Placement` looked up once for the whole chain. An entity
+/// without `Placement` (`EcsError::NoComponent`) takes its default, the neutral placement.
+fn placement_from_root_of(
+    world: &World,
+    key: ComponentKey,
+    entity: EntityHandle,
+) -> Result<GlobalPlacement, EcsError> {
+    // Read, its store let go, before the parent; the entity found once.
+    let own = match reflected_at::<Placement>(world, entity, key) {
+        Err(EcsError::NoComponent) => Placement::default(),
+        read => read?,
+    };
+    match world.parent_of(entity)? {
+        None => Ok(GlobalPlacement::of_root(&own)),
+        Some(parent) => Ok(placement_from_root_of(world, key, parent)?.then_local(&own)),
+    }
+}
+
+/// The value of the type `T` of `entity`, read through the reflection, as the tests read it
+/// (ecs.md amendment 61). Generic over the type read, as [`type_key`] is: the tests name the type.
+pub fn reflected<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
+    reflected_at(world, entity, type_key::<T>(world)?)
+}
+
+/// [`reflected`], the key of `T` already looked up. The store of `T` is held only while the
+/// value is copied out.
+fn reflected_at<T: Component + Copy>(
+    world: &World,
+    entity: EntityHandle,
+    key: ComponentKey,
+) -> Result<T, EcsError> {
+    let value = world.read_reflected(entity, key)?;
+    t3dd_reflect::value_as::<T>(&*value)
+        .copied()
+        .ok_or(EcsError::WrongType)
 }
 
 /// Gives `visitor` the value of `value`, moved, when there is one.

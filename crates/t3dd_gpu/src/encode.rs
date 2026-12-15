@@ -15,7 +15,7 @@
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
@@ -28,6 +28,7 @@ use crate::backend::submit::{
     BatchKind, BatchList, EncodeReport, HeadCuts, KeptBatch, NativeBatch, SkipReason,
 };
 use crate::device::GpuDevice;
+use crate::image_gate::{ImageAccess, SlotShared, TapesHome};
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::queue::timeline::TimelinePoint;
@@ -58,6 +59,9 @@ pub struct ImageTapes {
     /// Its waits and what the plan reads of its logical queues, apart: reserved with its places,
     /// so that the list moves in a few words.
     waits: Box<ImageWaits>,
+    /// The case of the tapes of its output, when one made it (`ImageTapesSlot::new`): whoever
+    /// takes the list back gives it home through it.
+    home: Option<TapesHome>,
 }
 
 /// The waits of the tapes of an image, and the logical queues they hold.
@@ -142,9 +146,30 @@ impl ImageTapes {
     /// The tape itself when the list is full: whoever pushes it skips its pass and says it, as
     /// a tape refused (`gpu.tape_full`; the setting to raise is `gpu.tape.tapes_per_image`).
     pub fn push(&mut self, tape: ImageTape) -> Result<(), ImageTape> {
-        if self.tapes.len() >= self.tapes.capacity() {
+        if self.is_full() {
             return Err(tape);
         }
+        self.add(tape);
+        Ok(())
+    }
+
+    /// Adds `kept` at the end, as `push` does: the place it took.
+    pub(crate) fn push_kept(&mut self, kept: KeptTape) -> Result<usize, KeptTape> {
+        if self.is_full() {
+            return Err(kept);
+        }
+        let place = self.tapes.len();
+        self.add(ImageTape::Kept(kept));
+        Ok(place)
+    }
+
+    /// Whether every place is taken.
+    fn is_full(&self) -> bool {
+        self.tapes.len() >= self.tapes.capacity()
+    }
+
+    /// Adds `tape` at the end, a place left: its queue noted present.
+    fn add(&mut self, tape: ImageTape) {
         let command = tape.command();
         let role = command.header().queue.rank();
         let waits = &mut self.waits;
@@ -154,7 +179,6 @@ impl ImageTapes {
             waits.present |= bit(role);
         }
         self.tapes.push(tape);
-        Ok(())
     }
 
     /// The submission of `on` in this image waits for `point`, a value already submitted on
@@ -223,10 +247,39 @@ impl ImageTapes {
         self.tapes.is_empty()
     }
 
-    /// Gives its tapes back to their owner, in their order, and sets its waits back to none.
+    /// Gives its tapes back to their owner, in their order, and sets its waits back to none. A
+    /// list of a case gives its kept tapes to the caller too, never back to their ranks.
     pub fn drain(&mut self) -> std::vec::Drain<'_, ImageTape> {
+        // An empty list has no place to forget: its case not even raised.
+        if !self.tapes.is_empty()
+            && let Some(case) = self.home.as_ref().and_then(TapesHome::case)
+        {
+            case.forget_places(self.tapes.len());
+        }
         *self.waits = ImageWaits::NONE;
         self.tapes.drain(..)
+    }
+
+    /// Its tapes with their places, in their order, its waits set back to none: what its case
+    /// empties.
+    pub(crate) fn drain_placed(&mut self) -> core::iter::Enumerate<std::vec::Drain<'_, ImageTape>> {
+        *self.waits = ImageWaits::NONE;
+        self.tapes.drain(..).enumerate()
+    }
+
+    /// The places reserved for its tapes.
+    pub(crate) fn places(&self) -> usize {
+        self.tapes.capacity()
+    }
+
+    /// Its way back to its case.
+    pub(crate) fn home(&self) -> Option<&TapesHome> {
+        self.home.as_ref()
+    }
+
+    /// Poses its way back to its case, once, as the case makes it.
+    pub(crate) fn set_home(&mut self, home: TapesHome) {
+        self.home = Some(home);
     }
 }
 
@@ -384,9 +437,7 @@ impl ImageOrder {
     fn of(tapes: &ImageTapes, queues: &QueueMap, natives: u32) -> Result<Self, WaitCycle> {
         let present = tapes.waits.present;
         let native_of = |rank: usize| {
-            QueueRole::ALL
-                .get(rank)
-                .map_or(usize::MAX, |role| widen(queues.native(*role).0))
+            QueueRole::from_rank(rank).map_or(usize::MAX, |role| widen(queues.native(role).0))
         };
         // Per logical queue, the place of its first tape among those of the others: read once,
         // the sorts below compare them many times.
@@ -1364,11 +1415,8 @@ impl ImageWork {
         }
         // Each block's tapes written into its case, by logical queue, and each form chosen its
         // blocks before it, in the order of its native queue.
-        let native_of = |role: usize| {
-            QueueRole::ALL
-                .get(role)
-                .map_or(0, |role| widen(queues.native(*role).0))
-        };
+        let native_of =
+            |role: usize| QueueRole::from_rank(role).map_or(0, |role| widen(queues.native(role).0));
         let block_of = |role: usize, local: u32| {
             let start = starts.get(native_of(role)).copied().unwrap_or(u32::MAX);
             let base = bases.get(role).copied().unwrap_or(u32::MAX);
@@ -1695,10 +1743,7 @@ const LEASE_IN_IMAGE: GpuError = GpuError::UsageMismatch {
 
 /// Counts in `sum` the commands of `tape`, refused before the encoding by `refusal`: at fault.
 fn skip_faulty(sum: &mut EncodeReport, tape: &CommandTape, refusal: GpuError) {
-    if let Some(count) = sum.skipped.get_mut(SkipReason::Faulty as usize) {
-        *count = count.saturating_add(tape.commands());
-    }
-    sum.first_skip.get_or_insert(refusal);
+    sum.count_skips(SkipReason::Faulty, tape.commands(), refusal);
 }
 
 /// Adds what an encoding did to `sum`: the counts added, the first skip and the first refusal
@@ -1935,18 +1980,19 @@ fn share(
 }
 
 /// The node that encodes the tapes of an image (§3.10, §13): its plan shares them in blocks,
-/// queue by queue; its part of rank j encodes the block of rank j of each native queue. It
-/// holds its device weakly: the device closed, it does nothing.
+/// queue by queue; its part of rank j encodes the block of rank j of each native queue. It holds
+/// its device through the gate of the image only, for the time of its plan and of each part:
+/// the gate closed, it does nothing.
 #[derive(Debug)]
 pub struct NativeEncodeTask {
-    device: Weak<GpuDevice>,
+    access: ImageAccess,
 }
 
 impl NativeEncodeTask {
-    /// The encoding node of `device`, off the image.
-    pub fn new(device: &Arc<GpuDevice>) -> Self {
+    /// The encoding node of the device of `access`, off the image.
+    pub fn new(access: &ImageAccess) -> Self {
         Self {
-            device: Arc::downgrade(device),
+            access: access.clone(),
         }
     }
 }
@@ -1954,14 +2000,14 @@ impl NativeEncodeTask {
 impl FrameTask for NativeEncodeTask {
     fn plan(&self, input: &PlanInput) -> WorkPlan {
         let blocks = self
-            .device
-            .upgrade()
+            .access
+            .enter()
             .map_or(0, |device| device.image.plan(&device, input.participants));
         WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
-        if let Some(device) = self.device.upgrade() {
+        if let Some(device) = self.access.enter() {
             device.image.encode_parts(&device, ctx, blocks);
         }
         Ok(())
@@ -1975,6 +2021,7 @@ impl GpuDevice {
         ImageTapes {
             tapes: Vec::with_capacity(self.image.tape_places),
             waits: Box::new(ImageWaits::NONE),
+            home: None,
         }
     }
 
@@ -2000,6 +2047,32 @@ impl GpuDevice {
     /// lent or the cell is borrowed. Never waits, never allocates.
     pub fn take_back_image_tapes(&self) -> Option<ImageTapes> {
         self.image.tapes.try_borrow_mut().ok()?.take()
+    }
+
+    /// Takes back the tapes lent when their way back leads to `case`: a list of another case
+    /// stays lent. Never waits, never allocates.
+    pub(crate) fn take_back_image_tapes_of(&self, case: &Arc<SlotShared>) -> Option<ImageTapes> {
+        self.take_back_image_tapes_if(|home| home.is(case))
+    }
+
+    /// Takes back the tapes lent when their case is gone (its graph dropped after an image
+    /// ended by a fault): no image of that case can be in progress, and nobody else would take
+    /// them back. Never waits, never allocates.
+    pub(crate) fn take_back_orphan_image_tapes(&self) -> Option<ImageTapes> {
+        self.take_back_image_tapes_if(|home| home.case().is_none())
+    }
+
+    /// Takes back the tapes lent when `home_says` holds of their way back.
+    fn take_back_image_tapes_if(
+        &self,
+        home_says: impl FnOnce(&TapesHome) -> bool,
+    ) -> Option<ImageTapes> {
+        let mut lent = self.image.tapes.try_borrow_mut().ok()?;
+        if lent.as_ref()?.home().is_some_and(home_says) {
+            lent.take()
+        } else {
+            None
+        }
     }
 }
 
@@ -2076,25 +2149,16 @@ pub(crate) mod tests {
         let mut images = images(&device, 2, true);
         let (main_last, main_each) = (buffer(&device, 1), buffer(&device, 4));
         let (copy_last, copy_each) = (buffer(&device, 1), buffer(&device, 4));
-        let empty = || {
-            let header = PassHeader::main(9, PassRegion::without());
-            let tape = device
-                .begin_copy(&header)
-                .and_then(crate::tape::recorder::PassRecorder::finish)
-                .unwrap_or_else(|error| panic!("an empty tape: {error}"));
-            ImageTape::Recorded(tape)
-        };
+        let empty = || ImageTape::Recorded(tape_on(&device, QueueRole::Main, 9, |_| {}));
         // The tapes of the main queue and of the copy queue alternate, with empty tapes between.
         assert_eq!(device.claim_image_cases(0), Ok(()));
-        let mut tapes = device.new_image_tapes();
+        let mut tapes = Vec::new();
         for rank in 0..4 {
             let main = ranked_tape(&device, QueueRole::Main, rank, main_last, main_each);
             let copy = ranked_tape(&device, QueueRole::Copy, rank, copy_last, copy_each);
-            for tape in [main, empty(), copy, empty()] {
-                assert!(tapes.push(tape).is_ok());
-            }
+            tapes.extend([main, empty(), copy, empty()]);
         }
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, tapes);
         encodes.store(0, Ordering::SeqCst);
         images.run();
         assert!(device.take_back_image_tapes().is_some());
@@ -2115,40 +2179,32 @@ pub(crate) mod tests {
         last: BufferId,
         each: BufferId,
     ) -> ImageTape {
-        let header = PassHeader::on(rank + 1, role, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(last),
-                offset: 0,
-                bytes: 4,
-            },
-            rank + 1,
-        );
-        pass.fill_buffer(
-            BufferRange {
-                buffer: BufferRef::Buffer(each),
-                offset: u64::from(rank) * 4,
-                bytes: 4,
-            },
-            rank + 1,
-        );
-        ImageTape::Recorded(
-            pass.finish()
-                .unwrap_or_else(|error| panic!("a tape: {error}")),
-        )
+        ImageTape::Recorded(tape_on(device, role, rank + 1, |pass| {
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(last),
+                    offset: 0,
+                    bytes: 4,
+                },
+                rank + 1,
+            );
+            pass.fill_buffer(
+                BufferRange {
+                    buffer: BufferRef::Buffer(each),
+                    offset: u64::from(rank) * 4,
+                    bytes: 4,
+                },
+                rank + 1,
+            );
+        }))
     }
 
     /// Lends `count` ranked tapes of the main queue to `device`, filling `last` and `each`.
     pub(crate) fn lend_ranked(device: &GpuDevice, count: u32, last: BufferId, each: BufferId) {
-        let mut tapes = device.new_image_tapes();
-        for rank in 0..count {
-            let tape = ranked_tape(device, QueueRole::Main, rank, last, each);
-            assert!(tapes.push(tape).is_ok());
-        }
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        let tapes = (0..count)
+            .map(|rank| ranked_tape(device, QueueRole::Main, rank, last, each))
+            .collect();
+        lend_all(device, tapes);
     }
 
     /// The blocks of the last round, with their first and last tapes.
@@ -2392,20 +2448,6 @@ pub(crate) mod tests {
         assert_eq!(released, 1, "the buffer given back");
     }
 
-    /// A tape of a pass of copies on the main queue, what `record` writes.
-    pub(crate) fn copy_pass(
-        device: &GpuDevice,
-        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
-    ) -> CommandTape {
-        let header = PassHeader::main(1, PassRegion::without());
-        let mut pass = device
-            .begin_copy(&header)
-            .unwrap_or_else(|error| panic!("a pass: {error}"));
-        record(&mut pass);
-        pass.finish()
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
-    }
-
     /// A tape that reads the word of `buffer` back into `ring`, and its ticket.
     pub(crate) fn read_word(
         device: &GpuDevice,
@@ -2413,7 +2455,7 @@ pub(crate) mod tests {
         buffer: BufferId,
     ) -> (CommandTape, ReadTicket) {
         let mut ticket = None;
-        let tape = copy_pass(device, |pass| {
+        let tape = tape_on(device, QueueRole::Main, 1, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(buffer),
                 offset: 0,
@@ -2426,11 +2468,7 @@ pub(crate) mod tests {
 
     /// Lends `tapes` to `device` for its next image.
     pub(crate) fn lend(device: &GpuDevice, tapes: Vec<CommandTape>) {
-        let mut lent = device.new_image_tapes();
-        for tape in tapes {
-            assert!(lent.push(ImageTape::Recorded(tape)).is_ok());
-        }
-        assert!(device.lend_image_tapes(lent).is_ok());
+        lend_all(device, tapes.into_iter().map(ImageTape::Recorded).collect());
     }
 
     /// Takes the tapes of the last image back, recorded ones in their order.
@@ -2451,7 +2489,7 @@ pub(crate) mod tests {
     fn a_kept_tape_gets_its_form_at_the_service_point() {
         let device = Arc::new(device(&DeviceOptions::default()));
         let target = buffer(&device, 1);
-        let fill = copy_pass(&device, |pass| {
+        let fill = tape_on(&device, QueueRole::Main, 1, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(target),
                 offset: 0,
@@ -2460,9 +2498,7 @@ pub(crate) mod tests {
             pass.fill_buffer(whole, 1);
         });
         let kept = fill.keep().unwrap_or_else(|error| panic!("kept: {error}"));
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Kept(kept)).is_ok());
-        assert!(device.lend_image_tapes(tapes).is_ok());
+        lend_all(&device, vec![ImageTape::Kept(kept)]);
         let mut images = images(&device, 1, true);
         // Image 1: no form yet; the plan asks it.
         images.run();
@@ -2482,7 +2518,7 @@ pub(crate) mod tests {
         device.serve_kept_forms();
         assert!(has_form(&tapes), "the form made at the service point");
         // Image 2: a recorded tape sets the target to 0, then the form runs after it.
-        let zero = copy_pass(&device, |pass| {
+        let zero = tape_on(&device, QueueRole::Main, 1, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(target),
                 offset: 0,
@@ -2494,16 +2530,13 @@ pub(crate) mod tests {
             ImageTape::Kept(kept) => Some(kept),
             ImageTape::Recorded(_) => None,
         });
-        let mut tapes = device.new_image_tapes();
-        assert!(tapes.push(ImageTape::Recorded(zero)).is_ok());
-        assert!(
-            tapes
-                .push(ImageTape::Kept(
-                    kept.unwrap_or_else(|| panic!("the kept tape"))
-                ))
-                .is_ok()
+        lend_all(
+            &device,
+            vec![
+                ImageTape::Recorded(zero),
+                ImageTape::Kept(kept.unwrap_or_else(|| panic!("the kept tape"))),
+            ],
         );
-        assert!(device.lend_image_tapes(tapes).is_ok());
         images.run();
         assert_eq!(words(&device, target), [1], "the form ran after the tape");
         assert_eq!(blocks_of(&device), [(0, 0)], "no block carries the form");
@@ -2518,7 +2551,7 @@ pub(crate) mod tests {
 
     /// A tape of the main queue that fills the word of `buffer` with `value`.
     pub(crate) fn fill_word(device: &GpuDevice, buffer: BufferId, value: u32) -> CommandTape {
-        copy_pass(device, |pass| {
+        tape_on(device, QueueRole::Main, 1, |pass| {
             let whole = BufferRange {
                 buffer: BufferRef::Buffer(buffer),
                 offset: 0,
@@ -2530,7 +2563,7 @@ pub(crate) mod tests {
 
     /// A kept tape of the main queue that copies the word of `from` into `to`, its form made.
     pub(crate) fn kept_copy_word(device: &GpuDevice, from: BufferId, to: BufferId) -> KeptTape {
-        let copy = copy_pass(device, |pass| {
+        let copy = tape_on(device, QueueRole::Main, 1, |pass| {
             pass.copy_buffer(&crate::tape::format::BufferCopy {
                 from: BufferRange {
                     buffer: BufferRef::Buffer(from),
@@ -2786,7 +2819,7 @@ pub(crate) mod tests {
         let ring = device
             .create_readback_ring(1, 4)
             .unwrap_or_else(|error| panic!("a ring: {error}"));
-        let seed = copy_pass(&device, |pass| {
+        let seed = tape_on(&device, QueueRole::Main, 1, |pass| {
             pass.fill_buffer(
                 BufferRange {
                     buffer: BufferRef::Buffer(old),
@@ -2815,7 +2848,7 @@ pub(crate) mod tests {
         images.run();
         drop(held);
         // Given to the encoding again: refused by the layer, counted; its case stays its ticket's.
-        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
         lend(&device, taken_back(&device));
         images.run();
@@ -2879,11 +2912,7 @@ pub(crate) mod tests {
 
     /// A tape of an empty pass of copies on `role`.
     fn empty_tape(device: &GpuDevice, role: QueueRole) -> CommandTape {
-        let header = PassHeader::on(1, role, PassRegion::without());
-        device
-            .begin_copy(&header)
-            .and_then(crate::tape::recorder::PassRecorder::finish)
-            .unwrap_or_else(|error| panic!("a tape: {error}"))
+        tape_on(device, role, 1, |_| {})
     }
 
     #[test]
@@ -3064,9 +3093,21 @@ pub(crate) mod tests {
         pass: u32,
         record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
     ) -> CommandTape {
-        let header = PassHeader::on(pass, role, PassRegion::without());
+        copy_tape(
+            device,
+            &PassHeader::on(pass, role, PassRegion::without()),
+            record,
+        )
+    }
+
+    /// A tape of the pass of copies `header` on `device`, what `record` writes.
+    pub(crate) fn copy_tape(
+        device: &GpuDevice,
+        header: &PassHeader,
+        record: impl FnOnce(&mut crate::tape::recorder::PassRecorder<'_>),
+    ) -> CommandTape {
         let mut recorder = device
-            .begin_copy(&header)
+            .begin_copy(header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         record(&mut recorder);
         recorder
@@ -3540,17 +3581,10 @@ pub(crate) mod tests {
         let leased = device
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a lease: {error}"));
-        let lease = {
-            let header = PassHeader::main(40, leased.pass_region());
-            let mut pass = device
-                .begin_copy(&header)
-                .unwrap_or_else(|error| panic!("a pass: {error}"));
+        let header = PassHeader::main(40, leased.pass_region());
+        let lease = ImageTape::Recorded(copy_tape(&device, &header, |pass| {
             pass.fill_buffer(word_of(first), 40);
-            ImageTape::Recorded(
-                pass.finish()
-                    .unwrap_or_else(|error| panic!("a tape: {error}")),
-            )
-        };
+        }));
         for skipped in [
             ImageTape::Recorded(empty_tape(&device, QueueRole::Main)),
             lease,
@@ -3610,7 +3644,7 @@ pub(crate) mod tests {
         let read = taken_back(&device)
             .pop()
             .unwrap_or_else(|| panic!("the read given back"));
-        let faulty = || device.image.skipped()[SkipReason::Faulty as usize];
+        let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
         passes
             .lock()

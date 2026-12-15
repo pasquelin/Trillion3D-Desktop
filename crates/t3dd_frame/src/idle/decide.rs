@@ -194,7 +194,10 @@ impl SleepRule {
             t3dd_journal::journal!(
                 warn,
                 "frame",
-                "frame.idle.verify: the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step",
+                t3dd_base::joined_text!(
+                    FrameIdleSettings::VERIFY_NAME,
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step"
+                ),
                 tick.0,
                 lot.track()
             );
@@ -249,6 +252,7 @@ const fn switch_bits(sleep: bool, verify: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
+    use t3dd_base::test_support::Outcome;
 
     use t3dd_base::{Rate, TickIndex, TrackId};
 
@@ -262,7 +266,7 @@ mod tests {
     use crate::clock::{RateAnchor, SimStep};
     use crate::conductor::{SleepRequest, TrackLot};
     use crate::step::BoundaryCommands;
-    use crate::step::tests::{Outcome, step_lot, tally, world};
+    use crate::step::tests::{step_lot, tally, world};
 
     /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
     /// that wrote nothing.
@@ -319,11 +323,9 @@ mod tests {
     fn the_closing_rule_allocates_nothing() -> Outcome {
         let rate = Rate::whole(120);
         let mut lot = TrackLot::new(
-            TrackId::from_raw(0),
+            TrackId::MAIN,
             world(0)?,
-            crate::step::TrackBoundary::new(
-                crate::conductor::FrameSettings::default().track_clock(),
-            ),
+            crate::step::TrackBoundary::new(crate::conductor::FrameSettings::default().track_clock),
             RateAnchor::at_birth(rate),
             SimStep::of_rate(rate),
             1,

@@ -80,7 +80,11 @@ pub fn topology_after_freeze(
             t3dd_journal::journal!(
                 warn,
                 "engine",
-                "the topology could not be read again on task.topology.same_level_ratio, the first reading is kept: {}",
+                t3dd_base::joined_text!(
+                    "the topology could not be read again on ",
+                    t3dd_tasks::TaskTopologySettings::SAME_LEVEL_RATIO_NAME,
+                    ", the first reading is kept: {}"
+                ),
                 refused.to_string()
             );
             None

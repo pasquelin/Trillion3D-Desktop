@@ -20,6 +20,7 @@ macro_rules! settings_set {
         impl ::t3dd_reflect::Reflected for $ty {
             const VALUE_KIND: ::t3dd_reflect::ValueKind = ::t3dd_reflect::ValueKind::Composite;
             const TYPE_DESC: &'static ::t3dd_reflect::TypeDesc = &::t3dd_reflect::TypeDesc::structure(
+                core::any::TypeId::of::<Self>(),
                 $name,
                 1,
                 $fields,
@@ -106,7 +107,9 @@ macro_rules! settings_set {
 pub(crate) use settings_set;
 
 /// A setting with every default of the tests: fixed, `machine = none`, global, written by
-/// the player in every source but the scene.
+/// the player in every source but the scene; the file for all the projects too, as the
+/// derivation adds it to a setting that admits the project (`docs/design/reglages.md`,
+/// amendment 26, point 7).
 pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
     SettingDecl {
         name,
@@ -115,6 +118,7 @@ pub const fn base(name: &'static str, path: &'static [u32]) -> SettingDecl {
         machine: MachineRule::None,
         origin: DefaultOrigin::Reasoning("a value of the tests"),
         sources: SourceSet::of(&[
+            Source::AllProjects,
             Source::Project,
             Source::Platform,
             Source::User,
@@ -179,10 +183,10 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
         SettingDecl {
             default: DefaultRule::Derived {
                 rule: atlas_edge_rule,
-                reads: &["memory.allowed_bytes"],
+                reads: &[t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES],
             },
             machine: MachineRule::Unstated,
-            origin: DefaultOrigin::Fact("memory.allowed_bytes"),
+            origin: DefaultOrigin::Fact(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
             takes_effect: TakesEffect::Reload {
                 target: ReloadTarget::Module,
                 reason: "the atlas is allocated when the module starts",
@@ -192,6 +196,7 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
         SettingDecl {
             scope: Scope::Track,
             sources: SourceSet::of(&[
+                Source::AllProjects,
                 Source::Project,
                 Source::Platform,
                 Source::Scene,
@@ -204,6 +209,7 @@ pub static SHADOW_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(ShadowSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(ShadowSettings, SHADOW_SET, "shadow.settings", SHADOW_FIELDS, [
@@ -266,6 +272,7 @@ pub static LEVEL_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(LevelSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(LevelSettings, LEVEL_SET, "render.levels", LEVEL_FIELDS, [
@@ -412,6 +419,7 @@ pub static FRAME_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(FrameSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(FrameSettings, FRAME_SET, "frame.settings", FRAME_FIELDS, [
@@ -493,6 +501,7 @@ pub static THROTTLE_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(ThrottleSettings::default()),
     check: Some(throttle_valid),
+    outweighs: None,
 };
 
 settings_set!(ThrottleSettings, THROTTLE_SET, "task.throttle", THROTTLE_FIELDS, [
@@ -562,6 +571,7 @@ pub static ACCESS_SET: SettingSetDecl = SettingSetDecl {
     ],
     new_default: |_| Box::new(AccessSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(AccessSettings, ACCESS_SET, "ui_access.settings", ACCESS_FIELDS, [
@@ -622,6 +632,7 @@ pub static AUDIO_SET: SettingSetDecl = SettingSetDecl {
     }],
     new_default: |_| Box::new(AudioSettings::default()),
     check: None,
+    outweighs: None,
 };
 
 settings_set!(AudioSettings, AUDIO_SET, "audio.settings", AUDIO_FIELDS, [

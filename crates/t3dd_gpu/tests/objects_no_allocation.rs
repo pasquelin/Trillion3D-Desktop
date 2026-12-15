@@ -1,7 +1,8 @@
 //! No allocation once warm (C-2): making resources in a block and of their own allocation, a
 //! heap of its owner and a buffer placed in it, views of a texture and of a buffer, writing
 //! cases of both tables, reading handles live, retiring and gone, taking slices of the upload
-//! ring at their exact bytes and one it refuses, a region sealed that does not open yet,
+//! ring at their exact bytes and one it refuses, texels sent through the ring into a texture
+//! (`upload_texels`), a region sealed that does not open yet,
 //! writing a buffer of ranges, destroying everything, destructions refused, and releasing it at
 //! the service point: a request at the head that waits, the heap (destroyed before the buffer
 //! placed in it), the texture and the buffer (each destroyed before its view) parked out of
@@ -30,9 +31,9 @@ use t3dd_collections::{NameId, intern};
 use t3dd_gpu::reference::{ReferenceBackend, ReferenceDevice};
 use t3dd_gpu::{
     AdapterId, BufferDesc, BufferUsage, DeviceObject, DeviceOptions, GpuDevice, GpuError,
-    GpuSystem, HeapDesc, MemoryKind, MemoryPressure, Placement, QueueRole, RangeBuffer,
-    RegionOutcome, ResourceState, SamplerDesc, TextureDesc, TextureFormat, TextureUsage,
-    TimelinePoint, ViewDesc, ViewResource,
+    GpuSystem, HeapDesc, MemoryKind, MemoryPressure, PassHeader, PassRegion, Placement, QueueRole,
+    RangeBuffer, RegionOutcome, ResourceState, SamplerDesc, TextureDesc, TextureFormat,
+    TextureUsage, TimelinePoint, ViewDesc, ViewResource,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -46,6 +47,10 @@ const COUNTED_ROUNDS: u32 = 64;
 const LARGE_RANGE_BYTES: u64 = 1_024;
 /// The bytes of the small range marked after it.
 const SHORT_RANGE_BYTES: u64 = 128;
+/// The texels a round sends into its texture, a corner of it.
+const TEXELS_EXTENT: [u32; 2] = [8, 8];
+/// Their bytes, in `rgba8_unorm`.
+const TEXELS_BYTES: usize = 8 * 8 * 4;
 /// The objects a round destroys.
 const DESTROYED: u32 = 8;
 /// Service points that release what a round destroyed once the GPU reached it: the requests of
@@ -106,18 +111,13 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
         .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
     let texture = device
         .create_texture(
-            &TextureDesc {
-                width: 64,
-                height: 64,
-                mips: 1,
-                layers: 1,
-                samples: 1,
-                format: TextureFormat::Rgba8Unorm,
-                usage: TextureUsage::SHADER_READ,
-                kind: MemoryKind::Device,
-                account: setup.account,
-                name: setup.name,
-            },
+            &TextureDesc::one_level(
+                [64, 64],
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+                setup.account,
+                setup.name,
+            ),
             None,
         )
         .unwrap_or_else(|error| panic!("a texture: {error}"));
@@ -202,6 +202,22 @@ fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup
         Err(GpuError::UploadFull { .. })
     ));
     assert!(!lent);
+    // Texels sent through the region and copied into the texture, recorded in a pass whose tape
+    // is dropped unsent: its chunks go back to the reservoir, warmed by the first round.
+    let mut pass = device
+        .begin_copy(&PassHeader::main(1, PassRegion::image(region)))
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.upload_texels(
+        &[byte; TEXELS_BYTES],
+        texture,
+        TEXELS_EXTENT,
+        TextureFormat::Rgba8Unorm,
+    )
+    .unwrap_or_else(|error| panic!("texels sent: {error}"));
+    drop(
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}")),
+    );
     let value = realization.simulate_submission(main);
     ring.seal(
         region,

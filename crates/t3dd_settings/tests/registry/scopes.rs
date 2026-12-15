@@ -9,13 +9,14 @@ use t3dd_settings::{
 
 use crate::sets::{ACCESS_SET, FRAME_SET, SHADOW_SET};
 use crate::{builder, file, freeze, key, prepared, registry_with, run, set, value, write};
-use t3dd_settings::test_support::{name_key, user_profile};
+use t3dd_base::test_support::name_key;
+use t3dd_settings::test_support::{registry_of_sets, user_profile};
 
 #[test]
 fn track_setting_differs_per_track() {
     let mut registry = freeze(builder(HostProfile::Development));
     let cascades = key(&registry, "shadow.cascades");
-    let mut main = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    let mut main = registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     let mut preview = registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
     let (_, version, _) = run(
         &mut registry,
@@ -46,7 +47,7 @@ fn track_setting_differs_per_track() {
     );
     // Each world applies its own buffer, at its own step.
     for (target, copies, expected) in [
-        (TrackId::from_raw(0), &mut main, 2_u8),
+        (TrackId::MAIN, &mut main, 2_u8),
         (TrackId::from_raw(1), &mut preview, 6),
     ] {
         let Some(mut delta) = version.take_delta(PublishTarget::Track(target)) else {
@@ -71,7 +72,7 @@ fn track_setting_differs_per_track() {
 #[test]
 fn track_addresses_refused_when_wrong() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     assert!(matches!(
         write(
             &mut registry,
@@ -96,16 +97,16 @@ fn global_setting_refused_from_scene() {
     let index = registry.decl_index().clone();
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TrackId::MAIN),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
             ("shadow.cascades", SettingValue::Unsigned(3)),
         ],
     );
-    registry.track_born(TrackId::from_raw(0), None, Some(*prepared(scene)));
+    registry.track_born(TrackId::MAIN, None, Some(*prepared(scene)));
     let cascades = key(&registry, "shadow.cascades");
-    let world = Address::Track(TrackName::Id(TrackId::from_raw(0)));
+    let world = Address::Track(TrackName::Id(TrackId::MAIN));
     assert_eq!(
         registry.effective(cascades, world),
         Some(&SettingValue::Unsigned(3))
@@ -117,7 +118,7 @@ fn global_setting_refused_from_scene() {
     // A scene table swapped in later reports the refused entry and applies the rest.
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TrackId::MAIN),
         "scenes/main.scene",
         &[
             ("shadow.softness", SettingValue::Float(0.25)),
@@ -144,7 +145,7 @@ fn global_setting_refused_from_scene() {
     // A setting per world whose sources leave the scene out is refused from it.
     let scene = file(
         &index,
-        FileLayer::Scene(TrackId::from_raw(0)),
+        FileLayer::Scene(TrackId::MAIN),
         "scenes/main.scene",
         &[(
             "kit.steps",
@@ -434,15 +435,12 @@ fn unknown_user_address_refused() {
 #[test]
 fn removed_contexts_go() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    registry.track_born(TrackId::MAIN, Some(name_key("main")), None);
     registry.track_born(TrackId::from_raw(1), Some(name_key("preview")), None);
-    registry.track_removed(TrackId::from_raw(0));
+    registry.track_removed(TrackId::MAIN);
     let cascades = key(&registry, "shadow.cascades");
     assert_eq!(
-        registry.effective(
-            cascades,
-            Address::Track(TrackName::Id(TrackId::from_raw(0)))
-        ),
+        registry.effective(cascades, Address::Track(TrackName::Id(TrackId::MAIN))),
         None
     );
     assert!(
@@ -519,16 +517,16 @@ fn outputs_and_profiles_copy_only_their_sets() {
     let person = registry.user_born(user_profile("p1"), None);
     assert!(person.get(&ACCESS_SET).is_some());
     assert!(person.get(&SHADOW_SET).is_none());
-    let world = registry.track_born(TrackId::from_raw(0), None, None);
+    let world = registry.track_born(TrackId::MAIN, None, None);
     assert!(world.get(&SHADOW_SET).is_some() && world.get(&ACCESS_SET).is_some());
 }
 
 #[test]
 fn a_world_reads_the_new_common_value_of_its_set() {
     let mut registry = freeze(builder(HostProfile::Development));
-    registry.track_born(TrackId::from_raw(0), None, None);
+    registry.track_born(TrackId::MAIN, None, None);
     assert!(write(&mut registry, "shadow.softness", SettingValue::Float(0.75)).is_ok());
-    let Some(current) = registry.current(&SHADOW_SET, Some(TrackId::from_raw(0))) else {
+    let Some(current) = registry.current(&SHADOW_SET, Some(TrackId::MAIN)) else {
         panic!("the shadows of the world");
     };
     assert_eq!(
@@ -579,7 +577,7 @@ fn command_line_setting_of_the_build_says_build_time() {
     // with the code that says to change the configuration of the build.
     let mut second = builder(HostProfile::Development);
     second.add_command_line(&[CommandLineSetting {
-        target: Box::from("setting.author_files"),
+        target: Box::from(t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME),
         value: EntryValue::Value(SettingValue::Bool(false)),
         argument: 1,
     }]);
@@ -588,4 +586,50 @@ fn command_line_setting_of_the_build_says_build_time() {
     };
     assert!(matches!(refusal, Refusal::BuildTime), "{refusal:?}");
     assert_eq!(refusal.code(), Some(t3dd_settings::codes::BUILD_TIME));
+}
+
+/// A value per world and a floor common to every world: a rule `outweighs` across two scopes.
+#[derive(Clone, Debug, PartialEq, t3dd_settings::Settings, t3dd_reflect::Reflect)]
+#[reflect(name = "spread.settings", version = 1, default)]
+#[settings(domain = "spread", group = none, outweighs = spread_outweighs)]
+pub struct SpreadSettings {
+    /// A value per world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub wanted: u32,
+    /// The least value, common to every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub least: u32,
+}
+
+/// `spread.least` acts in place of a `spread.wanted` under it.
+fn spread_outweighs(
+    set: &dyn t3dd_settings::SettingSetValue,
+    field: t3dd_settings::FieldIndex,
+) -> Option<t3dd_settings::FieldIndex> {
+    let (wanted, least) = (SpreadSettings::WANTED.field, SpreadSettings::LEAST.field);
+    let whole = |field| set.read(field).as_unsigned();
+    (field == wanted && whole(wanted)? < whole(least)?).then_some(least)
+}
+
+/// A rule `outweighs` links settings of one scope only (`docs/design/reglages.md`,
+/// amendment 45): a floor common to every world over a value per world is refused when the
+/// set comes in, named by the setting outweighed. Fault seen failing: the set taken in.
+#[test]
+fn a_rule_of_outweighing_across_scopes_is_refused() {
+    let refused = registry_of_sets(
+        t3dd_base::HostKind::Game,
+        &[("spread", SpreadSettings::DECL)],
+        t3dd_settings::FactSet::new(),
+        None,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(t3dd_settings::SettingsError::OutweighsAcrossScopes(
+            "spread.wanted"
+        ))
+    );
 }

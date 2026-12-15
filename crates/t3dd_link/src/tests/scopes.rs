@@ -8,6 +8,7 @@
 
 use serde_json::{Value, json};
 use t3dd_base::Nanos;
+use t3dd_base::test_support::Outcome;
 use t3dd_command::test_support::TestServiceLot;
 use t3dd_settings::commands::SettingsCatalog;
 
@@ -21,7 +22,7 @@ struct ServiceLot(TestServiceLot);
 
 impl ServiceLot {
     /// The service lot of `registry`: its main track and node S2 opened.
-    fn open(registry: &Registry) -> Result<Self, Box<dyn Error>> {
+    fn open(registry: &Registry) -> Outcome<Self> {
         Ok(Self(TestServiceLot::open(registry)?))
     }
 
@@ -39,7 +40,7 @@ impl ServiceLot {
 
     /// Service lots of `hosted` until `calls` more are applied: the sets of settings the module
     /// was told of meanwhile; an error when they never are.
-    fn until_applied(&mut self, hosted: &mut Hosted, calls: u32) -> Result<u32, Box<dyn Error>> {
+    fn until_applied(&mut self, hosted: &mut Hosted, calls: u32) -> Outcome<u32> {
         let (mut applied, mut told) = (0, 0);
         wait_while(
             || {
@@ -59,9 +60,9 @@ impl ServiceLot {
 
 /// A host of the module `link`, switched on, whose registry holds the commands `setting.*` over
 /// the catalogue of its settings, and its service lot.
-fn scoped_host() -> Result<(Hosted, ServiceLot), Box<dyn Error>> {
-    let run = new_folder("m")?;
-    let (world, settings) = world_reading_link(&run.0)?;
+fn scoped_host() -> Outcome<(Hosted, ServiceLot)> {
+    let run = new_folder("m");
+    let (world, settings) = world_reading_link(run.path())?;
     let (registry, _jobs) =
         probe::registry_of_settings(SettingsCatalog::freeze(settings.registry()))?;
     let lot = ServiceLot::open(&registry)?;
@@ -71,7 +72,7 @@ fn scoped_host() -> Result<(Hosted, ServiceLot), Box<dyn Error>> {
 }
 
 /// A client of the endpoint of `hosted`, of a terminal when `terminal`.
-fn attach(hosted: &Hosted, terminal: bool) -> Result<LinkClient, Box<dyn Error>> {
+fn attach(hosted: &Hosted, terminal: bool) -> Outcome<LinkClient> {
     hosted.attach(&ClientIdentity {
         terminal,
         ..ClientIdentity::default()
@@ -79,7 +80,7 @@ fn attach(hosted: &Hosted, terminal: bool) -> Result<LinkClient, Box<dyn Error>>
 }
 
 /// What an envelope says, as JSON.
-fn said(envelope: &[u8]) -> Result<Value, Box<dyn Error>> {
+fn said(envelope: &[u8]) -> Outcome<Value> {
     Ok(serde_json::from_slice(envelope)?)
 }
 
@@ -101,7 +102,7 @@ fn applied_in_a_lot(
     call: ClientCall<'_>,
     hosted: &mut Hosted,
     lot: &mut ServiceLot,
-) -> Result<(Value, u32), Box<dyn Error>> {
+) -> Outcome<(Value, u32)> {
     let id = client.send(&ClientCall {
         wait_ms: WAITS_FOR_ITS_JOB_MS,
         ..call
@@ -125,9 +126,9 @@ fn the_scope_settings_of_the_link_are_marked_admin() {
     assert_eq!(
         marked,
         [
-            "link.grants",
-            "link.terminal_grants",
-            "link.confirm_classes"
+            LinkSettings::GRANTS_NAME,
+            LinkSettings::TERMINAL_GRANTS_NAME,
+            LinkSettings::CONFIRM_CLASSES_NAME
         ]
     );
 }
@@ -143,10 +144,14 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut agent = attach(&hosted, false)?;
     let raised = r#"["observe","control","edit","persist","destroy","external","admin"]"#;
     let writes = [
-        ("setting.set", "link.grants", raised),
-        ("setting.set", "link.confirm_classes", "[]"),
-        ("setting.user.set", "link.grants", raised),
-        ("setting.user.set", "link.terminal_grants", raised),
+        ("setting.set", LinkSettings::GRANTS_NAME, raised),
+        ("setting.set", LinkSettings::CONFIRM_CLASSES_NAME, "[]"),
+        ("setting.user.set", LinkSettings::GRANTS_NAME, raised),
+        (
+            "setting.user.set",
+            LinkSettings::TERMINAL_GRANTS_NAME,
+            raised,
+        ),
     ];
     let mut tokens = Vec::new();
     for (command, setting, value) in writes {
@@ -165,13 +170,10 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     // Nothing changed: node S2 applies nothing, and the module is told of nothing.
     assert_eq!(lot.run(&mut hosted), (0, 0));
     let mut next = attach(&hosted, false)?;
-    let control = ClientCall::new("event.unsubscribe", r#"{"subscription":1}"#);
+    // A call of the class `control`, granted: it runs, and finds no such job.
+    let control = ClientCall::new("job.pause", r#"{"id":"0v1"}"#);
     let controlled = said(&next.call(&control)?)?;
-    assert_ne!(
-        code(&controlled),
-        "command.permission_denied",
-        "{controlled}"
-    );
+    assert_eq!(code(&controlled), "command.not_found", "{controlled}");
     let destroy = ClientCall::new("probe.text.remove", r#"{"bytes":1}"#);
     let removed = said(&next.call(&destroy)?)?;
     assert_eq!(code(&removed), "command.needs_confirmation", "{removed}");
@@ -190,7 +192,7 @@ fn an_agent_raising_its_scopes_waits_for_a_person() -> Outcome {
     let mut after = attach(&hosted, false)?;
     let (granted, _) = applied_in_a_lot(&mut after, destroy, &mut hosted, &mut lot)?;
     assert_eq!(granted["status"], "done", "{granted}");
-    let args = write_args("link.confirm_classes", "[]");
+    let args = write_args(LinkSettings::CONFIRM_CLASSES_NAME, "[]");
     let marked = ClientCall::new("setting.set", &args);
     let (written, _) = applied_in_a_lot(&mut after, marked, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");
@@ -206,7 +208,10 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     let (mut hosted, mut lot) = scoped_host()?;
     let mut open = attach(&hosted, false)?;
     let mut person = attach(&hosted, true)?;
-    let args = write_args("link.grants", r#"["observe","control","persist"]"#);
+    let args = write_args(
+        LinkSettings::GRANTS_NAME,
+        r#"["observe","control","persist"]"#,
+    );
     let write = ClientCall::new("setting.set", &args);
     let (written, told) = applied_in_a_lot(&mut person, write, &mut hosted, &mut lot)?;
     assert_eq!(written["status"], "done", "{written}");
@@ -218,14 +223,11 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     assert_ne!(code(&kept), "command.permission_denied", "{kept}");
     let narrowed = said(&next.call(&edit)?)?;
     assert_eq!(code(&narrowed), "command.permission_denied", "{narrowed}");
-    // The scopes the list keeps reach the new connection: a call of the class `control`.
-    let control = ClientCall::new("event.unsubscribe", r#"{"subscription":1}"#);
+    // The scopes the list keeps reach the new connection: a call of the class `control` runs,
+    // and finds no such job.
+    let control = ClientCall::new("job.pause", r#"{"id":"0v1"}"#);
     let controlled = said(&next.call(&control)?)?;
-    assert_ne!(
-        code(&controlled),
-        "command.permission_denied",
-        "{controlled}"
-    );
+    assert_eq!(code(&controlled), "command.not_found", "{controlled}");
     drop((open, person, next));
     hosted.end()
 }

@@ -481,17 +481,18 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
     fn trim(&mut self) -> u64 {
         let spare_pairs =
-            (self.pairs.capacity() - self.pairs.len()).saturating_mul(size_of::<Pair>());
-        let spare_payloads =
-            (self.payloads.capacity() - self.payloads.len()).saturating_mul(size_of::<T>());
+            crate::held::bytes_of(self.pairs.capacity() - self.pairs.len(), size_of::<Pair>());
+        let spare_payloads = crate::held::bytes_of(
+            self.payloads.capacity() - self.payloads.len(),
+            size_of::<T>(),
+        );
         self.pairs.shrink_to_fit();
         self.payloads.shrink_to_fit();
         self.sources
             .trim()
             .saturating_add(self.targets.trim())
-            .saturating_add(
-                u64::try_from(spare_pairs.saturating_add(spare_payloads)).unwrap_or(u64::MAX),
-            )
+            .saturating_add(spare_pairs)
+            .saturating_add(spare_payloads)
     }
 
     fn bytes(&self) -> u64 {
@@ -504,21 +505,12 @@ impl<T: Reflected> PairColumn for PairStore<T> {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
-
     use super::*;
 
     /// A link without a payload.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "pairs.mark")]
     struct Mark;
-
-    /// The live entity of index `index`.
-    fn entity(index: u32) -> EntityHandle {
-        EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
-    }
 
     /// Every pair of a target left dangling leaves its ring, whose head goes: once the sources
     /// are gone too, no page of the store is left.
@@ -527,7 +519,14 @@ mod tests {
         let account =
             t3dd_alloc::declare_account("test.ecs.pairs").map_err(|_| EcsError::NoMemoryAccount)?;
         let mut store = pair_column_for::<Mark>(1024, account);
-        let (target, sources) = (entity(0), [entity(1), entity(2), entity(3)]);
+        let (target, sources) = (
+            EntityHandle::first_of(0),
+            [
+                EntityHandle::first_of(1),
+                EntityHandle::first_of(2),
+                EntityHandle::first_of(3),
+            ],
+        );
         for source in sources {
             store.link(
                 source,
