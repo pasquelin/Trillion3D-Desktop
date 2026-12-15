@@ -783,9 +783,9 @@ with the network if that fails, since offline Cargo only knows what it already h
 that no longer matches its manifests, as when a crate of the engine a bench builds gains a
 dependency, fails its project, with the command that writes it again from the root:
 `cargo update --workspace --manifest-path bench/<project>/Cargo.toml`, which adds only what
-is missing and keeps every other version. A project without its link to the maths library of Trillion3D is
-reported not verified, as in the whole check. It needs no `cargo-deny`, and it is the
-default step `bench-locks` of `tools/check.sh` and of the CI.
+is missing and keeps every other version. A project without its link to the maths library
+of Trillion3D is reported not verified, as in the whole check. It needs no `cargo-deny`, and
+it is the default step `bench-locks` of `tools/check.sh` and of the CI.
 
 The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
 `reason`). Each project checked is the event `dev.bench.project_done`. The command fails
