@@ -17,6 +17,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use std::sync::Arc;
 
 use t3dd_alloc::WorkerArena;
+use t3dd_base::sync::MutexThroughPoison;
 
 use super::{HelperSet, Taker};
 use crate::atomics::Hardware;
@@ -250,7 +251,7 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let place = start.place;
     let slot = &shared.slots[place];
     // Its hold of life, as a worker's: the stop waits on it until the helper left.
-    let mut life = Some(crate::participant::lock(&slot.life));
+    let mut life = Some(slot.life.locked());
     put_cell(&slot.thread, Some(std::thread::current()));
     let _ = t3dd_journal::register_current_thread();
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));

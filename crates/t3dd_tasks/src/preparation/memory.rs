@@ -15,12 +15,13 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::MemoryPressure;
+use t3dd_base::sync::MutexThroughPoison;
 
 use t3dd_base::PERMILLE;
 
 use super::{HelperSet, PreparationConfig};
 use crate::fixed::{TaskKind, TaskPayload};
-use crate::participant::{Shared, TaskContext, lock};
+use crate::participant::{Shared, TaskContext};
 use crate::timer::TimerSpec;
 
 /// Where the estimate of a creation comes from.
@@ -216,7 +217,7 @@ pub(super) fn arm_sampler(shared: &Shared) {
         None,
     );
     match armed {
-        Ok(timer) => *lock(&shared.preparation.sampler) = Some(timer),
+        Ok(timer) => *shared.preparation.sampler.locked() = Some(timer),
         Err(refused) => t3dd_journal::journal!(
             warn,
             "task",
@@ -228,7 +229,7 @@ pub(super) fn arm_sampler(shared: &Shared) {
 
 /// Disarms the timer of the samples, at the close of the last opening or at the stop.
 pub(super) fn disarm_sampler(shared: &Shared) {
-    if let Some(timer) = lock(&shared.preparation.sampler).take() {
+    if let Some(timer) = shared.preparation.sampler.locked().take() {
         let _ = crate::timer::disarm_timer(shared, timer, None);
     }
 }

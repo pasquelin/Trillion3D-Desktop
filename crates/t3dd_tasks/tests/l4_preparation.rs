@@ -12,11 +12,12 @@ mod l4_common;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::MemoryPressure;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Lift;
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
@@ -38,10 +39,7 @@ struct Noted {
 impl SteppedJob for Noted {
     fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
         let name = std::thread::current().name().unwrap_or("").to_owned();
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(name);
+        self.threads.locked().push(name);
         let began = std::time::Instant::now();
         while began.elapsed() < self.lasts {
             core::hint::spin_loop();
@@ -74,10 +72,7 @@ impl Notes {
     }
 
     fn threads(&self) -> Vec<String> {
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.threads.locked().clone()
     }
 
     fn ran(&self) -> u64 {

@@ -119,19 +119,12 @@ impl PressureOut {
     /// Keeps `window`, opened with a window of loading, and gives it the memory read now.
     pub(crate) fn open_preparation(&self, window: PreparationWindow) {
         self.give_memory(&window);
-        *self
-            .preparation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(window);
+        *self.preparation.locked() = Some(window);
     }
 
     /// Closes the window of preparation kept, with its window of loading.
     pub(crate) fn close_preparation(&self) {
-        let window = self
-            .preparation
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let window = self.preparation.locked().take();
         if let Some(window) = window {
             window.close();
         }
@@ -315,12 +308,7 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     }
     // While a window of loading is open, its window of preparation reads the memory at each
     // reading: the resident memory moves with the creations, whatever the pressure does.
-    if let Some(window) = out
-        .preparation
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-    {
+    if let Some(window) = out.preparation.locked().as_ref() {
         out.give_memory(window);
     }
     if let (Some(next), Some((timer, period))) = (poll.next_poll_ms, reader.timer.as_mut())
