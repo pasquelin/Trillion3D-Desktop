@@ -30,4 +30,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 |---|---|---|
 | [01-1-vue-d-ensemble.md](trillion3d-terrain-et-vegetation/01-1-vue-d-ensemble.md) | 412 | 1. Vue d'ensemble … 6.3 Actions exposées aux agents |
 | [02-7-journal-des-difficultes.md](trillion3d-terrain-et-vegetation/02-7-journal-des-difficultes.md) | 299 | 7. Journal des difficultés … 11.2 Sources lues |
-| [03-12-audit-de-l-herbe-2026-12-15.md](trillion3d-terrain-et-vegetation/03-12-audit-de-l-herbe-2026-12-15.md) | 82 | 12. Audit de l'herbe du 2026-12-15 (l'herbe existante, une démo étudiée, l'architecture visée) |
+| [03-12-audit-de-l-herbe-2026-12-15.md](trillion3d-terrain-et-vegetation/03-12-audit-de-l-herbe-2026-12-15.md) | 100 | 12. Audit de l'herbe du 2026-12-15 (l'herbe existante, une démo étudiée, l'architecture visée) |
