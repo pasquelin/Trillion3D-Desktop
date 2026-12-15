@@ -1,0 +1,21 @@
+# Étude de recherche : l'herbe en temps réel et en cinéma, de la meilleure technique connue au budget par niveau
+
+Date de l'étude : 2026-12-15. Agent : recherche (DEC-140). Chantier : P6c (terrain et végétation), avec P3 (rendu), P3c (ombres, lumière indirecte), P6b (particules), P10.
+Spec couverte : `docs/specs/terrain-et-vegetation.md` (flux D, herbe). Design visé : `vegetation.md`.
+Lues avant : `AGENTS.md`, `docs/agents/recherche.md`, `docs/regles/02` (D1 à D16), `03`, `05` (C-10, C-11), `10` (tout réglable), `docs/plan/P6c-terrain-vegetation.md`, la spec ci-dessus, les notes d'un audit d'une démo commerciale d'herbe WebGPU étudiée le 2026-12-15 (son nom et son code n'entrent jamais ici), et la lecture d'Unreal 5.8 faite par la session de l'audit (idées et valeurs seulement, aucun code).
+
+Chaque affirmation porte une marque : **source** (page, présentation ou papier nommé, avec sa date, ouvert pendant cette étude), **rapporté** (dit par un résumé secondaire ou par l'audit, source d'origine non rouverte), **inférence** (mon raisonnement pour notre moteur) ou **non vérifié**. Aucun chiffre n'est une mesure de notre moteur : tous les chiffres de budget et de réglage des parties 3 à 5 sont des cibles ou des points de départ à fixer par un banc.
+
+Ce que cette étude ne contient pas, dit d'avance : **aucune source technique primaire n'a été trouvée** pour Red Dead Redemption 2 / GTA V (RAGE), Zelda Tears of the Kingdom, Far Cry (hors terrain), Frostbite, RE Engine et Call of Duty. Pour Ghost of Tsushima, les diapositives n'ont pas pu être lues : le contenu de la conférence vient de résumés et de ré-implémentations publiques (marqué **rapporté**). Aucun chiffre « brins par image, millisecondes, matériel » complet n'est publié par personne (voir la section 2.17) : les cibles « sans perte d'images par seconde » sont donc construites par déduction et à mesurer.
+
+---
+
+## Parties du document
+
+Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; ce fichier garde le titre, l'en-tête et la table des parties, une ligne chacune.
+
+| Partie | Contenu |
+|---|---|
+| [01-etat-de-l-art.md](etude-herbe/01-etat-de-l-art.md) | 1. Décisions et question … 2. L'état de l'art, technique par technique (2.1 à 2.19), les dix techniques qui comptent |
+| [02-architecture-budget-profils.md](etude-herbe/02-architecture-budget-profils.md) | 3. Ce qui fera de nous les meilleurs : architecture et replis par matériel … 4. Budget de frame par niveau … 5. Profils et réglages |
+| [03-interface-mesures-plan.md](etude-herbe/03-interface-mesures-plan.md) | 6. L'interface de l'éditeur … 7. Mesures … 8. Ce que les designs doivent prévoir … 9. Plan … 10. Non vérifié … Sources |
