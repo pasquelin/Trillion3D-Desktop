@@ -115,13 +115,11 @@ fn has_work(shared: &Shared, set: HelperSet, index: usize) -> bool {
     allowed_now(shared, set, index) && super::helper_holds(shared) && super::admits(shared)
 }
 
-/// Wakes one helper asleep of the set whose rule applies, among those allowed: whether one was.
-/// After a barrier of the caller.
-pub(super) fn wake_one(shared: &Shared) -> bool {
+/// Wakes one helper asleep of the set whose rule applies, among those allowed: the set of the one
+/// woken, none when none was. After a barrier of the caller.
+pub(super) fn wake_one(shared: &Shared) -> Option<HelperSet> {
     let state = &shared.preparation;
-    let Some(set) = state.rule() else {
-        return false;
-    };
+    let set = state.rule()?;
     let allowed = usize::try_from(state.allowed(set)).unwrap_or(usize::MAX);
     let held = &state.sets[set.rank()];
     for (index, place) in state.places_of(set).enumerate().take(allowed) {
@@ -131,10 +129,10 @@ pub(super) fn wake_one(shared: &Shared) -> bool {
             #[cfg(test)]
             state.helper_wakes.fetch_add(1, Ordering::AcqRel);
             unpark_participant(shared, place);
-            return true;
+            return Some(set);
         }
     }
-    false
+    None
 }
 
 /// Wakes every helper asleep of `set`: a set to be born again, which leaves.
@@ -375,12 +373,13 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     born_again(shared, &start);
 }
 
-/// A helper of a set renewed while its rule still applies makes the new set as it leaves — by
-/// its ordinary way or before it made anything —: its place free now, the new set born in it
-/// (amendment 76 point 7). Not in a stop.
+/// A helper of a set renewed while its rule still applies asks the new set as it leaves — by its
+/// ordinary way or before it made anything —: its place free now, the new set born in it
+/// (amendment 76 point 7), by a task of service, never on this thread — on it only without a
+/// worker of service (amendment 81 point 1). Not in a stop.
 fn born_again(shared: &Arc<Shared>, start: &HelperStart) {
     if !shared.stopping.load(Ordering::Acquire) && leaves(shared, start) {
-        super::born_and_refreshed(shared);
+        super::ask_birth_after_leave(shared);
     }
 }
 
@@ -476,6 +475,9 @@ fn run_turns(
         }
         // Its mark taken by a waker, not by itself: it was woken for a step.
         woken = !asleep.swap(false, Ordering::SeqCst);
+        // Tests only: a helper woken that the system keeps off the cores.
+        #[cfg(test)]
+        t3dd_base::test_support::held_while(&shared.preparation.hold_woken);
     }
 }
 

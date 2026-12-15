@@ -3648,7 +3648,7 @@ mod waited_tests {
     use crate::counters::Counter;
     use crate::fixed::TaskTraits;
     use crate::job::{JobHandle, JobTraits, SteppedJob, SteppedJobState};
-    use crate::participant::test_waits::until;
+    use crate::participant::test_waits::{parked_of, service_asleep, staying_parked, until};
     use crate::participant::{
         Count, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, Shared, TaskContext,
         TaskError,
@@ -3793,27 +3793,6 @@ mod waited_tests {
             .all(|place| shared.slots[place].occupant() != Occupant::WaitedWorker)
     }
 
-    /// The workers occupied by `occupant` that stay and are parked: past the last look of their
-    /// sleep, which a bit in the mask of the sleepers does not say — the bit is posed before
-    /// that look, which may still find work and take it.
-    fn parked_of(scheduler: &Scheduler, occupant: Occupant) -> u32 {
-        let shared = &scheduler.shared;
-        let parked = shared.slots[..shared.worker_places]
-            .iter()
-            .filter(|slot| {
-                slot.occupant() == occupant
-                    && !slot.state.departure_asked()
-                    && slot.state.parked.load(Ordering::Acquire)
-            })
-            .count();
-        t3dd_base::saturated_u32(parked)
-    }
-
-    /// Every worker occupied by `occupant` that stays is parked.
-    fn staying_parked(scheduler: &Scheduler, occupant: Occupant) -> bool {
-        parked_of(scheduler, occupant) == scheduler.shared.occupants_staying(occupant)
-    }
-
     /// One worker of service of `scheduler` asleep — its bit posed, and parked —, the other not
     /// asleep.
     fn one_service_asleep(scheduler: &Scheduler) -> bool {
@@ -3825,14 +3804,6 @@ mod waited_tests {
     fn waited_asleep(scheduler: &Scheduler) -> bool {
         scheduler.shared.sleep.waited_sleepers.count() == scheduler.worker_counts().waited
             && staying_parked(scheduler, Occupant::WaitedWorker)
-    }
-
-    /// Every worker of service of `scheduler` is asleep: its bit posed, and parked.
-    fn service_asleep(scheduler: &Scheduler) -> bool {
-        let shared = &scheduler.shared;
-        shared.sleep.sleepers[Family::Service.rank()].count()
-            == shared.occupants_staying(Occupant::ServiceWorker)
-            && staying_parked(scheduler, Occupant::ServiceWorker)
     }
 
     /// Every worker of `scheduler`, of service and waited, is asleep now.
