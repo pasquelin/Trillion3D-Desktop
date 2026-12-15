@@ -3,7 +3,7 @@
 //! A task of a graph (§3.5, constant of structure of §9): 2 bits of form, 14 bits of slot of
 //! graph, 16 bits of node, 32 bits of range (16 of start, 16 of end).
 
-use crate::graph::GraphWork;
+use crate::graph::{GraphWork, mark_as_range, mark_of_range};
 
 /// Fixed (structure): the bits below the form, in the format of a reference of a task (§9).
 const FORM_SHIFT: u32 = 62;
@@ -99,12 +99,6 @@ fn graph_word(form: u64, slot: u32, node: u32, low: u64) -> TaskRef {
     )
 }
 
-/// The low 32 bits of a range.
-#[inline]
-fn range_bits(start: u32, end: u32) -> u64 {
-    ((u64::from(start) & HALF_MASK) << START_SHIFT) | (u64::from(end) & HALF_MASK)
-}
-
 impl TaskRef {
     /// The task in slot `slot` of the reserve (a task of fixed payload, or a boxed task).
     #[inline]
@@ -168,13 +162,18 @@ impl TaskRef {
                 node,
                 start,
                 end,
-            } => graph_word(FORM_NODE, slot, node, range_bits(start, end)),
+            } => graph_word(FORM_NODE, slot, node, u64::from(mark_of_range(start, end))),
             GraphWork::Release {
                 slot,
                 node,
                 start,
                 end,
-            } => graph_word(FORM_RELEASE, slot, node, range_bits(start, end)),
+            } => graph_word(
+                FORM_RELEASE,
+                slot,
+                node,
+                u64::from(mark_of_range(start, end)),
+            ),
             GraphWork::Child { slot, node, pooled } => {
                 graph_word(FORM_CHILD, slot, node, u64::from(pooled))
             }
@@ -191,8 +190,7 @@ impl TaskRef {
         // Each field is masked to its width first: the casts keep every bit.
         let slot = ((self.0 >> SLOT_SHIFT) & SLOT_MASK) as u32;
         let node = ((self.0 >> NODE_SHIFT) & HALF_MASK) as u32;
-        let start = ((self.0 >> START_SHIFT) & HALF_MASK) as u32;
-        let end = (self.0 & HALF_MASK) as u32;
+        let (start, end) = mark_as_range(t3dd_base::low_half(self.0));
         match form {
             FORM_NODE => Some(GraphWork::Node {
                 slot,
