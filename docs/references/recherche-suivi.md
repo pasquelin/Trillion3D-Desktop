@@ -46,3 +46,4 @@ Dès lors, la relecture de conformité refuse tout design qui l'ignore.
 | 5 | `etude-export-web.md` | WebGPU, WebAssembly, export vers Trillion3D | P8b | verrouillée (DEC-211 à DEC-215) ; brevets à faire relire |
 | — | `etude-herbe.md` | `terrain-et-vegetation.md` (flux D, herbe) ; herbe en brins sur GPU, profils jeu et cinéma, interface | P6c, P3c, P6b, P10 | écrite (2026-12-15) ; à verrouiller par décision du mainteneur |
 | 5 | `etat-de-l-art.md` | la carte complète : sujet par sujet, la meilleure technique, sa source, son chantier | tous | écrite ; carte, pas de recommandation nouvelle |
+| — | `etude-arbres.md` | `terrain-et-vegetation.md` (flux E, feuillage) ; arbres et buissons : assemblages, lointain continu, vent hiérarchique, taille réelle, profils jeu et cinéma, interface | P6c, P3, P3b, P3c, P6e, P10 | écrite (2026-12-15) ; à verrouiller par décision du mainteneur |
