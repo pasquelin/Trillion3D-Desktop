@@ -456,9 +456,7 @@ mod tests {
     use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat};
 
     use super::*;
-    use crate::compile::{
-        CompileInput, CutsMode, Footprint, FootprintSource, OrderMode, ResourceShape, compile,
-    };
+    use crate::compile::{CompileInput, Footprint, FootprintSource, ResourceShape, compile};
     use crate::declare::{
         ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage,
         Use,
@@ -532,22 +530,7 @@ mod tests {
         pass.record(Box::new(Nothing));
         let form = compile(
             &[builder.finish()?],
-            &CompileInput {
-                api: ApiFamily::Vulkan,
-                order: OrderMode::Declared,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: crate::policy::ArenaScope::Device,
-                capacity: [8, 8],
-                images_in_flight: 2,
-                regions: 2,
-                budget_bytes: u64::MAX,
-                warn_permille: 250,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 4,
-                block_align: 256,
-            },
+            &crate::image_tests::small_input(ApiFamily::Vulkan),
             &Flat,
         )?;
         let layers = vec![texture(1), texture(2)];
@@ -609,20 +592,8 @@ mod tests {
         let form = compile(
             &[builder.finish()?],
             &CompileInput {
-                api: ApiFamily::Vulkan,
-                order: OrderMode::Declared,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: crate::policy::ArenaScope::Device,
-                capacity: [8, 8],
                 images_in_flight: 3,
-                regions: 2,
-                budget_bytes: u64::MAX,
-                warn_permille: 250,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 4,
-                block_align: 256,
+                ..crate::image_tests::small_input(ApiFamily::Vulkan)
             },
             &Flat,
         )?;
@@ -687,22 +658,7 @@ mod tests {
         pass.current(history);
         pass.record(Box::new(Nothing));
         let set = builder.finish()?;
-        let input = |api| CompileInput {
-            api,
-            order: OrderMode::Declared,
-            cuts: CutsMode::Precise,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
-            capacity: [8, 8],
-            images_in_flight: 2,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
-            max_units: 4,
-            block_align: 256,
-        };
+        let input = crate::image_tests::small_input;
         let layers = vec![texture(1), texture(2)];
         let objects = vec![layers.clone(), layers];
         let form = compile(

@@ -1582,6 +1582,17 @@ pub(crate) mod tests {
             .must()
     }
 
+    /// A device on `api` and a target drawn into then read back, its creation serviced.
+    fn read_back_target(api: ApiPath) -> (OpenedDevice, NativeSlot) {
+        let mut opened = open_on(api);
+        let texture = target(
+            &opened.device,
+            TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+        );
+        opened.service.service(&opened.device).must();
+        (opened, texture)
+    }
+
     /// The bytes of the buffers of the tests, and of their copies.
     const BUFFER_BYTES: u64 = 256;
 
@@ -2114,13 +2125,7 @@ pub(crate) mod tests {
     #[test]
     fn folded_queue_wait_becomes_a_cut() {
         for (_, api) in paths() {
-            let mut opened = open_on(api);
-            let device = &opened.device;
-            let texture = target(
-                device,
-                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-            );
-            opened.service.service(&opened.device).must();
+            let (opened, texture) = read_back_target(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
@@ -2371,13 +2376,7 @@ pub(crate) mod tests {
     #[test]
     fn encoder_refusal_leaves_the_batch_unchanged() {
         for (_, api) in paths() {
-            let mut opened = open_on(api);
-            let device = &opened.device;
-            let texture = target(
-                device,
-                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-            );
-            opened.service.service(&opened.device).must();
+            let (opened, texture) = read_back_target(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();
@@ -2429,13 +2428,7 @@ pub(crate) mod tests {
     #[test]
     fn clear_then_copy_is_ordered_by_its_cut() {
         for (_, api) in paths() {
-            let mut opened = open_on(api);
-            let device = &opened.device;
-            let texture = target(
-                device,
-                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
-            );
-            opened.service.service(&opened.device).must();
+            let (mut opened, texture) = read_back_target(api);
             let device = &opened.device;
             let queue = device.queue(0).must();
             let mut pool = device.create_pool(queue).must();

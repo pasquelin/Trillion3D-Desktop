@@ -46,6 +46,28 @@ struct Scene {
     output_version: VersionCell,
 }
 
+/// The input of a small graph of the tests on `api`: in the declared order, the cuts precise,
+/// aliased, in the arena of the device, two images in flight, a capacity of 8 by 8 and caps of 64
+/// passes and resources.
+pub(crate) fn small_input(api: ApiFamily) -> CompileInput {
+    CompileInput {
+        api,
+        order: OrderMode::Declared,
+        cuts: CutsMode::Precise,
+        alias: true,
+        arena: crate::policy::ArenaScope::Device,
+        capacity: [8, 8],
+        images_in_flight: 2,
+        regions: 2,
+        budget_bytes: u64::MAX,
+        warn_permille: 250,
+        limit_passes: 64,
+        limit_resources: 64,
+        max_units: 4,
+        block_align: 256,
+    }
+}
+
 /// The positions of the passes of `Scene`, in the order of submission.
 fn at(form: &CompiledRenderGraph, name: &str) -> usize {
     form.pass_names()
@@ -104,26 +126,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let mut pass = builder.pass(name_key("interface"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.record(Box::new(Stamped(Arc::clone(&interface))));
-    let form = compile(
-        &[builder.finish()?],
-        &CompileInput {
-            api: ApiFamily::Metal,
-            order: OrderMode::Declared,
-            cuts: CutsMode::Precise,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
-            capacity: [8, 8],
-            images_in_flight: 2,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
-            max_units: 4,
-            block_align: 256,
-        },
-        &Flat,
-    )?;
+    let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
     Ok(Scene {
         form,
         camera,
@@ -422,26 +425,7 @@ fn a_kept_tape_of_a_case_is_taken_back_only_for_its_own_inputs() -> Result<(), R
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
     pass.record(Box::new(Stamped(Arc::clone(&stamp))));
-    let form = compile(
-        &[builder.finish()?],
-        &CompileInput {
-            api: ApiFamily::Metal,
-            order: OrderMode::Declared,
-            cuts: CutsMode::Precise,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
-            capacity: [8, 8],
-            images_in_flight: 2,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
-            max_units: 4,
-            block_align: 256,
-        },
-        &Flat,
-    )?;
+    let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
     let mut plan = ImagePlan::new(&form);
     let mut kept = Vec::new();
     run(&mut plan, &form, 0, &mut kept);
@@ -498,26 +482,7 @@ fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), Rend
     pass.color(out, LoadAction::Load, StoreAction::Store);
     pass.optional();
     pass.record(Box::new(Stamped(Arc::clone(&stamp))));
-    let form = compile(
-        &[builder.finish()?],
-        &CompileInput {
-            api: ApiFamily::Metal,
-            order: OrderMode::Declared,
-            cuts: CutsMode::Precise,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
-            capacity: [8, 8],
-            images_in_flight: 2,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
-            max_units: 4,
-            block_align: 256,
-        },
-        &Flat,
-    )?;
+    let form = compile(&[builder.finish()?], &small_input(ApiFamily::Metal), &Flat)?;
     let overlay = at(&form, "overlay");
     let off: Vec<core::sync::atomic::AtomicBool> = (0..form.passes.len())
         .map(|_| core::sync::atomic::AtomicBool::new(false))
