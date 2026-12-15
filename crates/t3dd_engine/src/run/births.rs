@@ -241,7 +241,7 @@ impl WorldBirths {
                     if host.holds_world_graph(place) {
                         t3dd_journal::journal!(
                             warn,
-                            "engine",
+                            crate::CHANNEL,
                             "a world was still held on the track {} at the birth of another there: it is replaced",
                             place
                         );
@@ -253,7 +253,7 @@ impl WorldBirths {
                     if let Some(refused) = &held {
                         t3dd_journal::journal!(
                             warn,
-                            "engine",
+                            crate::CHANNEL,
                             "the world born on the track {} is not held by the host ({}): its graph of steps does not follow its waits",
                             place,
                             refused.code.as_str()
@@ -464,7 +464,7 @@ fn opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCod
     if let Some(code) = refused {
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the birth {} asked by world.track.open was refused: {}",
             ticket,
             code.as_str()
@@ -482,7 +482,7 @@ fn closed(commands: &Registry, track: TrackId, refused: Option<ErrorCode>) {
     if let Some(code) = refused {
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the removal of the track {} asked by world.track.close was refused: {}",
             track,
             code.as_str()

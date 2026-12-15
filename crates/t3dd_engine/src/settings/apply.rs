@@ -222,7 +222,7 @@ impl FoundationInForce {
             // the watcher keeps the values it had, and the journal says it.
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the watcher of the pressure kept its values: {}",
                 refused.to_string()
             );
