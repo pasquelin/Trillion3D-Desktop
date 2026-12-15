@@ -5990,7 +5990,7 @@ pub WRITE_HELD = "persist.write_held";
 
 **État de l'art (DEC-313)** : sans algorithme. **Défauts évités** : D14 ; les autres sans objet.
 
-**Amendement 103, « Le nom de l'outil écrit une fois »** — **À valider (relecture en cours).** (2026-12-15 ; écrit par l'implémenteur de `lot/doublons-49-outils`, parti de `develop` à `d9c330467`, pour la chasse aux doublons (lot 49, les outils) ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-15 sur `develop`, sur toutes les branches locales et distantes et dans tous les arbres de travail (102 le plus haut) ; jumeau de `workspace.md` amendement 56 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur ni commande neufs, aucune dépendance neuve, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
+**Amendement 103, « Le nom de l'outil écrit une fois »** — **Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète en 3 tours, conformité ; à confirmer par le mainteneur à son retour.** (2026-12-15 ; écrit par l'implémenteur de `lot/doublons-49-outils`, parti de `develop` à `d9c330467`, pour la chasse aux doublons (lot 49, les outils) ; le mainteneur est absent (DEC-090) ; numéro vérifié libre le 2026-12-15 sur `develop`, sur toutes les branches locales et distantes et dans tous les arbres de travail (102 le plus haut) ; jumeau de `workspace.md` amendement 56 ; **aucune promesse retirée** (DEC-264), aucun réglage, code d'erreur ni commande neufs, aucune dépendance neuve, aucun `unsafe`). Le statut et le bloc « Validation » ne changent pas.
 
 | # | Changement | Section |
 |---|------------|---------|
