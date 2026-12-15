@@ -40,9 +40,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](ordonnanceur/12-01-12-plan-de-tests-et-de-mesures.md) | 134 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md) | 154 | 13. Écarts, risques, questions ouvertes … Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où |
 | [13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md) | 547 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
-| [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 696 | amendements 1-41 |
-| [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 428 | amendements 42-75 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 26 | amendements 76-76 |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1150 | amendements 1-41, 42-75, 76-76 : un fichier par amendement, une ligne chacun dans cet index (86 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -623,13 +621,11 @@ chaque fusion par l'agent qui conduit le chantier (DEC-082). L'intégration dans
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 1-41 | 696 |
-| [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 42-75 | 428 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 76-76 | 26 |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-76 | 1150 |
 
 ## 16. Validation
 

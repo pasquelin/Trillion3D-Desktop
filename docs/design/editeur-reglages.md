@@ -52,7 +52,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 |---|---|---|
 | [03-01-3-architecture.md](editeur-reglages/03-01-3-architecture.md) | 361 | 3. Architecture … 3.11 Table des chemins (DEC-142, DEC-148) |
 | [09-01-9-surface-de-commande.md](editeur-reglages/09-01-9-surface-de-commande.md) | 92 | 9. Surface de commande … Dans l'éditeur |
-| [amendements-001-006.md](editeur-reglages/amendements-001-006.md) | 375 | amendements 1-6 |
+| [amendements/README.md](editeur-reglages/amendements/README.md) | 375 | amendements 1-6 : un fichier par amendement, une ligne chacun dans cet index (8 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -541,11 +541,11 @@ suivant dans l'ordre de cette file. Chaque lot vit dans son arbre de travail, su
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-006.md](editeur-reglages/amendements-001-006.md) | 1-6 | 375 |
+| [amendements/README.md](editeur-reglages/amendements/README.md) | 1-6 | 375 |
 
 ## 16. Validation
 

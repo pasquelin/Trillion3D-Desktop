@@ -23,7 +23,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](render-graph/09-01-9-surface-de-commande.md) | 115 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](render-graph/12-01-12-plan-de-tests-et-de-mesures.md) | 90 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](render-graph/13-01-13-ecarts-risques-questions-ouvertes.md) | 119 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements-001-003.md](render-graph/amendements-001-003.md) | 609 | amendements 1-3 |
+| [amendements/README.md](render-graph/amendements/README.md) | 609 | amendements 1-3 : un fichier par amendement, une ligne chacun dans cet index (6 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -577,11 +577,11 @@ mainteneur d'inscrire `graphe-L1` au chemin de la vue 3D.
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-003.md](render-graph/amendements-001-003.md) | 1-3 | 609 |
+| [amendements/README.md](render-graph/amendements/README.md) | 1-3 | 609 |
 
 ## 16. Validation
 

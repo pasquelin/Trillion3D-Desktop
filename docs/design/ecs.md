@@ -41,8 +41,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](ecs/12-01-12-plan-de-tests-et-de-mesures.md) | 279 | 12. Plan de tests et de mesures … Questions ouvertes de la fiche de `prep-monde-cle` : réponses (troisième passe) |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](ecs/13-01-13-ecarts-risques-questions-ouvertes.md) | 724 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](ecs/14-01-14-decoupage-en-lots.md) | 119 | 14. Découpage en lots |
-| [amendements-001-043.md](ecs/amendements-001-043.md) | 686 | amendements 1-43 |
-| [amendements-044-072.md](ecs/amendements-044-072.md) | 293 | amendements 44-57, 60-72 |
+| [amendements/README.md](ecs/amendements/README.md) | 979 | amendements 1-43, 44-57, 60-72 : un fichier par amendement, une ligne chacun dans cet index (80 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -552,12 +551,11 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 [14-01-14-decoupage-en-lots.md](ecs/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-043.md](ecs/amendements-001-043.md) | 1-43 | 686 |
-| [amendements-044-072.md](ecs/amendements-044-072.md) | 44-57, 60-72 | 293 |
+| [amendements/README.md](ecs/amendements/README.md) | 1-43, 44-57, 60-72 | 979 |
 
 ## 16. Validation
 

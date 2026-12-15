@@ -37,11 +37,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-02-13-4-questions-pour-le-mainteneur.md](presentation/13-02-13-4-questions-pour-le-mainteneur.md) | 603 | 13.4 Questions pour le mainteneur … 13.5 Questions pour le lecteur de specs |
 | [13-03-13-6-ce-que-ce-design-demande-aux-autr.md](presentation/13-03-13-6-ce-que-ce-design-demande-aux-autr.md) | 161 | 13.6 Ce que ce design demande aux autres designs |
 | [14-01-14-decoupage-en-lots.md](presentation/14-01-14-decoupage-en-lots.md) | 117 | 14. Découpage en lots |
-| [amendements-001-013.md](presentation/amendements-001-013.md) | 403 | amendements 1-13 |
-| [amendements-014-015.md](presentation/amendements-014-015.md) | 540 | amendements 14-15 |
-| [amendements-016-016.md](presentation/amendements-016-016.md) | 510 | amendements 16 |
-| [amendements-017-017.md](presentation/amendements-017-017.md) | 948 | amendements 17 |
-| [amendements-018-039.md](presentation/amendements-018-039.md) | 324 | amendements 18-39 |
+| [amendements/README.md](presentation/amendements/README.md) | 2725 | amendements 1-13, 14-15, 16, 17, 18-39 : un fichier par amendement, une ligne chacun dans cet index (69 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 [01-01-1-objectifs-et-non-objectifs.md](presentation/01-01-1-objectifs-et-non-objectifs.md)
@@ -445,15 +441,11 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 [14-01-14-decoupage-en-lots.md](presentation/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-013.md](presentation/amendements-001-013.md) | 1-13 | 403 |
-| [amendements-014-015.md](presentation/amendements-014-015.md) | 14-15 | 540 |
-| [amendements-016-016.md](presentation/amendements-016-016.md) | 16 | 510 |
-| [amendements-017-017.md](presentation/amendements-017-017.md) | 17 | 948 |
-| [amendements-018-039.md](presentation/amendements-018-039.md) | 18-39 | 324 |
+| [amendements/README.md](presentation/amendements/README.md) | 1-13, 14-15, 16, 17, 18-39 | 2725 |
 
 ## 16. Validation
 

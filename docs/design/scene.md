@@ -44,7 +44,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](scene/12-01-12-plan-de-tests-et-de-mesures.md) | 282 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md) | 583 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](scene/14-01-14-decoupage-en-lots.md) | 97 | 14. Découpage en lots |
-| [amendements-001-027.md](scene/amendements-001-027.md) | 352 | amendements 1-27 |
+| [amendements/README.md](scene/amendements/README.md) | 352 | amendements 1-27 : un fichier par amendement, une ligne chacun dans cet index (28 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -616,11 +616,11 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
 [14-01-14-decoupage-en-lots.md](scene/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-027.md](scene/amendements-001-027.md) | 1-27 | 352 |
+| [amendements/README.md](scene/amendements/README.md) | 1-27 | 352 |
 
 ## 16. Validation
 

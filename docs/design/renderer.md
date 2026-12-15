@@ -24,9 +24,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](renderer/12-01-12-plan-de-tests-et-de-mesures.md) | 121 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](renderer/13-01-13-ecarts-risques-questions-ouvertes.md) | 217 | 13. Écarts, risques, questions ouvertes … 13.7 Ce qui changerait si `shaders-et-pipelines.md` changeait |
 | [14-01-14-decoupage-en-lots.md](renderer/14-01-14-decoupage-en-lots.md) | 211 | 14. Découpage en lots … 14.1 Le chemin de la première image 3D |
-| [amendements-001-002.md](renderer/amendements-001-002.md) | 205 | amendements 1-2 |
-| [amendements-003-003.md](renderer/amendements-003-003.md) | 707 | amendements 3 |
-| [amendements-004-004.md](renderer/amendements-004-004.md) | 541 | amendements 4 |
+| [amendements/README.md](renderer/amendements/README.md) | 1453 | amendements 1-2, 3, 4 : un fichier par amendement, une ligne chacun dans cet index (8 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -643,13 +641,11 @@ tire que des nombres comparés aux nôtres.
 [14-01-14-decoupage-en-lots.md](renderer/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-002.md](renderer/amendements-001-002.md) | 1-2 | 205 |
-| [amendements-003-003.md](renderer/amendements-003-003.md) | 3 | 707 |
-| [amendements-004-004.md](renderer/amendements-004-004.md) | 4 | 541 |
+| [amendements/README.md](renderer/amendements/README.md) | 1-2, 3, 4 | 1453 |
 
 ## 16. Validation
 

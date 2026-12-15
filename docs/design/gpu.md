@@ -36,9 +36,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md) | 523 | 13. Écarts, risques, questions ouvertes … 13.5 Questions pour le lecteur de specs |
 | [13-02-13-6-ce-que-ce-design-demande-aux-autr.md](gpu/13-02-13-6-ce-que-ce-design-demande-aux-autr.md) | 276 | 13.6 Ce que ce design demande aux autres designs |
 | [14-01-14-decoupage-en-lots.md](gpu/14-01-14-decoupage-en-lots.md) | 165 | 14. Découpage en lots |
-| [amendements-001-009.md](gpu/amendements-001-009.md) | 382 | amendements 1-9 |
-| [amendements-010-015.md](gpu/amendements-010-015.md) | 659 | amendements 10-15 |
-| [amendements-016-070.md](gpu/amendements-016-070.md) | 813 | amendements 16-39, 41-70 |
+| [amendements/README.md](gpu/amendements/README.md) | 1854 | amendements 1-9, 10-15, 16-39, 41-70 : un fichier par amendement, une ligne chacun dans cet index (115 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -694,13 +692,11 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 [14-01-14-decoupage-en-lots.md](gpu/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-009.md](gpu/amendements-001-009.md) | 1-9 | 382 |
-| [amendements-010-015.md](gpu/amendements-010-015.md) | 10-15 | 659 |
-| [amendements-016-070.md](gpu/amendements-016-070.md) | 16-39, 41-70 | 813 |
+| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-70 | 1854 |
 
 ## 16. Validation
 

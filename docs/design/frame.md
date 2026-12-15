@@ -51,8 +51,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](frame/09-01-9-surface-de-commande.md) | 177 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](frame/12-01-12-plan-de-tests-et-de-mesures.md) | 106 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md) | 472 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
-| [amendements-001-038.md](frame/amendements-001-038.md) | 690 | amendements 1-38 |
-| [amendements-039-058.md](frame/amendements-039-058.md) | 279 | amendements 39-58 |
+| [amendements/README.md](frame/amendements/README.md) | 969 | amendements 1-38, 39-58 : un fichier par amendement, une ligne chacun dans cet index (75 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -631,12 +630,11 @@ par la source « session ».
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-038.md](frame/amendements-001-038.md) | 1-38 | 690 |
-| [amendements-039-058.md](frame/amendements-039-058.md) | 39-58 | 279 |
+| [amendements/README.md](frame/amendements/README.md) | 1-38, 39-58 | 969 |
 
 ## 16. Validation
 

@@ -41,8 +41,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](reglages/12-01-12-plan-de-tests-et-de-mesures.md) | 191 | 12. Plan de tests et de mesures … Question ouverte de la fiche de banc : réponse (seconde passe) |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md) | 606 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md) | 82 | 14. Découpage en lots |
-| [amendements-002-051.md](reglages/amendements-002-051.md) | 649 | amendements 2-40, 42-51 |
-| [amendements-052-064.md](reglages/amendements-052-064.md) | 544 | amendements 52-64 |
+| [amendements/README.md](reglages/amendements/README.md) | 1193 | amendements 2-40, 42-51, 52-64 : un fichier par amendement, une ligne chacun dans cet index (69 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -506,12 +505,11 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-002-051.md](reglages/amendements-002-051.md) | 2-40, 42-51 | 649 |
-| [amendements-052-064.md](reglages/amendements-052-064.md) | 52-64 | 544 |
+| [amendements/README.md](reglages/amendements/README.md) | 2-40, 42-51, 52-64 | 1193 |
 
 ## 16. Validation
 

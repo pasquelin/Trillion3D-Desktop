@@ -48,9 +48,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](commandes/12-01-12-plan-de-tests-et-de-mesures.md) | 125 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md) | 654 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [amendements-002-042.md](commandes/amendements-002-042.md) | 612 | amendements 2-42 |
-| [amendements-043-086.md](commandes/amendements-043-086.md) | 640 | amendements 43-52, 55-67, 69, 71-76, 78-86 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 613 | amendements 87-103 |
+| [amendements/README.md](commandes/amendements/README.md) | 1865 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-103 : un fichier par amendement, une ligne chacun dans cet index (126 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -555,13 +553,11 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-002-042.md](commandes/amendements-002-042.md) | 2-42 | 612 |
-| [amendements-043-086.md](commandes/amendements-043-086.md) | 43-52, 55-67, 69, 71-76, 78-86 | 640 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 87-103 | 613 |
+| [amendements/README.md](commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-103 | 1865 |
 
 ## 16. Validation
 

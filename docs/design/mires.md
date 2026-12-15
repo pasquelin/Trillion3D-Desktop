@@ -22,7 +22,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [03-01-3-architecture.md](mires/03-01-3-architecture.md) | 400 | 3. Architecture … 3.13 Table des chemins (DEC-142, DEC-148) |
 | [09-01-9-surface-de-commande.md](mires/09-01-9-surface-de-commande.md) | 102 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](mires/13-01-13-ecarts-risques-questions-ouvertes.md) | 81 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
-| [amendements-001-001.md](mires/amendements-001-001.md) | 376 | amendements 1 |
+| [amendements/README.md](mires/amendements/README.md) | 376 | amendements 1 : un fichier par amendement, une ligne chacun dans cet index (4 fichiers) |
 
 ## 0. En mots de tous les jours
 [00-01-0-en-mots-de-tous-les-jours.md](mires/00-01-0-en-mots-de-tous-les-jours.md)
@@ -492,11 +492,11 @@ tout lot qui touche le rythme, la présentation ou la soumission après `present
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-001.md](mires/amendements-001-001.md) | 1 | 376 |
+| [amendements/README.md](mires/amendements/README.md) | 1 | 376 |
 
 ## 16. Validation
 

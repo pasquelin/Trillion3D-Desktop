@@ -35,10 +35,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [12-01-12-plan-de-tests-et-de-mesures.md](core/12-01-12-plan-de-tests-et-de-mesures.md) | 262 | 12. Plan de tests et de mesures … Résultats de `prep-memoire` |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](core/13-01-13-ecarts-risques-questions-ouvertes.md) | 636 | 13. Écarts, risques, questions ouvertes … Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
 | [14-01-14-decoupage-en-lots.md](core/14-01-14-decoupage-en-lots.md) | 102 | 14. Découpage en lots |
-| [amendements-002-024.md](core/amendements-002-024.md) | 366 | amendements 2-24 |
-| [amendements-025-033.md](core/amendements-025-033.md) | 699 | amendements 25-33 |
-| [amendements-034-073.md](core/amendements-034-073.md) | 690 | amendements 34-41, 43-73 |
-| [amendements-074-100.md](core/amendements-074-100.md) | 789 | amendements 74-100 |
+| [amendements/README.md](core/amendements/README.md) | 2544 | amendements 2-24, 25-33, 34-41, 43-73, 74-100 : un fichier par amendement, une ligne chacun dans cet index (125 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -633,14 +630,11 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 [14-01-14-decoupage-en-lots.md](core/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-002-024.md](core/amendements-002-024.md) | 2-24 | 366 |
-| [amendements-025-033.md](core/amendements-025-033.md) | 25-33 | 699 |
-| [amendements-034-073.md](core/amendements-034-073.md) | 34-41, 43-73 | 690 |
-| [amendements-074-100.md](core/amendements-074-100.md) | 74-100 | 789 |
+| [amendements/README.md](core/amendements/README.md) | 2-24, 25-33, 34-41, 43-73, 74-100 | 2544 |
 
 ## 16. Validation
 
