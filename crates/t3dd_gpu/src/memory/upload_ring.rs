@@ -74,7 +74,7 @@ fn region_word(state: u8, number: u64) -> u64 {
 }
 
 /// The state the word `word` of a region holds.
-fn state_of(word: u64) -> u8 {
+const fn state_of(word: u64) -> u8 {
     word.to_le_bytes()[0]
 }
 

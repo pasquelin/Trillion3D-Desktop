@@ -1838,15 +1838,15 @@ impl Layout {
                 // Whole groups: a pack closes once it holds its share of the words.
                 let share = all.div_ceil(u64::from(workers.max(1))).max(1);
                 let (mut pack, mut held) = (0_u8, 0_u64);
-                for role in groups {
-                    let role = usize::from(*role);
+                for &byte in groups {
+                    let role = usize::from(byte);
                     if let (Some(target), Some(slot)) =
                         (layout.targets.get_mut(role), layout.packs.get_mut(role))
                     {
                         *target = u64::MAX;
                         *slot = pack;
                     }
-                    held = held.saturating_add(words_of(t3dd_base::saturated_u8(role)));
+                    held = held.saturating_add(words_of(byte));
                     if held >= share {
                         pack = pack.saturating_add(1);
                         held = 0;
