@@ -546,11 +546,12 @@ pub(crate) fn spawn_worker(
         .provider
         .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
     if let Err(error) = spawned {
+        // Its record out of the list before its place reads free, as a worker that leaves.
         slot.state.thread_place.store(0, Ordering::Release);
+        shared.threads.release(enlisted.at);
         slot.state
             .occupant
             .store(Occupant::Free.byte(), Ordering::Release);
-        shared.threads.release(enlisted.at);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
         if waited {
             shared.waited_live.fetch_sub(1, Ordering::AcqRel);
@@ -1754,11 +1755,13 @@ pub(crate) fn leave(shared: &Shared, place: usize, thread_place: usize, life: &m
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
     let free = || {
+        // Its thread out of the list before its place reads free: a stop that sees the place
+        // given back, and says every worker left, finds no record of it either.
+        slot.state.thread_place.store(0, Ordering::Release);
+        shared.threads.release(thread_place);
         slot.state
             .occupant
             .store(Occupant::Free.byte(), Ordering::Release);
-        slot.state.thread_place.store(0, Ordering::Release);
-        shared.threads.release(thread_place);
         shared.live_workers.fetch_sub(1, Ordering::AcqRel);
         // Its hold of life let go just after its place is given back, never before: a stop
         // that waited on the hold wakes to a place given back, and never parks without the

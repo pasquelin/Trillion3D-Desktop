@@ -296,11 +296,12 @@ fn spawn_helper(
 /// and its claim; the stop that waits is woken.
 fn undo_birth(shared: &Shared, set: HelperSet, index: usize, place: usize, thread_place: usize) {
     let slot = &shared.slots[place];
+    // Its record out of the list before its place reads free, as a worker that leaves.
     slot.state.thread_place.store(0, Ordering::Release);
+    shared.threads.release(thread_place);
     slot.state
         .occupant
         .store(Occupant::Free.byte(), Ordering::Release);
-    shared.threads.release(thread_place);
     shared.live_workers.fetch_sub(1, Ordering::AcqRel);
     let held = &shared.preparation.sets[set.rank()];
     held.alive.fetch_sub(1, Ordering::AcqRel);
