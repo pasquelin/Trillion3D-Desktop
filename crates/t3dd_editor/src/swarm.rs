@@ -639,16 +639,9 @@ impl Swarm {
     /// The entities that do not move (all but the boxes of the swarm), with their handles: what a
     /// world made again carries over.
     pub(crate) fn still(&mut self) -> Result<Vec<(EntityHandle, EntityValues)>, String> {
-        let mut handles = Vec::new();
-        self.visit(|entity, seen| {
-            if !seen.moves {
-                handles.push(entity);
-            }
-        })?;
-        Ok(handles
-            .into_iter()
-            .filter_map(|entity| self.read(entity).map(|values| (entity, values)))
-            .collect())
+        let mut still = Vec::new();
+        self.each_still(|entity, values| still.push((entity, values)))?;
+        Ok(still)
     }
 
     /// The entities of the world.
@@ -888,27 +881,38 @@ impl Swarm {
     /// handle. What a saving of the scene writes.
     pub(crate) fn still_values(&mut self, out: &mut Vec<EntityValues>) -> Result<(), String> {
         out.clear();
+        self.each_still(|_, values| out.push(values))
+    }
+
+    /// Gives `each` every entity that does not move, with its components: the chunks of the swarm
+    /// passed over whole (their mark, [`Moving`], alone tells what moves: a still entity never
+    /// gets a speed), the columns of the others read in place.
+    fn each_still(
+        &mut self,
+        mut each: impl FnMut(EntityHandle, EntityValues),
+    ) -> Result<(), String> {
         let failed = |error: EcsError| format!("a reading of the world: {error:?}");
         self.world
             .query(&mut self.still_reading, WorldVersion(0))
             .and_then(|mut query| {
                 query.for_each_chunk(|chunk| {
+                    let entities = chunk.entities();
                     let (positions, velocities, tints, kinds, extents, namings, visibilities, ids) =
                         chunk.split();
                     for (at, velocity) in velocities.iter().enumerate() {
-                        if velocity.per_step != Vec3::ZERO {
-                            continue;
-                        }
-                        out.push(EntityValues {
-                            position: positions[at],
-                            velocity: *velocity,
-                            tint: tints[at],
-                            kind: kinds[at],
-                            extent: extents[at],
-                            naming: namings[at],
-                            visibility: visibilities[at],
-                            identity: ids[at],
-                        });
+                        each(
+                            entities[at],
+                            EntityValues {
+                                position: positions[at],
+                                velocity: *velocity,
+                                tint: tints[at],
+                                kind: kinds[at],
+                                extent: extents[at],
+                                naming: namings[at],
+                                visibility: visibilities[at],
+                                identity: ids[at],
+                            },
+                        );
                     }
                 })
             })
@@ -1057,13 +1061,12 @@ fn create(world: &mut World, values: &EntityValues) -> Result<EntityHandle, EcsE
         (Naming::DECL, &values.naming),
         (Visibility::DECL, &values.visibility),
         (Identity::DECL, &values.identity),
+        // Last: the one a still entity goes without.
         (Moving::DECL, &MOVING),
     ];
-    let moves = values.velocity.per_step != Vec3::ZERO;
-    let used = if moves {
-        &components[..]
-    } else {
-        &components[..components.len() - 1]
+    let used = match components.split_last() {
+        Some((_, still)) if values.velocity.per_step == Vec3::ZERO => still,
+        _ => &components[..],
     };
     world.create_now(&mut ReflectedValues(used))
 }

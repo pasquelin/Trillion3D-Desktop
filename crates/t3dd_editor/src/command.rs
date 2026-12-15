@@ -1507,7 +1507,8 @@ pub mod commands {
         let given = session.names.all().to_vec();
         let point = session.editor.history.point();
         let scene = &mut session.editor.scene;
-        let id = scene.last_save.as_ref().map_or(0, |(id, _)| id + 1);
+        let id = scene.next_save;
+        scene.next_save += 1;
         scene.last_save = Some((id, path.clone()));
         scene.save_asked.push(crate::session::SaveAsk {
             id,

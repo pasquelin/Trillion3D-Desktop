@@ -150,8 +150,8 @@ pub(crate) struct SceneKeeper {
     file: Option<PathBuf>,
     /// The objects of the document the world shows: the only ones a saving may take away.
     shown: Vec<StableId>,
-    /// The objects read without a name, and the words the world names them by: written without
-    /// a name while the world names them so.
+    /// The objects read without a name, and the words the world names them by, sorted by object:
+    /// written without a name while the world names them so.
     unnamed: Vec<(StableId, String)>,
     /// The objects a saving keeps, sorted: its room kept from one saving to the next.
     kept: Vec<StableId>,
@@ -232,22 +232,14 @@ impl SceneKeeper {
         }
         let text =
             String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
-        let mut document = Document::new();
-        let mut report = ReadReport::new();
-        let context = DocumentRead {
-            types: &self.types,
-            migrations: &self.migrations,
-            limits: DocumentLimits::default(),
-        };
-        document
-            .read(&text, &context, &mut self.reader, &mut report)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let (document, remarks) = parse(&self.types, &self.migrations, &mut self.reader, &text)
+            .map_err(|why| format!("{}: {why}", path.display()))?;
         let mut read = ReadScene {
             shown: Vec::new(),
             unnamed: Vec::new(),
             entities: Vec::new(),
             names: GivenNames::default(),
-            remarks: report.remarks.list().len(),
+            remarks,
             made: 0,
             document,
         };
@@ -267,21 +259,18 @@ impl SceneKeeper {
             read.shown.push(id);
             read.entities.push(values);
         }
+        read.unnamed.sort_unstable_by_key(|(id, _)| *id);
         Ok(read)
     }
 
-    /// Makes `read`, read from `file`, the keeper's document: its entities, the names given in
-    /// them, the remarks of the reading and the boxes it counts.
-    pub(crate) fn adopt(
-        &mut self,
-        read: ReadScene,
-        file: &Path,
-    ) -> (Vec<EntityValues>, GivenNames, usize, u32) {
+    /// Makes `read`, read from `file`, the keeper's document (its entities taken already, to make
+    /// its world): the names given in them, the remarks of the reading and the boxes it counts.
+    pub(crate) fn adopt(&mut self, read: ReadScene, file: &Path) -> (GivenNames, usize, u32) {
         self.document = Some(read.document);
         self.file = Some(file.to_path_buf());
         self.shown = read.shown;
         self.unnamed = read.unnamed;
-        (read.entities, read.names, read.remarks, read.made)
+        (read.names, read.remarks, read.made)
     }
 
     /// Reads the file at `path` and makes it the keeper's document, at once.
@@ -291,8 +280,9 @@ impl SceneKeeper {
         path: &Path,
         most_bytes: u64,
     ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
-        let read = self.read_file(path, most_bytes)?;
-        let (entities, names, remarks, _) = self.adopt(read, path);
+        let mut read = self.read_file(path, most_bytes)?;
+        let entities = std::mem::take(&mut read.entities);
+        let (names, remarks, _) = self.adopt(read, path);
         Ok((entities, names, remarks))
     }
 
@@ -402,8 +392,8 @@ impl SceneKeeper {
             let named_as_read = document.name(slot).is_none()
                 && self
                     .unnamed
-                    .iter()
-                    .any(|(known, words)| *known == id && *words == object.name);
+                    .binary_search_by_key(&id, |(known, _)| *known)
+                    .is_ok_and(|at| self.unnamed[at].1 == object.name);
             if !named_as_read && document.name(slot) != Some(object.name.as_str()) {
                 document
                     .set_name(slot, Some(&object.name))
@@ -474,19 +464,31 @@ impl SceneKeeper {
             self.text
                 .replace_range(at..at + old.len(), &format!("id = \"{key}\""));
         }
-        let mut document = Document::new();
-        let mut report = ReadReport::new();
-        let context = DocumentRead {
-            types: &self.types,
-            migrations: &self.migrations,
-            limits: DocumentLimits::default(),
-        };
-        document
-            .read(&self.text, &context, &mut self.reader, &mut report)
-            .map_err(|error| format!("{error}"))?;
+        let (document, _) = parse(&self.types, &self.migrations, &mut self.reader, &self.text)?;
         self.document = Some(document);
         Ok(())
     }
+}
+
+/// The document `text` holds, read with the types `types` and the migrations `migrations`, and
+/// how many remarks its reading made; refused with what the reader of the format says.
+fn parse(
+    types: &FrozenTypes,
+    migrations: &MigrationRegistry,
+    reader: &mut RecordReader,
+    text: &str,
+) -> Result<(Document, usize), String> {
+    let mut document = Document::new();
+    let mut report = ReadReport::new();
+    let context = DocumentRead {
+        types,
+        migrations,
+        limits: DocumentLimits::default(),
+    };
+    document
+        .read(text, &context, reader, &mut report)
+        .map_err(|error| format!("{error}"))?;
+    Ok((document, report.remarks.list().len()))
 }
 
 /// Writes `bytes` in the file at `path` by the engine's one safe writing of a file
@@ -654,9 +656,10 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
             forgetting,
         } => {
             let opened = match &path {
-                Some(file) => keeper.read_file(file, most_bytes).and_then(|read| {
-                    let (swarm, _) = Swarm::carrying(&read.entities, boxes, Some(rate_hz))?;
-                    let (_, names, remarks, made) = keeper.adopt(read, file);
+                Some(file) => keeper.read_file(file, most_bytes).and_then(|mut read| {
+                    let entities = std::mem::take(&mut read.entities);
+                    let (swarm, _) = Swarm::carrying(&entities, boxes, Some(rate_hz))?;
+                    let (names, remarks, made) = keeper.adopt(read, file);
                     Ok(Box::new(Opened {
                         swarm,
                         names,

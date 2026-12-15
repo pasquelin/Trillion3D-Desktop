@@ -185,6 +185,15 @@ fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
     slot.take().map(|(_, held)| (answer, held))
 }
 
+/// What `slot` holds for the saving `id`, taken out of it; nothing, and `slot` left as it is,
+/// when it holds another saving's.
+fn of_saving<T>(slot: &mut Option<(u64, T)>, id: u64) -> Option<T> {
+    if slot.as_ref().is_some_and(|(known, _)| *known == id) {
+        return slot.take().map(|(_, held)| held);
+    }
+    None
+}
+
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
 /// opens (docs/design/editeur.md, amendment 27 point 7).
@@ -3694,7 +3703,7 @@ impl Running {
     /// Shows the question asked before the scene closes, once no other box or question of the
     /// system is open: never waited for.
     fn follow_scene_ask(&mut self) {
-        if self.scene_asked.is_none() || self.system_box_open() {
+        if self.system_box_open() {
             return;
         }
         if let Some((question, leaving)) = self.scene_asked.take() {
@@ -3774,7 +3783,7 @@ impl Running {
     /// box nor question of the system is open, open on the folder of its file (the project's,
     /// for the scene of example).
     fn follow_save_box(&mut self) {
-        if self.save_box_due.is_none() || self.system_box_open() {
+        if self.system_box_open() {
             return;
         }
         let Some(after) = self.save_box_due.take() else {
@@ -3913,21 +3922,8 @@ impl Running {
     /// The saving `id` will not be written: what waited for it closes nothing, and the scene's
     /// next saving no longer aims at its file.
     fn save_ended(&mut self, id: u64) {
-        if self
-            .after_save
-            .as_ref()
-            .is_some_and(|(after, _)| *after == id)
-        {
-            self.after_save = None;
-        }
-        let scene = &mut self.session.editor.scene;
-        if scene
-            .last_save
-            .as_ref()
-            .is_some_and(|(last, _)| *last == id)
-        {
-            scene.last_save = None;
-        }
+        of_saving(&mut self.after_save, id);
+        of_saving(&mut self.session.editor.scene.last_save, id);
     }
 
     /// Takes what the thread of the files of the scenes answered, after the boundary: a scene
@@ -4032,10 +4028,6 @@ impl Running {
     ) {
         let scene = &mut self.session.editor.scene;
         scene.saving = scene.saving.saturating_sub(1);
-        let last = scene
-            .last_save
-            .as_ref()
-            .is_some_and(|(known, _)| *known == id);
         self.layer_stale = true;
         self.woken = true;
         if let Err(why) = written {
@@ -4043,8 +4035,7 @@ impl Running {
             self.log_scene_refused(Label::Save, &why);
             return;
         }
-        if last {
-            self.session.editor.scene.last_save = None;
+        if of_saving(&mut self.session.editor.scene.last_save, id).is_some() {
             self.session.editor.history.mark_saved(point);
             if self.session.editor.scene.file.as_deref() != Some(path.as_path()) {
                 self.session.editor.scene.shows(Some(path.clone()));
@@ -4055,21 +4046,12 @@ impl Running {
             self.stale_panel(PanelId::Files);
         }
         let language = self.language;
-        let file = path
-            .strip_prefix(&self.session.editor.scene.project)
-            .unwrap_or(&path)
-            .display()
-            .to_string();
+        let file = self.session.editor.scene.words_of(&path);
         self.log.noted(
             [Label::SceneSavedLog.text(language), &file, ""],
             (LogLevel::Info, LogTopic::Document),
         );
-        if self
-            .after_save
-            .as_ref()
-            .is_some_and(|(after, _)| *after == id)
-            && let Some((_, leaving)) = self.after_save.take()
-        {
+        if let Some(leaving) = of_saving(&mut self.after_save, id) {
             self.leave_now(leaving, false, Source::Window);
         }
     }

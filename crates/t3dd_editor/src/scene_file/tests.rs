@@ -471,7 +471,16 @@ fn the_scenes_of_a_project_are_walked_in_order_and_within_bounds() {
         most_listed,
         most_walked,
     };
-    let all = crate::panels::scenes_under(&root, walk(usize::MAX, usize::MAX));
+    // The files of scenes the project lists, walked as far as `walk` goes.
+    let scenes_under = |walk| match crate::panels::project_found(&root, walk) {
+        Ok(project) => project
+            .scenes
+            .into_iter()
+            .map(|scene| scene.path)
+            .collect::<Vec<_>>(),
+        Err(why) => panic!("{why}"),
+    };
+    let all = scenes_under(walk(usize::MAX, usize::MAX));
     assert_eq!(
         all,
         [
@@ -483,13 +492,13 @@ fn the_scenes_of_a_project_are_walked_in_order_and_within_bounds() {
     );
     for _ in 0..3 {
         assert_eq!(
-            crate::panels::scenes_under(&root, walk(1, usize::MAX)),
+            scenes_under(walk(1, usize::MAX)),
             ["C.scene.toml"],
             "the scenes of the root first, then its folders in order: always the same"
         );
     }
     assert!(
-        crate::panels::scenes_under(&root, walk(usize::MAX, 1)).len() <= 1,
+        scenes_under(walk(usize::MAX, 1)).len() <= 1,
         "one entry visited at most"
     );
     let mut project = match crate::panels::project_found(&root, walk(usize::MAX, usize::MAX)) {

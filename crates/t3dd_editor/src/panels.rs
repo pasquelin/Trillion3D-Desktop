@@ -4540,7 +4540,7 @@ impl SceneEntry {
 static PROJECT_REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A number of the lists of a project that no other has had.
-pub(crate) fn project_revision() -> u64 {
+fn project_revision() -> u64 {
     // Relaxed: only that two numbers differ counts, not an order with other memory.
     PROJECT_REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
@@ -4672,13 +4672,14 @@ impl Project {
 /// its folders walked in the order of their names, the same on every machine, those whose name
 /// begins with a point (hidden) passed over; the walk stops at the `walk.most_listed`-th scene, or
 /// once it visited `walk.most_walked` entries. Off the images.
-pub(crate) fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
+fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
     let mut found = Vec::new();
     let mut visited = 0_usize;
     // Each folder to walk by its path in the project, `/` after each of its folders; the next to
     // walk last.
     let mut folders = vec![String::new()];
-    // The entries of a folder, by their names, and whether each is a folder.
+    // The folders and the files of scenes of a folder, by their names, and whether each is a
+    // folder: the other files, counted as visited, are never kept.
     let mut entries: Vec<(String, bool)> = Vec::new();
     'walk: while let Some(folder) = folders.pop() {
         let Ok(listed) = std::fs::read_dir(root.join(&folder)) else {
@@ -4698,12 +4699,12 @@ pub(crate) fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<Strin
                 continue;
             }
             let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            entries.push((name.to_owned(), is_folder));
+            if is_folder || crate::scene_file::is_scene(std::path::Path::new(name)) {
+                entries.push((name.to_owned(), is_folder));
+            }
         }
         entries.sort();
-        for (name, _) in entries.iter().filter(|(name, is_folder)| {
-            !is_folder && crate::scene_file::is_scene(std::path::Path::new(name))
-        }) {
+        for (name, _) in entries.iter().filter(|(_, is_folder)| !is_folder) {
             if found.len() == walk.most_listed {
                 break 'walk;
             }

@@ -370,6 +370,8 @@ pub(crate) struct SceneDocument {
     /// that file the scene's; a saving asked before it, written later, changes no file. Its file
     /// is the one `editor.scene.save` writes into while it waits.
     pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
+    /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
+    pub(crate) next_save: u64,
 }
 
 /// A saving asked by `editor.scene.save` or `editor.scene.save_as`, by its number: where, the
@@ -397,6 +399,7 @@ impl SceneDocument {
             save_asked: Vec::new(),
             saving: 0,
             last_save: None,
+            next_save: 0,
         }
     }
 
@@ -428,13 +431,17 @@ impl SceneDocument {
     /// Writes the file of the scene in words ([`Self::file_words`]).
     fn write_file_words(&mut self) {
         self.file_words = match &self.file {
-            Some(file) => file
-                .strip_prefix(&self.project)
-                .unwrap_or(file)
-                .display()
-                .to_string(),
+            Some(file) => self.words_of(file),
             None => crate::panels::SCENE_FILE.to_owned(),
         };
+    }
+
+    /// The file `file` in words: its path in the project, or whole when it lies out of it.
+    pub(crate) fn words_of(&self, file: &std::path::Path) -> String {
+        file.strip_prefix(&self.project)
+            .unwrap_or(file)
+            .display()
+            .to_string()
     }
 }
 
