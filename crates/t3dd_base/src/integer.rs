@@ -156,13 +156,6 @@ narrowing!(
 );
 narrowing!(
     saturated
-    /// A wide value as a `u16`, `u16::MAX` past what a `u16` holds: the same rule as
-    /// [`saturated_u16`], for a value held on 64 bits.
-    saturated_u16_of,
-    u64 => u16
-);
-narrowing!(
-    saturated
     /// A very wide value (a ratio computed on 128 bits) as a `u16`, `u16::MAX` past what a
     /// `u16` holds: the same rule as [`saturated_u16`], for a value held on 128 bits.
     saturated_u16_of_u128,
@@ -246,8 +239,8 @@ mod tests {
         exact_u32_of_usize, exact_usize_of_u64, greatest_common_divisor_u32,
         greatest_common_divisor_u64, greatest_common_divisor_u128, high_half, low_half,
         pair_of_word, saturated_u8, saturated_u8_of, saturated_u8_of_u16, saturated_u8_of_u32,
-        saturated_u16, saturated_u16_of, saturated_u16_of_u32, saturated_u16_of_u128,
-        saturated_u32, saturated_u32_of, saturated_u32_of_u128, word_of_halves, word_of_pair,
+        saturated_u16, saturated_u16_of_u32, saturated_u16_of_u128, saturated_u32,
+        saturated_u32_of, saturated_u32_of_u128, word_of_halves, word_of_pair,
     };
 
     #[test]
@@ -300,14 +293,14 @@ mod tests {
     /// width, in a constant too: the same rule as in 32 bits.
     #[test]
     fn a_count_saturates_at_the_most_a_u16_or_a_u8_holds() {
-        const IN_A_CONSTANT: u16 = saturated_u16_of(u64::MAX);
+        const IN_A_CONSTANT: u16 = saturated_u16_of_u128(u128::MAX);
         assert_eq!(IN_A_CONSTANT, u16::MAX);
         assert_eq!(saturated_u16(7), 7);
         assert_eq!(saturated_u16(usize::from(u16::MAX)), u16::MAX);
         assert_eq!(saturated_u16(usize::from(u16::MAX) + 1), u16::MAX);
         assert_eq!(saturated_u16_of_u32(u32::from(u16::MAX) - 1), u16::MAX - 1);
         assert_eq!(saturated_u16_of_u32(u32::MAX), u16::MAX);
-        assert_eq!(saturated_u16_of(9), 9);
+        assert_eq!(saturated_u16_of_u128(9), 9);
         assert_eq!(saturated_u16_of_u128(u128::from(u16::MAX)), u16::MAX);
         assert_eq!(saturated_u16_of_u128(u128::MAX), u16::MAX);
         assert_eq!(saturated_u8(3), 3);
@@ -324,7 +317,7 @@ mod tests {
                 u8::try_from(value).unwrap_or(u8::MAX)
             );
             assert_eq!(
-                saturated_u16_of(value),
+                saturated_u16_of_u128(u128::from(value)),
                 u16::try_from(value).unwrap_or(u16::MAX)
             );
         }

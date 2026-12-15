@@ -79,9 +79,8 @@ pub use integer::{
     exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64, exact_u32_of_usize,
     exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64, high_half,
     low_half, pair_of_word, saturated_u8, saturated_u8_of, saturated_u8_of_u16,
-    saturated_u8_of_u32, saturated_u16, saturated_u16_of, saturated_u16_of_u32,
-    saturated_u16_of_u128, saturated_u32, saturated_u32_of, saturated_u32_of_u128, word_of_halves,
-    word_of_pair,
+    saturated_u8_of_u32, saturated_u16, saturated_u16_of_u32, saturated_u16_of_u128, saturated_u32,
+    saturated_u32_of, saturated_u32_of_u128, word_of_halves, word_of_pair,
 };
 pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
