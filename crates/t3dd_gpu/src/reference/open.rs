@@ -30,16 +30,22 @@ use crate::backend::objects::ServiceNote;
 #[cfg(test)]
 use crate::backend::objects::{EpochHold, GrowthRefusal};
 
+use crate::backend::objects::NativeSlot;
 use crate::backend::{DeviceBackend, DeviceOptions, RuntimeConstraints};
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
+use crate::model::identity::DriverIdentity;
 use crate::model::identity::GpuAdapterInfo;
+use crate::pipeline::cache::CacheLoad;
+use crate::pipeline::desc::{PipelineDesc, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 use crate::queue::QueueMap;
 use crate::reference::execute::ReferenceExecution;
 use crate::reference::memory::{ReferenceRing, objects_of};
+use crate::reference::pipeline::ReferencePipelines;
 use crate::reference::readback::ReferenceReadback;
 use crate::reference::retire::ReferenceObjects;
+use crate::settings::pipeline::GpuPipelineCacheSettings;
 use crate::system::find_adapter;
 
 /// A device of the reference backend: the adapter it simulates, the capabilities it was
@@ -47,6 +53,8 @@ use crate::system::find_adapter;
 /// two of them.
 #[derive(Debug)]
 pub struct ReferenceDevice {
+    /// Its pipelines and the cache of its driver.
+    pub(crate) pipelines: ReferencePipelines,
     /// Its native objects, their counters and their cases: given back before its own state.
     pub(super) objects: ReferenceObjects,
     /// Its upload ring.
@@ -269,6 +277,48 @@ impl DeviceBackend for ReferenceDevice {
     fn set_watch_slice(&self, _slice_us: u32) {
         // The reference never waits by slices: its waits are woken by the queues they await.
     }
+
+    fn verify_package(
+        &self,
+        table: &[u8],
+        signature: &[u8; SIGNATURE_BYTES],
+    ) -> Result<VerifiedPackage, GpuError> {
+        crate::reference::seal::verify_package(table, signature)
+    }
+
+    fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> Result<NativeSlot, GpuError> {
+        self.pipelines.create(desc, &self.capabilities)
+    }
+
+    fn pipeline_bytes(&self, native: NativeSlot) -> Option<u64> {
+        self.pipelines.bytes_of(native)
+    }
+
+    fn load_sealed_archive(&self, archive: &SealedArtifact<'_>) -> Result<(), GpuError> {
+        self.pipelines.load_archive(archive, &self.capabilities)
+    }
+
+    fn makes_stencil_and_samples(&self) -> bool {
+        // As the realization of each column does today: Metal's makes neither until its lot
+        // (`metal-gabarit-echantillons`, amendment 65 lines 7 and 18).
+        self.capabilities.profile().column != crate::model::identity::ApiFamily::Metal
+    }
+
+    fn load_pipeline_cache(
+        &self,
+        identity: &DriverIdentity,
+        settings: &GpuPipelineCacheSettings,
+    ) -> CacheLoad {
+        self.pipelines.load_cache(identity, settings)
+    }
+
+    fn store_pipeline_cache(
+        &self,
+        identity: &DriverIdentity,
+        settings: &GpuPipelineCacheSettings,
+    ) -> Result<u64, GpuError> {
+        self.pipelines.store_cache(identity, settings)
+    }
 }
 
 /// Opens a device on `adapter`, one of `adapters`, as `capabilities` chose it.
@@ -292,6 +342,10 @@ pub(super) fn open(
         options.tapes.kept_tapes()?,
     )?;
     Ok(Box::new(ReferenceDevice {
+        pipelines: ReferencePipelines::new(
+            objects.device(),
+            options.pipelines.cache_folder.clone(),
+        ),
         objects,
         ring,
         execution,
