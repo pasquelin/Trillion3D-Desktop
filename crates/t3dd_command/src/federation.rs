@@ -2481,3 +2481,27 @@ mod declared {
         )
     }
 }
+
+/// The public names of the commands of the federation, `command.provider.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 3] = [
+        "command.provider.disable",
+        "command.provider.enable",
+        "command.provider.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::declared::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
+}

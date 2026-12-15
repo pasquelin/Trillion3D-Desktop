@@ -291,11 +291,10 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
     let registry = test_registry_after(DIRECTORY, &[&quiet::SET], None)?;
+    // Its marker stays in its private set: the command is found by its text.
+    let name = "quiet.name.set";
     let rename = registry
-        .decl(registry
-                // Its marker stays in its private set: the command is found by its text.
-                .find("quiet.name.set")
-                .ok_or("quiet.name.set")?)
+        .decl(registry.find(name).ok_or(name)?)
         .ok_or("decl")?;
     assert!(matches!(rename.entry, Entry::Edit(_)));
     assert_eq!(rename.undo, UndoKind::Step);

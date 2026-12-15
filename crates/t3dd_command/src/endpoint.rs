@@ -141,11 +141,24 @@ impl Grants {
         self.granted & APPROVE_BIT != 0
     }
 
-    /// The scope a launch grants by the word `word` (`--grant`): a class of effect by its name,
-    /// or `admin` ([`Self::ADMIN_SCOPE`]), alone; `None` for any other word, `approve`
-    /// included. The one reading of such a word: the facade grants it, the tool checks that
-    /// the caller of `host.launch` holds it.
-    pub fn launch_scope(word: &str) -> Option<Self> {
+    /// What separates the scopes of a launch (`--grant`).
+    pub const LAUNCH_SCOPE_SEPARATOR: &'static str = ",";
+
+    /// The scopes a launch grants by the value `value` of `--grant`: each word between
+    /// [`Self::LAUNCH_SCOPE_SEPARATOR`]s, trimmed, empty ones skipped, with the scope it grants
+    /// (`Self::launch_scope`). The one reading of such a value: the facade grants it, the
+    /// tool checks that the caller of `host.launch` holds it.
+    pub fn launch_scopes(value: &str) -> impl Iterator<Item = (&str, Option<Self>)> + '_ {
+        value
+            .split(Self::LAUNCH_SCOPE_SEPARATOR)
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(|word| (word, Self::launch_scope(word)))
+    }
+
+    /// The scope a launch grants by the word `word`: a class of effect by its name, or `admin`
+    /// ([`Self::ADMIN_SCOPE`]), alone; `None` for any other word, `approve` included.
+    fn launch_scope(word: &str) -> Option<Self> {
         match Effect::parse(word) {
             Some(effect) => Some(Self::NONE.grant(effect)),
             None if word == Self::ADMIN_SCOPE => Some(Self::NONE.grant_admin()),
@@ -153,7 +166,9 @@ impl Grants {
         }
     }
 
-    /// With every scope `scope` grants granted too, a class out of confirmation.
+    /// With every scope `scope` grants granted too, a class out of confirmation: the classes,
+    /// `admin`, and `approve` as well when `scope` holds it (a caller that must not pass it on
+    /// follows with [`Self::without_approve`]).
     pub const fn with(self, scope: Self) -> Self {
         Self {
             granted: self.granted | scope.granted,
