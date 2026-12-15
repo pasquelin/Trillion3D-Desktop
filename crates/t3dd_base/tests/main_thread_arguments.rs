@@ -2,7 +2,8 @@
 //! `libtest-mimic` (`tests/common/main_thread_arguments.rs`, `docs/design/gpu.md` amendment 55),
 //! under the standard harness, on every system: the reading holds no call that wants the main
 //! thread. The own flags a program declares are an argument of the reading: these tests give
-//! flags of their own, of the two forms, and include nothing of a crate above this one.
+//! flags of their own, of the two forms, and include nothing of a crate above this one; they live
+//! with the file they test, in the foundation.
 
 #[path = "common/main_thread_arguments.rs"]
 mod main_thread_arguments;
