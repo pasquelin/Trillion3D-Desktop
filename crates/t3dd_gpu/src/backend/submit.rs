@@ -9,6 +9,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{ErrorCode, NanoDuration};
+pub use t3dd_gpu_words::BatchKind;
 
 use crate::backend::objects::{NativeQueue, NativeSlot, NativeWait};
 use crate::handle_table::HandleTable;
@@ -18,17 +19,6 @@ use crate::tape::cut::PassKinds;
 use crate::tape::format::{EXTENT_AXES, FILL_ALIGN};
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
-
-/// What a native batch is for: an image, or a submission outside an image. The layer sets it
-/// before `encode`; a background batch opens in a background pool.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[repr(u8)]
-pub enum BatchKind {
-    /// A batch of the image in progress.
-    Image,
-    /// A batch submitted outside an image.
-    Background,
-}
 
 /// A handle to a native batch, held in a case of the realization: the case, its generation,
 /// the device, the native queue and the kind. Empty (no generation), nothing is encoded and
@@ -169,7 +159,7 @@ impl BatchList {
             return Err(GpuError::TableFull {
                 table: "kept entries of a list",
                 capacity: t3dd_base::noise::saturated_u32(self.kept.capacity()),
-                setting: "gpu.kept.max_tapes",
+                setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
             });
         }
         self.kept.push(KeptEntry {

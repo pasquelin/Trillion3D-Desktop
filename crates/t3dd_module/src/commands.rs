@@ -3,7 +3,9 @@
 //! host is published with the registry of the commands (`RegistryBuilder::publish`); the reads
 //! run at once on the caller's thread, without a lock; a switch is a request deposited in the
 //! queue of the host, which node S3 decides at the service point that follows: the event that
-//! answers it says its end, and `module.get_switch_outcome` reads that answer again.
+//! answers it says its end, and `module.get_switch_outcome` reads that answer again. The works
+//! of the background the modules posted are listed and cancelled by `module.background.list` and
+//! `module.background.cancel` (`docs/design/core.md` amendment 86 point 9).
 
 use std::sync::Arc;
 
@@ -12,6 +14,9 @@ use t3dd_base::{EngineError, ErrorCode, ModuleName, TrackId};
 use t3dd_collections::{Ones, WORD_BITS, name_head};
 use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS, InvocationId, Registry, SourceId};
 
+use t3dd_tasks::SteppedJobState;
+
+use crate::background::BackgroundTicket;
 use crate::host::{
     ChangeCause, Direction, ModuleBoard, ModuleChange, RecordedState, SwitchDecision, SwitchFound,
     SwitchOutcome,
@@ -19,20 +24,28 @@ use crate::host::{
 use crate::output::LeftOver;
 
 pub use set::{
-    AccountEntry, BLOCKED, BlockedEntry, ChangeEntry, ChangeList, ChangesArgs, DisableArgs,
-    DueEntry, DueInPastEntry, HostStatus, ModuleDescription, ModuleEntry, ModuleEventWords,
+    AccountEntry, BLOCKED, BackgroundCancelArgs, BackgroundCancelled, BackgroundCountEntry,
+    BackgroundEntry, BackgroundList, BackgroundListArgs, BlockedEntry, ChangeEntry, ChangeList,
+    ChangesArgs, DisableArgs, DueEntry, DueInPastEntry, HostStatus, ModuleDescription, ModuleEntry,
     ModuleList, NameArgs, OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER,
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
 
-/// The board of the modules, published with the registry of the commands.
-fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
+/// The board of the modules, published with the registry of the commands of a host that runs
+/// modules; `command.unavailable` in a host that runs none: what the commands `module.*` and those
+/// of the window of loading (`engine.loading.*`) read.
+///
+/// # Errors
+///
+/// `command.unavailable` when the host publishes no board.
+pub fn board_of(registry: &Registry) -> Result<&ModuleBoard, CommandError> {
     t3dd_command::published::<Arc<ModuleBoard>>(registry)
         .map(|board| &**board)
         .ok_or_else(|| {
             CommandError::new(
                 t3dd_command::codes::UNAVAILABLE,
-                t3dd_base::message!("this host publishes no board of modules"),
+                t3dd_base::message!("this host runs no modules: a host without a frame loop, or a tool, has none";
+                    hint = "start the engine with its frame loop to have them"),
             )
         })
 }
@@ -273,6 +286,18 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
             })
         })
         .collect();
+    let background = board
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let (in_flight, ended) = entry.background.get()?.counts();
+            Some(BackgroundCountEntry {
+                module: entry.name.0.to_owned(),
+                background_in_flight: in_flight,
+                background_ended: ended,
+            })
+        })
+        .collect();
     HostStatus {
         wanted_generation: wanted,
         generation_in_force: in_force,
@@ -300,8 +325,70 @@ pub(crate) fn status_of(board: &ModuleBoard, registry: &Registry) -> HostStatus 
         blocked,
         dues,
         dues_in_past,
+        background,
+        background_posted: counts.background_posted.load(Acquire),
+        background_refused: counts.background_refused.load(Acquire),
+        background_interrupted: counts.background_interrupted.load(Acquire),
+        background_dropped: counts.background_dropped.load(Acquire),
+        background_retried: counts.background_retried.load(Acquire),
     }
 }
+
+/// What `module.background.list` says of the works of the background of the module at `place` on
+/// `board`, appended to `rows`: one row per case its living life holds — the one of `only` alone,
+/// when given —, under its lock for a copy, its job read in the scheduler after.
+fn background_rows(
+    board: &ModuleBoard,
+    place: usize,
+    only: Option<BackgroundTicket>,
+    rows: &mut Vec<BackgroundEntry>,
+) {
+    let Some((entry, shelf)) = board.shelf(place) else {
+        return;
+    };
+    let now = board.background.clock.now();
+    let tasks = board.tasks.get();
+    // The works of the living life alone: a work of a life that ended, which finishes its step,
+    // is no longer the module's to list nor to cancel.
+    let living = entry.living();
+    shelf.each_held(|case, held, cancelled| {
+        if held.instance != living
+            || only.is_some_and(|ticket| ticket != BackgroundTicket::new(case, held.sequence))
+        {
+            return;
+        }
+        let state = tasks.map_or(SteppedJobState::Finished, |tasks| tasks.job_state(held.job));
+        let (state, permille, stage) = match state {
+            SteppedJobState::Queued { permille, stage } => ("queued", permille, stage),
+            SteppedJobState::Running { permille, stage } => ("running", permille, stage),
+            SteppedJobState::Paused { permille, stage } => ("paused", permille, stage),
+            SteppedJobState::Finished
+            | SteppedJobState::Cancelled
+            | SteppedJobState::Failed { .. } => ("ended", ENDED_PERMILLE, None),
+        };
+        rows.push(BackgroundEntry {
+            module: entry.name.0.to_owned(),
+            case,
+            sequence: held.sequence,
+            name: held.name.to_owned(),
+            priority: held.traits.priority.as_str().to_owned(),
+            blocking: held.traits.blocking,
+            indivisible: held.traits.indivisible,
+            age_ms: now.saturating_since(held.posted).0 / t3dd_base::NS_PER_MS,
+            state: state.to_owned(),
+            permille,
+            stage: stage.unwrap_or_default().to_owned(),
+            cancelled,
+        });
+    });
+}
+
+/// The progress of a work whose job ended: the whole, in thousandths (checked when this
+/// compiles).
+const ENDED_PERMILLE: u32 = {
+    assert!(t3dd_base::PERMILLE <= u32::MAX as u64);
+    t3dd_base::PERMILLE as u32
+};
 
 /// What `module.get_switch_outcome` answers for the request of `invocation` on `board`, the
 /// codes named from `registry`: the places first, then the ring of the outcomes. At a command
@@ -531,6 +618,10 @@ fn module_named(board: &ModuleBoard, place: u32) -> String {
         .map_or_else(String::new, |entry| entry.name.0.to_owned())
 }
 
+/// Fixed (format): the topic of what a module left after its stop, which the journal lines of
+/// the host start with too: the name written once.
+pub(crate) const STOP_LEFT_OVER_TOPIC: &str = "module.stop_left_over";
+
 /// Says what a module left after its stop, kind by kind: `module.stop_left_over`.
 pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName, left: LeftOver) {
     let place = place_word(place);
@@ -545,15 +636,21 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
     }
 }
 
+/// The commands and topics of the domain `module`.
+///
+/// The words of its events: the place of the module first; each topic says the rest.
 #[t3dd_command::command_set]
 mod set {
     use core::fmt::Write as _;
 
     use t3dd_base::{HEX_DIGITS_PER_BYTE, ModuleName};
     use t3dd_command::codes::PERMISSION_DENIED;
-    use t3dd_command::{CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+    };
 
-    use super::{SWITCH_ANSWER, board_of, invocation_of};
+    use super::{SWITCH_ANSWER, background_rows, board_of, invocation_of};
+    use crate::background::BackgroundTicket;
     use crate::codes::BLOCKED as MODULE_BLOCKED;
     use crate::codes::{ABSENT, HOST_STOPPED, REQUIRED, SWITCHES_BUSY, UNKNOWN};
     use crate::host::{Switch, SwitchSense};
@@ -1276,6 +1373,204 @@ mod set {
         /// The modules that gave a due of service already passed at the end of their service,
         /// each with how many: served one gap later each time; empty when none did.
         pub dues_in_past: Vec<DueInPastEntry>,
+        /// The modules that posted a work of the background, each with its works posted and not
+        /// taken back yet and its ends not taken yet; empty when none posted.
+        pub background: Vec<BackgroundCountEntry>,
+        /// The works of the background the modules posted since the launch, taken by the
+        /// scheduler.
+        pub background_posted: u64,
+        /// The posts refused: past `module.background_per_module`, by the scheduler, or by a life
+        /// that ended.
+        pub background_refused: u64,
+        /// The works whose end was handed interrupted: a step panicked, or the scheduler let them
+        /// go unplayed.
+        pub background_interrupted: u64,
+        /// The ends of a life that ended, or let go, dropped without a word.
+        pub background_dropped: u64,
+        /// The ends handed at the next lot because the lock of their case was held at node S3.
+        pub background_retried: u64,
+    }
+
+    /// A module that posted a work of the background, as `module.status` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.background_count_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundCountEntry {
+        /// The module.
+        #[reflect(trusted)]
+        pub module: String,
+        /// Its works posted and not taken back yet: the cases of its shelf taken.
+        pub background_in_flight: u32,
+        /// Its ends not taken yet.
+        pub background_ended: u32,
+    }
+
+    /// The arguments of `module.background.list`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.background_list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundListArgs {
+        /// The module whose works are listed; every module present when absent.
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
+        pub module: Option<String>,
+    }
+
+    /// A work of the background, as `module.background.list` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.background_entry", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundEntry {
+        /// The module that posted it.
+        #[reflect(trusted)]
+        pub module: String,
+        /// Its ticket: its case on the shelf of the module, and its number of post.
+        pub case: u32,
+        /// See `case`.
+        pub sequence: u32,
+        /// Its name.
+        #[reflect(trusted)]
+        pub name: String,
+        /// Its priority: `interactive`, `normal` or `background`.
+        #[reflect(trusted)]
+        pub priority: String,
+        /// Whether it blocks in the system.
+        pub blocking: bool,
+        /// Whether its step does not give way.
+        pub indivisible: bool,
+        /// The time since its post, in milliseconds.
+        pub age_ms: u64,
+        /// `queued`, `running`, `paused` (for energy), or `ended` when it left the scheduler and
+        /// its end waits for the next service of its module.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Its progress, in thousandths.
+        pub permille: u32,
+        /// The stage it published last; empty for none.
+        #[reflect(trusted)]
+        pub stage: String,
+        /// Whether its ticket was cancelled.
+        pub cancelled: bool,
+    }
+
+    /// What `module.background.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.background_list", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundList {
+        /// The works, module after module in the order of the start, case after case.
+        pub works: Vec<BackgroundEntry>,
+    }
+
+    /// The works of the background the modules posted and have not taken back yet.
+    ///
+    /// One row per work: its module, its ticket (case and number of post), its name, its
+    /// priority, whether it blocks or does not give way, its age, its state in the scheduler with
+    /// its progress and stage, or `ended` while its end waits for the next service of its module,
+    /// and whether it was cancelled. Every module present, or the one named.
+    #[command(
+        name = "module.background.list",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(ABSENT, UNKNOWN),
+        example(args = "{}"),
+    )]
+    fn module_background_list(
+        args: &BackgroundListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<BackgroundList, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let mut works = Vec::new();
+        match &args.module {
+            Some(name) => background_rows(board, board.present_place(name)?, None, &mut works),
+            None => {
+                for place in 0..board.entries.len() {
+                    background_rows(board, place, None, &mut works);
+                }
+            }
+        }
+        Ok(BackgroundList { works })
+    }
+
+    /// The arguments of `module.background.cancel`: the module, and the ticket of its work.
+    #[t3dd_command::command_args]
+    #[reflect(name = "module.background_cancel_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundCancelArgs {
+        /// The module.
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
+        pub module: String,
+        /// The case of the work, as `module.background.list` gives it.
+        pub case: u32,
+        /// The number of post of the work, as `module.background.list` gives it.
+        pub sequence: u32,
+    }
+
+    /// What `module.background.cancel` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "module.background_cancelled", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackgroundCancelled {
+        /// Whether the work was still held: it ends cancelled, its module taking back what it
+        /// holds. False once its end was handed.
+        pub cancelled: bool,
+    }
+
+    /// Cancel a work of the background of a module; its module takes back what it holds.
+    ///
+    /// The work reads so between two steps — one never begun is let go unplayed, one paused for
+    /// energy resumed to see it —, and its end comes back to its module cancelled, with what it
+    /// holds: nothing is lost for good, the module decides. Answers whether the work was still
+    /// held.
+    #[command(
+        name = "module.background.cancel",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        errors(ABSENT, UNKNOWN),
+        example(args = "{\"module\":\"scene\",\"case\":0,\"sequence\":1}"),
+    )]
+    fn module_background_cancel(
+        args: &BackgroundCancelArgs,
+        result: &mut BackgroundCancelled,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let board = board_of(ctx.registry())?;
+        let place = board.present_place(&args.module)?;
+        let ticket = BackgroundTicket::new(args.case, args.sequence);
+        let living = board.entries.get(place).map_or(0, |entry| entry.living());
+        result.cancelled = board.cancel_background(place, ticket, living, board.tasks.get());
+        Ok(if result.cancelled {
+            Applied::Done
+        } else {
+            Applied::Unchanged
+        })
+    }
+
+    /// What `module.background.cancel` would change: the work named, if it is still held.
+    #[plan]
+    fn module_background_cancel_plan(
+        args: &BackgroundCancelArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let board = board_of(ctx.registry())?;
+        let place = board.present_place(&args.module)?;
+        let mut works = Vec::new();
+        let ticket = BackgroundTicket::new(args.case, args.sequence);
+        background_rows(board, place, Some(ticket), &mut works);
+        let named = works.first();
+        Ok(Plan {
+            summary: match named {
+                Some(work) => format!(
+                    "the work {} of {} would be cancelled",
+                    work.name, work.module
+                ),
+                None => "no work held has this ticket: nothing would change".to_owned(),
+            },
+            changes: named.map(|work| work.name.clone()).into_iter().collect(),
+            ..Plan::default()
+        })
     }
 
     /// The state of the host of the modules: generations, graphs in flight or refused, faults.
@@ -1300,16 +1595,6 @@ mod set {
         Ok(super::status_of(board_of(registry)?, registry))
     }
 
-    /// The words of an event of the domain: the place of the module, its subject, then the
-    /// words of the topic.
-    #[t3dd_command::command_result]
-    #[reflect(name = "module.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub struct ModuleEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A module was installed and runs, or a switch-on of a module running ended.
     ///
     /// Its place, the head of the hash of its name, the number of the command that asked it
@@ -1318,7 +1603,7 @@ mod set {
     /// state did not change (a switch-on with nothing to do, a switch-off undone: it was
     /// running); then 0.
     #[event_topic(name = "module.started")]
-    pub type Started = ModuleEventWords;
+    pub type Started;
 
     /// A module stopped, or a switch-off of a module off ended.
     ///
@@ -1330,14 +1615,14 @@ mod set {
     /// `module.requirement_failed`, `module.start_cancelled`, the code of a failed switch-on),
     /// 0 for none.
     #[event_topic(name = "module.stopped")]
-    pub type Stopped = ModuleEventWords;
+    pub type Stopped;
 
     /// A module left something after its stop, which the host removed itself.
     ///
     /// Its place, the head of the hash of its name, the head of the hash of the kind
     /// (`resources`, `timer`, `thread_outlived_stop`) and the count.
-    #[event_topic(name = "module.stop_left_over")]
-    pub type StopLeftOver = ModuleEventWords;
+    #[event_topic(name = crate::commands::STOP_LEFT_OVER_TOPIC)]
+    pub type StopLeftOver;
 
     /// A module waits, blocked: what it needs to run is missing; the journal says why.
     ///
@@ -1345,13 +1630,13 @@ mod set {
     /// journal names the module, the capability and the reason in clear, with the command
     /// that asked the module on.
     #[event_topic(name = "module.blocked")]
-    pub type Blocked = ModuleEventWords;
+    pub type Blocked;
 
     /// A module that waited blocked was prepared again: it is installed as any switch-on.
     ///
     /// Its place alone.
     #[event_topic(name = "module.unblocked")]
-    pub type Unblocked = ModuleEventWords;
+    pub type Unblocked;
 
     /// A switch-on of a module failed or was cancelled.
     ///
@@ -1361,7 +1646,7 @@ mod set {
     /// the hash of the code of the failure, and, for `module.blocked`, the head of the hash of
     /// the capability the module misses (0 otherwise); the reason is in the answer.
     #[event_topic(name = "module.start_failed")]
-    pub type StartFailed = ModuleEventWords;
+    pub type StartFailed;
 
     /// A switch-off of a module was undone by a switch-on, or refused by the host.
     ///
@@ -1371,5 +1656,5 @@ mod set {
     /// the head of the hash of its name, the number of the command that asked the switch-off and
     /// the head of the hash of its code.
     #[event_topic(name = "module.stop_cancelled")]
-    pub type StopCancelled = ModuleEventWords;
+    pub type StopCancelled;
 }

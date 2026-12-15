@@ -21,6 +21,7 @@ use t3dd_base::{HostKind, HostProfile, ModuleName};
 use t3dd_collections::ContentHash;
 use t3dd_command::{CommandError, codes, command_args};
 use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_settings::fact_names::CPU_LEVELS;
 use t3dd_settings::file::{FileLimits, parse_settings_file};
 use t3dd_settings::{
     Address, CommandLineSetting, EntryValue, FactView, FileError, FileLayer, FileOrigin, Lookup,
@@ -146,6 +147,44 @@ pub struct SettingsCoverageSettings {
               origin = "reasoning: a call by hand keeps its report for the report of the work package; the steps of the checks write none (docs/design/workspace.md, amendment 19, point 2)",
               sources = "project, session", writer = author)]
     pub write_report: bool,
+
+    /// The longest wait, in milliseconds, for a game the check launched to answer the tool
+    /// `t3dd`: past it, the point of the games fails, the game stopped and its folders removed.
+    /// Never 0, which would give a game up before it starts.
+    #[reflect(range(GAME_WAIT_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 60_000, machine = none,
+              origin = "reasoning: a game built for development announces itself within a second on the machine of measure; a minute outlasts a machine loaded by the other steps of the checks, and is only reached by a game that will never answer",
+              sources = "project, session", writer = author)]
+    pub game_wait_ms: u32,
+
+    /// The pause, in milliseconds, between two calls of the tool to a game the check launched
+    /// that does not answer yet: how late its first answer is read. Never 0, which would call
+    /// without a pause.
+    #[reflect(range(GAME_LOOK_LEAST..=u32::MAX), unit = "ms")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a call of the tool to a game not announced yet costs a start of the tool, a fraction of a second; a tenth of a second between two calls keeps the machine for the start of the game",
+              sources = "project, session", writer = author)]
+    pub game_look_ms: u32,
+}
+
+/// Setting bound (dev.settings_coverage.game_wait_ms): the shortest wait for a game launched by
+/// the check, a millisecond: a wait of nothing would give the game up before it starts.
+pub const GAME_WAIT_LEAST: u32 = 1;
+
+/// Setting bound (dev.settings_coverage.game_look_ms): the shortest pause between two calls to a
+/// game that does not answer yet, a millisecond: a pause of nothing would call without a pause.
+pub const GAME_LOOK_LEAST: u32 = 1;
+
+impl SettingsCoverageSettings {
+    /// The longest wait for a game launched by the check to answer the tool.
+    pub fn game_wait(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_wait_ms))
+    }
+
+    /// The pause between two calls to a game that does not answer yet.
+    pub fn game_look(&self) -> Duration {
+        Duration::from_millis(u64::from(self.game_look_ms))
+    }
 }
 
 /// The settings of `dev.shipped_build.check`.
@@ -162,6 +201,40 @@ pub struct ShippedBuildSettings {
               origin = "reasoning: a folder of its own under the target directory, which `cargo clean` empties and the build of the step `release` never shares (docs/design/workspace.md, amendment 46, points 5 and 12)",
               sources = "project", writer = author)]
     pub target_dir: String,
+}
+
+/// The settings of `dev.test_shaders.generate` (docs/design/workspace.md, amendment 49, point 2).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.test_shaders_settings", version = 1, default)]
+#[settings(domain = "dev.test_shaders", group = none)]
+pub struct TestShadersSettings {
+    /// The sources of the test shaders, relative to the root of the repository: each a folder,
+    /// whose `.slang` files are read, or one `.slang` file. A path where nothing lies yet gives
+    /// no source.
+    #[reflect(length(1..=16), path)]
+    #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders")]),
+              machine = none,
+              origin = "reasoning: the one writing of the test shaders, those of the boundary of Metal, which its realization reads too (docs/design/gpu.md, amendment 62, line 8 (c); docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub sources: SettingList<String>,
+
+    /// The folder of the sealed package, relative to the target directory Cargo gives and under
+    /// it: folder names only, never `..`, never absolute. `cargo clean` removes it with the
+    /// builds.
+    #[reflect(length(1..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::from("t3dd-test-shaders"), machine = none,
+              origin = "reasoning: a folder of its own under the target directory, which follows CARGO_TARGET_DIR, --target-dir and build.target-dir and goes with cargo clean (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub target_dir: String,
+
+    /// The compiler of the shaders, `slangc`, by its path; empty: the variable `T3DD_SLANGC`;
+    /// either read from the root of the repository when it is relative; neither: the first
+    /// `slangc` of the `PATH`. A path named that is not a file fails the seal.
+    #[reflect(length(0..=PATH_MOST_BYTES), path)]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: each machine installs slangc where it likes; the variable, then the PATH, find it without a value (docs/design/workspace.md, amendment 49, point 2)",
+              sources = "project, session", writer = author)]
+    pub slangc: String,
 }
 
 /// The settings of `dev.crate_graph.check`.
@@ -565,7 +638,7 @@ pub struct BenchSettings {
     /// the levels of cores read on the machine, 100 % for each logical core of every level but
     /// the fastest; `auto` asks for the rule.
     #[reflect(range(LOAD_LIMIT_LEAST..=u32::MAX), unit = "percent")]
-    #[setting(default = derived(bench_load_limit_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(bench_load_limit_rule, reads = [CPU_LEVELS]),
               origin = "fact: cpu.levels",
               sources = "project, session", writer = author)]
     pub load_limit_percent: u32,
@@ -814,6 +887,7 @@ pub static SETS: &[&SettingSetDecl] = &[
     HardcodedSettings::DECL,
     SettingsCoverageSettings::DECL,
     ShippedBuildSettings::DECL,
+    TestShadersSettings::DECL,
     CrateGraphSettings::DECL,
     BuildTimeSettings::DECL,
     BenchSettings::DECL,

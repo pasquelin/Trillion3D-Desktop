@@ -754,7 +754,7 @@ fn platform(
 /// A condition on the memory the process may use: at least `least` bytes.
 fn memory_at_least(least: f64) -> Vec<t3dd_settings::FileCondition> {
     vec![t3dd_settings::FileCondition {
-        fact: Box::from("memory.allowed_bytes"),
+        fact: Box::from(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
         test: t3dd_settings::ConditionTest::Within {
             min: Some(least),
             max: None,
@@ -877,8 +877,10 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
     let noted = noted_refusals(&out);
     assert_eq!(noted.len(), 1, "{noted:?}");
     assert!(
-        noted[0]
-            .starts_with("settings/project.toml (line 1, column 1): task.throttle.release_factor"),
+        noted[0].starts_with(&format!(
+            "{} (line 1, column 1): task.throttle.release_factor",
+            t3dd_settings::PROJECT_FILE
+        )),
         "{noted:?}"
     );
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));

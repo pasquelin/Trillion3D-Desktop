@@ -250,6 +250,29 @@ impl<T: SettingType + Reflected> Reflect for SettingList<T> {
     }
 }
 
+/// The two parts of the name template of a setting per key around its `*`
+/// (`"module.*.initial_state"` gives `("module.", ".initial_state")`): the name of the setting
+/// of one key is the first part, the key, then the second. Constant, so that a caller builds the
+/// name of a key from the `<FIELD>_NAME` of the declaration, never from a copy of its text
+/// (`docs/design/reglages.md` amendment 61).
+///
+/// # Panics
+///
+/// When `template` holds no `*`: at compile time for a constant template.
+pub const fn key_template_parts(template: &str) -> (&str, &str) {
+    let bytes = template.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'*' {
+            let (head, star_and_tail) = template.split_at(at);
+            let (_, tail) = star_and_tail.split_at(1);
+            return (head, tail);
+        }
+        at += 1;
+    }
+    panic!("the name template of a setting per key holds its `*`")
+}
+
 /// A setting per key of a set known at the freeze (`journal.level.<channel>`): one value per
 /// key, indexed by the rank of the key, read as a slice. A key that has no value yet reads
 /// the default of the declaration. The freeze writes every key, which sizes the slice once;
@@ -367,6 +390,24 @@ impl<T: Reflected + Clone> Reflect for KeyedSetting<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts around the `*` of a template, its key in the middle or last; the name of a key
+    /// is the parts joined around it.
+    #[test]
+    fn a_template_parts_around_its_key() {
+        const MIDDLE: (&str, &str) = key_template_parts("module.*.initial_state");
+        assert_eq!(MIDDLE, ("module.", ".initial_state"));
+        assert_eq!(
+            key_template_parts("journal.level.*"),
+            ("journal.level.", "")
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "holds its `*`")]
+    fn a_template_without_its_key_is_refused() {
+        let _ = key_template_parts("journal.level");
+    }
 
     #[test]
     fn a_list_swaps_its_box() {

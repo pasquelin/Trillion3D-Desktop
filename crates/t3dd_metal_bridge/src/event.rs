@@ -34,9 +34,6 @@ use crate::device::DeviceId;
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue};
 use crate::{BridgeError, keep_forever};
 
-/// Fixed (math): microseconds a millisecond, the native wait counting whole milliseconds.
-const US_PER_MS: u128 = 1_000;
-
 std::thread_local! {
     /// The identity of the calling thread, read once per thread: a wait compares it to the thread
     /// bound without copying the handle of either (`docs/design/gpu.md` amendment 34 line 10 (c)).
@@ -482,9 +479,11 @@ impl Watcher {
         slice: Duration,
     ) -> Result<bool, BridgeError> {
         self.bind_to_this_thread()?;
-        let milliseconds = u64::try_from(slice.as_micros().div_ceil(US_PER_MS))
-            .unwrap_or(u64::MAX)
-            .max(1);
+        // The native wait counts whole milliseconds: the slice rounded up to one.
+        let milliseconds =
+            u64::try_from(slice.as_micros().div_ceil(u128::from(t3dd_base::US_PER_MS)))
+                .unwrap_or(u64::MAX)
+                .max(1);
         let event = self
             .events
             .get(queue.index())

@@ -6,12 +6,8 @@
 //! program, as the engine makes its conductor: a thread made by `std::thread` starts in the class
 //! the system gives a new thread, which `unset` keeps, and not in that of the thread that made it.
 
+use crate::fields::{self, CRITICAL, UNSET};
 use serde_json::{Value, json};
-
-/// The classes a waiting thread may take: none posed, the class of a new thread; or the highest
-/// class of the platform.
-pub const UNSET: &str = "unset";
-pub const CRITICAL: &str = "critical";
 
 /// The level of `gdt-cpus` that poses the highest class: on macOS, `Highest` is the class
 /// `USER_INTERACTIVE` at its own priority (read in its source), the path of the class `critical`
@@ -24,20 +20,26 @@ const HIGHEST: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
 pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
     let read_at_birth = bench_runner::thread_class();
     match asked {
-        UNSET => Ok(json!({ "asked": UNSET, "posed": "nothing", "read_at_birth": read_at_birth })),
+        UNSET => {
+            Ok(json!({ fields::ASKED: UNSET, "posed": "nothing", "read_at_birth": read_at_birth }))
+        }
         CRITICAL => {
             let applied = gdt_cpus::set_thread_priority(HIGHEST)
                 .map_err(|e| format!("the class {CRITICAL}: {e}"))?;
             Ok(json!({
-                "asked": CRITICAL,
+                fields::ASKED: CRITICAL,
                 "posed_by": "gdt-cpus, set_thread_priority(Highest)",
                 "applied": format!("{applied:?}"),
-                "degraded": applied.degraded(),
+                fields::DEGRADED: applied.degraded(),
                 "read_at_birth": read_at_birth,
                 "read_after": bench_runner::thread_class(),
             }))
         }
-        _ => Err(format!("unknown class '{asked}': {UNSET} or {CRITICAL}")),
+        _ => Err(bench_runner::unknown_among(
+            fields::CLASS,
+            asked,
+            &format!("{UNSET}, {CRITICAL}"),
+        )),
     }
 }
 

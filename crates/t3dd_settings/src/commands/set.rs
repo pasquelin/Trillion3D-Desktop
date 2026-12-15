@@ -399,7 +399,10 @@ pub mod commands {
         };
         file_plan(match path {
             Some(path) => format!("writes the schema at {path}"),
-            None => String::from("writes the schema at the path of setting.schema_path"),
+            None => String::from(t3dd_base::joined_text!(
+                "writes the schema at the path of ",
+                crate::commands::FileSettings::SCHEMA_PATH_NAME
+            )),
         })
     }
 

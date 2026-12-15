@@ -1,0 +1,57 @@
+[package]
+name = "t3dd_process_transport"
+description = "The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/design/core.md"
+# A crate of the tool `t3dd`, of the editor and of the tooling, never in a game: a game launches
+# no provider of commands (docs/design/core.md, amendment 74, point 2).
+kind = "tool"
+# t3dd_command is public: the transport implements its `ProviderTransport`, and the one way to
+# make a provider served by it gives a `ProviderDecl` from a `ServiceWaker` (amendment 74,
+# point 4). Without the option `provider`, no dependency is public.
+public-deps = ["t3dd_command"]
+
+[features]
+# The transport itself (amendment 74, point 3): the launch, the tree, the reading of the error
+# stream and the surface of point 4. Without it, the wait without reaping alone, which `xtask`
+# takes: neither the federation of `t3dd_command` nor, under Windows, `process-wrap`.
+default = ["provider"]
+provider = ["dep:t3dd_base", "dep:t3dd_command", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
+
+[dependencies]
+# The one taking of a lock through poison (`t3dd_base::sync`, core.md amendment 94), for the locks of
+# the transport, under the option `provider`: the federation of `t3dd_command` takes the crate already.
+t3dd_base = { path = "../t3dd_base", optional = true }
+t3dd_command = { path = "../t3dd_command", features = ["federation"], optional = true }
+# The journal says, once per call, a line of the error stream longer than the longest event line,
+# and, under Windows, a reading thread left (amendment 74, points 6 and 8).
+t3dd_journal = { path = "../t3dd_journal", optional = true }
+
+# The group of a child, its last signal and the wait without reaping (`process`), the wait of the
+# reading thread on its pipe and its pair (`event`, under the option `provider`), and the words
+# sent on that pair without the signal of a closed pair (`net`: `MSG_NOSIGNAL`, `SO_NOSIGPIPE`;
+# no crate more, under the option `provider`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+# The job object that stops the whole tree of a call (amendment 74, point 15).
+[target.'cfg(windows)'.dependencies]
+process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-drop"], optional = true }
+
+[dev-dependencies]
+# A real registry, its answers read by `KeptAnswers` (amendment 74, point 16).
+t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
+# The allocator that counts (`reading_a_line_allocates_nothing`).
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+
+[lints]
+workspace = true

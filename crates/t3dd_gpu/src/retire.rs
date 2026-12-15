@@ -41,16 +41,18 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_alloc::{ZeroedRefused, zeroed_atomics_u64};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NS_PER_MS, NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
+use crate::GpuHandleSettings;
 use crate::backend::objects::{EpochHold, NativeSlot, NotYet, Released};
 use crate::backend::{DeviceBackend, DeviceOptions};
 use crate::binding::{SamplerDesc, ViewResource};
@@ -404,7 +406,7 @@ impl<I: Copy> ObjectSlots<I> {
     fn info(&self) -> std::sync::MutexGuard<'_, Vec<Option<I>>> {
         #[cfg(test)]
         INFO_LOCKS.with(|count| count.set(count.get() + 1));
-        self.info.lock().unwrap_or_else(PoisonError::into_inner)
+        self.info.locked()
     }
 
     /// Takes a free slot, or `gpu.table_full`.
@@ -917,11 +919,27 @@ impl DeviceObjects {
         budget.take(upload.taken());
         Ok(Self {
             queues: QueueMap::of(capabilities),
-            buffers: ObjectSlots::new("buffers", "gpu.objects.max_buffers", sizes.max_buffers)?,
-            textures: ObjectSlots::new("textures", "gpu.objects.max_textures", sizes.max_textures)?,
-            heaps: ObjectSlots::new("heaps", "gpu.objects.max_heaps", sizes.max_heaps)?,
-            views: ObjectSlots::new("views", "gpu.table.resource_slots", sizes.resource_slots)?,
-            samplers: ObjectSlots::new("samplers", "gpu.table.sampler_slots", sizes.sampler_slots)?,
+            buffers: ObjectSlots::new(
+                "buffers",
+                GpuHandleSettings::MAX_BUFFERS_NAME,
+                sizes.max_buffers,
+            )?,
+            textures: ObjectSlots::new(
+                "textures",
+                GpuHandleSettings::MAX_TEXTURES_NAME,
+                sizes.max_textures,
+            )?,
+            heaps: ObjectSlots::new("heaps", GpuHandleSettings::MAX_HEAPS_NAME, sizes.max_heaps)?,
+            views: ObjectSlots::new(
+                "views",
+                GpuTableSettings::RESOURCE_SLOTS_NAME,
+                sizes.resource_slots,
+            )?,
+            samplers: ObjectSlots::new(
+                "samplers",
+                GpuTableSettings::SAMPLER_SLOTS_NAME,
+                sizes.sampler_slots,
+            )?,
             blocks: HeapBlocks::new(&sizes)?,
             budget,
             upload,
@@ -1275,16 +1293,12 @@ impl GpuDevice {
     /// moved a request forward while some wait. No allocation.
     pub fn serve_objects(&self) -> ServiceReport {
         let objects = &self.objects;
-        let mut held = match objects.held.try_lock() {
-            Ok(held) => held,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => {
-                // Another service point runs: it says what waits; until then, the last known.
-                return ServiceReport {
-                    waiting: objects.last_waiting.load(Ordering::Relaxed),
-                    ..ServiceReport::default()
-                };
-            }
+        let Some(mut held) = objects.held.try_locked() else {
+            // Another service point runs: it says what waits; until then, the last known.
+            return ServiceReport {
+                waiting: objects.last_waiting.load(Ordering::Relaxed),
+                ..ServiceReport::default()
+            };
         };
         let backend = self.backend_ref();
         let note = backend.service();

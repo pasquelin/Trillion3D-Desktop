@@ -3,7 +3,8 @@
 //! families of the modules and the budget each module gives its family by default.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -97,7 +98,7 @@ impl RunningModule for Tuned {
         values: &dyn SettingSetValue,
         _ctx: &mut ServiceContext<'_>,
     ) {
-        TOLD.lock().unwrap_or_else(PoisonError::into_inner).push((
+        TOLD.locked().push((
             set.type_name,
             changed.iter().count(),
             values.read(TunedSettings::WIDTH.field).as_unsigned(),
@@ -133,7 +134,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
             output: None,
         },
     )?;
-    let told = TOLD.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let told = TOLD.locked().clone();
     // The width its world reads: the default of the declaration.
     assert_eq!(
         told,

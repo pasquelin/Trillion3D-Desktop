@@ -8,11 +8,12 @@ use std::io;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, Thread, ThreadId};
 
 use core::any::{Any, TypeId};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{HostKind, TickIndex};
 use t3dd_command::test_support::interface_person;
@@ -446,11 +447,11 @@ pub fn serve_program(
                 ))
             });
         if let Err(why) = &outcome {
-            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.clone());
+            *kept.locked() = Some(why.clone());
         }
         outcome.map_err(io::Error::other)
     }));
-    if let Some(why) = said.lock().unwrap_or_else(PoisonError::into_inner).take() {
+    if let Some(why) = said.locked().take() {
         panic!("{why}");
     }
     (code, report)

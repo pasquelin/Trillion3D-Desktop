@@ -15,7 +15,9 @@
 //! `Mcp-Name`.
 
 use crate::catalog::{self, ECHO, PROTOCOL};
-use crate::server::SERVERS;
+use crate::fields;
+use crate::series_ids;
+use crate::servers::SERVERS;
 use bench_runner::whole_nanos;
 use prep_commandes_probe::{Args, Series, Spawned};
 use serde_json::{Value, json};
@@ -36,11 +38,11 @@ const HEAD_LOOK_BYTES: usize = 256;
 /// The values of a server's record (`server::Records::take_json`) and the samples they become,
 /// summed over the requests of a sample: every value a record has is read.
 pub const RECORD_SAMPLES: [(&str, &str); 5] = [
-    ("server_ns", "server_ns"),
+    (fields::SERVER_NS, fields::SERVER_NS),
     ("bytes_out", "server_bytes_out"),
-    ("allocations", "server_allocations"),
-    ("reallocations", "server_reallocations"),
-    ("bytes_allocated", "server_bytes_allocated"),
+    ("allocations", fields::SERVER_ALLOCATIONS),
+    ("reallocations", fields::SERVER_REALLOCATIONS),
+    ("bytes_allocated", fields::SERVER_BYTES_ALLOCATED),
 ];
 
 /// What a run measures.
@@ -63,37 +65,36 @@ pub struct Plan {
 
 impl Plan {
     pub fn read(args: &Args) -> Result<Self, String> {
-        let kinds = args.list("kinds")?;
-        if let Some(k) = kinds
-            .iter()
-            .find(|k| !["page", "cursor", "full", "call"].contains(&k.as_str()))
-        {
-            return Err(format!("unknown kind '{k}'"));
+        let kinds = args.list(fields::KINDS)?;
+        if let Some(k) = kinds.iter().find(|k| {
+            ![fields::PAGE, fields::CURSOR, fields::FULL, fields::CALL].contains(&k.as_str())
+        }) {
+            return Err(bench_runner::unknown(fields::KIND, k));
         }
-        let servers = args.list("servers")?;
+        let servers = args.list(fields::SERVERS)?;
         if let Some(s) = servers.iter().find(|s| !SERVERS.contains(&s.as_str())) {
-            return Err(format!("unknown server '{s}'"));
+            return Err(bench_runner::unknown("server", s));
         }
-        if !servers.iter().any(|s| s == "rmcp") || servers.len() < 2 {
+        if !servers.iter().any(|s| s == fields::RMCP) || servers.len() < 2 {
             return Err("--servers: rmcp and at least one witness".into());
         }
         Ok(Self {
-            output: args.text("output")?.to_owned(),
-            scratch: args.text("scratch")?.to_owned(),
+            output: args.text(fields::OUTPUT)?.to_owned(),
+            scratch: args.text(fields::SCRATCH)?.to_owned(),
             servers,
             meta: format!(
                 r#""_meta":{{"io.modelcontextprotocol/protocolVersion":"{PROTOCOL}","io.modelcontextprotocol/clientCapabilities":{{}}}}"#
             ),
-            transports: args.list("transports")?,
-            catalogues: args.values("tools")?,
+            transports: args.list(fields::TRANSPORTS)?,
+            catalogues: args.values(fields::TOOLS)?,
             kinds,
-            requests: args.value("requests")?,
-            warmup: args.value("warmup")?,
-            page_size: args.value::<u64>("page-size")?.max(1),
-            seed: args.value("seed")?,
-            ttl_ms: args.value("ttl-ms")?,
-            arguments_bytes: args.value("arguments-bytes")?,
-            run: args.value("run")?,
+            requests: args.value(fields::REQUESTS)?,
+            warmup: args.value(fields::WARMUP)?,
+            page_size: args.value::<u64>(fields::PAGE_SIZE_OPTION)?.max(1),
+            seed: args.value(fields::SEED)?,
+            ttl_ms: args.value(fields::TTL_MS)?,
+            arguments_bytes: args.value(fields::ARGUMENTS_BYTES)?,
+            run: args.value(fields::RUN)?,
         })
     }
 
@@ -129,9 +130,9 @@ impl Plan {
         bench_runner::write_json(
             std::path::Path::new(&self.output),
             &json!({
-                "describe": prep_commandes_probe::describe(),
+                fields::DESCRIBE: prep_commandes_probe::describe(),
                 "answers_compared": checks,
-                "series": series.iter().map(Series::to_json).collect::<Vec<_>>(),
+                fields::SERIES: series.iter().map(Series::to_json).collect::<Vec<_>>(),
             }),
         )
     }
@@ -159,7 +160,7 @@ impl Plan {
     /// for `cursor`), for the comparison of the servers.
     fn group(&self, transport: &str, tools: u64, mode: &str) -> Result<Measured, String> {
         let (full, paged): (Vec<String>, Vec<String>) =
-            self.kinds.iter().cloned().partition(|k| k == "full");
+            self.kinds.iter().cloned().partition(|k| k == fields::FULL);
         let mut series = Vec::new();
         let mut first = Vec::new();
         let whole = tools + 1;
@@ -176,20 +177,17 @@ impl Plan {
             let records = records.as_array().ok_or("the server gave no records")?;
             let mut at = 0;
             for (kind, measured) in kinds.iter().zip(timed) {
-                let mut s = Series::new(format!("{transport}/{mode}/{tools}/{kind}"))
-                    .info("transport", json!(transport))
+                let id = series_ids::series_id(transport, mode, tools, kind);
+                let mut s = Series::new(id.clone())
+                    .info(fields::TRANSPORT, json!(transport))
                     .info("mode", json!(mode))
-                    .info("tools", json!(tools))
-                    .info("kind", json!(kind))
-                    .info("page_size", json!(page.min(whole)))
-                    .info("requests_per_sample", json!(measured.per_sample));
+                    .info(fields::TOOLS, json!(tools))
+                    .info(fields::KIND, json!(kind))
+                    .info(fields::PAGE_SIZE, json!(page.min(whole)))
+                    .info(fields::REQUESTS_PER_SAMPLE, json!(measured.per_sample));
                 let count = measured.requests;
                 let mine = records.get(at..at + count).ok_or_else(|| {
-                    format!(
-                        "{transport}/{mode}/{tools}/{kind}: {} records, {} wanted",
-                        records.len(),
-                        at + count
-                    )
+                    format!("{id}: {} records, {} wanted", records.len(), at + count)
                 })?;
                 at += count;
                 let warm = (self.warmup as usize) * measured.per_sample;
@@ -203,14 +201,14 @@ impl Plan {
                     })
                 };
                 s = s
-                    .samples("round_trip_ns", &measured.round_trips)
+                    .samples(fields::ROUND_TRIP_NS, &measured.round_trips)
                     .samples("response_bytes", &measured.response_bytes);
                 for (key, name) in RECORD_SAMPLES {
                     if let Some(values) = summed(key) {
                         s = s.samples(name, &values);
                     }
                 }
-                series.push(s.counter("requests", count as u64));
+                series.push(s.counter(fields::REQUESTS, count as u64));
             }
             if at != records.len() {
                 return Err(format!(
@@ -234,7 +232,7 @@ impl Plan {
         whole: u64,
         first: &mut Answers,
     ) -> Result<Timed, String> {
-        let per_sample = if kind == "cursor" {
+        let per_sample = if kind == fields::CURSOR {
             whole.div_ceil(page) as usize
         } else {
             1
@@ -254,7 +252,7 @@ impl Plan {
             for p in 0..per_sample {
                 let id = link.next_id();
                 let (method, name, body) = match kind {
-                    "call" => (
+                    fields::CALL => (
                         "tools/call",
                         Some(ECHO),
                         format!(
@@ -292,7 +290,7 @@ impl Plan {
                 if n == self.warmup {
                     first.push((format!("{kind} answer {p}"), answer.to_vec()));
                 }
-                if kind == "cursor" {
+                if kind == fields::CURSOR {
                     cursor = next_cursor(head);
                     if cursor.is_none() != (p + 1 == per_sample) {
                         return Err(format!(
@@ -340,7 +338,7 @@ fn next_cursor(answer: &[u8]) -> Option<String> {
 fn result_of(bytes: &[u8]) -> Value {
     serde_json::from_slice::<Value>(bytes)
         .ok()
-        .and_then(|mut v| v.get_mut("result").map(Value::take))
+        .and_then(|mut v| v.get_mut(fields::RESULT).map(Value::take))
         .unwrap_or(Value::Null)
 }
 
@@ -349,7 +347,7 @@ fn result_of(bytes: &[u8]) -> Value {
 /// answers compared (a difference fails the run). The results of `rmcp` are read once, for
 /// every witness.
 fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<Vec<Value>, String> {
-    let Some((_, ours)) = answers.iter().find(|(mode, _)| *mode == "rmcp") else {
+    let Some((_, ours)) = answers.iter().find(|(mode, _)| *mode == fields::RMCP) else {
         return Err(format!("{transport}/{tools}: no answer of rmcp to compare"));
     };
     let ours: Vec<(&str, Value)> = ours
@@ -357,7 +355,7 @@ fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<V
         .map(|(kind, answer)| (kind.as_str(), result_of(answer)))
         .collect();
     let mut out = Vec::new();
-    for (witness, theirs) in answers.iter().filter(|(mode, _)| *mode != "rmcp") {
+    for (witness, theirs) in answers.iter().filter(|(mode, _)| *mode != fields::RMCP) {
         for (kind, result) in &ours {
             let same = theirs
                 .iter()
@@ -369,7 +367,7 @@ fn compare(transport: &str, tools: u64, answers: &[(&str, Answers)]) -> Result<V
                 ));
             }
             out.push(
-                json!({ "transport": transport, "tools": tools, "witness": witness, "answer": kind }),
+                json!({ fields::TRANSPORT: transport, fields::TOOLS: tools, "witness": witness, "answer": kind }),
             );
         }
     }
@@ -420,7 +418,7 @@ impl Link {
             plan.ttl_ms.to_string(),
         ];
         match transport {
-            "stdio" => {
+            fields::STDIO => {
                 let stats = format!(
                     "{}/stats-{}-{mode}-{tools}-{page}.json",
                     plan.scratch,
@@ -439,7 +437,7 @@ impl Link {
                     id: 0,
                 })
             }
-            "http" => {
+            fields::HTTP => {
                 args[0] = "serve-http".into();
                 let server = Spawned::start(&args)?;
                 let address = server
@@ -459,7 +457,7 @@ impl Link {
                     id: 0,
                 })
             }
-            other => Err(format!("unknown transport '{other}'")),
+            other => Err(bench_runner::unknown(fields::TRANSPORT, other)),
         }
     }
 

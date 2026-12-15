@@ -9,8 +9,9 @@
 //! of the workers, once the scheduler stopped: one read then fails the exit
 //! (`stop_on_panic_taken`).
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::Registry;
 use t3dd_settings::commands::{SettingsService, UserSave};
@@ -107,7 +108,10 @@ pub(crate) fn write_pending_user_files(
             |profile| format!("of the profile {profile}"),
         );
         let why = if save.writing {
-            "its write had not ended within engine.stop.user_files_budget_ms"
+            t3dd_base::joined_text!(
+                "its write had not ended within ",
+                StopSettings::USER_FILES_BUDGET_MS_NAME
+            )
         } else {
             "its write failed"
         };
@@ -193,11 +197,7 @@ pub fn stop(
     if let Some(signals) = &service_loop.signals {
         signals.stop_asking();
     }
-    let threads: Vec<DedicatedThread> = threads
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .drain(..)
-        .collect();
+    let threads: Vec<DedicatedThread> = threads.locked().drain(..).collect();
     for thread in &threads {
         thread.request_stop();
     }

@@ -41,6 +41,11 @@
 //! What makes a `Send` value shareable — a lock, a queue, a static, a variable of a thread —
 //! escapes the compiler: a module never keeps its handle there for a system to read.
 //!
+//! A work of the background the module posts (`spawn_background`) is played by the scheduler,
+//! off the frame, and its end comes back to the module at node S3
+//! (`RunningModule::background_done`): the work holds neither this handle nor the outbox, which
+//! are not `Sync`.
+//!
 //! Every thread and every timer it opens carries the name of the module in the tables of the
 //! scheduler: after the stop of the module, or when its prepared value is dropped, the host
 //! closes what it still holds there. A lane closes when the value that holds it drops; a task
@@ -60,15 +65,21 @@ use core::marker::PhantomData;
 use core::sync::atomic::{Ordering, fence};
 use std::sync::Arc;
 
-use t3dd_base::{ModuleName, NanoDuration};
+use t3dd_base::{EngineError, HasErrorCode, ModuleName, NanoDuration};
 use t3dd_settings::ReloadTarget;
 use t3dd_tasks::{
     AttachedThread, Band, CoreOccupancy, DedicatedClass, DedicatedContext, DedicatedSpec,
-    DedicatedThread, Lane, LaneSpec, TaskError, TaskKind, TaskOpener, TaskOwner, TaskPayload,
-    TimerHandle, TimerSpec,
+    DedicatedThread, JobTraits, Lane, LaneSpec, TaskError, TaskKind, TaskOpener, TaskOwner,
+    TaskPayload, TimerHandle, TimerSpec,
 };
 
-use crate::host::ModuleBoard;
+use crate::background::{
+    BackgroundJob, BackgroundTicket, BackgroundWork, OnBoard, PostRefused, names,
+};
+use crate::codes;
+use crate::depot::{LoadingDepot, LoadingDepotIntake, undeclared};
+use crate::host::{ModuleBoard, drop_caught};
+use crate::loading::{LoadingHold, LoadingWatch, hold_twice};
 
 /// What a module opens of the scheduler, under its own name. Clonable and `Send`, never
 /// `Sync`: the module keeps a clone in its prepared value, its running state or one of its
@@ -315,6 +326,247 @@ impl ModuleOpener {
     pub(crate) fn tasks(&self) -> &TaskOpener {
         &self.opener
     }
+
+    /// Posts `work`, a work of the background of `traits` (`docs/design/core.md` amendment 86):
+    /// the scheduler plays it off every image and off the service lot — an indivisible work
+    /// (`JobTraits::indivisible`) never on a frame worker —, and its end comes back at node S3
+    /// (`RunningModule::background_done`), its service asked as it ends. Anywhere out of a step:
+    /// at node S3, on a thread of the module. Two boxes — the work's, made by the module, and the
+    /// job's, made here before the lock of its case —, a lock held for the post alone.
+    ///
+    /// # Errors
+    ///
+    /// `module.background_busy` past `module.background_per_module` works held;
+    /// `task.owner_revoked` once the life of the handle ended — its life ending during the post,
+    /// the work is cancelled —; `task.job_table_full`, `task.blocking_without_worker`,
+    /// `task.stopping`. A work refused is dropped, caught.
+    pub fn spawn_background(
+        &self,
+        work: Box<dyn BackgroundWork>,
+        traits: JobTraits,
+    ) -> Result<BackgroundTicket, EngineError> {
+        let counts = &self.board.counts;
+        let posted = self.post_background(work, traits);
+        let counted = match posted {
+            Ok(_) => &counts.background_posted,
+            Err(_) => &counts.background_refused,
+        };
+        counted.fetch_add(1, Ordering::Relaxed);
+        posted
+    }
+
+    /// The post of `spawn_background`, uncounted.
+    fn post_background(
+        &self,
+        work: Box<dyn BackgroundWork>,
+        traits: JobTraits,
+    ) -> Result<BackgroundTicket, EngineError> {
+        let module = self.life.module;
+        if !self.lives() {
+            drop_caught(&self.board.counts, module, work);
+            return Err(revoked(module, POSTS_BACKGROUND));
+        }
+        let reserved = self
+            .board
+            .shelf_made(self.place)
+            .and_then(|shelf| Some((shelf, shelf.reserve()?)));
+        let Some((shelf, ticket)) = reserved else {
+            drop_caught(&self.board.counts, module, work);
+            return Err(busy(module));
+        };
+        let name = work.name();
+        let now = self.board.background.clock.now();
+        let job = Box::new(BackgroundJob::new(
+            work,
+            Arc::clone(&self.board),
+            (self.place, self.life.instance),
+            ticket,
+        ));
+        let look = OnBoard {
+            board: &self.board,
+            place: self.place,
+        };
+        let posted = shelf.post(
+            ticket,
+            (self.life.instance, name, traits, now),
+            || self.opener.spawn_job(job, traits),
+            (
+                || self.lives(),
+                |job| {
+                    self.opener.cancel_job(job);
+                },
+            ),
+            &look,
+            (
+                || self.board.background_closed(),
+                |ended| self.board.drop_end(module, ended),
+            ),
+        );
+        match posted {
+            Ok(()) => Ok(ticket),
+            Err(PostRefused::Scheduler(error)) => Err(EngineError::new(
+                error.code(),
+                t3dd_base::message!(
+                    "the scheduler refused the work of the background {work} of the module {module}",
+                    work = name,
+                    module = module.0
+                ),
+            )),
+            Err(PostRefused::LifeEnded) => Err(revoked(module, POSTS_BACKGROUND)),
+        }
+    }
+
+    /// Cancels the work of the background of `ticket`, posted by the life of this handle: its
+    /// flag raised — it reads so between two steps —, then its job cancelled in the scheduler — a
+    /// work never begun is let go unplayed, one paused for energy is resumed to see it. Its end
+    /// comes back `Cancelled`, with what it holds, never `Finished`. Whether the ticket was still
+    /// held: false once its end was handed, or for a ticket of another life. Out of a step; the
+    /// lock of its case held for one comparison.
+    pub fn cancel_background(&self, ticket: BackgroundTicket) -> bool {
+        self.board
+            .cancel_background(self.place, ticket, self.life.instance, Some(&self.opener))
+    }
+
+    /// Takes the hold of the window of loading for the life of the handle
+    /// (`docs/design/core.md` amendment 90 point 2 (b)): every window closes only once it says it
+    /// done. One per life: a second is refused while the first is kept. Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_hold_twice` while this life keeps a hold; `task.owner_revoked` once the
+    /// life of the handle ended.
+    pub fn loading_hold(&self) -> Result<LoadingHold, EngineError> {
+        let module = self.life.module;
+        let Some(entry) = self
+            .board
+            .entries
+            .get(self.place)
+            .filter(|entry| entry.lives(self.life.instance))
+        else {
+            return Err(revoked(module, TAKES_LOADING));
+        };
+        let base = self.board.loading.draw_rank();
+        if !entry.loading.take(self.life.instance, base) {
+            return Err(hold_twice(module));
+        }
+        let hold = LoadingHold::new(Arc::clone(&self.board), self.place, self.life.instance);
+        // A life that ended meanwhile: the hold drops, and holds nothing.
+        if !self.lives() {
+            return Err(revoked(module, TAKES_LOADING));
+        }
+        self.board.loading_moved();
+        Ok(hold)
+    }
+
+    /// What the module reads of the window of loading; taking it registers its life to the wakes
+    /// of the window: at each opening and each closing, its service is asked. Out of a step.
+    pub fn loading_watch(&self) -> LoadingWatch {
+        if let Some(entry) = self.board.entries.get(self.place)
+            && self.lives()
+        {
+            entry.loading.watch(self.life.instance);
+        }
+        LoadingWatch::new(Arc::clone(&self.board))
+    }
+
+    /// The posting side of the depot of loading `name`, which the module declared it posts in
+    /// (`ModuleDeclarations::loading_depot_posts`). Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_depot_undeclared` when the module does not declare it.
+    pub fn loading_depot(&self, name: &'static str) -> Result<LoadingDepot, EngineError> {
+        let found = self
+            .board
+            .depots
+            .iter()
+            .enumerate()
+            .filter(|(_, depot)| depot.name == name)
+            .find_map(|(at, depot)| {
+                let poster = depot
+                    .posters
+                    .iter()
+                    .position(|&place| place == self.place)?;
+                Some((at, poster))
+            });
+        let (depot, poster) =
+            found.ok_or_else(|| undeclared(self.life.module, name, "posts in"))?;
+        Ok(LoadingDepot::new(Arc::clone(&self.board), depot, poster))
+    }
+
+    /// The taking side of the depot of loading `name`, which the module declared it takes from
+    /// (`ModuleDeclarations::loading_depot_takes`), for the life of the handle: its values come
+    /// from the installation of that life. Out of a step.
+    ///
+    /// # Errors
+    ///
+    /// `module.loading_depot_undeclared` when the module does not declare it.
+    pub fn loading_depot_intake(
+        &self,
+        name: &'static str,
+    ) -> Result<LoadingDepotIntake, EngineError> {
+        let depot = self
+            .board
+            .depots
+            .iter()
+            .position(|depot| depot.name == name && depot.taker == Some(self.place))
+            .ok_or_else(|| undeclared(self.life.module, name, "takes from"))?;
+        Ok(LoadingDepotIntake::new(
+            Arc::clone(&self.board),
+            depot,
+            self.life.module,
+            self.life.instance,
+        ))
+    }
+
+    /// Opens a window of loading of `kind`, for `reason` (`docs/design/core.md` amendment 90
+    /// point 2 (a)): the module of the scenes at the loading of a level. Its number. Out of a
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// `engine.loading_already_open` while a window is open; `task.owner_revoked` once the life
+    /// of the handle ended.
+    pub fn open_loading(
+        &self,
+        reason: &'static str,
+        kind: t3dd_tasks::WindowKind,
+    ) -> Result<u64, EngineError> {
+        if !self.lives() {
+            return Err(revoked(self.life.module, TAKES_LOADING));
+        }
+        self.board.open_loading(reason, kind)
+    }
+}
+
+/// The refusal of a life of `module` that ended, used to `what`: `task.owner_revoked`.
+fn revoked(module: ModuleName, what: &str) -> EngineError {
+    EngineError::new(
+        TaskError::OwnerRevoked.code(),
+        t3dd_base::message!(
+            "the life of the module {module} ended: it {what}",
+            module = module.0,
+            what = what
+        ),
+    )
+}
+
+/// What a life that ended no longer posts.
+const POSTS_BACKGROUND: &str = "posts no work of the background";
+/// What a life that ended no longer takes.
+const TAKES_LOADING: &str = "takes nothing of the window of loading";
+
+/// The refusal of a post by `module`, every case of its shelf taken: `module.background_busy`.
+fn busy(module: ModuleName) -> EngineError {
+    EngineError::new(
+        codes::BACKGROUND_BUSY,
+        t3dd_base::message!(
+            "the module {module} holds as many background works as {setting} allows",
+            module = module.0,
+            setting = names::BACKGROUND_PER_MODULE;
+            hint = "take the ends at the next service, or raise the setting"
+        ),
+    )
 }
 
 /// What asks the service of one life of a module, and nothing else: it opens nothing and

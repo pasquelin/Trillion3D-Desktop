@@ -48,6 +48,8 @@ pub const RECT_PARTS: usize = 4;
 /// Fixed (format): the two parts of a point of the plane (left, top) or of a size (width,
 /// height).
 pub const PAIR_PARTS: usize = 2;
+/// Fixed (math): the three corners of a triangle.
+pub const TRIANGLE_CORNERS: usize = 3;
 
 /// Fixed (math): one half, in double: the centre of a rectangle of the plane, a length centred
 /// in another by half the room left.

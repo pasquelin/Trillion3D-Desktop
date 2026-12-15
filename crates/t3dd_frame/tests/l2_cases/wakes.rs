@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
@@ -22,7 +23,7 @@ use crate::l2_common::scenarios::{
 };
 use crate::l2_common::{
     ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
-    image_graph, images_made, locked, main_service, spec, wait_for, within, within_alone,
+    image_graph, images_made, main_service, spec, wait_for, within, within_alone,
 };
 
 /// How late a lot of steps may start past its step in these tests: the precision of a park
@@ -49,7 +50,7 @@ fn late_lots(
     if dropped > 0 {
         return Err(format!("time dropped {dropped} times"));
     }
-    let lots = locked(&probe.lots);
+    let lots = probe.lots.locked();
     let mine: Vec<Duration> = lots
         .iter()
         .filter(|lot| lot.track == track)
@@ -259,7 +260,7 @@ fn returned_lot_wakes_the_conductor_in_run() {
         rig.run_until(TEST_WAIT_LIMIT, move || counting.count_of(a) >= 1);
         // The lot of the awaited track came back after 20 ms: it woke the loop, the hook was
         // asked again, and the waiting track played well before the deadline of 250 ms.
-        let first: Option<LotSeen> = locked(&waiting.lots).first().copied();
+        let first: Option<LotSeen> = waiting.lots.locked().first().copied();
         let Some(first) = first else {
             panic!("the waiting track never played");
         };
@@ -286,7 +287,7 @@ fn held_service_sleeps_instead_of_spinning() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
-        let _ = locked(&script.settings).track_born(held, "held");
+        let _ = script.settings.locked().track_born(held, "held");
         rig.hold_at_home(held, main);
         // Three versions for the held track: two fill its mailbox, the third waits on the
         // route; the third lot of service gives a deadline already past.
@@ -294,7 +295,7 @@ fn held_service_sleeps_instead_of_spinning() {
             script.write("trial.track.weight@held", value);
         }
         {
-            let mut dues = locked(&script.dues);
+            let mut dues = script.dues.locked();
             dues.push_back(None);
             dues.push_back(None);
             dues.push_back(Some(Nanos(1)));
@@ -304,7 +305,7 @@ fn held_service_sleeps_instead_of_spinning() {
             rig.ask_service(main);
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert_eq!(locked(&script.lots).len(), 3);
+        assert_eq!(script.lots.locked().len(), 3);
         if let Some(lot) = rig.conductor.track_lot(main) {
             lot.wants_service = false;
         }
@@ -321,7 +322,7 @@ fn held_service_sleeps_instead_of_spinning() {
         let spent = status.tally.cycles - cycles;
         assert!(spent < 200, "{spent} cycles for 20 steps");
         assert!(status.holds.settings_held_back > 0);
-        assert_eq!(locked(&script.lots).len(), 3, "held back all along");
+        assert_eq!(script.lots.locked().len(), 3, "held back all along");
     });
 }
 
@@ -575,7 +576,7 @@ fn the_returns_of_a_long_master_go_back() {
         images.spin_ns.store(30 * MS, Ordering::Release);
         let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
@@ -587,10 +588,10 @@ fn the_returns_of_a_long_master_go_back() {
         rig.ask_service(main);
         let versions = Arc::clone(&script);
         rig.run_until(TEST_WAIT_LIMIT, move || {
-            locked(&versions.versions).len() >= 20
+            versions.versions.locked().len() >= 20
         });
         assert_eq!(
-            locked(&script.versions).len(),
+            script.versions.locked().len(),
             20,
             "every version published"
         );

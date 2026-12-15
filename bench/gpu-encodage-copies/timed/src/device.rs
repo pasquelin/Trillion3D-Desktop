@@ -14,13 +14,23 @@ use t3dd_gpu::{
     AdapterChoice, BackendOptions, BackgroundState, BackgroundSubmit, BackgroundTicket, BufferDesc,
     BufferId, BufferUsage, CommandTape, DeviceOptions, EXTENT_AXES, GpuDevice, GpuError, GpuSystem,
     MemoryKind, PassHeader, PassRecorder, PassRegion, QueueRole, ReadOutcome, ReadSource,
-    ReadbackRing, TextureDesc, TextureFormat, TextureId, TextureUsage, TimelinePoint,
+    ReadbackRing, SubresourceRange, TextureDesc, TextureFormat, TextureId, TextureUsage,
+    TimelinePoint,
 };
 
 /// The account of the objects the shapes make.
 const ACCOUNT: &str = "bench.gpu_copies";
 /// Fixed (structure): the number of the pass of a preparation or a reading, outside an image.
 const OUTSIDE_PASS: u32 = 0;
+/// Fixed (structure): the first level and layer, the only ones of the texture of the rows and of
+/// the output of the surface. Written here rather than taken from `t3dd_gpu`, whose constant of
+/// it a reference built before it would not hold: the program builds against both.
+pub const FIRST_LEVEL: SubresourceRange = SubresourceRange {
+    first_mip: 0,
+    mips: 1,
+    first_layer: 0,
+    layers: 1,
+};
 
 /// A duration of `ms` milliseconds.
 pub fn millis(ms: u64) -> NanoDuration {

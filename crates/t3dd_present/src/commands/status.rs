@@ -32,7 +32,7 @@ impl core::fmt::Debug for PresentState {
 
 /// The resources of the module `present`, for the registry of the types of its world.
 pub(crate) static PRESENT_RESOURCES: ResourceSet = ResourceSet {
-    module: "present",
+    module: crate::MODULE_NAME.0,
     resources: &[PresentState::DECL],
     events: &[],
 };

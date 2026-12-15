@@ -92,9 +92,7 @@ impl TrackAsks {
 mod set {
     use std::sync::Arc;
 
-    use super::super::forms::{
-        EngineEventWords, TrackCloseArgs, TrackCloseResult, TrackOpenArgs, TrackOpenResult,
-    };
+    use super::super::forms::{TrackCloseArgs, TrackCloseResult, TrackOpenArgs, TrackOpenResult};
     use super::TrackAsks;
     use super::codes::{TRACK_ASKS_FULL, TRACK_NAME_TAKEN, TRACK_RATE_OUT_OF_BOUNDS};
     use t3dd_base::{NameKey, Rate, TrackId};
@@ -127,8 +125,15 @@ mod set {
         {
             return Err(CommandError::new(
                 TRACK_RATE_OUT_OF_BOUNDS,
-                t3dd_base::message!("{rate} steps per second lie outside the bounds of frame.sim.rate_hz", rate = rate;
-                    hint = "read the bounds"; hint_command = "setting.describe"),
+                t3dd_base::message!(
+                    t3dd_base::joined_text!(
+                        "{rate} steps per second lie outside the bounds of ",
+                        t3dd_frame::settings::FrameSimSettings::RATE_HZ_NAME
+                    ),
+                    rate = rate;
+                    hint = "read the bounds";
+                    hint_command = "setting.describe"
+                ),
             ));
         }
         let name = match args.name.as_deref() {
@@ -266,12 +271,12 @@ mod set {
     /// The number of the birth `world.track.open` answered; the track born, or `u64::MAX` when
     /// it was refused; the head of the hash of the code of the refusal, 0 when born; then 0.
     #[event_topic(name = "world.track.opened")]
-    pub type Opened = EngineEventWords;
+    pub type Opened;
 
     /// A removal asked by `world.track.close` ended.
     ///
     /// The track; 1 when it is removed, 0 when the removal was refused; the head of the hash of
     /// the code of the refusal, 0 when removed; then 0.
     #[event_topic(name = "world.track.closed")]
-    pub type Closed = EngineEventWords;
+    pub type Closed;
 }

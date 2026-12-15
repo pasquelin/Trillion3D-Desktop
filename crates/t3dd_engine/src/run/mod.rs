@@ -9,6 +9,7 @@
 
 mod births;
 mod costs;
+mod loading;
 mod main_thread;
 mod modules;
 mod pressure;
@@ -566,9 +567,9 @@ impl Drop for LocalEngine {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::PoisonError;
     use std::sync::atomic::Ordering;
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{TestFolder, until_within};
     use t3dd_base::{HostKind, HostProfile};
     use t3dd_command::test_support::interface_person;
@@ -677,7 +678,7 @@ mod tests {
     /// scheduler stops; a second start in the same process finds no former scheduler.
     #[test]
     fn a_refused_start_with_a_conductor_lets_its_scheduler_go() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-refused-start");
         let conductor = ConductorLaunch {
@@ -730,7 +731,7 @@ mod tests {
     #[test]
     fn a_run_after_a_stop_on_a_panic_ends_on_its_own_stop() {
         use crate::engine_commands::StopAsk;
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-second-run");
         let mut engine = engine_of(&launch_in(folder.path(), None));
@@ -852,7 +853,7 @@ mod tests {
     /// between two images"). Bounded in time: a stop held fails the test, it never holds it.
     #[test]
     fn a_host_without_workers_plays_and_stops_on_engine_stop() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         for (case, (arguments, project)) in WITHOUT_WORKERS.into_iter().enumerate() {
             // Removed whatever ends the test.
             let folder = TestFolder::new(&format!("t3dd-without-workers-{case}"));
@@ -931,7 +932,7 @@ mod tests {
         runs: &'static [Option<ExitCause>],
     ) -> StopAfterPanic {
         use crate::engine_commands::StopAsk;
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         // Removed whatever ends the test.
         let folder = TestFolder::new(&format!("t3dd-{name}"));
         let (done, ended) = std::sync::mpsc::channel();
@@ -1157,7 +1158,7 @@ mod tests {
     /// the types of the main world before they are frozen (`core.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_is_declared_before_the_freeze() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let types = main_types_with("declared", &WITH_STOCKED)
             .unwrap_or_else(|error| panic!("the types freeze: {}", crate::error_text(&error)));
         assert!(
@@ -1170,7 +1171,7 @@ mod tests {
     /// refusal naming the module (`core.md` amendment 25 point 194).
     #[test]
     fn a_module_resource_outside_its_domain_is_refused() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let Err(refused) = main_types_with("outside", &WITH_MISPLACED) else {
             panic!("a resource outside the domain of its module is refused");
         };
@@ -1238,7 +1239,7 @@ mod tests {
     /// them again; a second host of the process takes the measure kept, without measuring.
     #[test]
     fn propagation_costs_measured_once_per_topology() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         super::costs::forget_measure();
         let measures = || super::costs::MEASURES.load(Ordering::SeqCst);
         let before = measures();
@@ -1326,7 +1327,7 @@ mod tests {
     /// 2 in play: the measure is made once, handed, and completed by the conductor with the two
     /// workers and the wake calibrated at the start.
     fn measured_once_the_frame_shares_work(first: u32) {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         super::costs::forget_measure();
         let before = super::costs::MEASURES.load(Ordering::SeqCst);
         // A folder of its own for each case, removed whatever ends the test.
@@ -1392,7 +1393,7 @@ mod tests {
     /// resolved values, then the scheduler, which every preparation comes after.
     #[test]
     fn boot_order_holds_with_a_conductor() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         // Removed whatever ends the test.
         let folder = TestFolder::new("t3dd-boot-order");
         let launch = launch_in(folder.path(), None);

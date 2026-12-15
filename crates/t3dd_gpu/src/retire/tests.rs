@@ -5,11 +5,13 @@
 use core::any::Any;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Barrier, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Barrier, Mutex, OnceLock, Weak};
 
 use t3dd_alloc::{AccountsFull, MemoryAccount, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, HasErrorCode, NanoDuration, Nanos, RawHandle};
 use t3dd_collections::{NameError, NameId, intern};
+use t3dd_math::integer::steps_multiple;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
@@ -41,9 +43,7 @@ use crate::memory::kinds::{
 use crate::memory::range_buffer::{PENDING_ALIGN, PENDING_BYTES, RangeBuffer, RangeId, SPAN_BYTES};
 use crate::memory::suballoc::SubAllocator;
 use crate::memory::upload_bytes::UploadBytes;
-use crate::model::capability::{
-    CapabilityProfile, GpuCapabilities, least_common_multiple, widen_limit,
-};
+use crate::model::capability::{CapabilityProfile, GpuCapabilities, step_of_limit};
 use crate::model::error::{GpuError, codes};
 use crate::model::handles::{AdapterId, BindIndex, BufferId, HeapId};
 use crate::model::identity::{AdapterKind, ApiFamily, FloorVerdict, GpuAdapterInfo};
@@ -122,9 +122,9 @@ pub(crate) fn device_with_uploads_on_texel_steps(
     options: &DeviceOptions,
 ) -> GpuDevice {
     let mut profile = texel_steps_profile(steps);
-    let upload = least_common_multiple(
-        widen_limit(profile.limits.upload_align_bytes),
-        widen_limit(profile.limits.buffer_to_texture_align_bytes),
+    let upload = steps_multiple(
+        step_of_limit(profile.limits.upload_align_bytes),
+        step_of_limit(profile.limits.buffer_to_texture_align_bytes),
     );
     profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)
@@ -255,7 +255,7 @@ impl EndLog {
 
     /// What dropped since the last call, in its order, with the thread it dropped on.
     pub(crate) fn taken_with_threads(&self) -> Vec<(&'static str, std::thread::ThreadId)> {
-        core::mem::take(&mut *self.ended.lock().unwrap_or_else(PoisonError::into_inner))
+        core::mem::take(&mut *self.ended.locked())
     }
 
     /// What dropped since the last call, in its order.
@@ -282,8 +282,7 @@ impl Drop for EndNote {
     fn drop(&mut self) {
         self.log
             .ended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .push((self.what, std::thread::current().id()));
     }
 }
@@ -419,10 +418,7 @@ enum ViewHook {
 impl Watch {
     /// Sets `hook` for the next creation of a view.
     fn set_view_hook(&self, hook: ViewHook) {
-        *self
-            .view_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hook);
+        *self.view_hook.locked() = Some(hook);
     }
 
     /// The device watched, while it lives.
@@ -767,7 +763,7 @@ impl SubmitBackend for ProbeDevice {
     ) -> EncodeReport {
         self.encodes.fetch_add(1, Ordering::SeqCst);
         if let Some(passes) = &self.cut_passes {
-            let mut passes = passes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut passes = passes.locked();
             for rank in cuts.ranks() {
                 if let Some(tape) = block.get(widen(*rank)) {
                     passes.push(tape.header().pass);
@@ -883,8 +879,7 @@ impl ObjectBackend for ProbeDevice {
         let hooked = match (&self.watch, request) {
             (Some(watch), CreateRequest::View { desc, .. }) => watch
                 .view_hook
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .locked()
                 .take()
                 .map(|hook| (watch.device(), hook, object_of(desc.resource))),
             _ => None,
@@ -936,21 +931,13 @@ impl ObjectBackend for ProbeDevice {
         {
             device.serve_objects();
         }
-        watch
-            .announced
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(slot);
+        watch.announced.locked().push(slot);
         self.inner.retire(slot)
     }
 
     fn release(&self, slot: NativeSlot) -> Result<Released, NotYet> {
         if let Some(watch) = &self.watch {
-            let announced = watch
-                .announced
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&slot);
+            let announced = watch.announced.locked().contains(&slot);
             if !announced {
                 watch.early.fetch_add(1, Ordering::Relaxed);
             }
@@ -2133,11 +2120,7 @@ fn a_service_point_asked_meanwhile_says_what_waits() {
         .unwrap_or_else(|error| panic!("destroyed: {error}"));
     assert_eq!(device.serve_objects().waiting, 1);
     // While another service point runs, the last count known, never a zero.
-    let running = device
-        .objects
-        .held
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let running = device.objects.held.locked();
     let report = device.serve_objects();
     drop(running);
     assert_eq!((report.released, report.waiting), (0, 1));
@@ -4070,17 +4053,17 @@ fn every_table_fills_to_its_own_bound() {
         Ok(())
     });
     assert_eq!(made, buffers_bound);
-    full(refused, "gpu.objects.max_buffers");
+    full(refused, crate::GpuHandleSettings::MAX_BUFFERS_NAME);
     let (made, refused) = fill(textures_bound, || {
         device.create_texture(&texture_desc(16), None).map(|_| ())
     });
     assert_eq!(made, textures_bound);
-    full(refused, "gpu.objects.max_textures");
+    full(refused, crate::GpuHandleSettings::MAX_TEXTURES_NAME);
     let blocks = device.memory_report().blocks;
     let heap = heap_desc(64 << 10);
     let (made, refused) = fill(heaps_bound, || device.create_heap(&heap).map(|_| ()));
     assert_eq!(made + blocks, heaps_bound);
-    full(refused, "gpu.objects.max_heaps");
+    full(refused, crate::GpuHandleSettings::MAX_HEAPS_NAME);
     let resource = ViewResource::Buffer(buffers[0]);
     let (made, refused) = fill(resource_slots, || {
         device
@@ -4091,12 +4074,12 @@ fn every_table_fills_to_its_own_bound() {
             .map(|_| ())
     });
     assert_eq!(made, resource_slots);
-    full(refused, "gpu.table.resource_slots");
+    full(refused, crate::GpuTableSettings::RESOURCE_SLOTS_NAME);
     let (made, refused) = fill(sampler_slots, || {
         device.create_sampler(&SamplerDesc::default()).map(|_| ())
     });
     assert_eq!(made, sampler_slots);
-    full(refused, "gpu.table.sampler_slots");
+    full(refused, crate::GpuTableSettings::SAMPLER_SLOTS_NAME);
 }
 
 #[test]
@@ -4714,7 +4697,7 @@ fn the_tables_of_names_take_nothing_at_the_opening() {
         matches!(
             refused,
             GpuError::TableFull {
-                setting: "gpu.objects.max_buffers",
+                setting: crate::GpuHandleSettings::MAX_BUFFERS_NAME,
                 ..
             }
         ),

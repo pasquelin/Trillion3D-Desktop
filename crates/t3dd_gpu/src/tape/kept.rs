@@ -1200,7 +1200,7 @@ pub(crate) mod tests {
             &GpuError::TableFull {
                 table: "kept forms",
                 capacity: 1,
-                setting: "gpu.kept.max_tapes",
+                setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
             },
         );
         assert_eq!(

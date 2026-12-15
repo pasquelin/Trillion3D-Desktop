@@ -8,6 +8,7 @@ use t3dd_ecs::EcsError;
 
 use crate::compose::ComposeError;
 use crate::format::SceneError;
+use crate::settings::SceneLoadSettings;
 
 /// The codes of the projection and of the loading.
 pub mod codes {
@@ -149,7 +150,8 @@ impl HasErrorCode for ProjectionError {
 
 impl fmt::Display for ProjectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: ", self.code())?;
+        f.write_str(self.code().as_str())?;
+        f.write_str(t3dd_base::CODE_SEPARATOR)?;
         match self {
             Self::Compose(error) => write!(f, "{error}"),
             Self::Ecs(error) => write!(f, "{error}"),
@@ -165,7 +167,8 @@ impl fmt::Display for ProjectionError {
             Self::MemoryInsufficient { estimate, room } => write!(
                 f,
                 "the loading would reach {estimate} bytes at its peak, past the {room} bytes it \
-                 may take; free memory, or raise scene.load.memory_margin_fraction"
+                 may take; free memory, or raise {setting}",
+                setting = SceneLoadSettings::MEMORY_MARGIN_FRACTION_NAME,
             ),
             Self::AlreadyProjected => write!(
                 f,
@@ -196,8 +199,9 @@ impl fmt::Display for ProjectionError {
             ),
             Self::LoadFailed { errors } => write!(
                 f,
-                "the loading met {errors} errors and scene.load.on_error is fail: nothing is \
-                 applied; repair the document, or set scene.load.on_error to continue"
+                "the loading met {errors} errors and {setting} is fail: nothing is \
+                 applied; repair the document, or set {setting} to continue",
+                setting = SceneLoadSettings::ON_ERROR_NAME,
             ),
         }
     }

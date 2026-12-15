@@ -14,9 +14,10 @@
 
 mod common;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, PoisonError};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::Registry;
 use t3dd_module::PresentModule;
 
@@ -47,7 +48,7 @@ fn count(commands: &Registry) {
         assert!(t3dd_tasks::install_allocation_probe(&COUNTING_ALLOCATOR));
     } else if service == WARM_UP + MEASURED {
         let status = answer(commands, "task.probe.status", "{}");
-        *STATUS.lock().unwrap_or_else(PoisonError::into_inner) = status;
+        *STATUS.locked() = status;
         ask_stop(commands);
     }
 }
@@ -75,13 +76,9 @@ fn no_task_of_an_image_allocates() {
     );
     drop(commands);
     run_to_its_stop(engine);
-    let status = STATUS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| {
-            panic!("task.probe.status was queued, or never called: it must answer at once")
-        });
+    let status = STATUS.locked().take().unwrap_or_else(|| {
+        panic!("task.probe.status was queued, or never called: it must answer at once")
+    });
     let result = &status["result"];
     assert_eq!(result["counting"], true, "{status}");
     assert_eq!(

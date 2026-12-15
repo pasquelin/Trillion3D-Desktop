@@ -1008,7 +1008,7 @@ impl World {
         if self.end_application(true).is_err() {
             t3dd_journal::journal!(
                 error,
-                "ecs",
+                crate::CHANNEL,
                 "world.apply_unfinished: the application a failed step had planned could not end"
             );
         }

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
 use t3dd_alloc::settings::{ArenaPolicy, arena_policy_in_force};
 use t3dd_alloc::{CacheAligned, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
@@ -29,7 +30,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, fraction_of, lock, real_of,
+    WaitedAbsence, WakePolicy, fraction_of, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -225,7 +226,7 @@ impl SchedulerControl {
     /// an application of settings that fails part way reads to know whether the scheduler took
     /// the topology it was given.
     pub fn topology(&self) -> CpuTopology {
-        lock(&self.shared.topology).clone()
+        self.shared.topology.locked().clone()
     }
 
     /// Starts `count` more workers of `family`, in free places, each with its domain and
@@ -272,7 +273,7 @@ impl SchedulerControl {
             }
             let domain = domains.get(rank).copied().unwrap_or(0);
             let placed_on = worker_placement(
-                &lock(&shared.topology),
+                &shared.topology.locked(),
                 plan,
                 resolved.placement,
                 family == Family::Frame,
@@ -303,7 +304,11 @@ impl SchedulerControl {
         }
         if started < count {
             return Err(TaskError::TooManyThreads {
-                places: "the workers (`task.max_participants`)",
+                places: t3dd_base::joined_text!(
+                    "the workers (`",
+                    crate::TaskSettings::MAX_PARTICIPANTS_NAME,
+                    "`)"
+                ),
             });
         }
         Ok(())
@@ -383,7 +388,11 @@ impl SchedulerControl {
             return Err((
                 started,
                 TaskError::TooManyThreads {
-                    places: "the waited workers (`task.waited_workers` at start)",
+                    places: t3dd_base::joined_text!(
+                        "the waited workers (`",
+                        crate::TaskSettings::WAITED_WORKERS_NAME,
+                        "` at start)"
+                    ),
                 },
             ));
         }
@@ -555,8 +564,8 @@ impl SchedulerControl {
         // no reader of these locks is on the path of an image.
         let plan_now = resolved.plan.clone();
         let topology_changed = {
-            let mut plan = lock(&shared.plan);
-            let mut current = lock(&shared.topology);
+            let mut plan = shared.plan.locked();
+            let mut current = shared.topology.locked();
             // Judged as the dry run of `task.topology.reread` judges it, by one comparison: the
             // same machine, wherever it came from; a new source is kept all the same.
             let changed = !current.same_machine(topology);
@@ -568,13 +577,13 @@ impl SchedulerControl {
         };
         // Each setting at its moment (§9): what a thread is made with, at its creation; the classes
         // and the placement at the next rest of each thread; `max_dedicated` and the rest at once.
-        *lock(&shared.creation) = creation_rules(config);
+        *shared.creation.locked() = creation_rules(config);
         // The policy of the arenas: a new one is written in the words the workers read without a
         // lock, under the lock of the writers, and each worker passes it to its arena at its next
         // rest.
         let policy = arena_policy(config);
         {
-            let mut held = lock(&shared.arena_policy);
+            let mut held = shared.arena_policy.locked();
             if *held != policy {
                 *held = policy;
                 shared.arena_words.write(policy);
@@ -1138,7 +1147,7 @@ pub(crate) fn timekeeper_ended(shared: &Shared) {
 /// Unparks the thread that waits for the workers: off the frame, under the ordinary lock of
 /// its handle.
 pub(crate) fn unpark_waiter(shared: &Shared) {
-    if let Some(thread) = lock(&shared.waiter).as_ref() {
+    if let Some(thread) = shared.waiter.locked().as_ref() {
         thread.unpark();
     }
 }
@@ -1148,7 +1157,7 @@ pub(crate) fn unpark_waiter(shared: &Shared) {
 /// what it waits for. Whether it waits: one thread waits at a time, under the ordinary lock of
 /// the place, off the frame.
 fn begin_waiting(shared: &Shared) -> bool {
-    let mut waiter = lock(&shared.waiter);
+    let mut waiter = shared.waiter.locked();
     if shared.waiter_waits.load(Ordering::SeqCst) {
         return false;
     }
@@ -1267,7 +1276,11 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within task.service.start_wait_ms ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does",
+        t3dd_base::joined_text!(
+            "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within ",
+            crate::TaskServiceSettings::START_WAIT_MS_NAME,
+            " ({} ms); the others make it when the machine lets them run, at the class they were born with, or never if it never does"
+        ),
         shared.service_provisioned.load(Ordering::Acquire),
         count,
         bound.0 / t3dd_base::NS_PER_MS
@@ -1291,7 +1304,11 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     t3dd_journal::journal!(
         warn,
         "task",
-        "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within task.service.start_wait_ms ({} ms); until they do, the work a person waits for may go to the workers of service, at their class",
+        t3dd_base::joined_text!(
+            "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within ",
+            crate::TaskServiceSettings::START_WAIT_MS_NAME,
+            " ({} ms); until they do, the work a person waits for may go to the workers of service, at their class"
+        ),
         shared.waited_entered.load(Ordering::Acquire),
         wanted(),
         shared.rules.service_wait.0 / t3dd_base::NS_PER_MS
@@ -1458,6 +1475,8 @@ impl Scheduler {
                     crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
                 ),
                 waited_shelf_slots(&jobs, boxed_slots),
+                // One token per place of the table of the jobs at a time: never full.
+                NonZeroUsize::new(jobs.place_count()).unwrap_or(NonZeroUsize::MIN),
             ),
             pool: TaskPool::new(
                 per_place(
@@ -1725,7 +1744,7 @@ impl Scheduler {
             // calibration of the spinning ended, never with it.
             shared.throttle.ask_measure(shared);
         } else if shared.throttle.measure_needed(shared) {
-            let wanted = level_ratio_participants(&lock(&shared.topology)).count;
+            let wanted = level_ratio_participants(&shared.topology.locked()).count;
             let joining = t3dd_base::noise::saturated_u32(joining + 1);
             // This thread reads the measure itself: never a worker of a low class kept off the
             // cores of a loaded machine, which would hold the start.
@@ -2029,7 +2048,8 @@ impl Scheduler {
         crate::timer::disarm_timer(&self.shared, timer, None)
     }
 
-    /// Changes the period of a timer, from its next due on. Whether it is armed.
+    /// Changes the period of a timer, from its next due on. Whether it is armed; refused once
+    /// the stop is written.
     pub fn retime_timer(&self, timer: TimerHandle, period: NanoDuration) -> bool {
         crate::timer::retime_timer(&self.shared, timer, period, None)
     }
@@ -2314,7 +2334,7 @@ fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
             .find(|(slot, left)| !**left && holds_worker(slot) && slot.life_held())
             .map(|(slot, _)| &slot.life);
         match held {
-            Some(life) => drop(lock(life)),
+            Some(life) => drop(life.locked()),
             None => std::thread::park(),
         }
     }
@@ -2360,6 +2380,15 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
+    // Without a worker of service, the indivisible steps posted during the run are an attached
+    // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
+    // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
+    if before == Ok(1)
+        && shared.family_size(Family::Service) == 0
+        && !shared.globals.is_empty(Shelf::Indivisible)
+    {
+        notify(shared, Family::Service, 0);
+    }
 }
 
 /// The timer slack of the calling thread (frame.md §3.16): under Linux and Android, by
@@ -2388,6 +2417,7 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
@@ -2397,7 +2427,7 @@ mod tests {
     use crate::participant::test_waits::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
-        TaskContext, TaskError, lock,
+        TaskContext, TaskError,
     };
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
@@ -2571,7 +2601,7 @@ mod tests {
         config.peripheral_class = ThreadClass::Economy;
         config.peripheral_clock_class = ThreadClass::Critical;
         let scheduler = quiet(&config);
-        let classes = lock(&scheduler.shared.creation).dedicated_classes;
+        let classes = scheduler.shared.creation.locked().dedicated_classes;
         assert_eq!(classes[DedicatedRole::Service.index()], ThreadClass::Prompt);
         assert_eq!(
             classes[DedicatedRole::Peripheral { clock: false }.index()],
@@ -2594,7 +2624,7 @@ mod tests {
         config.stack_bytes_peripheral = stack(2);
         config.stack_bytes_peripheral_clock = stack(4);
         let scheduler = quiet(&config);
-        let stacks = lock(&scheduler.shared.creation).dedicated_stacks;
+        let stacks = scheduler.shared.creation.locked().dedicated_stacks;
         assert_eq!(stacks[DedicatedRole::Service.index()], stack(1));
         assert_eq!(
             stacks[DedicatedRole::Peripheral { clock: false }.index()],
@@ -2645,7 +2675,9 @@ mod tests {
         let (default, _) = threads_held(crate::commands::TaskThreadsSettings::PER_PLACE_DEFAULT);
         assert!(one < default && default < more, "{one} {default} {more}");
         assert!(
-            refused.to_string().contains("task.threads.per_place"),
+            refused
+                .to_string()
+                .contains(crate::TaskThreadsSettings::PER_PLACE_NAME),
             "{refused}"
         );
     }
@@ -3057,9 +3089,9 @@ mod tests {
         match super::resolve_judged(&config, &config.worker_rules, &topology, 0, u32::MAX, None) {
             Err(TaskError::SettingsRefused { settings, .. }) => {
                 for key in [
-                    "task.frame_workers",
-                    "task.service_workers",
-                    "task.max_participants",
+                    TaskSettings::FRAME_WORKERS_NAME,
+                    TaskSettings::SERVICE_WORKERS_NAME,
+                    TaskSettings::MAX_PARTICIPANTS_NAME,
                 ] {
                     assert!(settings.contains(&key), "{settings:?}");
                 }

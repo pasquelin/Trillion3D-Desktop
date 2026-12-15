@@ -6,8 +6,9 @@
 //! each pass. Each test has a fixed bound.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use super::common::{
@@ -183,7 +184,7 @@ impl ModuleDefinition for Lingering {
                     &mut || watched.load(Ordering::Acquire),
                 );
                 std::thread::sleep(THREAD_LINGERS);
-                *LINGER_END.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
+                *LINGER_END.locked() = Some(Instant::now());
                 LINGER_ENDED.fetch_add(1, Ordering::AcqRel);
             }),
         )?;
@@ -259,10 +260,7 @@ fn a_switch_on_waiting_for_an_earlier_thread_costs_no_spin() -> Outcome {
     );
     // The thread ran at least `THREAD_LINGERS` after the stop, longer on a loaded machine: the
     // looks until its end, plus two, and the preparation posted then its outcome.
-    let ended = LINGER_END
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .ok_or("the thread ended")?;
+    let ended = LINGER_END.locked().ok_or("the thread ended")?;
     let ran = ended.saturating_duration_since(waited).max(THREAD_LINGERS);
     let looks = ran.as_nanos() / u128::from(STEP.0);
     let most = usize::try_from(looks).unwrap_or(usize::MAX) + 2 + 2;

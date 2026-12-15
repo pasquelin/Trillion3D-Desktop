@@ -15,13 +15,12 @@
 
 use core::fmt::{self, Write};
 
-use t3dd_base::TimecodeFormat;
+use t3dd_base::{Fnv, TimecodeFormat};
 
 use crate::desc::{
     EXACT_JSON_INTEGER, FieldDesc, NumericRange, TimecodeFormatSource, TypeDesc, TypeKind,
     ValueKind, VariantDesc,
 };
-use crate::shape::Fnv;
 use crate::texts::EditorDisplay;
 
 /// Fixed (format): the version of the form of the catalog, written in it and mixed into its

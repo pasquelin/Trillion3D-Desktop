@@ -46,8 +46,8 @@ use core::time::Duration;
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::Fnv;
 use t3dd_collections::{NameId, intern};
-use t3dd_reflect::shape::Fnv;
 
 use crate::backend::BackendOptions;
 use crate::backend::DeviceOptions;

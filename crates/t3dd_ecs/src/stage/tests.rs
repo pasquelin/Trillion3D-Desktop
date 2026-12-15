@@ -789,7 +789,7 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     assert!(matches!(
         world.require_log_window(LogReaderId("unit.widest"), widest.saturating_add(1)),
         Err(EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             ..
         })
     ));

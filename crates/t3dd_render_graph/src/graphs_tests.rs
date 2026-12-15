@@ -1,0 +1,2116 @@
+//! The tests of the outputs and their point of service on the reference backend
+//! (`docs/design/render-graph.md` §3.3, §3.7, §3.9, §3.10, §12), each named by the fault it
+//! catches.
+
+use core::num::NonZeroUsize;
+use core::sync::atomic::AtomicU64;
+use std::sync::Arc;
+
+use t3dd_base::ModuleName;
+use t3dd_base::test_support::name_key;
+use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
+
+use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
+use crate::declare::{
+    ContributionId, DeclaredResource, DeclaredTextureDesc, Extent, ImportedTexture, PassSet,
+    PassSetBuilder, ReadStage, Use,
+};
+use crate::graphs::{GraphSettings, RenderGraphs, RenderOutputId};
+use crate::image::PlanSwitches;
+use crate::nodes_tests::{Clear, Hooks, Log, reference, run_once, target};
+use crate::output::OutputDesc;
+use crate::version::VersionCell;
+
+/// Fixed (test): the alignment of the footprints of the tests, past any API's.
+const ALIGN: u64 = 1 << 16;
+/// Fixed (test): the factor of the footprints of the tests over the texels: generous, so that a
+/// resource placed in an arena never meets the next one on any backend.
+const ROOM: u64 = 4;
+
+/// Footprints past what any backend asks.
+struct Generous;
+
+impl FootprintSource for Generous {
+    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+        let bytes = match *shape {
+            ResourceShape::Texture {
+                extent,
+                mips,
+                layers,
+                samples,
+                format,
+                ..
+            } => {
+                u64::from(extent[0])
+                    * u64::from(extent[1])
+                    * u64::from(mips * layers * samples)
+                    * format.texel_bytes()
+            }
+            ResourceShape::Buffer { bytes } => bytes,
+        };
+        Footprint {
+            bytes: (bytes * ROOM).div_ceil(ALIGN) * ALIGN,
+            align: ALIGN,
+        }
+    }
+}
+
+/// The settings of the tests.
+fn settings() -> GraphSettings {
+    GraphSettings {
+        order: OrderMode::Memory,
+        alias: true,
+        cuts: None,
+        arena: None,
+        headroom_permille: 125,
+        warn_permille: 250,
+        switches: PlanSwitches {
+            skip_unchanged: true,
+            kept: true,
+            split: true,
+        },
+        limit_passes: 64,
+        limit_resources: 64,
+        timing: true,
+        unused_window_ns: 1_000,
+        shrink_after_ns: 1_000,
+        release_after_ns: 1_000,
+        neutral_buffer_bytes: 256,
+        timing_images: 8,
+    }
+}
+
+/// The outputs of the tests, their contributions through a queue of `places`.
+pub(crate) fn graphs(places: usize) -> RenderGraphs {
+    RenderGraphs::new(
+        ModuleName("render_graph"),
+        settings(),
+        NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    )
+}
+
+/// A scene drawn into a transient of the output's extent, copied into the window: two passes.
+pub(crate) fn contribution(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// An output of `name` of `extent` on `device`.
+pub(crate) fn open(
+    graphs: &mut RenderGraphs,
+    device: &Arc<GpuDevice>,
+    name: &str,
+    extent: [u32; 2],
+    log: &Log,
+) -> RenderOutputId {
+    graphs
+        .open_output(
+            OutputDesc {
+                name: name_key(name),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent,
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"))
+}
+
+/// Opened, a contribution deposited, served: a graph of the image ready, which runs and records
+/// both passes; served again without change, nothing compiles. Fault seen failing: the key of
+/// shape made of the number of the service, a form compiled at each service.
+#[test]
+fn shape_unchanged_compiles_nothing() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [32, 32], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(
+        graphs.serve(&compiler, 0).compiled,
+        1,
+        "{:?}",
+        graphs.failure(id)
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 0).compiled,
+        0,
+        "an unchanged shape compiles nothing"
+    );
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph of the image"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(
+        log.lock().map(|said| said.clone()).unwrap_or_default(),
+        ["head", "record", "record", "lock", "notice"]
+    );
+}
+
+/// An extent that moves under the capacity compiles nothing; one past it compiles a form of a
+/// larger capacity. Fault seen failing: the capacity compared to the extent of the last form,
+/// every glide compiled again.
+#[test]
+fn extent_change_under_capacity_never_recompiles() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [64, 64], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 500))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([40, 70]);
+    assert_eq!(
+        graphs.serve(&compiler, 0).compiled,
+        0,
+        "under the headroom of an eighth"
+    );
+    extent.write([200, 64]);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "past the capacity");
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(
+        capacity[0] >= 200,
+        "the new capacity holds the extent: {capacity:?}"
+    );
+}
+
+/// A full queue gives the contribution back, at once. Fault seen failing: a deposit that waits
+/// for a place.
+#[test]
+fn contributions_never_wait() {
+    let (_scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(1);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert!(
+        sink.deposit(id, contribution(&device, &log, 1_000))
+            .is_err(),
+        "the second comes back"
+    );
+}
+
+/// Without an output, a point of service compiles nothing and allocates nothing. Fault seen
+/// failing: a table of the outputs rebuilt at each service.
+#[test]
+fn render_graph_without_outputs_costs_nothing() {
+    let (scheduler, _device) = reference();
+    let mut graphs = graphs(4);
+    let compiler = scheduler.graph_compiler();
+    let _ = graphs.serve(&compiler, 0);
+    let counted = allocation_counter::measure(|| {
+        let report = graphs.serve(&compiler, 0);
+        assert_eq!(report.compiled, 0);
+    });
+    assert_eq!(counted.count_total, 0);
+}
+
+/// A second output whose transients need more than the arena of the device holds makes it
+/// anew; the first output is bound again on it at the next service, its kept tapes given up
+/// with its old form. Fault seen failing: the first output left on the heap given back.
+#[test]
+fn arena_change_drops_the_kept_tapes_of_its_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let small = open(&mut graphs, &device, "small", [16, 16], &log);
+    let large = open(&mut graphs, &device, "large", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(small, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    let before = graphs.image(small).map(|image| Arc::as_ptr(&image));
+    assert!(
+        graphs
+            .sink()
+            .deposit(large, contribution(&device, &log, 4_000))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler, 0);
+    assert_eq!(report.arenas, 1, "the arena grows for the large output");
+    let report = graphs.serve(&compiler, 0);
+    assert_eq!(
+        report.compiled, 1,
+        "the small output is bound again on the new arena"
+    );
+    let after = graphs.image(small).map(|image| Arc::as_ptr(&image));
+    assert_ne!(
+        before, after,
+        "a new form, without the kept tapes of the old one"
+    );
+}
+
+/// The thread of the test, a participant of `scheduler`.
+fn attach(scheduler: &Scheduler) -> t3dd_tasks::AttachedThread {
+    scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        .unwrap_or_else(|error| panic!("attached: {error}"))
+}
+
+/// Installs `graph` on `scheduler`: its slot.
+fn install(scheduler: &Scheduler, graph: t3dd_tasks::BoundGraph) -> t3dd_tasks::GraphSlot {
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    if let Err(refused) = scheduler.install_graph(slot, graph) {
+        panic!("installed: {}", refused.error);
+    }
+    slot
+}
+
+/// A capacity larger than a new form would take is kept for `shrink_after_ms`, then a smaller
+/// form gives the memory back. Fault seen failing: a capacity never made smaller, the memory of a
+/// window shrunk kept for its whole life.
+#[test]
+fn a_capacity_too_large_shrinks_after_its_wait() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [200, 200], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([64, 64]);
+    assert_eq!(
+        graphs.serve(&compiler, 10).compiled,
+        0,
+        "kept during its wait"
+    );
+    assert!(
+        graphs.next_due().is_some(),
+        "the module asks to be served after the wait"
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 2_000).compiled,
+        1,
+        "made smaller after it"
+    );
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(capacity[0] < 200, "{capacity:?}");
+}
+
+/// An arena that no form needs any more is given back after `release_after_ms`. Fault seen
+/// failing: the heaps of a closed window held until the module stops.
+#[test]
+fn an_arena_without_forms_is_given_back_after_its_wait() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [32, 32], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    assert!(graphs.close_output(id).is_ok());
+    assert_eq!(
+        graphs.serve(&compiler, 10).arenas_released,
+        0,
+        "kept during its wait"
+    );
+    assert_eq!(graphs.serve(&compiler, 5_000).arenas_released, 1);
+}
+
+/// What a pass of a second contribution saw of the tokens it was given.
+#[derive(Default)]
+struct Seen {
+    /// The index `bind` gave for the token of the other contribution.
+    foreign_index: AtomicU64,
+    /// Whether the block of the other contribution resolved.
+    foreign_block: AtomicU64,
+    /// The texture its own token names.
+    own_texture: std::sync::Mutex<Option<t3dd_gpu::TextureId>>,
+}
+
+/// A pass that binds a token and a block of another contribution, and asks the texture of its
+/// own token.
+struct Foreign {
+    foreign: crate::declare::UseToken,
+    block: crate::declare::ImageBlockId,
+    own: crate::declare::UseToken,
+    seen: Arc<Seen>,
+}
+
+impl crate::record::PassRecord for Foreign {
+    fn record(
+        &self,
+        ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        use core::sync::atomic::Ordering;
+        self.seen
+            .foreign_index
+            .store(u64::from(ctx.bind(self.foreign).0), Ordering::Relaxed);
+        self.seen.foreign_block.store(
+            u64::from(ctx.image_block(self.block).is_some()),
+            Ordering::Relaxed,
+        );
+        if let Ok(mut texture) = self.seen.own_texture.lock() {
+            *texture = ctx.texture(self.own);
+        }
+        Ok(())
+    }
+}
+
+/// A token and an image block of another contribution, of the same ranks as the pass's own,
+/// resolve to nothing in it, each refusal counted; its own token names its texture of the card,
+/// for a copy. The neutral index the refusal gives is a texture of its own, never one of the
+/// form. Fault seen failing: the token of the other contribution resolved by its ranks alone,
+/// the pass reading a resource it never declared; the neutral index the first texture of the form.
+#[test]
+fn a_token_of_another_contribution_resolves_to_nothing() {
+    use core::sync::atomic::Ordering;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let import = |builder: &mut PassSetBuilder| {
+        builder.import_texture(
+            name_key("window"),
+            ImportedTexture::Fixed {
+                texture,
+                version: VersionCell::new(),
+            },
+            Use::Undefined,
+            Use::Sampled(ReadStage::Fragment),
+        )
+    };
+    let mut first = PassSetBuilder::new(ContributionId(1), 0);
+    let out = import(&mut first);
+    let block = first.image_block(name_key("first_block"), 16);
+    let mut pass = first.pass(name_key("first"));
+    let foreign = pass
+        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let first = first
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let mut second = PassSetBuilder::new(ContributionId(2), 1);
+    let scene = second.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let view = second.texture(
+        name_key("view"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    assert!(
+        second
+            .export_texture(view, Use::Sampled(ReadStage::Fragment))
+            .is_ok()
+    );
+    // A block of its own at the rank of the other's: the rank alone would resolve.
+    second.image_block(name_key("second_block"), 16);
+    let seen = Arc::new(Seen::default());
+    let mut pass = second.pass(name_key("second"));
+    let own = pass
+        .color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.color(view, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Foreign {
+        foreign,
+        block,
+        own,
+        seen: Arc::clone(&seen),
+    }));
+    let mut show = second.pass(name_key("show"));
+    show.sample(scene, ReadStage::Fragment, None);
+    show.color(view, LoadAction::Load, StoreAction::Store);
+    show.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let second = second
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, first).is_ok());
+    assert!(sink.deposit(id, second).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(
+        graphs.serve(&compiler, 0).compiled,
+        1,
+        "{:?}",
+        graphs.failure(id)
+    );
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph of the image"));
+    let image = graphs
+        .image(id)
+        .unwrap_or_else(|| panic!("the image of the output"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let neutral = image.neutral();
+    assert_eq!(
+        seen.foreign_index.load(Ordering::Relaxed),
+        u64::from(neutral.texture_index.0),
+        "the neutral index"
+    );
+    assert_eq!(seen.foreign_block.load(Ordering::Relaxed), 0);
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 2);
+    let named = seen
+        .own_texture
+        .lock()
+        .map(|texture| *texture)
+        .ok()
+        .flatten();
+    assert!(named.is_some(), "its own token names its texture");
+    assert_ne!(named, Some(texture), "the scene, not the window");
+    for position in 0..image.form().passes.len() {
+        let case = image
+            .bound()
+            .case(position, 0)
+            .unwrap_or_else(|| panic!("the case of the pass"));
+        assert!(
+            case.bound.iter().all(|bound| match bound {
+                crate::record::Bound::Texture { index, .. }
+                | crate::record::Bound::Buffer { index, .. } =>
+                    *index != neutral.texture_index && *index != neutral.buffer_index,
+            }),
+            "the neutral objects are none of the form's"
+        );
+    }
+}
+
+/// The objects of the card of the tests' account the device holds and does not retire.
+fn live(device: &GpuDevice) -> usize {
+    let account = t3dd_alloc::declare_account("render_graph.tests")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let mut out = Vec::new();
+    let mut cursor = 0;
+    let mut count = 0;
+    loop {
+        let next = device.resource_list(None, Some(account), cursor, 64, &mut out);
+        count += out.iter().filter(|entry| !entry.retiring).count();
+        match next {
+            Some(next) => cursor = next,
+            None => return count,
+        }
+    }
+}
+
+/// The nodes of an owner that refuse to be placed once `broken`: a head ordered after a node
+/// that is not.
+struct Breaking {
+    log: Log,
+    broken: Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl crate::output::OutputHooks for Breaking {
+    fn head(&self) -> Vec<t3dd_tasks::NodeSpec> {
+        let mut nodes = Hooks(Arc::clone(&self.log)).head();
+        if self.broken.load(core::sync::atomic::Ordering::Relaxed) {
+            for node in &mut nodes {
+                node.order
+                    .push(t3dd_tasks::OrderConstraint::After(usize::MAX));
+            }
+        }
+        nodes
+    }
+
+    fn before_submit(&self) -> Option<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).before_submit()
+    }
+
+    fn after_submit(&self) -> Vec<t3dd_tasks::NodeSpec> {
+        Hooks(Arc::clone(&self.log)).after_submit()
+    }
+}
+
+/// An output of `name` on `device` whose nodes refuse to be placed once `broken`.
+fn open_breaking(
+    graphs: &mut RenderGraphs,
+    device: &Arc<GpuDevice>,
+    name: &str,
+    log: &Log,
+    broken: &Arc<core::sync::atomic::AtomicBool>,
+) -> RenderOutputId {
+    graphs
+        .open_output(
+            OutputDesc {
+                name: name_key(name),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Breaking {
+                log: Arc::clone(log),
+                broken: Arc::clone(broken),
+            }),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"))
+}
+
+/// A form refused after its objects were made gives them back, by the code of what refused it;
+/// refused again on a later arena, it is tried once, not at each service. Fault seen failing: the
+/// objects of a refused form held for the life of the module; a refusal tried and said at every
+/// point of service, under the code of an unknown output.
+#[test]
+fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let broken = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let mut graphs = graphs(4);
+    let id = open_breaking(&mut graphs, &device, "window", &log, &broken);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let before = live(&device);
+    broken.store(true, core::sync::atomic::Ordering::Relaxed);
+    // A larger output grows the arena: the first is bound again, and refused.
+    let large = open(&mut graphs, &device, "large", [16, 16], &log);
+    assert!(
+        graphs
+            .sink()
+            .deposit(large, contribution(&device, &log, 4_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let report = graphs.serve(&compiler, 0);
+    assert_eq!(report.failed, 1, "the rebinding refused");
+    let failure = graphs.failure(id);
+    assert!(
+        matches!(failure, Some(crate::RenderGraphError::Refused { .. })),
+        "{failure:?}"
+    );
+    let _ = graphs.take_ready_graph(large);
+    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
+    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
+    let after = live(&device);
+    // The large output made its own objects: only those, and the arena it grew, are more.
+    let image = graphs
+        .image(large)
+        .unwrap_or_else(|| panic!("the large output"));
+    let made_by_large = image.form().resources.len();
+    assert!(
+        after <= before + made_by_large + 1,
+        "before {before}, after {after}: the refused form gave its objects back"
+    );
+}
+
+/// The objects of a form replaced stay until the owner takes the new graph, then go. Fault seen
+/// failing: the objects of the form in place destroyed at the compilation, its graph, still in
+/// the stage, recording on handles gone.
+#[test]
+fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let scene = first
+        .bound()
+        .case(0, 0)
+        .and_then(|case| {
+            case.bound.iter().find_map(|bound| match bound {
+                crate::record::Bound::Texture { texture, .. } => Some(*texture),
+                crate::record::Bound::Buffer { .. } => None,
+            })
+        })
+        .unwrap_or_else(|| panic!("the scene"));
+    let alive = |device: &GpuDevice| {
+        device
+            .resource(t3dd_gpu::DeviceObject::Texture(scene))
+            .is_some_and(|entry| !entry.retiring)
+    };
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(alive(&device), "kept while the old graph is in the stage");
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert!(!alive(&device), "given back once the new graph is taken");
+}
+
+/// An output whose arena is its own keeps its heaps from one point of service to the next: no
+/// form compiled again at each. Fault seen failing: the heaps of the output made anew at each
+/// service, the arena of the device raised, every output compiled again forever.
+#[test]
+fn an_arena_of_its_own_compiles_once() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    );
+    let one = open(&mut graphs, &device, "one", [16, 16], &log);
+    let two = open(&mut graphs, &device, "two", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    for id in [one, two] {
+        assert!(
+            graphs
+                .sink()
+                .deposit(id, contribution(&device, &log, 1_000))
+                .is_ok()
+        );
+    }
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    for _ in 0..3 {
+        assert_eq!(graphs.serve(&compiler, 0).compiled, 0);
+    }
+}
+
+/// Withdrawing every contribution stops the form: an empty one replaces it, and the arena no
+/// form needs is given back after its wait. A withdrawal on a full queue comes back. Fault seen
+/// failing: the last form left running after its contributions went, its arena held.
+#[test]
+fn withdrawing_every_contribution_stops_the_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(1);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(
+        sink.withdraw(id, ContributionId(1)),
+        Err(ContributionId(1)),
+        "the queue is full"
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(sink.withdraw(id, ContributionId(1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "an empty form");
+    let passes = graphs.image(id).map(|image| image.form().passes.len());
+    assert_eq!(passes, Some(0));
+    // The arena waits for the owner to take the empty graph: the old one still uses it.
+    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 0);
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(graphs.serve(&compiler, 10).arenas_released, 0);
+    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 1);
+}
+
+/// A setting read by each image changes no form; one that changes the shape compiles again.
+/// Fault seen failing: every setting compiled every output again.
+#[test]
+fn a_setting_compiles_again_only_what_it_changes() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let mut changed = settings();
+    changed.switches.kept = false;
+    changed.switches.skip_unchanged = false;
+    changed.shrink_after_ns = 7;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 0, "read by each image");
+    changed.order = OrderMode::Declared;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "a change of shape");
+}
+
+/// A clear of the window, then an optional glow drawn over it, both stamped `stamp`.
+pub(crate) fn with_glow(device: &GpuDevice, log: &Log, stamp: u64) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(stamp)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("glow"));
+    pass.color(out, LoadAction::Load, StoreAction::Store);
+    pass.optional();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(stamp)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// An optional pass switched off stays off in the forms compiled after; switching it again to
+/// the same state changes nothing. Fault seen failing: the switch kept in the image of a form, a
+/// recompilation switching the pass on again.
+#[test]
+fn a_pass_switched_off_stays_off_across_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
+    assert_eq!(
+        graphs.switch(id, name_key("glow"), true),
+        Ok(false),
+        "nothing to change"
+    );
+    assert!(matches!(
+        graphs.switch(id, name_key("clear"), true),
+        Err(crate::RenderGraphError::NotOptional { .. })
+    ));
+    assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(
+        graphs.switch(id, name_key("glow"), true),
+        Ok(false),
+        "still off in the new form"
+    );
+}
+
+/// The passes skipped are said again from zero with a new form. Fault seen failing: the count
+/// said of the old form kept, the skips of the new one never said until they passed it.
+#[test]
+fn the_skips_said_start_again_with_a_new_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let mut run = |graphs: &mut RenderGraphs, images: usize| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+        for _ in 0..images {
+            run_once(&mut me, slot);
+        }
+    };
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
+    run(&mut graphs, 3);
+    let _ = graphs.serve(&compiler, 0);
+    let _: Vec<_> = graphs.take_said().collect();
+    assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    let _: Vec<_> = graphs.take_said().collect();
+    run(&mut graphs, 1);
+    let _ = graphs.serve(&compiler, 0);
+    let said: Vec<_> = graphs.take_said().collect();
+    assert!(
+        said.iter()
+            .any(|said| matches!(said, crate::graphs::Said::Skipped { .. })),
+        "{said:?}"
+    );
+}
+
+/// A use never bound by the recordings of its pass is said once the window of the watch passed.
+/// Fault seen failing: `render_graph.unused.window_ms` declared and read by nothing.
+#[test]
+fn a_use_never_bound_is_said_after_its_window() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let _: Vec<_> = graphs.take_said().collect();
+    let _ = graphs.serve(&compiler, 500);
+    assert!(
+        !graphs
+            .take_said()
+            .any(|said| matches!(said, crate::graphs::Said::Unused { .. })),
+        "within its window"
+    );
+    let _ = graphs.serve(&compiler, 2_000);
+    let unused = graphs
+        .take_said()
+        .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+        .count();
+    assert!(unused > 0, "the uses the tests' passes never bind");
+    let _ = graphs.serve(&compiler, 4_000);
+    assert!(
+        !graphs
+            .take_said()
+            .any(|said| matches!(said, crate::graphs::Said::Unused { .. })),
+        "said once"
+    );
+}
+
+/// The end of the module gives back every object and every heap it made: nothing of its account
+/// is left on the card. A line of policy forced for a device without an output is refused.
+/// Fault seen failing: the state dropped with its forms, its heaps and its neutral texture held
+/// by the card for its whole life.
+#[test]
+fn the_end_of_the_module_gives_everything_back() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let before = live(&device);
+    let mut graphs = graphs(4);
+    assert!(
+        graphs
+            .force_policy(
+                device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("{error}"))
+                    .group(),
+                crate::graphs::PolicyLine::Cuts(None)
+            )
+            .is_err(),
+        "no output on the device"
+    );
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let made = live(&device);
+    assert!(made > before);
+    drop(graphs);
+    // The window of the tests is the one object left: it is the owner's, never the graph's.
+    assert_eq!(live(&device), before + 1);
+}
+
+/// An output is found by its text without a text made: its slot and its generation read from it.
+/// Fault seen failing: a text made for each output compared, at each command.
+#[test]
+fn an_output_is_found_by_its_text() {
+    let (_scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    assert!(id.is_text(&id.to_text()));
+    for wrong in [
+        "", "v", "0", "0v", "x1", "0v99", "99v1", "0v1v1", "+0v1", "00v1", "0v01", " 0v1", "0v+1",
+    ] {
+        assert!(!id.is_text(wrong) || wrong == id.to_text(), "{wrong}");
+    }
+}
+
+/// The heaps of the tests' account the device holds and does not retire.
+fn live_heaps(device: &GpuDevice) -> usize {
+    let account = t3dd_alloc::declare_account("render_graph.tests")
+        .unwrap_or_else(|error| panic!("an account: {error:?}"));
+    let mut out = Vec::new();
+    let _ = device.resource_list(
+        Some(t3dd_gpu::ResourceSort::Heap),
+        Some(account),
+        0,
+        64,
+        &mut out,
+    );
+    out.iter().filter(|entry| !entry.retiring).count()
+}
+
+/// The heaps an arena replaced stay while an output whose new form needs no arena has not taken
+/// its graph: its old graph, still in the stage, places its objects in them. Fault seen failing:
+/// only the outputs whose new form holds the arena counted, the heaps of the old graph given
+/// back under it.
+#[test]
+fn replaced_heaps_wait_for_every_output_between_two_forms() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert_eq!(live_heaps(&device), 1);
+    // A new form without transients, not taken: the old graph still places its scene.
+    assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(graphs.trim() > 0);
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(live_heaps(&device), 1, "kept under the old graph");
+    assert!(graphs.take_ready_graph(id).is_some());
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(
+        live_heaps(&device),
+        0,
+        "given back once the new graph is taken"
+    );
+}
+
+/// The neutral texture of a device is given its value by a copy, then laid out for a read, under
+/// the APIs of layouts; under the others the copy and the wait alone; its neutral buffer is
+/// filled with zeros in the same tape. Fault seen failing: a neutral texture made for reads
+/// alone, its content undefined, read in a layout it never had; a lost buffer read through the
+/// index of a texture.
+#[test]
+fn the_neutral_objects_are_filled_and_laid_out_for_a_read() {
+    let (_scheduler, device) = reference();
+    let mut made = crate::graphs::Made::default();
+    let objects = crate::graphs::neutral_objects(
+        &device,
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        t3dd_collections::intern("render_graph.tests.neutral")
+            .unwrap_or_else(|error| panic!("a name: {error:?}")),
+        // Not a multiple of the word of the fill: rounded up.
+        250,
+        &mut made,
+    )
+    .unwrap_or_else(|error| panic!("the neutral objects: {error}"));
+    assert_ne!(objects.texture_index, objects.buffer_index);
+    assert_eq!(
+        objects.buffer_bytes, 252,
+        "the setting, rounded up to a word"
+    );
+    assert_eq!(
+        device.begin_upload_region(0),
+        Ok(t3dd_gpu::RegionOutcome::Opened)
+    );
+    for (api, layouts) in [
+        (t3dd_gpu::ApiFamily::Vulkan, 2),
+        (t3dd_gpu::ApiFamily::Metal, 0),
+    ] {
+        let tape =
+            crate::graphs::neutral_tape(&device, &objects, t3dd_gpu::PassRegion::image(0), api)
+                .unwrap_or_else(|error| panic!("the tape: {error}"));
+        let copies = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::CopyTexture)
+            .count();
+        assert_eq!(copies, 1, "{api:?}");
+        let fills = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::FillBuffer)
+            .count();
+        assert_eq!(fills, 1, "{api:?}: the neutral buffer filled");
+        let cuts: Vec<t3dd_gpu::SyncCut> = tape
+            .read()
+            .filter(|(opcode, _)| *opcode == t3dd_gpu::Opcode::Cuts)
+            .flat_map(|(_, words)| t3dd_gpu::read_cuts(words))
+            .collect();
+        let laid = cuts
+            .iter()
+            .filter(|cut| matches!(cut, t3dd_gpu::SyncCut::Layout { .. }))
+            .count();
+        assert_eq!(laid, layouts, "{api:?}: {cuts:?}");
+        assert!(
+            cuts.iter().any(|cut| matches!(
+                cut,
+                t3dd_gpu::SyncCut::Stages { after_access, .. }
+                    if after_access.contains(t3dd_gpu::AccessMask::SHADER_READ)
+            )),
+            "{api:?}: the shaders wait for the copy"
+        );
+    }
+}
+
+/// The window of the watch of a pass begins at its first recording, not at its form: a pass
+/// recorded long after its form is not said at once. Fault seen failing: the window counted from
+/// the form, a pass said unbound at its first recording.
+#[test]
+fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0);
+    let _ = graphs.serve(&compiler, 5_000);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let unused = |graphs: &mut RenderGraphs| {
+        graphs
+            .take_said()
+            .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+            .count()
+    };
+    let _ = unused(&mut graphs);
+    let _ = graphs.serve(&compiler, 5_100);
+    assert_eq!(unused(&mut graphs), 0, "its window begins now");
+    let _ = graphs.serve(&compiler, 6_200);
+    assert!(unused(&mut graphs) > 0, "said once its window passed");
+}
+
+/// An output whose arena is one per image in flight makes a set of heaps and an object of each
+/// transient per region of the upload ring: the image of one region never waits for the image
+/// of another. Fault seen
+/// failing: one arena for the output, the transients of two images in flight on the same bytes.
+#[test]
+fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    );
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 2,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(
+        live_heaps(&device),
+        usize::try_from(device.upload_ring().regions()).unwrap_or(0),
+        "one set of heaps per region of the upload ring"
+    );
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let scene = |case| {
+        image.bound().case(0, case).and_then(|case| {
+            case.bound.iter().find_map(|bound| match bound {
+                crate::record::Bound::Texture { texture, .. } => Some(*texture),
+                crate::record::Bound::Buffer { .. } => None,
+            })
+        })
+    };
+    assert!(scene(0).is_some());
+    assert_ne!(scene(0), scene(1), "each case its scene");
+}
+
+/// A compilation at the point of service leaves the graph in place running: its images keep
+/// leaving with the old form, nothing lost, until the owner takes the new one. Fault seen failing:
+/// the objects of the form in place destroyed by the compilation, its next image lost.
+#[test]
+fn compilation_never_stalls_the_image() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let old = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    // The new graph not taken: the stage still runs the old one.
+    for _ in 0..3 {
+        run_once(&mut me, slot);
+    }
+    assert_eq!(
+        old.counts
+            .images
+            .load(core::sync::atomic::Ordering::Relaxed),
+        4
+    );
+    // Its objects are held for it: none retires while its graph is in the stage.
+    let held = old.bound().case(0, 0).is_some_and(|case| {
+        case.bound.iter().all(|bound| match bound {
+            crate::record::Bound::Texture { texture, .. } => device
+                .resource(t3dd_gpu::DeviceObject::Texture(*texture))
+                .is_none_or(|entry| !entry.retiring),
+            crate::record::Bound::Buffer { .. } => true,
+        })
+    });
+    assert!(held, "the objects of the old form held");
+    assert_eq!(
+        old.counts
+            .images_lost
+            .load(core::sync::atomic::Ordering::Relaxed),
+        0
+    );
+}
+
+/// The guard band of the reprojection enlarges the extent rendered on each side of each axis:
+/// the capacity of the form holds it. Fault seen failing: the band ignored, the image rendered at
+/// the extent of the surface, nothing for the reprojection to rotate in.
+#[test]
+fn guard_band_enlarges_the_rendered_extent() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 1,
+                extent: [100, 50],
+                guard_band_permille: 100,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(crate::output::rendered_extent([100, 50], 100), [120, 60]);
+    let capacity = graphs
+        .image(id)
+        .map(|image| image.form().capacity())
+        .unwrap_or_default();
+    assert!(capacity[0] >= 120 && capacity[1] >= 60, "{capacity:?}");
+}
+
+/// A new form records everything at its first image: the kept tapes of the form before do not
+/// survive it. Fault seen failing: the kept tapes of the old form taken back by the new one,
+/// naming its objects gone.
+#[test]
+fn kept_tapes_do_not_survive_a_new_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let install_new = |graphs: &mut RenderGraphs| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+    };
+    let records = |log: &Log| {
+        log.lock()
+            .map(|said| said.iter().filter(|what| **what == "record").count())
+            .unwrap_or_default()
+    };
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    install_new(&mut graphs);
+    run_once(&mut me, slot);
+    if let Ok(mut said) = log.lock() {
+        said.clear();
+    }
+    run_once(&mut me, slot);
+    assert_eq!(records(&log), 0, "the old form takes its tapes back");
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0);
+    install_new(&mut graphs);
+    if let Ok(mut said) = log.lock() {
+        said.clear();
+    }
+    run_once(&mut me, slot);
+    assert_eq!(records(&log), 2, "the new form records both passes");
+}
+
+/// A pass that binds the token of another pass of its own contribution gets the neutral index,
+/// counted: a resource it did not declare cannot be bound. Fault seen failing: the token of the
+/// pass before resolved by its rank of use alone.
+#[test]
+fn undeclared_resource_cannot_be_bound() {
+    use core::sync::atomic::Ordering;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let block = builder.image_block(name_key("block"), 16);
+    let mut pass = builder.pass(name_key("first"));
+    let foreign = pass
+        .color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let seen = Arc::new(Seen::default());
+    let mut pass = builder.pass(name_key("second"));
+    let own = pass
+        .color(out, LoadAction::Load, StoreAction::Store)
+        .token();
+    pass.record(Box::new(Foreign {
+        foreign,
+        block,
+        own,
+        seen: Arc::clone(&seen),
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    assert!(graphs.sink().deposit(id, set).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(
+        seen.foreign_index.load(Ordering::Relaxed),
+        u64::from(image.neutral().texture_index.0)
+    );
+    assert_eq!(image.counts.tokens_refused.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        seen.own_texture
+            .lock()
+            .map(|texture| *texture)
+            .ok()
+            .flatten(),
+        Some(texture),
+        "its own token names the window"
+    );
+}
+
+/// A use a pass never binds is said once its window passed, never removed, and a use kept even
+/// when the reflection proves it unused is shown so by the commands. Fault seen failing: a use
+/// never bound removed from the form on the observation alone; `keep_declared` read by nothing.
+#[test]
+fn declared_unused_is_reported_not_removed() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [8, 8], &log);
+    let (texture, _) = target(&device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let data = builder.buffer(
+        name_key("data"),
+        &crate::declare::DeclaredBufferDesc { bytes: 256 },
+    );
+    let mut pass = builder.pass(name_key("fill"));
+    let token = pass.storage_write_buffer(data, ReadStage::Compute).token();
+    pass.keep_declared(token);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("draw"));
+    pass.storage_read_buffer(data, ReadStage::Fragment);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(&log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let set = builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"));
+    assert!(graphs.sink().deposit(id, set).is_ok());
+    let compiler = scheduler.graph_compiler();
+    let _ = graphs.serve(&compiler, 0);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let image = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let form = image.form();
+    let fill = form
+        .pass_names()
+        .position(|name| name == name_key("fill"))
+        .unwrap_or_else(|| panic!("the fill"));
+    let texts: Vec<String> = form
+        .uses_at(fill)
+        .iter()
+        .map(|used| crate::commands::use_text(form, used))
+        .collect();
+    assert_eq!(texts, ["data:General:kept"]);
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    let _ = graphs.serve(&compiler, 100);
+    let _ = graphs.serve(&compiler, 2_000);
+    let unused = graphs
+        .take_said()
+        .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
+        .count();
+    assert_eq!(unused, 2, "the buffer neither pass binds, said");
+    assert_eq!(
+        image.form().uses_at(fill).len(),
+        1,
+        "said only: the observation removes nothing"
+    );
+}
+
+/// What a pass saw at each image it recorded: the region of the image and the object of its
+/// token.
+type Sightings = Arc<std::sync::Mutex<Vec<(u32, Option<t3dd_gpu::TextureId>)>>>;
+
+/// A pass that notes the region of each image it records and the texture of its token.
+struct Sees {
+    token: crate::declare::UseToken,
+    seen: Sightings,
+}
+
+impl crate::record::PassRecord for Sees {
+    fn record(
+        &self,
+        ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        if let Ok(mut seen) = self.seen.lock() {
+            seen.push((ctx.facts().region(), ctx.texture(self.token)));
+        }
+        Ok(())
+    }
+}
+
+/// The scene of `contribution`, its drawing noting in `seen` the region of each image and the
+/// scene it drew into.
+fn seen_scene(device: &GpuDevice, log: &Log, seen: &Sightings) -> PassSet {
+    let (texture, _) = target(device);
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    let token = pass
+        .color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store)
+        .token();
+    pass.record(Box::new(Sees {
+        token,
+        seen: Arc::clone(seen),
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// The outputs of the tests, their transients in an arena per image in flight.
+fn graphs_per_image() -> RenderGraphs {
+    RenderGraphs::new(
+        ModuleName("render_graph"),
+        GraphSettings {
+            arena: Some(crate::policy::ArenaScope::Image),
+            ..settings()
+        },
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        Some(Box::new(Generous)),
+    )
+}
+
+/// Two outputs on one device, each of one image in flight, their transients in an arena per
+/// image in flight: an image draws into the scene of the region the device gave it, one per
+/// region, never the scene of another region, which an image of the output may still use. Fault
+/// seen failing: the case of an image taken as its number modulo the images in flight of its
+/// output, one scene for every image of the output, whatever region the device gave it.
+#[test]
+fn an_arena_per_image_follows_the_region_of_the_image() {
+    let (scheduler, device) = reference();
+    let regions = device.upload_ring().regions();
+    assert!(regions > 1, "the device has {regions} regions");
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let seen: Sightings = Arc::default();
+    let one = open(&mut graphs, &device, "one", [16, 16], &log);
+    let two = open(&mut graphs, &device, "two", [16, 16], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(one, seen_scene(&device, &log, &seen)).is_ok());
+    assert!(
+        sink.deposit(two, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    let mut me = attach(&scheduler);
+    let slot_one = install(
+        &scheduler,
+        graphs
+            .take_ready_graph(one)
+            .unwrap_or_else(|| panic!("a graph")),
+    );
+    let slot_two = install(
+        &scheduler,
+        graphs
+            .take_ready_graph(two)
+            .unwrap_or_else(|| panic!("a graph")),
+    );
+    // The two in turn: the claims of the device alternate, the images of the first output take
+    // every region.
+    let turns = usize::try_from(regions).unwrap_or(0) * 2;
+    for _ in 0..turns {
+        run_once(&mut me, slot_one);
+        run_once(&mut me, slot_two);
+    }
+    let seen = seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+    assert_eq!(seen.len(), turns);
+    let mut scenes: Vec<(u32, Option<t3dd_gpu::TextureId>)> = seen.clone();
+    scenes.sort_by_key(|&(region, _)| region);
+    scenes.dedup();
+    assert_eq!(
+        scenes.len(),
+        usize::try_from(regions).unwrap_or(0),
+        "one scene per region, the same at each image of it: {seen:?}"
+    );
+    for pair in scenes.windows(2) {
+        if let [(_, first), (_, second)] = pair {
+            assert_ne!(first, second, "each region its scene: {seen:?}");
+        }
+    }
+}
+
+/// One image of `image` played node by node: the objects its tapes give bytes to by a cut of
+/// alias, read before the gathering submits them.
+fn aliases(image: &crate::nodes::OutputImage, device: &GpuDevice) -> Vec<t3dd_gpu::DeviceObject> {
+    for region in 0..device.upload_ring().regions() {
+        let _ = device.begin_upload_region(region);
+    }
+    assert_eq!(image.plan(None), t3dd_tasks::ExclusiveOutcome::Continue);
+    let facts = image.facts();
+    let units = image.unit_count();
+    let mut aliases = Vec::new();
+    for block in 0..units {
+        image.record(block, Some(device), facts);
+        aliases.extend(
+            image
+                .tape_cuts(block)
+                .into_iter()
+                .filter_map(|cut| match cut {
+                    t3dd_gpu::SyncCut::Alias { after, .. } => Some(after),
+                    _ => None,
+                }),
+        );
+    }
+    assert_eq!(image.gather(), t3dd_tasks::ExclusiveOutcome::Continue);
+    aliases
+}
+
+/// A new form placed in the heaps of its output's form before takes their bytes over: at the
+/// first image of each region, its transient carries a cut of alias, which the images after do
+/// not repeat. Fault seen failing: a transient alone in its bytes left without a cut of alias at
+/// the first image of a new form, its bytes those of an object of the form before.
+#[test]
+fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for _ in 0..regions {
+        assert!(
+            aliases(&first, &device).is_empty(),
+            "a first form on heaps of its own: nothing to take over"
+        );
+    }
+    let heaps = live_heaps(&device);
+    // A smaller scene: the heaps in place hold it.
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let _ = graphs.serve(&compiler, 0);
+    assert_eq!(live_heaps(&device), heaps, "the heaps in place kept");
+    let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for region in 0..regions {
+        let taken = aliases(&second, &device);
+        assert_eq!(
+            taken.len(),
+            1,
+            "the scene takes the bytes of region {region} over"
+        );
+    }
+    for _ in 0..regions {
+        assert!(aliases(&second, &device).is_empty(), "taken over once");
+    }
+}
+
+/// The heaps of every case of an arena per image in flight are given back: those of a form
+/// replaced by a larger one once its owner took the new graph, and those in place when the
+/// output closes. Fault seen failing: the heaps of the first case alone given back, the others
+/// held for the life of the module.
+#[test]
+fn the_heaps_of_every_case_are_given_back() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = open(&mut graphs, &device, "window", [128, 128], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(live_heaps(&device), regions, "one set per region");
+    // A larger scene: a set of larger heaps per region, those before given back once the new
+    // graph is taken.
+    assert!(sink.deposit(id, contribution(&device, &log, 2_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(live_heaps(&device), regions * 2, "the old graph still runs");
+    assert!(graphs.take_ready_graph(id).is_some());
+    assert_eq!(
+        live_heaps(&device),
+        regions,
+        "the heaps replaced, every case"
+    );
+    assert!(graphs.close_output(id).is_ok());
+    assert_eq!(
+        live_heaps(&device),
+        0,
+        "every case given back at the closing"
+    );
+}
+
+/// The shape key is the content hash of the words of the shape, computed once per change of
+/// them: a point of service where nothing changed compares the words and hashes nothing. Fault
+/// seen failing: the content hash computed at every point of service of every output, and
+/// compared in place of the words.
+#[test]
+fn the_shape_key_is_hashed_only_when_its_words_change() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(graphs.shape_key(id), None, "nothing tried yet");
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(graphs.shape_hashes, 1);
+    let key = graphs.shape_key(id);
+    assert!(key.is_some());
+    for at in 1..4 {
+        assert_eq!(graphs.serve(&compiler, at).compiled, 0);
+    }
+    assert_eq!(graphs.shape_hashes, 1, "nothing changed, nothing hashed");
+    assert_eq!(graphs.shape_key(id), key);
+    let mut changed = settings();
+    changed.order = OrderMode::Declared;
+    graphs.apply_settings(changed);
+    assert_eq!(graphs.serve(&compiler, 10).compiled, 1);
+    assert_eq!(graphs.shape_hashes, 2, "hashed once for the change");
+    assert_ne!(graphs.shape_key(id), key);
+}
+
+/// A scene drawn into a transient with a clear of a window of two images in flight, imported one
+/// texture per image, then copied into it: both passes have a cycle of two.
+fn varying_scene(device: &GpuDevice, log: &Log, permille: u32) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Varying(vec![target(device).0, target(device).0]),
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    // The scene drawn first by a pass of a cycle of two: it also clears the window.
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Clear {
+        log: Arc::clone(log),
+        stamp: Arc::new(AtomicU64::new(1)),
+        block: None,
+    }));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A pass whose cycle is longer than one takes the heaps over once per region, whatever case of
+/// its cycle the image of the region takes: the objects follow the region alone. Fault seen
+/// failing: one flag of taking over per case of the cycle times the regions, the cases no image
+/// visits never cleared, the takings over repeated past the first image of each region, and the
+/// gathering sweeping every pass at every image.
+#[test]
+fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
+    let (scheduler, device) = reference();
+    let regions = usize::try_from(device.upload_ring().regions()).unwrap_or(0);
+    let log: Log = Arc::default();
+    let mut graphs = graphs_per_image();
+    let id = graphs
+        .open_output(
+            OutputDesc {
+                name: name_key("window"),
+                access: device
+                    .image_access()
+                    .unwrap_or_else(|error| panic!("the gate: {error}")),
+                images_in_flight: 2,
+                extent: [16, 16],
+                guard_band_permille: 0,
+                views: 1,
+            },
+            Box::new(Hooks(Arc::clone(&log))),
+        )
+        .unwrap_or_else(|error| panic!("opened: {error}"));
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, varying_scene(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert!(sink.deposit(id, varying_scene(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    for region in 0..regions {
+        assert_eq!(
+            aliases(&second, &device).len(),
+            1,
+            "the scene takes the bytes of region {region} over"
+        );
+    }
+    for _ in 0..regions * 2 {
+        assert!(
+            aliases(&second, &device).is_empty(),
+            "taken over once per region"
+        );
+    }
+}
+
+/// A pass that says `word` at each recording.
+struct Says(Log, &'static str);
+
+impl crate::record::PassRecord for Says {
+    fn stamp(&self, _image: &crate::record::ImageFacts) -> crate::record::Stamp {
+        crate::record::Stamp(1)
+    }
+
+    fn record(
+        &self,
+        _ctx: &mut crate::record::PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), crate::record::RecordFault> {
+        crate::nodes_tests::note(&self.0, self.1);
+        Ok(())
+    }
+}
+
+/// A clear of the window `texture`, read through the cell `version`, its code saying `word`
+/// at each recording, stamped alike: the same declarations at each call.
+fn same_clear(
+    texture: t3dd_gpu::TextureId,
+    version: &VersionCell,
+    log: &Log,
+    word: &'static str,
+) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: version.clone(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Says(Arc::clone(log), word)));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// The words the code of the passes said since the log was last read, the log emptied.
+fn said(log: &Log) -> Vec<&'static str> {
+    log.lock()
+        .map(|mut said| {
+            let words = said
+                .iter()
+                .copied()
+                .filter(|word| *word != "head" && *word != "lock" && *word != "notice")
+                .collect();
+            said.clear();
+            words
+        })
+        .unwrap_or_default()
+}
+
+/// A contribution deposited again with the same declarations compiles nothing, keeps the form,
+/// its objects and its placement, and takes the new code of its passes: it is the new code that
+/// records, at once, and its tape is the one taken back after; the tape of the old code is never
+/// replayed. One whose declarations differ (another cell of version) compiles. Fault seen
+/// failing: the shape key made of the number of the deposit, every deposit compiling the output
+/// again; then, the declarations alone compared, the old code of the form in place left running,
+/// an image wrong without a sign.
+#[test]
+fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut me = attach(&scheduler);
+    let slot = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a slot: {error}"));
+    let take = |graphs: &mut RenderGraphs| {
+        let graph = graphs
+            .take_ready_graph(id)
+            .unwrap_or_else(|| panic!("a graph"));
+        let _ = scheduler.clear_graph(slot);
+        if let Err(refused) = scheduler.install_graph(slot, graph) {
+            panic!("installed: {}", refused.error);
+        }
+    };
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "old"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    take(&mut graphs);
+    run_once(&mut me, slot);
+    run_once(&mut me, slot);
+    assert_eq!(
+        said(&log),
+        ["old"],
+        "recorded once, then its tape taken back"
+    );
+    let key = graphs.shape_key(id);
+    let live_before = live(&device);
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "new"))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler, 1);
+    assert_eq!(
+        (report.compiled, report.codes_taken),
+        (0, 1),
+        "the same declarations"
+    );
+    assert_eq!(graphs.shape_key(id), key);
+    assert_eq!(live(&device), live_before, "nothing made");
+    take(&mut graphs);
+    run_once(&mut me, slot);
+    run_once(&mut me, slot);
+    assert_eq!(
+        said(&log),
+        ["new"],
+        "the new code records, its tape taken back after"
+    );
+    assert!(
+        sink.deposit(id, same_clear(texture, &VersionCell::new(), &log, "new"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 2).compiled, 1, "another cell");
+}
+
+/// The clear of `same_clear`, its pass reading besides a texture nothing writes: refused at its
+/// compilation (`render_graph.read_before_write`), its code saying `word`.
+fn refused_clear(
+    texture: t3dd_gpu::TextureId,
+    version: &VersionCell,
+    log: &Log,
+    word: &'static str,
+) -> PassSet {
+    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+    let out = builder.import_texture(
+        name_key("window"),
+        ImportedTexture::Fixed {
+            texture,
+            version: version.clone(),
+        },
+        Use::Undefined,
+        Use::Sampled(ReadStage::Fragment),
+    );
+    let ghost = builder.texture(
+        name_key("ghost"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("clear"));
+    pass.sample(ghost, ReadStage::Fragment, None);
+    pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Says(Arc::clone(log), word)));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A form A in place, a contribution B refused, then B deposited again with another code: B is
+/// tried again and refused again, and its code never goes into the form of A, compiled from
+/// other declarations; no code is said taken. Fault seen failing: the try of B kept as tried, B
+/// deposited again taken for the declarations of the form in place, its code grafted onto the
+/// passes of A of the same names — an image wrong without a sign.
+#[test]
+fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_place() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "a"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    assert!(
+        sink.deposit(id, refused_clear(texture, &version, &log, "b"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 1).failed, 1, "B refused");
+    assert!(
+        sink.deposit(id, refused_clear(texture, &version, &log, "c"))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler, 2);
+    assert_eq!(
+        (report.codes_taken, report.failed),
+        (0, 1),
+        "B tried again and refused again, nothing grafted"
+    );
+    assert!(graphs.take_ready_graph(id).is_none(), "no new graph of A");
+}

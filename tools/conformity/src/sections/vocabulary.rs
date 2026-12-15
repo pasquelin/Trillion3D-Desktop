@@ -1,7 +1,7 @@
 //! Section 6, vocabulary: the studied engine is a subject of study and a point of comparison
 //! (DEC-018). It may be named in `docs/` and in the sheets and results of the benches, never in
 //! the engine: not in the code, wherever it is (crates, examples, benches, tools, manifests),
-//! not in the user documentation (`docs/manual/`), not in a file or folder name, not in the
+//! not in the user documentation (`docs/help/`), not in a file or folder name, not in the
 //! name of a package nor in the table of the crates.
 //!
 //! The check compares words (`crate::words`): a root is refused where it starts inside a word,
@@ -16,6 +16,7 @@ use bench_runner::BENCH_FOLDER;
 
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::{CRATE_TABLE, table_rows};
+use crate::layout::MARKDOWN_EXTENSION;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::File;
 use crate::text::numbered_lines;
@@ -28,12 +29,15 @@ use crate::words::{Words, identifiers};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
-const CODE_EXTENSIONS: &[&str] = &["rs", "slang", "toml"];
+const CODE_EXTENSIONS: &[&str] = &[
+    crate::layout::RUST_EXTENSION,
+    crate::layout::SLANG_EXTENSION,
+    crate::layout::TOML_EXTENSION,
+];
 
 /// The user documentation, part of the engine; the rest of `docs/` is the development
 /// documentation, where the studied engine is studied and compared.
-const MANUAL: &str = "docs/manual";
-const SHEET_EXTENSION: &str = "md";
+const MANUAL: &str = "docs/help";
 
 /// How a text is read: as the text of a file, or as a name (of a file, a folder, a package,
 /// a crate).
@@ -70,7 +74,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
         text_of_file(file, text, found, words);
     }
     let named = !(file.under(DOCS)
-        || (file.under(BENCH_FOLDER) && file.extension() == Some(SHEET_EXTENSION))
+        || (file.under(BENCH_FOLDER) && file.extension() == Some(MARKDOWN_EXTENSION))
         || in_bench_results(&file.path))
         || manual;
     if named && let Some(word) = refused(&file.path, Reading::Name, words) {

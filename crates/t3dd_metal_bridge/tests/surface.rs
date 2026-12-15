@@ -50,9 +50,9 @@ mod apple {
     use t3dd_metal_bridge::{
         ApiPath, BackgroundRefusal, BatchKind, BridgeDevice, BridgeError, BridgeSurface,
         ClearColor, CommandPool, Cut, DisplayLinkDesc, DisplayLinkSink, FinalCopy, FrameRateRange,
-        HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind,
-        NativeBatch, NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassStages, PoolSizes,
-        PresentReserves, PresentedKind, PresentedTime, PresentedTimesMode, SpentBatch,
+        HdrMetadata, LayerDesc, LayerExtent, MainThreadMarker, MemoryKind, NativeBatch,
+        NativeQueue, NativeSlot, OpenOptions, OpenedDevice, PassKinds, PoolSizes, PresentReserves,
+        PresentedKind, PresentedTime, PresentedTimesMode, SpentBatch, SurfaceColorSpace,
         SurfaceImage, SurfaceTimes, TextureDesc, TextureFormat, TextureUsage, create_surface,
         kept_at_close, main_thread, open, prime_this_thread,
     };
@@ -85,7 +85,7 @@ mod apple {
         format: TextureFormat::Bgra8Unorm,
         final_copy: FinalCopy::Copy,
         extended_range: false,
-        color_space: LayerColorSpace::Srgb,
+        color_space: SurfaceColorSpace::Srgb,
         opaque: true,
         images: None,
         display_sync: true,
@@ -148,6 +148,8 @@ mod apple {
         min_nits: 0.0,
         max_nits: 1000.0,
         optical_output_scale: 100.0,
+        max_content_nits: None,
+        max_frame_average_nits: None,
     };
 
     /// A time already past in the clock of Core Animation: its start.
@@ -724,8 +726,8 @@ mod apple {
             let mut batch = open_in(device, &mut self.pool)?;
             must(batch.clear(device, self.texture, CLEAR), "the clear")?;
             let cut = Cut {
-                before: PassStages::RENDER,
-                after: PassStages::COPY,
+                before: PassKinds::RENDER,
+                after: PassKinds::COPY,
             };
             must(batch.cut(device, &cut), "the cut")?;
             Ok(batch)
@@ -793,7 +795,7 @@ mod apple {
         let start = Instant::now();
         let feedback = device.api() == ApiPath::Metal4;
         loop {
-            match device.open_batch(pool, BatchKind::Frame) {
+            match device.open_batch(pool, BatchKind::Image) {
                 Err(BridgeError::PoolBusy) if feedback && start.elapsed() < FAULT_DELAY => {
                     std::thread::yield_now();
                 }
@@ -876,7 +878,8 @@ mod apple {
         )?;
         check!(
             refused == Some(BridgeError::NotMainThread)
-                && refused.map(BridgeError::code) == Some("gpu.not_main_thread"),
+                && refused.map(BridgeError::code)
+                    == Some(t3dd_gpu_words::codes::NOT_MAIN_THREAD.as_str()),
             "another thread is refused by its name"
         )?;
         Ok(None)
@@ -1374,12 +1377,12 @@ mod apple {
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         for (space, bt2100, extended) in [
-            (LayerColorSpace::Srgb, false, false),
-            (LayerColorSpace::DisplayP3, false, false),
-            (LayerColorSpace::ExtendedSrgb, false, true),
-            (LayerColorSpace::ExtendedLinearSrgb, false, true),
-            (LayerColorSpace::Pq, true, false),
-            (LayerColorSpace::Hlg, true, false),
+            (SurfaceColorSpace::Srgb, false, false),
+            (SurfaceColorSpace::DisplayP3, false, false),
+            (SurfaceColorSpace::ExtendedSrgb, false, true),
+            (SurfaceColorSpace::ExtendedLinearSrgb, false, true),
+            (SurfaceColorSpace::Pq, true, false),
+            (SurfaceColorSpace::Hlg, true, false),
         ] {
             let desc = LayerDesc {
                 color_space: space,
@@ -1397,11 +1400,11 @@ mod apple {
             }
         }
         for (metadata, space) in [
-            (RIGHT_HDR10, LayerColorSpace::Pq),
-            (HdrMetadata::Hlg, LayerColorSpace::Hlg),
+            (RIGHT_HDR10, SurfaceColorSpace::Pq),
+            (HdrMetadata::Hlg, SurfaceColorSpace::Hlg),
         ] {
             let without = LayerDesc {
-                color_space: LayerColorSpace::Srgb,
+                color_space: SurfaceColorSpace::Srgb,
                 extended_range: true,
                 ..WIDE_LAYER
             };
@@ -2658,7 +2661,8 @@ mod apple {
         let refused = surface_with(device, &views[1], one_reserve(device)?, main).err();
         check!(
             refused == Some(BridgeError::PoolExhausted)
-                && refused.map(BridgeError::code) == Some("gpu.pool_exhausted"),
+                && refused.map(BridgeError::code)
+                    == Some(t3dd_gpu_words::codes::POOL_EXHAUSTED.as_str()),
             "reserves past the places are refused"
         )?;
         check!(
@@ -3035,7 +3039,7 @@ mod apple {
         metadata: bool,
     ) -> Result<(), String> {
         let pq = LayerDesc {
-            color_space: LayerColorSpace::Pq,
+            color_space: SurfaceColorSpace::Pq,
             extended_range: true,
             opaque: false,
             ..WIDE_LAYER
@@ -3046,7 +3050,7 @@ mod apple {
             metadata_off_the_main_thread(surface)?;
         }
         let hlg = LayerDesc {
-            color_space: LayerColorSpace::Hlg,
+            color_space: SurfaceColorSpace::Hlg,
             ..pq
         };
         must(surface.configure(&hlg), "configure to HLG")?;
@@ -3062,6 +3066,8 @@ mod apple {
             min_nits: 0.0,
             max_nits: 0.0,
             optical_output_scale: 100.0,
+            max_content_nits: None,
+            max_frame_average_nits: None,
         };
         check!(
             surface.set_hdr_metadata(&unlit) == Err(BridgeError::InvalidDescription),
@@ -3116,7 +3122,7 @@ mod apple {
         let layer = layer_of(&made.parent)?;
         let surface = some(made.surface.as_mut(), "the surface")?;
         let pq = LayerDesc {
-            color_space: LayerColorSpace::Pq,
+            color_space: SurfaceColorSpace::Pq,
             extended_range: true,
             ..WIDE_LAYER
         };
@@ -3127,6 +3133,8 @@ mod apple {
                     min_nits: 0.0,
                     max_nits,
                     optical_output_scale,
+                    max_content_nits: None,
+                    max_frame_average_nits: None,
                 }) == Err(BridgeError::InvalidDescription),
                 "a luminance or a scale of zero is refused"
             )?;
@@ -3134,7 +3142,7 @@ mod apple {
         must(surface.set_hdr_metadata(&RIGHT_HDR10), "metadata on PQ")?;
         check!(layer.EDRMetadata().is_some(), "the metadata set")?;
         let hlg = LayerDesc {
-            color_space: LayerColorSpace::Hlg,
+            color_space: SurfaceColorSpace::Hlg,
             ..pq
         };
         must(surface.configure(&hlg), "configure")?;

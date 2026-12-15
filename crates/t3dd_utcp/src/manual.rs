@@ -60,7 +60,7 @@ pub const STREAMED_COMMAND: &str = t3dd_command::EVENT_READ;
 
 /// The name of every call template: a provider name of UTCP takes letters, digits and
 /// underscores only; written so that the manual is the same bytes each time.
-const PROVIDER_NAME: &str = "t3dd";
+const PROVIDER_NAME: &str = t3dd_command::grammar::TOOL_NAME;
 
 /// The field of the inputs that holds the arguments of the command: the body of the `http`
 /// and `sse` templates, the placeholder of the `cli` template.

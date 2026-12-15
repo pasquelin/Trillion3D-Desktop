@@ -31,6 +31,7 @@ struct BirthReads {
     switch_requests_per_module: u32,
     switch_outcomes_kept: u32,
     blocked_reasons_kept: u32,
+    background_per_module: u32,
 }
 
 /// The values of the host of the modules, from the sets that give them.
@@ -47,19 +48,27 @@ fn host_values(
             .ok_or_else(|| error::part("the host of the modules", &format!("{name} is zero")))
     };
     let values = ModuleHostValues {
-        history_records: count("module.history_records", module.history_records)?,
+        history_records: count(ModuleSettings::HISTORY_RECORDS_NAME, module.history_records)?,
         install_budget_fraction: module.install_budget_fraction,
         prepare_warn: NanoDuration::from_millis(u64::from(engine.module_prepare_warn_ms)),
         max_dedicated_threads: usize::try_from(max_dedicated_threads).unwrap_or(usize::MAX),
         switch_requests_per_module: state.switch_requests_per_module,
-        switch_outcomes_kept: count("module.switch_outcomes_kept", state.switch_outcomes_kept)?,
+        switch_outcomes_kept: count(
+            ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,
+            state.switch_outcomes_kept,
+        )?,
         blocked_reasons_kept: usize::try_from(state.blocked_reasons_kept).unwrap_or(usize::MAX),
+        background_per_module: count(
+            ModuleSettings::BACKGROUND_PER_MODULE_NAME,
+            module.background_per_module,
+        )?,
     };
     let reads = BirthReads {
         history_records: module.history_records,
         switch_requests_per_module: state.switch_requests_per_module,
         switch_outcomes_kept: state.switch_outcomes_kept,
         blocked_reasons_kept: state.blocked_reasons_kept,
+        background_per_module: module.background_per_module,
     };
     Ok((values, reads))
 }

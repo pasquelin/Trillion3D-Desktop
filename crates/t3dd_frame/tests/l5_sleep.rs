@@ -33,6 +33,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
     Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
@@ -51,8 +52,8 @@ use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
 use l2_common::source::{TestSource, cycle_until, external, lockstep};
 use l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
-    main_graph, spec, wait_for, within, world_of,
+    ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, main_graph,
+    spec, wait_for, within, world_of,
 };
 use trial::{TestSettings, add_track_in, core, idle};
 
@@ -165,7 +166,7 @@ fn called_back(mut wake: WakeAt<'_>) {
     if wake.now() == TickIndex(0) {
         wake.at(TickIndex(CALLED_BACK_AT));
     } else {
-        locked(&CALLED).push(wake.now().0);
+        CALLED.locked().push(wake.now().0);
     }
 }
 
@@ -423,7 +424,7 @@ fn sleep_off_keeps_awake() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         play_steps(&mut rig, start, 0, 12);
@@ -448,7 +449,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.verify",
+            FrameIdleSettings::VERIFY_NAME,
             SettingValue::Bool(true),
         );
         // Its steps stop writing, and it plays on: the steps the sleep would skip.
@@ -461,7 +462,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         play_steps(&mut rig, start, at, 1);
@@ -469,7 +470,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
         play_steps(&mut rig, start, at, LEVEL_TOP);
@@ -480,7 +481,7 @@ fn verify_says_a_skipped_step_that_wrote() {
             &mut settings,
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
             DATED_AHEAD,
         );
@@ -493,7 +494,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
         play_steps(&mut rig, start, at, LEVEL_TOP);
@@ -527,7 +528,7 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
             &mut settings,
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
             1,
         );
@@ -602,14 +603,14 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
 #[test]
 fn a_system_called_back_keeps_its_track_awake() {
     within(|| {
-        locked(&CALLED).clear();
+        CALLED.locked().clear();
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
         let track = add_track(&mut rig, "l5.called", &[core(&CALLED_BACK)]);
         play_steps(&mut rig, start, 0, CALLED_BACK_AT + 2);
         // Its steps write nothing, and it stays awake to the step it asked for, where it runs.
         assert_eq!(state_of(&rig, track), TrackState::Awake);
-        assert_eq!(*locked(&CALLED), vec![CALLED_BACK_AT]);
+        assert_eq!(*CALLED.locked(), vec![CALLED_BACK_AT]);
     });
 }
 
@@ -629,7 +630,7 @@ fn an_early_wake_plays_the_last_step_due() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(at);
@@ -858,7 +859,7 @@ fn a_sleep_without_deadline_keeps_game_time() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(within_step(&clock, SLEPT_STEPS));
@@ -894,7 +895,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         settings.write(
             &mut rig,
             track,
-            "frame.idle.sleep",
+            FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
         rig.settle(within_step(&clock, half));

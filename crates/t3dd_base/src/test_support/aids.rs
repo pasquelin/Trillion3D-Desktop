@@ -5,20 +5,12 @@ use core::fmt::Debug;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::path::{Path, PathBuf};
 
+use crate::mix::xorshift;
+
 /// The outcome of a test, or of a step of one that gives a value: a failure says what went
 /// wrong. Generic for that value alone, `()` by default: an alias makes no code (no
 /// monomorphisation), so it costs nothing to the crates that name it (core.md amendment 69).
 pub type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-/// The next number of the generator of the kind xorshift held in `state`: enough to scatter the
-/// cases of a test, the same on every machine (its shifts are its definition). `state` is never
-/// 0: from 0 it stays 0.
-pub fn scattered(state: &mut u64) -> u64 {
-    *state ^= *state << 13;
-    *state ^= *state >> 7;
-    *state ^= *state << 17;
-    *state
-}
 
 /// The key `text`; a failure of the test when it is not one. The one writing of a key of the
 /// tests of every crate (core.md amendment 71).
@@ -65,7 +57,7 @@ impl TestFolder {
             // of the draw): the folder already there is refused by `create_dir`, and the next
             // count draws another name, at most `NAME_TRIES` times.
             let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
-            let token = scattered(&mut ((start ^ (count << 1)) | 1)) as u32;
+            let token = xorshift(&mut ((start ^ (count << 1)) | 1)) as u32;
             let path = base.join(format!("{label}-{token:08x}"));
             match std::fs::create_dir(&path) {
                 Ok(()) => return Self(path),
@@ -128,19 +120,19 @@ pub(crate) fn refused<T: Debug, E>(result: Result<T, E>) -> Outcome<E> {
     }
 }
 
-/// A generator of numbers for the tests, the same on every machine ([`scattered`]): the cases a
+/// A generator of numbers for the tests, the same on every machine ([`xorshift`]): the cases a
 /// test draws (lengths, shapes, mutations of a text).
 pub struct Draws(u64);
 
 impl Draws {
-    /// The generator seeded by `seed` (made odd: [`scattered`] stays at 0 from 0).
+    /// The generator seeded by `seed` (made odd: [`xorshift`] stays at 0 from 0).
     pub fn new(seed: u64) -> Self {
         Self(seed | 1)
     }
 
     /// The next number.
     pub fn number(&mut self) -> u64 {
-        scattered(&mut self.0)
+        xorshift(&mut self.0)
     }
 
     /// A number below `bound` (below 1 when `bound` is 0), to index a list.
@@ -394,4 +386,174 @@ pub fn lists_every_variant<T: Copy + PartialEq + Debug>(
         at = next(variant);
     }
     assert_eq!(chain, all, "ALL does not follow the chain of the variants");
+}
+
+/// Fixed (standard): the mark of a comment to the end of the line, in Rust.
+const LINE_COMMENT: &str = "//";
+
+/// Whether `line`, of Rust, is a comment alone: it begins with `//`, its indent
+/// aside. The one filter of the tests that read a crate's source without its comments.
+pub fn is_comment_line(line: &str) -> bool {
+    line.trim_start().starts_with(LINE_COMMENT)
+}
+
+/// `line`, of Rust, without the comment that ends it: cut at the first `//` outside
+/// a string, never at one written inside a string (`"…"`, raw `r"…"` or `r#"…"#`) or a
+/// character (`'"'`). A string still open at the end of the line keeps the whole line.
+pub fn without_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'"' => match string_end(bytes, at + 1) {
+                Some(end) => at = end,
+                None => return line,
+            },
+            b'\'' => at = character_end(line, at),
+            b'r' if starts_token(bytes, at) => match raw_string_end(bytes, at) {
+                Some(Some(end)) => at = end,
+                Some(None) => return line,
+                None => at += 1,
+            },
+            _ if bytes[at..].starts_with(LINE_COMMENT.as_bytes()) => {
+                return line.get(..at).unwrap_or(line);
+            }
+            _ => at += 1,
+        }
+    }
+    line
+}
+
+/// The position after the `"` that closes the string whose text starts at `from`, an
+/// escaped `\"` aside; `None` when the line ends inside it.
+fn string_end(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+    None
+}
+
+/// The position after the character literal opened by the `'` at `quote` (`'x'`,
+/// `'\''`, `'\u{…}'`); just after the `'` when it opens a lifetime or a label.
+fn character_end(line: &str, quote: usize) -> usize {
+    let body = quote + 1;
+    let rest = line.get(body..).unwrap_or_default();
+    let close = if let Some(escape) = rest.strip_prefix('\\') {
+        escape
+            .get(1..)
+            .and_then(|tail| tail.find('\''))
+            .map(|offset| 2 + offset)
+    } else {
+        rest.chars()
+            .next()
+            .map(char::len_utf8)
+            .filter(|&width| rest.get(width..).is_some_and(|tail| tail.starts_with('\'')))
+    };
+    close.map_or(body, |close| body + close + 1)
+}
+
+/// Whether the `r` at `at` begins a token: no letter, digit or `_` before it, a `b`
+/// (`br"…"`) or a `c` (`cr"…"`) that begins one aside.
+fn starts_token(bytes: &[u8], at: usize) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    match at.checked_sub(1).map(|before| bytes[before]) {
+        None => true,
+        Some(b'b' | b'c') => at < 2 || !word(bytes[at - 2]),
+        Some(before) => !word(before),
+    }
+}
+
+/// The end of the raw string opened by the `r` at `at`: `None` when no raw string
+/// opens there, `Some(None)` when the line ends inside it, `Some(Some(position))` after
+/// its closing `"` and hashes.
+fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
+    let hashes = bytes[at + 1..].iter().take_while(|&&b| b == b'#').count();
+    let open = at + 1 + hashes;
+    if bytes.get(open) != Some(&b'"') {
+        return None;
+    }
+    let mut search = open + 1;
+    Some(loop {
+        let Some(offset) = bytes[search..].iter().position(|&b| b == b'"') else {
+            break None;
+        };
+        let quote = search + offset;
+        let end = quote + 1 + hashes;
+        if bytes
+            .get(quote + 1..end)
+            .is_some_and(|tail| tail.iter().all(|&b| b == b'#'))
+        {
+            break Some(end);
+        }
+        search = quote + 1;
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_comment_line, without_line_comment};
+
+    #[test]
+    fn a_comment_is_left_out_never_one_inside_a_string() {
+        assert!(is_comment_line("    // a comment"));
+        assert!(!is_comment_line("let a = 1; // a comment"));
+        assert_eq!(
+            without_line_comment("let a = 1; // a comment"),
+            "let a = 1; "
+        );
+        assert_eq!(
+            without_line_comment(r#"let url = "a//b"; // the link"#),
+            r#"let url = "a//b"; "#
+        );
+        assert_eq!(
+            without_line_comment(r#"let quote = "\"//"; x"#),
+            r#"let quote = "\"//"; x"#
+        );
+        assert_eq!(without_line_comment("no comment"), "no comment");
+    }
+
+    #[test]
+    fn a_quote_between_apostrophes_opens_no_string() {
+        assert_eq!(
+            without_line_comment(r#"if c == '"' { x } // a quote"#),
+            r#"if c == '"' { x } "#
+        );
+        assert_eq!(
+            without_line_comment(r"let q = '''; // an apostrophe"),
+            r"let q = '''; "
+        );
+        assert_eq!(
+            without_line_comment(r#"fn f<'a>(s: &'a str) -> &'a str { "x" } // a lifetime"#),
+            r#"fn f<'a>(s: &'a str) -> &'a str { "x" } "#
+        );
+    }
+
+    #[test]
+    fn a_comment_inside_a_raw_string_is_kept() {
+        assert_eq!(
+            without_line_comment(r##"let a = r"C:\path//" ; // the path"##),
+            r##"let a = r"C:\path//" ; "##
+        );
+        assert_eq!(
+            without_line_comment(r###"let b = r#"say "a//b""#; // quoted"###),
+            r###"let b = r#"say "a//b""#; "###
+        );
+        assert_eq!(
+            without_line_comment(r###"let c = br#"a//b"#; // bytes"###),
+            r###"let c = br#"a//b"#; "###
+        );
+        assert_eq!(
+            without_line_comment(r###"let d = r#"still open // here"###),
+            r###"let d = r#"still open // here"###
+        );
+        assert_eq!(
+            without_line_comment("let rr = 1; // number"),
+            "let rr = 1; "
+        );
+    }
 }

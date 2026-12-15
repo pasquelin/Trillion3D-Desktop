@@ -1819,7 +1819,7 @@ impl Propagation<'_> {
     phase = "react",
     predicted,
     derived,
-    passes = "ecs.spatial.depth_passes"
+    passes = crate::settings::EcsSpatialSettings::DEPTH_PASSES_NAME
 )]
 pub fn propagate(
     propagation: Propagation<'_>,

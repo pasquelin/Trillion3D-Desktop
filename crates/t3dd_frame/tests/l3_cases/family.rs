@@ -7,6 +7,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{PERMILLE, TrackId};
 use t3dd_ecs::{
@@ -26,7 +27,7 @@ use super::trial::{
     Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
 };
 use crate::l2_common::settings::{TrialTrack, as_u32};
-use crate::l2_common::{Rig, STEP_120, locked, within};
+use crate::l2_common::{Rig, STEP_120, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
 static SEEN: Mutex<Vec<(&'static str, u64, u32, u32)>> = Mutex::new(Vec::new());
@@ -36,13 +37,14 @@ static SERVED: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
 
 /// Writes what `name` saw, and serves its share.
 fn saw(name: &'static str, quota: &StepQuota<'_>) {
-    locked(&SEEN).push((name, quota.tick().0, quota.pass(), quota.units()));
+    SEEN.locked()
+        .push((name, quota.tick().0, quota.pass(), quota.units()));
     quota.served(quota.units());
 }
 
 /// What the systems whose name starts with `prefix` saw, in their order.
 fn seen(prefix: &str) -> Vec<(&'static str, u64, u32, u32)> {
-    locked(&SEEN)
+    SEEN.locked()
         .iter()
         .filter(|(name, _, _, _)| name.starts_with(prefix))
         .copied()
@@ -57,7 +59,7 @@ fn spread(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsEr
     marks.for_each_chunk(|view| {
         for &entity in view.entities() {
             if quota.is_due(entity) {
-                locked(&SERVED).push((tick, entity.raw().index()));
+                SERVED.locked().push((tick, entity.raw().index()));
                 served += 1;
             }
         }
@@ -172,7 +174,7 @@ fn family_cadence_spreads_by_phase() {
         add_marks(&mut rig, track, 400);
         let start = rig.conductor.time();
         play(&mut rig, start, 0..8);
-        let served = locked(&SERVED).clone();
+        let served = SERVED.locked().clone();
         // One system alone: a quarter of the entities at each step, each entity once in four
         // steps, at its own step.
         for tick in 0..8 {
@@ -324,7 +326,7 @@ fn quota_weight_changes_at_the_next_boundary() {
         settings.write_project(
             &mut rig,
             track,
-            "frame.family.quota_weight",
+            FrameFamilySettings::QUOTA_WEIGHT_NAME,
             SettingValue::Float(0.5),
         );
         // Deposited, not yet applied: the weight before holds until the next boundary.
@@ -419,7 +421,9 @@ fn cut(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError
     })?;
     let next = if row == 0 { 0 } else { (from + served) % row };
     CUT_CURSOR.store(next, Ordering::Release);
-    locked(&CUT_SERVED).push((quota.tick().0, share, served, from));
+    CUT_SERVED
+        .locked()
+        .push((quota.tick().0, share, served, from));
     quota.served(served);
     Ok(())
 }
@@ -437,7 +441,7 @@ fn family_share_served_once_whatever_the_cut() {
             (1, 4 * 1024),
             (4, 4 * 1024),
         ] {
-            locked(&CUT_SERVED).clear();
+            CUT_SERVED.locked().clear();
             CUT_CURSOR.store(0, Ordering::Release);
             let (mut rig, track) = track_in(
                 workers,
@@ -448,7 +452,7 @@ fn family_share_served_once_whatever_the_cut() {
             add_marks(&mut rig, track, CUT_MARKS);
             let start = rig.conductor.time();
             play(&mut rig, start, 0..6);
-            let served = locked(&CUT_SERVED).clone();
+            let served = CUT_SERVED.locked().clone();
             // One call per step, whatever the cut of the query: the share served once, never
             // once per block; the system stops at its share.
             let ticks: Vec<u64> = served.iter().map(|(tick, _, _, _)| *tick).collect();

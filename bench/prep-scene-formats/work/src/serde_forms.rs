@@ -4,6 +4,7 @@
 
 use crate::checksum::Checksum;
 use crate::data;
+use crate::fields;
 use serde::Deserialize;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::borrow::Cow;
@@ -211,7 +212,7 @@ impl<'de> Visitor<'de> for RonObjects<'_> {
 impl<'de> DeserializeSeed<'de> for RonScene<'_> {
     type Value = ();
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_struct("Scene", &["format", "id", "objects"], self)
+        deserializer.deserialize_struct("Scene", &["format", fields::ID, fields::OBJECTS], self)
     }
 }
 

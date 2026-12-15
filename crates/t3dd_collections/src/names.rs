@@ -10,10 +10,11 @@
 use core::fmt;
 use core::hash::BuildHasher;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{OnceLock, PoisonError, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 use hashbrown::HashTable;
 use t3dd_alloc::CacheAligned;
+use t3dd_base::sync::RwLockThroughPoison;
 use t3dd_base::{ArgWriter, EncodeArg, ErrorCode, HasErrorCode, NameLookup};
 
 use crate::codes;
@@ -103,7 +104,8 @@ impl fmt::Display for NameError {
         match self {
             Self::TooLong { bytes, max_bytes } => write!(
                 f,
-                "a name is at most {max_bytes} bytes (`name.max_bytes`); this one has {bytes}"
+                "a name is at most {max_bytes} bytes (`{setting}`); this one has {bytes}",
+                setting = crate::settings::names::NAME_MAX_BYTES,
             ),
             Self::TableFull => f.write_str("every 32-bit name number is taken"),
         }
@@ -268,17 +270,13 @@ pub fn intern(text: &str) -> Result<NameId, NameError> {
     let table = table();
     let hash = table.hash.hash_one(text);
     let shard = table.shard_of(hash);
-    if let Some(&raw) = shard
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .find(hash, |&raw| text_of(raw) == text)
-    {
+    if let Some(&raw) = shard.read_locked().find(hash, |&raw| text_of(raw) == text) {
         return Ok(NameId(raw));
     }
     // The copy is made before the writer lock, so that the lock is held the shortest time;
     // it is thrown away in the rare case another thread interned the text meanwhile.
     let owned: Box<str> = Box::from(text);
-    let mut names = shard.write().unwrap_or_else(PoisonError::into_inner);
+    let mut names = shard.write_locked();
     if let Some(&raw) = names.find(hash, |&raw| text_of(raw) == text) {
         return Ok(NameId(raw));
     }
@@ -307,8 +305,7 @@ pub fn find_name(text: &str) -> Option<NameId> {
     let hash = table.hash.hash_one(text);
     table
         .shard_of(hash)
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_locked()
         .find(hash, |&raw| text_of(raw) == text)
         .map(|&raw| NameId(raw))
 }

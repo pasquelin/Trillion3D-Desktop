@@ -17,10 +17,11 @@
 use core::cell::RefCell;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::task::Waker;
 
 use t3dd_alloc::CacheAligned;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EncodeArg, EncodedArgs, MonotonicClock, Nanos, RawHandle, TickIndex};
 use t3dd_collections::{BoundedQueue, SpscConsumer, SpscRing};
 
@@ -603,7 +604,11 @@ const RECORD_BYTES_WIDE: u64 = RECORD_BYTES as u64;
 static RING_PAST_BUDGET: JournalSite = JournalSite::new(
     JournalLevel::Warning,
     JOURNAL_CHANNEL,
-    "the ring of thread {} holds {} records, the least, past `journal.rings_max_bytes` ({} bytes)",
+    t3dd_base::joined_text!(
+        "the ring of thread {} holds {} records, the least, past `",
+        crate::settings::names::JOURNAL_RINGS_MAX_BYTES,
+        "` ({} bytes)"
+    ),
     file!(),
     line!(),
 );
@@ -612,7 +617,11 @@ static RING_PAST_BUDGET: JournalSite = JournalSite::new(
 static RING_CUT_DOWN: JournalSite = JournalSite::new(
     JournalLevel::Warning,
     JOURNAL_CHANNEL,
-    "the ring of thread {} holds {} records instead of {}: `journal.rings_max_bytes` ({} bytes) is reached",
+    t3dd_base::joined_text!(
+        "the ring of thread {} holds {} records instead of {}: `",
+        crate::settings::names::JOURNAL_RINGS_MAX_BYTES,
+        "` ({} bytes) is reached"
+    ),
     file!(),
     line!(),
 );
@@ -686,7 +695,7 @@ impl ThreadWriter {
             return None;
         };
         entry.thread.store(thread, Ordering::Relaxed);
-        *entry.handoff.lock().unwrap_or_else(PoisonError::into_inner) = Some(consumer);
+        *entry.handoff.locked() = Some(consumer);
         entry.state.store(ENTRY_LIVE, Ordering::Release);
         let mut writer = Self {
             ring,

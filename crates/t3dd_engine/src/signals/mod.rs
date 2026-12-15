@@ -29,8 +29,19 @@ use elsewhere as system;
 #[cfg(all(test, any(unix, windows)))]
 mod tests;
 
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+/// The stop signals the facade listens to in this process (`docs/design/core.md` amendment 53
+/// point 4): `SIGTERM`, and `SIGINT` and `SIGHUP` unless the launcher of the program ignores them,
+/// read once at the first listening; none before a host listened. What a server of a program that
+/// hears the same signals beside the facade listens to, so that a signal the launcher ignores
+/// stays ignored (the tool `t3dd`, `docs/design/commandes.md`).
+#[cfg(unix)]
+pub fn stop_signals_listened() -> Vec<i32> {
+    unix::listened()
+}
 
+use std::sync::{Arc, Condvar, Mutex, Weak};
+
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_command::Registry;
 
 use crate::settings::foundation::StopSettings;
@@ -92,12 +103,12 @@ impl SignalRoute {
     /// The stop has begun: a signal from now on asks nothing of the registry, which it no longer
     /// holds, and counts as one during a stop.
     fn stop_asking(&self) {
-        *lock(&self.commands) = Weak::new();
+        *self.commands.locked() = Weak::new();
     }
 
     /// The stop of the host has ended: a signal waiting for it returns at once.
     fn end(&self) {
-        *lock(&self.ended) = true;
+        *self.ended.locked() = true;
         self.end_told.notify_all();
     }
 }
@@ -125,7 +136,11 @@ impl SignalRoute {
             t3dd_journal::journal!(
                 warn,
                 "engine",
-                "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (engine.stop.second_signal_exit_ms)",
+                t3dd_base::joined_text!(
+                    "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (",
+                    StopSettings::SECOND_SIGNAL_EXIT_MS_NAME,
+                    ")"
+                ),
                 signal,
                 self.exit_after_ms
             );
@@ -145,10 +160,9 @@ impl SignalRoute {
     /// `engine.stop.second_signal_exit_ms` at most; whether the process must end now.
     fn wait_for_the_end(&self, signal: &str) -> SignalOutcome {
         let wait = std::time::Duration::from_millis(u64::from(self.exit_after_ms));
-        let (ended, _waited) = self
-            .end_told
-            .wait_timeout_while(lock(&self.ended), wait, |ended| !*ended)
-            .unwrap_or_else(PoisonError::into_inner);
+        let (ended, _waited) =
+            self.end_told
+                .wait_timeout_while_locked(self.ended.locked(), wait, |ended| !*ended);
         if *ended {
             return SignalOutcome::StopEnded;
         }
@@ -167,7 +181,7 @@ impl SignalRoute {
     /// request is raised and the hold of the registry let go: a stop that begins meanwhile waits
     /// for it, so that the registry never ends on this thread.
     fn ask_stop(&self) -> bool {
-        let commands = lock(&self.commands);
+        let commands = self.commands.locked();
         let Some(registry) = commands.upgrade() else {
             return false;
         };
@@ -223,7 +237,11 @@ impl SignalWatch {
             t3dd_journal::journal!(
                 info,
                 "engine",
-                "the stop signals of the system are not listened to (engine.stop.system_signals is off): the system's default ends the process"
+                t3dd_base::joined_text!(
+                    "the stop signals of the system are not listened to (",
+                    StopSettings::SYSTEM_SIGNALS_NAME,
+                    " is off): the system's default ends the process"
+                )
             );
             return None;
         }
@@ -275,9 +293,4 @@ impl Drop for SignalWatch {
         // listening.
         self.route.end();
     }
-}
-
-/// `mutex` locked, whatever a panic left in it: what it guards stays whole.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

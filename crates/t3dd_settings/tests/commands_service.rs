@@ -7,7 +7,7 @@
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
-use t3dd_command::{CallSource, CommandSet, Registry};
+use t3dd_command::{CallSource, CommandSet, EventPayload, Registry};
 use t3dd_reflect::Reflect;
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::SettingSetValue as _;
@@ -468,17 +468,17 @@ fn try_write_matches_write() {
         // A setting that waits for the files to be read again: the dry run says it waits, and
         // what runs; then a second value that waits too, then the running one back.
         write_named(
-            "setting.file_max_depth",
+            t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
             SettingValue::Unsigned(64),
             Source::Session,
         ),
         write_named(
-            "setting.file_max_depth",
+            t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
             SettingValue::Unsigned(32),
             Source::Session,
         ),
         write_named(
-            "setting.file_max_depth",
+            t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
             SettingValue::Unsigned(128),
             Source::Session,
         ),
@@ -916,7 +916,7 @@ fn saves_source() -> CallSource {
 
 /// The words of the events of `topic` emitted since `after`, and the number to read after;
 /// once per registry of commands.
-fn events_of(commands: &Registry, topic: &str, after: u64) -> (Vec<[u64; 6]>, u64) {
+fn events_of(commands: &Registry, topic: &str, after: u64) -> (Vec<EventPayload>, u64) {
     let Some(topic) = commands.topic(topic) else {
         panic!("{topic} is registered");
     };
@@ -1205,13 +1205,16 @@ fn changed_sets_are_taken_once() {
 #[test]
 fn pending_changed_once_and_at_the_end() {
     let (mut service, commands, _saves) = service_of(registry(FactSet::new()));
-    let depth = setting_key(service.registry().decl_index(), "setting.file_max_depth");
+    let depth = setting_key(
+        service.registry().decl_index(),
+        t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
+    );
     let write_depth = |service: &mut SettingsService, depth: u64, now: u64| {
         service.begin_lot(Nanos(now), &commands);
         let _ = service.apply(
             1,
             SettingsEntry::Write(write_named(
-                "setting.file_max_depth",
+                t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
                 SettingValue::Unsigned(depth),
                 Source::Session,
             )),
@@ -1279,7 +1282,7 @@ fn skipped_number_is_never_given_twice() {
     let ReplyOutcome::Written(Ok(waits)) = registry.apply_entry(
         1,
         SettingsEntry::Write(write_named(
-            "setting.file_max_depth",
+            t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
             SettingValue::Unsigned(64),
             Source::Session,
         )),
@@ -1352,10 +1355,16 @@ fn s1_applies_facts_and_answers() {
 #[test]
 fn a_fact_that_settles_is_due() {
     // A fact that gives means back waits `setting.fact_settle_ms` before it applies.
-    let registry = registry(FactSet::new().with("cpu.available_total", FactValue::Unsigned(4)));
+    let registry = registry(FactSet::new().with(
+        t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+        FactValue::Unsigned(4),
+    ));
     let settle = u64::from(registry.registry_settings().fact_settle_ms) * NS_PER_MS;
     let (mut service, commands, _saves) = service_of(registry);
-    let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
+    let more = FactSet::new().with(
+        t3dd_settings::fact_names::CPU_AVAILABLE_TOTAL,
+        FactValue::Unsigned(8),
+    );
     assert!(service.push(SettingsEntry::Facts(more)).is_ok());
     service.begin_lot(Nanos(1_000), &commands);
     service.apply_waiting();
@@ -1430,8 +1439,14 @@ fn file_limits_follow_their_settings() {
     let mut out = VersionOut::new();
     registry.open_pass(Nanos(1), false, &mut out);
     for (name, value) in [
-        ("setting.file_max_depth", 40),
-        ("setting.file_max_bytes", 1 << 20),
+        (
+            t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
+            40,
+        ),
+        (
+            t3dd_settings::commands::FileSettings::FILE_MAX_BYTES_NAME,
+            1 << 20,
+        ),
     ] {
         let _ = registry.apply_entry(
             1,
@@ -2300,7 +2315,7 @@ fn file_entry_of_the_build_says_build_time() {
     });
     parsed.push_value(
         &index,
-        "setting.author_files",
+        t3dd_settings::RegistrySettings::AUTHOR_FILES_NAME,
         EntryValue::Value(SettingValue::Bool(false)),
         t3dd_settings::FilePosition { line: 5, column: 1 },
     );

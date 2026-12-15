@@ -85,7 +85,7 @@ Conséquences pratiques :
 | `docs/design/` | seulement pour dire ce que le design évite ou dépasse ; jamais comme vocabulaire du système conçu |
 | `docs/references/` : l'étude de Trillion3D | seulement pour signaler ce que Trillion3D tient d'Unreal, et qui ne se reprend pas (T3D-10) ; ces documents décrivent notre propre moteur web et citent librement ses noms |
 | `crates/`, `examples/`, code des bancs : **le moteur** | **jamais** |
-| `docs/manual/` : la documentation d'utilisation | **jamais** |
+| `docs/help/` : la documentation d'utilisation | **jamais** |
 
 ### Nos noms
 

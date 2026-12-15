@@ -63,8 +63,8 @@ use crate::commands::session::{
 };
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
-    migrate_player_file, read_settings_text,
+    AUTHOR_EXTENSION, FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat,
+    SettingsText, migrate_player_file, read_settings_text,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
@@ -76,15 +76,17 @@ use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
-/// Fixed (format): the extension of a file of the author.
-pub const AUTHOR_EXTENSION: &str = ".toml";
+/// Fixed (format): the folder of the files of settings, in the project: the one place of the
+/// project file, the platform files and the files of profiles.
+pub const SETTINGS_FOLDER: &str = "settings";
 /// Fixed (format): the file of the project, in the project: a name of format, the one every
 /// project has, which the facade and the tooling read from here.
-pub const PROJECT_FILE: &str = "settings/project.toml";
+pub const PROJECT_FILE: &str =
+    t3dd_base::joined_text!(SETTINGS_FOLDER, "/project", AUTHOR_EXTENSION);
 /// Fixed (format): the folder of the platform files, in the project.
-pub const PLATFORMS_FOLDER: &str = "settings/platforms";
+pub const PLATFORMS_FOLDER: &str = t3dd_base::joined_text!(SETTINGS_FOLDER, "/platforms");
 /// Fixed (format): the folder of the files of profiles of the project.
-pub const PROFILES_FOLDER: &str = "settings/profiles";
+pub const PROFILES_FOLDER: &str = t3dd_base::joined_text!(SETTINGS_FOLDER, "/profiles");
 
 /// Whether `path` is a file of profiles of the project: `settings/profiles/<name>.toml`, one
 /// level down. The one rule of the place, for a write of a profile and for a reading.
@@ -391,7 +393,7 @@ pub(crate) fn storage_path(text: &str) -> Result<StoragePath, CommandError> {
     StoragePath::parse(text).ok_or_else(|| {
         failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
-            format!("{text}: a path is `root:path`, as `project:settings/project.toml`"),
+            format!("{text}: a path is `root:path`, as `project:{PROJECT_FILE}`"),
         )
     })
 }

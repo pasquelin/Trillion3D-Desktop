@@ -7,8 +7,9 @@
 use core::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
 use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
 use t3dd_engine::test_support::{launch_arguments, user_folders};
@@ -81,14 +82,15 @@ impl Project {
         let made = user_folders(project.root())
             .map(|(_, folder)| folder)
             .into_iter()
-            .chain([project.folder().join("settings")]);
+            .chain([project.folder().join(t3dd_settings::SETTINGS_FOLDER)]);
         for folder in made {
             if let Err(error) = std::fs::create_dir_all(&folder) {
                 panic!("the folder of a test is made: {error}");
             }
         }
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(project.folder().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(project.folder().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }
@@ -137,7 +139,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The guard of the test that runs.
 pub fn alone() -> MutexGuard<'static, ()> {
-    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    ONE_AT_A_TIME.locked()
 }
 
 /// The loop of a host served on a thread of its own, until it ends: stopped and joined when

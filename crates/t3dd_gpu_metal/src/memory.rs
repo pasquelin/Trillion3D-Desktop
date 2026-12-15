@@ -4,14 +4,15 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
+use std::sync::{Arc, Condvar, Mutex};
 
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_gpu::{
-    BufferDesc, BufferUsage, CreateRequest, EpochHold, Footprint, GpuError, MemoryKind,
+    BufferDesc, CreateRequest, EpochHold, Footprint, GpuError, GpuHandleSettings, GpuTableSettings,
     MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeTableReading, NativeWait,
     NotYet, ObjectBackend, RegionOutcome, Released, ResourceDesc, ServiceNote, TextureDesc,
-    TextureFormat, TextureUsage, UploadBytes, ViewResource,
+    TextureUsage, UploadBytes, ViewResource,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -88,51 +89,14 @@ std::thread_local! {
         const { core::cell::Cell::new(0) };
 }
 
-/// The kind of memory of the boundary for one of the layer.
-fn kind_of(kind: MemoryKind) -> bridge::MemoryKind {
-    match kind {
-        MemoryKind::Device => bridge::MemoryKind::Device,
-        MemoryKind::Upload => bridge::MemoryKind::Upload,
-        MemoryKind::Readback => bridge::MemoryKind::Readback,
-        MemoryKind::DeviceVisible => bridge::MemoryKind::DeviceVisible,
-    }
-}
-
-/// The description of a buffer for the boundary. The reading of indirect arguments asks no use
-/// of a buffer under Metal.
+/// The description of a buffer for the boundary: its uses and its kind as the layer says them,
+/// the words both share.
 fn buffer_of(desc: &BufferDesc, upload_ring: bool) -> bridge::BufferDesc {
-    let pairs = [
-        (BufferUsage::COPY_SOURCE, bridge::BufferUsage::COPY_SOURCE),
-        (
-            BufferUsage::COPY_DESTINATION,
-            bridge::BufferUsage::COPY_DESTINATION,
-        ),
-        (BufferUsage::SHADER_READ, bridge::BufferUsage::SHADER_READ),
-        (BufferUsage::SHADER_WRITE, bridge::BufferUsage::SHADER_WRITE),
-    ];
-    let usage = pairs
-        .into_iter()
-        .filter(|(ours, _)| desc.usage.contains(*ours))
-        .fold(bridge::BufferUsage::default(), |usage, (_, native)| {
-            usage.with(native)
-        });
     bridge::BufferDesc {
         bytes: desc.bytes,
-        kind: kind_of(desc.kind),
-        usage,
+        kind: desc.kind,
+        usage: desc.usage,
         upload_ring,
-    }
-}
-
-/// The format of the boundary for one of the layer: the same six.
-pub(crate) fn format_of(format: TextureFormat) -> bridge::TextureFormat {
-    match format {
-        TextureFormat::Rgba8Unorm => bridge::TextureFormat::Rgba8Unorm,
-        TextureFormat::Bgra8Unorm => bridge::TextureFormat::Bgra8Unorm,
-        TextureFormat::Rgba16Float => bridge::TextureFormat::Rgba16Float,
-        TextureFormat::Rgba32Float => bridge::TextureFormat::Rgba32Float,
-        TextureFormat::R32Float => bridge::TextureFormat::R32Float,
-        TextureFormat::Depth32Float => bridge::TextureFormat::Depth32Float,
     }
 }
 
@@ -145,34 +109,12 @@ fn texture_of(desc: &TextureDesc) -> Result<bridge::TextureDesc, GpuError> {
     if desc.usage.contains(TextureUsage::TRANSIENT) {
         return Err(blocked("tile_memory"));
     }
-    let pairs = [
-        (TextureUsage::COPY_SOURCE, bridge::TextureUsage::COPY_SOURCE),
-        (
-            TextureUsage::COPY_DESTINATION,
-            bridge::TextureUsage::COPY_DESTINATION,
-        ),
-        (TextureUsage::SHADER_READ, bridge::TextureUsage::SHADER_READ),
-        (
-            TextureUsage::SHADER_WRITE,
-            bridge::TextureUsage::SHADER_WRITE,
-        ),
-        (
-            TextureUsage::RENDER_TARGET,
-            bridge::TextureUsage::RENDER_TARGET,
-        ),
-    ];
-    let usage = pairs
-        .into_iter()
-        .filter(|(ours, _)| desc.usage.contains(*ours))
-        .fold(bridge::TextureUsage::default(), |usage, (_, native)| {
-            usage.with(native)
-        });
     Ok(bridge::TextureDesc {
         width: desc.width,
         height: desc.height,
-        format: format_of(desc.format),
-        usage,
-        kind: kind_of(desc.kind),
+        format: desc.format,
+        usage: desc.usage,
+        kind: desc.kind,
     })
 }
 
@@ -192,7 +134,7 @@ impl MetalDevice {
                 what: "a placement into an object that is not a heap",
             });
         };
-        let mut placer = creator.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut placer = creator.locked();
         let taken = placer
             .as_mut()
             .ok_or(GpuError::UseAfterDestroy { object: "a heap" })?;
@@ -243,9 +185,9 @@ impl MetalDevice {
             }
             drop(held);
             let slice = Duration::from_micros(self.watch.slice_us());
-            let locked = sleep.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            let locked = sleep.lock.locked();
             // Woken, timed out or poisoned alike: the loop reads the point again.
-            drop(sleep.wake.wait_timeout(locked, slice));
+            drop(sleep.wake.wait_timeout_locked(locked, slice));
             sleep.waiters.fetch_sub(1, Ordering::AcqRel);
         }
     }
@@ -255,17 +197,23 @@ impl MetalDevice {
     fn table_full(&self, request: &CreateRequest<'_>) -> GpuError {
         let sizes = &self.sizes;
         let (table, capacity, setting) = match request {
-            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, "gpu.objects.max_heaps"),
+            CreateRequest::Heap(_) => ("heaps", sizes.max_heaps, GpuHandleSettings::MAX_HEAPS_NAME),
             CreateRequest::Buffer { .. } => return self.buffers_full(),
-            CreateRequest::Texture { .. } => {
-                ("textures", sizes.max_textures, "gpu.objects.max_textures")
-            }
-            CreateRequest::View { .. } => {
-                ("views", sizes.resource_slots, "gpu.table.resource_slots")
-            }
-            CreateRequest::Sampler { .. } => {
-                ("samplers", sizes.sampler_slots, "gpu.table.sampler_slots")
-            }
+            CreateRequest::Texture { .. } => (
+                "textures",
+                sizes.max_textures,
+                GpuHandleSettings::MAX_TEXTURES_NAME,
+            ),
+            CreateRequest::View { .. } => (
+                "views",
+                sizes.resource_slots,
+                GpuTableSettings::RESOURCE_SLOTS_NAME,
+            ),
+            CreateRequest::Sampler { .. } => (
+                "samplers",
+                sizes.sampler_slots,
+                GpuTableSettings::SAMPLER_SLOTS_NAME,
+            ),
         };
         GpuError::TableFull {
             table,
@@ -280,7 +228,7 @@ impl MetalDevice {
         GpuError::TableFull {
             table: "buffers",
             capacity: self.sizes.max_buffers,
-            setting: "gpu.objects.max_buffers",
+            setting: GpuHandleSettings::MAX_BUFFERS_NAME,
         }
     }
 
@@ -306,7 +254,7 @@ impl MetalDevice {
                     .bridge()
                     .create_heap(&bridge::HeapDesc {
                         bytes: desc.bytes,
-                        kind: kind_of(desc.kind),
+                        kind: desc.kind,
                     })
                     .map_err(refused)?;
                 let bytes = made.bytes();
@@ -492,12 +440,9 @@ impl ObjectBackend for MetalDevice {
         // The service point held by another thread: the release comes again.
         let outcome = self.try_with_service_point(|service| match held.as_deref() {
             // Never waited for: a placement in progress makes the release come again.
-            Some(Native::Heap { creator, .. }) => match creator.try_lock() {
-                Ok(mut placer) => release_heap(self.bridge(), service, &mut placer),
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    release_heap(self.bridge(), service, &mut poisoned.into_inner())
-                }
-                Err(TryLockError::WouldBlock) => Err(NotYet),
+            Some(Native::Heap { creator, .. }) => match creator.try_locked() {
+                Some(mut placer) => release_heap(self.bridge(), service, &mut placer),
+                None => Err(NotYet),
             },
             Some(native) => match native.bridge_slot() {
                 Some(bridge_slot) => match service.release(self.bridge(), bridge_slot) {
@@ -587,11 +532,7 @@ impl ObjectBackend for MetalDevice {
                 return Ok(Footprint { bytes, align: step });
             }
         };
-        let room = self.bridge().resource_footprint(&desc).map_err(refusal)?;
-        Ok(Footprint {
-            bytes: room.bytes,
-            align: room.align,
-        })
+        self.bridge().resource_footprint(&desc).map_err(refusal)
     }
 
     fn heap_bytes(&self, heap: NativeSlot) -> Result<u64, GpuError> {
@@ -635,11 +576,9 @@ impl ObjectBackend for MetalDevice {
         };
         // The word of the region is the boundary's: a live slice, or a switch of the ring in
         // progress, makes it say not yet.
-        match ring.ring.begin_region(self.bridge(), region, after) {
-            Ok(bridge::RegionOutcome::Opened) => Ok(RegionOutcome::Opened),
-            Ok(bridge::RegionOutcome::NotYet) => Ok(RegionOutcome::NotYet),
-            Err(error) => Err(self.wait_refusal(error, after.as_slice())),
-        }
+        ring.ring
+            .begin_region(self.bridge(), region, after)
+            .map_err(|error| self.wait_refusal(error, after.as_slice()))
     }
 
     fn upload_write(

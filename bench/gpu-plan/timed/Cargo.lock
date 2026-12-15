@@ -777,14 +777,17 @@ dependencies = [
 name = "t3dd_command"
 version = "0.0.0"
 dependencies = [
+ "arc-swap",
  "serde",
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command_macros",
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -857,12 +860,22 @@ dependencies = [
  "t3dd_command",
  "t3dd_ecs",
  "t3dd_frame",
+ "t3dd_gpu_words",
  "t3dd_journal",
+ "t3dd_math",
  "t3dd_module",
  "t3dd_reflect",
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+]
+
+[[package]]
+name = "t3dd_gpu_words"
+version = "0.0.0"
+dependencies = [
+ "t3dd_base",
+ "t3dd_math",
 ]
 
 [[package]]
@@ -910,8 +923,10 @@ name = "t3dd_reflect"
 version = "0.0.0"
 dependencies = [
  "serde",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+ "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect_macros",
 ]
@@ -931,6 +946,7 @@ name = "t3dd_settings"
 version = "0.0.0"
 dependencies = [
  "serde_json",
+ "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
@@ -938,6 +954,7 @@ dependencies = [
  "t3dd_math",
  "t3dd_reflect",
  "t3dd_settings_macros",
+ "t3dd_user_folders",
  "toml_edit",
  "zmij",
 ]
@@ -981,6 +998,10 @@ dependencies = [
  "t3dd_collections",
  "t3dd_math",
 ]
+
+[[package]]
+name = "t3dd_user_folders"
+version = "0.0.0"
 
 [[package]]
 name = "thiserror"

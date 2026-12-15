@@ -16,9 +16,10 @@
 //! thread and the cases of the loans are kept by the host from one life to the next.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::MemoryAccount;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, Rate};
 use t3dd_collections::NameId;
 use t3dd_ecs::World;
@@ -60,7 +61,8 @@ const OUTPUT_NAME: &str = "present.output";
 /// Fixed (format): the account of the memory of the outputs.
 const ACCOUNT: &str = "present.outputs";
 
-/// Fixed (format): the journal channel of the module.
+/// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
+/// of the journal, that happens to be the same word; one may change without the other.
 pub(crate) const PRESENT_CHANNEL: &str = "present";
 
 /// Setting default (journal.level.present): what the module says of its outputs, their
@@ -218,7 +220,7 @@ impl PresentShared {
     /// format); and once now, so that it reads the outputs there are. The last producer given
     /// wins.
     pub fn follow_outputs(&self, producer: t3dd_module::ServiceRequester) {
-        *self.producer.lock().unwrap_or_else(PoisonError::into_inner) = Some(producer);
+        *self.producer.locked() = Some(producer);
         ask_producer(&self.producer);
     }
 
@@ -231,16 +233,13 @@ impl PresentShared {
     /// Asks the restart of the output of `window`, after a failure (`after_failure`) or from
     /// outside: applied at the next service.
     pub fn ask_restart(&self, window: WindowId, after_failure: bool) {
-        self.restarts_asked
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((window, after_failure));
+        self.restarts_asked.locked().push((window, after_failure));
         self.service.request();
     }
 
     /// The outputs, locked.
     pub fn outputs(&self) -> std::sync::MutexGuard<'_, Vec<OutputRecord>> {
-        self.outputs.lock().unwrap_or_else(PoisonError::into_inner)
+        self.outputs.locked()
     }
 }
 
@@ -456,7 +455,11 @@ fn refused(code: t3dd_base::ErrorCode) -> EngineError {
     EngineError::new(
         code,
         t3dd_base::message!(
-            "the module present could not take what it needs: {code}",
+            t3dd_base::joined_text!(
+                "the module ",
+                crate::MODULE_NAME.0,
+                " could not take what it needs: {code}"
+            ),
             code = code.as_str()
         ),
     )
@@ -879,13 +882,7 @@ impl Life {
     /// counted against `present.output.max_restarts`, said by `present.output_restarted` and to
     /// the journal; from outside, a base for the count.
     fn take_restarts_asked(&mut self) {
-        let asked = core::mem::take(
-            &mut *self
-                .shared
-                .restarts_asked
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let asked = core::mem::take(&mut *self.shared.restarts_asked.locked());
         for (window, after_failure) in asked {
             let Some(output) = self
                 .outputs
@@ -989,11 +986,7 @@ impl Life {
                 .is_some_and(DedicatedThread::is_finished);
             if ended {
                 output.thread = None;
-                let end = output
-                    .end
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
+                let end = output.end.locked().take();
                 // The next thread of the output starts on a state of its own: the wakes of the
                 // stage and of the line reach it, never the thread that ended (its place of
                 // thread is written once).
@@ -1278,7 +1271,7 @@ impl Life {
                         })
                     }))
                     .unwrap_or(ThreadEnd::Failed(crate::codes::THREAD_PANICKED));
-                    *end.lock().unwrap_or_else(PoisonError::into_inner) = Some(ended);
+                    *end.locked() = Some(ended);
                 }),
             )
             .ok()
@@ -1379,7 +1372,7 @@ impl Output {
         &self,
         restart_follows: bool,
         settings: &PresentOutputSettings,
-    ) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    ) -> t3dd_command::EventPayload {
         output_words(
             self.window,
             [
@@ -1393,7 +1386,7 @@ impl Output {
 
     /// The words of `present.output_restarted` for it: its window, the cause of its failure, the
     /// restarts counted, every restart, whether after a failure (`after_failure`).
-    fn restarted_words(&self, after_failure: bool) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+    fn restarted_words(&self, after_failure: bool) -> t3dd_command::EventPayload {
         output_words(
             self.window,
             [
@@ -1537,7 +1530,7 @@ const OUTPUT_WORDS: usize = t3dd_command::EVENT_PAYLOAD_WORDS - 2;
 pub(crate) fn output_words(
     window: WindowId,
     values: [u64; OUTPUT_WORDS],
-) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+) -> t3dd_command::EventPayload {
     let raw = window.raw();
     let [first, second, third, fourth] = values;
     [
@@ -1552,11 +1545,7 @@ pub(crate) fn output_words(
 
 /// The words of an event of an output: the slot and the generation of its window, then two
 /// values, the rest 0.
-pub(crate) fn event_words(
-    window: WindowId,
-    first: u64,
-    second: u64,
-) -> [u64; t3dd_command::EVENT_PAYLOAD_WORDS] {
+pub(crate) fn event_words(window: WindowId, first: u64, second: u64) -> t3dd_command::EventPayload {
     output_words(window, [first, second, 0, 0])
 }
 

@@ -8,9 +8,10 @@ use std::error::Error;
 use std::io;
 use std::net::TcpListener;
 use std::process::{Command, Output};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_profiling::{
     INSTRUMENTED, TRACY_ADDRESS, TRACY_PORT_VARIABLE, TRACY_PROTOCOL_VERSION, TRACY_RELEASE,
 };
@@ -18,9 +19,7 @@ use t3dd_profiling::{
 /// The example, built by Cargo for these tests.
 const EXAMPLE: &str = env!("CARGO_BIN_EXE_p0-profilage");
 
-/// Exit status of a command line the example does not understand.
-// Restates `EXIT_USAGE` of src/main.rs: an integration test cannot import from a binary.
-const EXIT_USAGE: i32 = 2;
+use t3dd_base::exit_status;
 
 /// A frame duration no run of these tests may wait out: far longer than a process takes
 /// to start and to end on the slowest machine, so that a run which waited it out cannot
@@ -43,9 +42,7 @@ static ONE_RUN_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn one_run_at_a_time() -> MutexGuard<'static, ()> {
     // A test that failed while it held the lock has left nothing behind to protect.
-    ONE_RUN_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    ONE_RUN_AT_A_TIME.locked()
 }
 
 /// A port nothing listens on, at the address of the profiler client. Each run gets its
@@ -191,7 +188,7 @@ fn a_command_line_that_is_not_understood_is_refused() -> TestResult {
     let _exclusive = one_run_at_a_time();
     let output = run_example(&["--speed", "7"])?;
     let message = String::from_utf8(output.stderr)?;
-    assert_eq!(output.status.code(), Some(EXIT_USAGE));
+    assert_eq!(output.status.code(), Some(i32::from(exit_status::USAGE)));
     assert!(
         output.stdout.is_empty(),
         "no result is printed for a refused command line"

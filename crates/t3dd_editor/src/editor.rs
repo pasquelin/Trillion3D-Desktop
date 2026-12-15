@@ -152,6 +152,7 @@ impl Zones {
 
     /// Checks that every zone lies within an image of `width` by `height` pixels and that no
     /// two share a pixel.
+    #[cfg(any(test, feature = "self-test"))]
     pub(crate) fn check(&self, width: u32, height: u32) -> Result<(), &'static str> {
         let image = Rect::new(0, 0, i64::from(width), i64::from(height));
         let zones = [

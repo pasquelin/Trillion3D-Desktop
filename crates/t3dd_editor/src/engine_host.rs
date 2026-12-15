@@ -83,13 +83,13 @@ static INPUT: PresentModule = PresentModule::new(
 );
 static WINDOW: PresentModule = PresentModule::new(
     t3dd_platform::MODULE_NAME,
-    &["input"],
+    &[t3dd_input::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_platform::MODULE,
 );
 static PRESENT: PresentModule = PresentModule::new(
     t3dd_present::MODULE_NAME,
-    &["gpu"],
+    &[t3dd_gpu::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
@@ -116,7 +116,7 @@ static DIRECTORY: [KnownModule; 0] = [];
 
 /// The sets of settings of the crates the facade does not link, passed by the editor
 /// (`HostLaunch::sets`): its own and the controls' (which it follows), the scene's, the server of
-/// MCP's; never those of the tool `t3dd_project`, which no host links
+/// MCP's, the render graph's (carried for its declarations alone: the editor does not run it yet); never those of the tool `t3dd_project`, which no host links
 /// (`engine_settings::LEFT_OUT`). Made once per process: the facade takes a list that lives as
 /// long as it.
 pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
@@ -137,6 +137,7 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .copied(),
             )
             .chain([t3dd_mcp::McpSettings::DECL])
+            .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .collect()
     })
 }
@@ -332,14 +333,16 @@ impl Drop for HostEnd {
 
 /// Fixed (structure): the facts that name the folders of the person (configuration, data, cache):
 /// what the self-test and the tests give their host, so that it never reads nor writes the person's.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) const PERSON_FOLDER_FACTS: [&str; 3] = [
-    "os.user_config_dir",
-    "os.user_data_dir",
-    "os.user_cache_dir",
+    t3dd_settings::fact_names::USER_CONFIG_DIR,
+    t3dd_settings::fact_names::USER_DATA_DIR,
+    t3dd_settings::fact_names::USER_CACHE_DIR,
 ];
 
 /// The facts of the launch that give the folders of the person as `folders` (in the order of
 /// [`PERSON_FOLDER_FACTS`]).
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn person_facts(
     folders: [std::path::PathBuf; PERSON_FOLDER_FACTS.len()],
 ) -> Vec<String> {
@@ -453,8 +456,9 @@ impl HostStart {
                 }
                 return Err(Absent {
                     why: format!(
-                        "the host of the engine did not start within {} ms (editor.engine_host.start_wait_ms)",
-                        wait.as_millis()
+                        "the host of the engine did not start within {} ms ({setting})",
+                        wait.as_millis(),
+                        setting = crate::settings::EngineHostSettings::START_WAIT_MS_NAME
                     ),
                     end,
                 });
@@ -564,8 +568,9 @@ pub(crate) fn forget_kept_answers() {
 /// reads otherwise.
 #[cfg(test)]
 mod test_mail {
-    use std::sync::{Mutex, PoisonError};
+    use std::sync::Mutex;
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::{Envelope, SourceId};
 
     #[expect(
@@ -576,19 +581,17 @@ mod test_mail {
 
     /// Keeps `envelope` for its source.
     pub(super) fn keep(envelope: Box<Envelope>) {
-        KEPT.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(envelope);
+        KEPT.locked().push(envelope);
     }
 
     /// Forgets every answer kept.
     pub(super) fn forget() {
-        KEPT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        KEPT.locked().clear();
     }
 
     /// The first answer kept for `source`.
     pub(super) fn take(source: SourceId) -> Option<Box<Envelope>> {
-        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut kept = KEPT.locked();
         let at = kept
             .iter()
             .position(|envelope| envelope.invocation.source == source)?;
@@ -1063,7 +1066,7 @@ mod tests {
             Ok(joined) => joined,
             Err(why) => panic!("the host starts: {why}"),
         };
-        let name = "editor.key_turn";
+        let name = crate::settings::EditorSettings::KEY_TURN_NAME;
         let CallTicket::Queued(asked) = link.call(
             "setting.user.set",
             &serde_json::json!({"name": name, "value": "0.5"}).to_string(),
@@ -1167,8 +1170,10 @@ mod tests {
         let mut turn = host_turn();
         let folder = turn.alone();
         for font in ["2024", "a \"quoted\" font", "true"] {
-            let given =
-                crate::engine_settings::host_words(&[("editor.font.path", font.to_owned())]);
+            let given = crate::engine_settings::host_words(&[(
+                crate::settings::FontSettings::PATH_NAME,
+                font.to_owned(),
+            )]);
             let (link, served) = match folder.start(&given) {
                 Ok(joined) => joined,
                 Err(why) => panic!("{font}: the host starts: {why}"),

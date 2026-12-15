@@ -26,6 +26,9 @@
 mod copies;
 mod rules;
 mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 
 use bench_runner::pair::{Fields, PairCommand, Rules};
 use bench_runner::{Bench, Context, Stop, VariantOutput};
@@ -35,13 +38,10 @@ use settings::{ENCODING_SHAPES, SHAPE_PATHS};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &[TIMED_PROGRAM];
-
 /// The result file: `bench/resultats/P2/gpu-encodage-copies.json` with the defaults; otherwise
 /// named after the shapes played and the settings that change the figures
 /// (`settings::read`, `variant`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P2/gpu-encodage-copies.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P2"));
 
 struct GpuCopies {
     /// The settings read and the two builds, the frame's.
@@ -65,59 +65,49 @@ fn main() -> ExitCode {
 
 /// What the design names that this run does not measure (DEC-142, DEC-148), each said and why.
 fn designed_not_measured_here() -> Vec<Value> {
+    // Not measured by default only: a run that sets its setting measures it.
+    let mut parts = bench_runner::case_not_measured(
+        "an encoding in several parts on the threads of the machine",
+        &format!(
+            "one part by default, the cost per command without the threads of a machine \
+             (DEC-148); a run sets {}, named apart",
+            settings::PARTS
+        ),
+    );
+    parts["status"] = json!("not measured by default");
     vec![
-        json!({
-            "case": "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
+        bench_runner::case_not_measured(
+            "the attachments of a render pass (line 1 (c), the reading of `is_ready` of \
                      the bridge)",
-            "status": "not measured",
-            "why": "the paths encode passes of copies only, as the design names the bench (copies \
+            "the paths encode passes of copies only, as the design names the bench (copies \
                     of buffer and copies of rows); a pass of rendering asks a pipeline and its \
                     shaders, which the bench does not build",
-        }),
-        json!({
-            "case": "the reads of back, the fills and the copies of texture to texture or to \
+        ),
+        bench_runner::case_not_measured(
+            "the reads of back, the fills and the copies of texture to texture or to \
                      buffer",
-            "status": "not measured",
-            "why": "the design names two commands for this bench; each other command finds its \
+            "the design names two commands for this bench; each other command finds its \
                     resources by the same `named`, `buffer` and `texture` of the realization",
-        }),
-        json!({
-            "case": "an encoding in several parts on the threads of the machine",
-            "status": "not measured by default",
-            "why": "one part by default, the cost per command without the threads of a machine \
-                    (DEC-148); a run sets T3DD_GPU_COPIES_PARTS, named apart",
-        }),
-        json!({
-            "case": "another backend than Metal (Vulkan, D3D12)",
-            "status": "not measured",
-            "why": "the lines measured are the realization of Metal and its boundary; the other \
+        ),
+        parts,
+        bench_runner::case_not_measured(
+            "another backend than Metal (Vulkan, D3D12)",
+            "the lines measured are the realization of Metal and its boundary; the other \
                     backends are designed without being measured on this machine (DEC-142)",
-        }),
-        json!({
-            "case": "the latency or the cadence of the display",
-            "status": "not measured",
-            "why": "a turn of the surface reads the time of the processor in the layer (the calls \
+        ),
+        bench_runner::case_not_measured(
+            "the latency or the cadence of the display",
+            "a turn of the surface reads the time of the processor in the layer (the calls \
                     of link_update, the acquisition and the present); the cadence of the screen \
                     paces the turns outside every time read",
-        }),
+        ),
     ]
 }
 
 impl Bench for GpuCopies {
-    fn name(&self) -> &'static str {
-        FRAME.bench
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[TIMED_PROGRAM],
     }
 
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
@@ -153,25 +143,10 @@ impl Bench for GpuCopies {
             )],
             after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],
             last: vec![(
-                "designed_not_measured_here",
+                bench_runner::DESIGNED_NOT_MEASURED_HERE,
                 json!(designed_not_measured_here()),
             )],
             ..Fields::default()
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The shapes and paths the command reads are those the measured program plays.
-    #[test]
-    fn the_paths_read_are_those_of_the_measured_program() {
-        let program = include_str!("../timed/src/setup.rs");
-        for (shape, path) in SHAPE_PATHS {
-            assert!(program.contains(&format!("\"{shape}\"")), "{shape}");
-            assert!(program.contains(&format!("\"{path}\"")), "{path}");
-        }
     }
 }

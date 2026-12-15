@@ -359,7 +359,7 @@ fn a_platform_applies_when_its_conditions_hold() {
         &[("shadow.softness", SettingValue::Float(0.25))],
     );
     small.conditions = vec![FileCondition {
-        fact: Box::from("memory.allowed_bytes"),
+        fact: Box::from(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
         test: ConditionTest::Within {
             min: None,
             max: Some(8.0 * 1_073_741_824.0),
@@ -408,12 +408,12 @@ fn name_only_platform_reported() {
     second.add_source_file(project);
     second.add_source_file(platform(
         "named",
-        "cpu.model",
+        t3dd_settings::fact_names::CPU_MODEL,
         ConditionTest::Equals(FactValue::Text(Box::from("a chip"))),
     ));
     second.add_source_file(platform(
         "described",
-        "memory.allowed_bytes",
+        t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES,
         ConditionTest::Within {
             min: Some(1.0),
             max: None,
@@ -776,7 +776,7 @@ fn limited_with(
     if policy_refuse {
         project.values.push(entry(
             &probe,
-            "setting.profile_limit_policy",
+            t3dd_settings::RegistrySettings::PROFILE_LIMIT_POLICY_NAME,
             SettingValue::Choice(1),
             0,
         ));
@@ -1167,7 +1167,7 @@ fn the_command_line_chooses_a_profile_at_the_start() {
 fn the_command_line_sets_the_policy_of_the_limits() {
     let (registry, _) = limited_with(false, |_, second| {
         second.add_command_line(&[t3dd_settings::CommandLineSetting {
-            target: Box::from("setting.profile_limit_policy"),
+            target: Box::from(t3dd_settings::RegistrySettings::PROFILE_LIMIT_POLICY_NAME),
             value: EntryValue::Value(SettingValue::Choice(1)),
             argument: 1,
         }]);
@@ -1315,7 +1315,10 @@ fn the_depth_of_profiles_given_at_each_compilation_applies() {
         &probe,
         FileLayer::Project,
         PROJECT_FILE,
-        &[("setting.max_profile_depth", SettingValue::Unsigned(1))],
+        &[(
+            t3dd_settings::RegistrySettings::MAX_PROFILE_DEPTH_NAME,
+            SettingValue::Unsigned(1),
+        )],
     );
     let mut project =
         t3dd_settings::prepare_source(&t3dd_settings::SourceSnapshot::default(), project);
@@ -1326,7 +1329,10 @@ fn the_depth_of_profiles_given_at_each_compilation_applies() {
         0,
     );
     assert_eq!(
-        value(&registry, "setting.max_profile_depth"),
+        value(
+            &registry,
+            t3dd_settings::RegistrySettings::MAX_PROFILE_DEPTH_NAME
+        ),
         SettingValue::Unsigned(1)
     );
     // It takes effect once the files of settings reload.

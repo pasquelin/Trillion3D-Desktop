@@ -9,16 +9,13 @@ pub(crate) mod inject;
 pub(crate) mod status;
 
 use t3dd_base::Nanos;
-use t3dd_command::{CommandError, EVENT_PAYLOAD_WORDS};
+use t3dd_command::{CommandError, EventPayload};
 
 use crate::devices::AttachedDevice;
 use crate::producer::ProducerKind;
 
 pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, RING_OVERFLOWED, SET};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
-
-/// The words of an event of the domain.
-pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
 /// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
 /// `at`: its slot and its generation, the number of its producer, the instant, then whether the
@@ -29,7 +26,7 @@ pub(crate) fn device_words(
     producer: ProducerKind,
     at: Nanos,
     lost: bool,
-) -> Words {
+) -> EventPayload {
     let raw = device.raw();
     [
         u64::from(raw.index()),
@@ -44,7 +41,12 @@ pub(crate) fn device_words(
 /// The words of `input.ring_overflowed` for `producer`, told at `at`: the number of the
 /// producer, the records that did not fit since the last event of this producer, all those
 /// that did not fit since the module started, then the instant.
-pub(crate) fn overflow_words(producer: ProducerKind, since: u64, total: u64, at: Nanos) -> Words {
+pub(crate) fn overflow_words(
+    producer: ProducerKind,
+    since: u64,
+    total: u64,
+    at: Nanos,
+) -> EventPayload {
     [u64::from(producer.number()), since, total, at.0, 0, 0]
 }
 
@@ -82,7 +84,11 @@ fn unknown_device() -> CommandError {
     )
 }
 
-#[t3dd_command::command_set(module = "input")]
+/// The commands and topics of the domain `input`.
+///
+/// In the words of its events, a producer is its number: 0 the window, 1 GameController, 2 the
+/// gamepads, 3 the raw input, 5 + n the producer n of the kit of a console.
+#[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
@@ -278,36 +284,24 @@ mod set {
         })
     }
 
-    /// The words of an event of the domain: for `input.device.added` and
-    /// `input.device.removed`, `{slot, generation, producer, at_ns, lost, 0}`; for
-    /// `input.ring_overflowed`, `{producer, since, total, at_ns, 0, 0}`. A producer is its
-    /// number: 0 the window, 1 GameController, 2 the gamepads, 3 the raw input, 5 + n the
-    /// producer n of the kit of a console.
-    #[t3dd_command::command_result]
-    #[reflect(name = "input.event_words", default)]
-    #[derive(Clone, Debug, Default, PartialEq)]
-    pub(crate) struct InputEventWords {
-        /// The words.
-        pub words: Vec<u64>,
-    }
-
     /// A device was attached: the boundary handed its attach over, or said it lost.
     ///
-    /// Always told before the detach of the device. Its slot and generation, its identifier in
-    /// `input.device.list` being `<slot>v<generation>`; the number of its producer; the
-    /// instant of its attach, on the clock of the engine; then 1 when its attach record did not
-    /// fit its ring and the boundary said the attach itself, at its own instant, 0 otherwise;
-    /// then 0.
+    /// Always told before the detach of the device.
+    ///
+    /// Its words: `{slot, generation, producer, at_ns, lost, 0}`. The identifier of the device
+    /// in `input.device.list` is `<slot>v<generation>`; `at_ns` is the instant of its attach, on
+    /// the clock of the engine; `lost` is 1 when its attach record did not fit its ring and the
+    /// boundary said the attach itself, at its own instant, 0 otherwise.
     #[event_topic(name = "input.device.added")]
-    pub(crate) type DeviceAdded = InputEventWords;
+    pub(crate) type DeviceAdded;
 
     /// A device left: the boundary confirmed its detach, and its slot is free.
     ///
-    /// Its slot and generation; the number of its producer; the instant of its detach; then 1
-    /// when its detach record did not fit its ring and the boundary gave the detach back
-    /// itself, at its own instant, 0 otherwise; then 0.
+    /// Its words: those of `input.device.added`, `at_ns` the instant of its detach, `lost` 1 when
+    /// its detach record did not fit its ring and the boundary gave the detach back itself, at
+    /// its own instant, 0 otherwise.
     #[event_topic(name = "input.device.removed")]
-    pub(crate) type DeviceRemoved = InputEventWords;
+    pub(crate) type DeviceRemoved;
 
     /// Records of a producer did not fit its ring.
     ///
@@ -315,8 +309,10 @@ mod set {
     /// producer, the records that did not fit since its last event, all those since the module
     /// started, and the instant the module told it; `input.status` gives the same count at any
     /// time.
+    ///
+    /// Its words: `{producer, since, total, at_ns, 0, 0}`.
     #[event_topic(name = "input.ring_overflowed")]
-    pub(crate) type RingOverflowed = InputEventWords;
+    pub(crate) type RingOverflowed;
 }
 
 #[cfg(test)]

@@ -14,11 +14,12 @@ mod poll;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use l4_common::{one_level, until, within};
 use l4_runs::{held_run, held_run_config};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Counter, LaneActivity, LaneSpec, NoThreads, Scheduler,
@@ -413,10 +414,7 @@ fn long_element(_ctx: &TaskContext<'_>, payload: TaskPayload) {
         held_until(&FIRST_GO);
     }
     std::thread::sleep(Duration::from_millis(4));
-    YIELDED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(payload.0[0]);
+    YIELDED.locked().push(payload.0[0]);
 }
 
 static LONG_ELEMENT: TaskKind = TaskKind {
@@ -447,18 +445,13 @@ fn a_drain_gives_the_hand_back_and_keeps_its_place() {
             Band::Service,
             TaskTraits::default(),
             Box::new(|_| {
-                let seen = YIELDED.lock().unwrap_or_else(PoisonError::into_inner).len();
+                let seen = YIELDED.locked().len();
                 OTHER_SAW.store(u64::try_from(seen).unwrap_or(0), Ordering::Release);
             }),
         )?;
         drop(first_goes);
         assert!(until(|| scheduler.is_finished(other)));
-        let order = || {
-            YIELDED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        };
+        let order = || YIELDED.locked().clone();
         assert!(until(|| order().len() == LONG as usize));
         assert!(
             OTHER_SAW.load(Ordering::Acquire) < LONG,
@@ -511,10 +504,7 @@ static PANICS: TaskKind = TaskKind {
 };
 
 fn noted(_ctx: &TaskContext<'_>, payload: TaskPayload) {
-    AFTER_PANIC[test_of(payload)]
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(payload.0[0]);
+    AFTER_PANIC[test_of(payload)].locked().push(payload.0[0]);
 }
 
 static NOTED: TaskKind = TaskKind {
@@ -524,10 +514,7 @@ static NOTED: TaskKind = TaskKind {
 
 /// The elements run after the one that panicked in `test`.
 fn run_after_panic(test: usize) -> Vec<u64> {
-    AFTER_PANIC[test]
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    AFTER_PANIC[test].locked().clone()
 }
 
 /// What the one lane open on `scheduler` kept, as `task.lane.list` reads it.

@@ -16,10 +16,11 @@ use crate::error::LinkError;
 const HOST_FILE_PREFIX: &str = "h";
 /// Fixed (format): the end of the name of the socket.
 const SOCKET_SUFFIX: &str = ".sock";
-/// Fixed (format): the end of the name of the announcement.
-const ANNOUNCEMENT_SUFFIX: &str = ".json";
-/// Fixed (format): the end of the name of the file of the token.
-const TOKEN_SUFFIX: &str = ".token";
+/// Fixed (format): the end of the name of the announcement: a file of JSON.
+const ANNOUNCEMENT_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
+/// Fixed (format): the end of the name of the file of a token: the host's, and the one of the
+/// server of the tool.
+pub const TOKEN_SUFFIX: &str = ".token";
 
 /// Fixed (format): the start of the name of the fallback folder, followed by the number of the
 /// user (§3.9.1).
@@ -61,6 +62,22 @@ pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const RIGHTS_MASK: u32 = 0o777;
 
+/// The name of the file of the host of process `pid` that ends in `suffix`.
+fn host_file_name(pid: u32, suffix: &str) -> String {
+    format!("{HOST_FILE_PREFIX}{pid}{suffix}")
+}
+
+/// The name of the announcement of the host of process `pid` in its private folder: the file a
+/// host writes and the tools read.
+pub fn announcement_file_name(pid: u32) -> String {
+    host_file_name(pid, ANNOUNCEMENT_SUFFIX)
+}
+
+/// The name of the file of the token of the host of process `pid` in its private folder.
+pub fn token_file_name(pid: u32) -> String {
+    host_file_name(pid, TOKEN_SUFFIX)
+}
+
 /// The paths of the files of one host in its private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostFiles {
@@ -77,11 +94,10 @@ pub(crate) struct HostFiles {
 impl HostFiles {
     /// The files of the process `pid` in `dir`.
     fn in_dir(dir: PathBuf, pid: u32) -> Self {
-        let name = |suffix: &str| dir.join(format!("{HOST_FILE_PREFIX}{pid}{suffix}"));
         Self {
-            socket: name(SOCKET_SUFFIX),
-            announcement: name(ANNOUNCEMENT_SUFFIX),
-            token: name(TOKEN_SUFFIX),
+            socket: dir.join(host_file_name(pid, SOCKET_SUFFIX)),
+            announcement: dir.join(announcement_file_name(pid)),
+            token: dir.join(token_file_name(pid)),
             dir,
         }
     }
@@ -201,8 +217,12 @@ fn fallback_dir(_root: &Path) -> Option<PathBuf> {
 
 /// Makes `dir` in 0700 when it is missing, then checks that it is a folder of the user alone,
 /// in 0700, not a link.
+///
+/// # Errors
+///
+/// The folder cannot be made or read, or it is not the user's alone.
 #[cfg(unix)]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
 
     match fs::DirBuilder::new().mode(PRIVATE_DIR_MODE).create(dir) {
@@ -229,14 +249,22 @@ pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
 
 /// Makes `dir` when it is missing: its protection is that of the profile of the user, which
 /// nothing here reads (§3.9.1).
+///
+/// # Errors
+///
+/// The folder cannot be made.
 #[cfg(not(unix))]
-pub(crate) fn make_private(dir: &Path) -> Result<(), LinkError> {
+pub fn make_private(dir: &Path) -> Result<(), LinkError> {
     fs::create_dir_all(dir).map_err(LinkError::io("making the private folder"))
 }
 
 /// Writes `bytes` in a new file at `path`, readable by the user alone; a file left there by a
 /// process gone with the same number is replaced.
-pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
+///
+/// # Errors
+///
+/// The file cannot be made, written or made to last; a file cut short is removed.
+pub fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), LinkError> {
     remove_if_there(path).map_err(LinkError::io("removing an old file of the host"))?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -325,7 +353,7 @@ mod tests {
     fn socket_dir_checked() -> Outcome {
         let scratch = crate::tests::new_folder("dir");
         // Missing: made in 0700, with the files of the host in it.
-        let set = scratch.path().join("t3dd");
+        let set = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         let files = prepare(Some(&set), scratch.path(), 7, &fits)?;
         assert_eq!(files.dir, set);
         assert_eq!(
@@ -357,7 +385,7 @@ mod tests {
         ));
         // A file of the host is the user's alone, and goes with what made it.
         let mut made = MadeFiles::new();
-        let token = good.join("h7.token");
+        let token = good.join(token_file_name(7));
         write_private_file(&token, b"a token of the test")?;
         made.made(token.clone());
         assert_eq!(
@@ -417,7 +445,10 @@ mod tests {
             prepare(None, fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
         ));
-        let unmade = scratch.path().join("missing").join("t3dd");
+        let unmade = scratch
+            .path()
+            .join("missing")
+            .join(t3dd_user_folders::ENGINE_USER_FOLDER);
         assert!(matches!(
             prepare(Some(&unmade), fallback_root(), 7, &fits),
             Err(LinkError::NoPrivateDir)
@@ -428,7 +459,7 @@ mod tests {
     #[test]
     fn a_private_folder_keeps_its_special_bits() -> Outcome {
         let scratch = crate::tests::new_folder("setgid");
-        let dir = scratch.path().join("t3dd");
+        let dir = scratch.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         make_private(&dir)?;
         // The bit a folder takes from a parent of a group: still the user's alone.
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o2700))?;

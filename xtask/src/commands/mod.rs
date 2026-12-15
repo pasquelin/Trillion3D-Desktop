@@ -37,6 +37,7 @@ mod settings;
 mod settings_coverage;
 mod shipped_build;
 mod skeleton;
+mod test_shaders;
 #[cfg(test)]
 mod tests;
 
@@ -62,8 +63,9 @@ use t3dd_command::{
     StorageTicket, StorageWake, codes,
 };
 
-use crate::error::{Answer, EXIT_FAILURE, EXIT_REFUSED, EXIT_USAGE, Error};
+use crate::error::{Answer, Error};
 use crate::process::{RepositoryRoot, Surroundings};
+use t3dd_base::exit_status;
 
 /// The entry point that writes the help.
 pub const HELP_ENTRY: &str = "help";
@@ -91,6 +93,7 @@ pub static SETS: &[&CommandSet] = &[
     &settings_coverage::commands::SET,
     &shipped_build::commands::SET,
     &skeleton::commands::SET,
+    &test_shaders::commands::SET,
     &events::topics::SET,
 ];
 
@@ -110,7 +113,8 @@ const PROJECT_FINGERPRINT: u64 = 0;
 /// Fixed (structure): the reserve of the kept copies of the tooling, under the folder of data of
 /// the person: apart from the reserve of the engine, whose settings `persist.*` the tool does not
 /// declare (docs/design/workspace.md, amendment 45, points 5 and 10).
-const TOOLING_RESERVE: &str = "t3dd/tooling-backup";
+const TOOLING_RESERVE: &str =
+    t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/tooling-backup");
 
 /// Fixed (structure): the memory allowed to the process, from which the registry bounds its
 /// history of undo: the tool keeps no document, hence no history; the registry takes its lower
@@ -412,30 +416,16 @@ fn call_source() -> CallSource {
     )
 }
 
-/// The exit status of an envelope (docs/design/commandes.md §3.12.1).
-pub fn exit_status(envelope: &Envelope) -> u8 {
+/// The exit status of an envelope (docs/design/commandes.md §3.12.1). A call of the tool runs to
+/// its end before it answers: an answer still pending is a failure here, where the terminal reads
+/// it as a job accepted.
+pub fn envelope_status(envelope: &Envelope) -> u8 {
     match envelope.status {
-        Status::Done | Status::Unchanged => 0,
-        Status::Pending => EXIT_FAILURE,
-        Status::Failed => match envelope.error_code() {
-            Some(code) if code == codes::INVALID_ARGUMENTS || code == codes::UNKNOWN_COMMAND => {
-                EXIT_USAGE
-            }
-            Some(code)
-                if [
-                    codes::PERMISSION_DENIED,
-                    codes::NEEDS_CONFIRMATION,
-                    codes::UNAVAILABLE,
-                    codes::UNSUPPORTED_IN_MODE,
-                    codes::MODULE_OFF,
-                    codes::MODULE_ABSENT,
-                ]
-                .contains(&code) =>
-            {
-                EXIT_REFUSED
-            }
-            _ => EXIT_FAILURE,
-        },
+        Status::Done | Status::Unchanged => exit_status::DONE,
+        Status::Pending => exit_status::FAILED,
+        Status::Failed => envelope.error_code().map_or(exit_status::FAILED, |code| {
+            codes::failure_exit_status(code.as_str())
+        }),
     }
 }
 
@@ -636,14 +626,14 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
         Err(message) => {
             // Nothing more can be done if the error stream itself is closed.
             let _written = writeln!(errors, "error: {message}").is_ok();
-            return EXIT_USAGE;
+            return exit_status::USAGE;
         }
     };
     let tool = match Tool::new() {
         Ok(tool) => tool,
         Err(error) => {
             let _written = writeln!(errors, "error: the commands of the tool: {error}").is_ok();
-            return EXIT_FAILURE;
+            return exit_status::FAILED;
         }
     };
     let written = match entry {
@@ -672,7 +662,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                     "error: the result of {name} has no text field `{field}`"
                 )
                 .is_ok();
-                return EXIT_USAGE;
+                return exit_status::USAGE;
             }
             let args = match args {
                 CallArguments::Json(json) => json,
@@ -681,7 +671,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                         Ok(json) => json,
                         Err(message) => {
                             let _written = writeln!(errors, "error: {message}").is_ok();
-                            return EXIT_USAGE;
+                            return exit_status::USAGE;
                         }
                     }
                 }
@@ -692,13 +682,13 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                 Ok(envelope) => envelope,
                 Err(message) => {
                     let _written = writeln!(errors, "error: {message}").is_ok();
-                    return EXIT_FAILURE;
+                    return exit_status::FAILED;
                 }
             };
-            let status = exit_status(&envelope);
+            let status = envelope_status(&envelope);
             // The error and the field are read in the envelope held here: never a text written
             // then read again, nothing built for them.
-            if status != 0 {
+            if status != exit_status::DONE {
                 let message = envelope.error_text();
                 let message = message
                     .as_deref()
@@ -707,7 +697,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
             }
             match result_text {
                 // The text alone, for a script that passes it on.
-                Some(field) if status == 0 => match envelope.result_text(&field) {
+                Some(field) if status == exit_status::DONE => match envelope.result_text(&field) {
                     Some(text) => writeln!(out, "{text}").map(|()| status),
                     None => {
                         let _written = writeln!(
@@ -715,7 +705,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
                             "error: the result of {name} has no text in `{field}`"
                         )
                         .is_ok();
-                        Ok(EXIT_FAILURE)
+                        Ok(exit_status::FAILED)
                     }
                 },
                 // The script reads text, never an envelope: a failed one goes where a person
@@ -729,7 +719,7 @@ pub fn run(arguments: &[String], out: &mut dyn Write, mut errors: Box<dyn Write>
     };
     written.unwrap_or_else(|error| {
         let _written = writeln!(errors, "error: cannot write the answer: {error}").is_ok();
-        EXIT_FAILURE
+        exit_status::FAILED
     })
 }
 
@@ -868,9 +858,13 @@ fn help(registry: &Registry) -> String {
     text.push_str(&format!(
         "\nEach command's arguments are in the catalogue: `cargo {TOOL_ALIAS} {CATALOG_ENTRY}`.\n\
          \n\
-         Exit status: 0 done or unchanged, {EXIT_FAILURE} failed, {EXIT_USAGE} not understood (an \
+         Exit status: {} done or unchanged, {} failed, {} not understood (an \
          unknown command,\n\
-         arguments refused), {EXIT_REFUSED} refused (the reason in `details.reason` of the error).\n"
+         arguments refused), {} refused (the reason in `details.reason` of the error).\n",
+        exit_status::DONE,
+        exit_status::FAILED,
+        exit_status::USAGE,
+        exit_status::REFUSED,
     ));
     text
 }

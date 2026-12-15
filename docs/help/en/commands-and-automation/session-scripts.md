@@ -1,0 +1,91 @@
+# Recording a session and replaying it
+
+The calls you make to the engine, from a terminal, an AI agent or the editor, enter the
+record of your session, except the commands played at once that start no job (a read, a
+`job.cancel`): those are not recorded. `session.export_script` turns that record into a
+script (`t3dd.script.v1`, one JSON object per line); `script.run` replays it, and gives back
+the same results and the same identities, unless a job ends sooner than it did when it was
+recorded (see below).
+
+## What the record keeps
+
+- **The calls applied on a track**, at the boundary of that track, and the **global
+  commands**, applied once per pass of the service lot. An export of the main track merges
+  both, in the order they applied, even when the engine is at rest and many lots share one
+  step.
+- **The background jobs you start**: a write of a setting file, a nested `script.run`, a
+  command of the tooling (`dev.build_time.measure`). Each job enters the record when it
+  starts, at the place where it started among your other calls.
+- **The end of a job that changes the world**, at the place where it was applied. It is a
+  line of end, not a second call: a replay never runs a job twice. A job that does not touch
+  the world (a measure of the tooling, a check) has no line of end: the lines after it do
+  not wait for it, except with `"timing":"asap"`.
+
+`session.list_calls` reads the record:
+
+```
+t3dd call session.list_calls '{}'                       # the calls of the main track
+t3dd call session.list_calls '{"scope":"global"}'       # the global commands
+t3dd call session.list_calls '{"scope":"started"}'      # the jobs your own session started
+t3dd call session.list_calls '{"scope":"started","track":1}'
+```
+
+An entry of the `started` scope names its job (`job`), whose current state `job.status`
+gives. An entry marked `job_end` is the end of a job, not a call.
+
+## What a script looks like
+
+```
+{"format":"t3dd.script.v1","seed":"00000000000000a1"}
+{"call":"setting.set","args":{"name":"editor.growth","value":"100"},"track":0,"tick":0}
+{"call":"setting.project.set","args":{"name":"setting.list_page_size","value":"50"},"track":0,"tick":0}
+{"call":"dev.build_time.measure","args":{"mode":"no_change"},"track":0,"tick":1,"provider":"dev"}
+{"job_end":{"of":3,"at":2}}
+```
+
+- `job_end` says where the end of the job of the call of line `of` applied, at step `at`:
+  here, the write of `settings/project.toml` started on line 3.
+- `provider` names the program outside the engine that declared the command (the tooling,
+  for instance). Without it, the engine plays the command of that name, whoever declares it.
+
+A script without a job is written exactly as before: older scripts read and write the same.
+
+## How a replay treats jobs
+
+- The line of a job answers with the **end** of its job, not with its first `pending`
+  answer. Its expected result (`expect`) is compared to that end.
+- At a line of end, the replay **waits** until that job has ended: nothing recorded after it
+  runs before it. The lines after it keep their recorded spacing.
+- If a job ends sooner than it did when it was recorded, the replay does not hold it back;
+  the report counts it in `ends_early`.
+- With `"timing":"asap"`, each line waits for the one before to answer, jobs included.
+- When the replay ends (done, stopped at an error, or cancelled), the jobs it still waits
+  for are cancelled.
+
+## When a provider is missing
+
+A line that names its `provider` is refused **before anything runs**, by `script.validate`
+and by `script.run`, with `command.unavailable`, when:
+
+- that provider is not declared, or is switched off — declare it, or switch it on
+  (`command.provider.enable`); `command.provider.list` lists the providers;
+- the engine now declares that name itself;
+- another provider now holds that name.
+
+The error gives the line (`details.line`), the provider (`details.provider`) and, when
+someone else holds the name, who does (`details.held_by`). A provider switched off during a
+replay makes its next line fail with `command.unknown_command`.
+
+## Settings
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| `session.calls_capacity` | 4 096 | the calls each track keeps in its record |
+| `session.args_log_bytes` | 4 MiB | the bytes of the arguments each session keeps; a call whose arguments are gone can no longer be exported |
+| `session.starts_capacity` | 256 | the job starts each session keeps; 0 keeps none |
+
+`lost_calls`, in the answer of `session.export_script`, counts what the record lost before the
+export could read it, job starts included. A start overwritten before the export read it no
+longer says its track: when the exported track kept none of its own starts, every start lost
+counts, those of other tracks too, so the number may be higher than what that track lost, never
+lower.

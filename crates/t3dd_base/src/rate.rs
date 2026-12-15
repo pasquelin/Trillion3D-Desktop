@@ -6,6 +6,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering as Order};
 
 use crate::error::BaseError;
+use crate::integer::{greatest_common_divisor_u32, greatest_common_divisor_u128};
 use crate::text::{
     DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
     write_unsigned_decimal,
@@ -43,29 +44,10 @@ pub struct Rate {
     den: NonZeroU32,
 }
 
-/// The greatest common divisor, written once and made for each width: `u32` for
-/// `Rate::new`, whose terms are 32 bits, and `u128` for the long decimals of a hint only.
-macro_rules! greatest_common_divisor {
-    ($name:ident, $ty:ty) => {
-        /// The greatest common divisor of two numbers, not both zero.
-        const fn $name(mut a: $ty, mut b: $ty) -> $ty {
-            while b != 0 {
-                let rest = a % b;
-                a = b;
-                b = rest;
-            }
-            a
-        }
-    };
-}
-
-greatest_common_divisor!(greatest_common_divisor, u32);
-greatest_common_divisor!(greatest_common_divisor_wide, u128);
-
 /// `num / den` reduced by their greatest common divisor; `num` and `den` not both zero,
 /// since `den` is not.
 const fn reduced(num: u32, den: NonZeroU32) -> (u32, NonZeroU32) {
-    let divisor = greatest_common_divisor(num, den.get());
+    let divisor = greatest_common_divisor_u32(num, den.get());
     // `divisor` is at least one and divides `den`, so `den / divisor` equals
     // `(den − 1) / divisor + 1`: at least one, without a test that could fail.
     (
@@ -77,7 +59,7 @@ const fn reduced(num: u32, den: NonZeroU32) -> (u32, NonZeroU32) {
 /// `num / den` reduced by their greatest common divisor; `num` and `den` not both zero.
 /// `None` when a reduced term passes 32 bits, or `den` is zero.
 fn reduced_wide(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
-    let divisor = greatest_common_divisor_wide(num, den);
+    let divisor = greatest_common_divisor_u128(num, den);
     Some((
         u32::try_from(num / divisor).ok()?,
         NonZeroU32::new(u32::try_from(den / divisor).ok()?)?,

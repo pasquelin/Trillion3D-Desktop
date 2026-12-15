@@ -25,7 +25,6 @@ use std::f32::consts::TAU;
 use t3dd_math::projection::perspective_infinite_reverse;
 use t3dd_math::transcendental::{atan_f32, pow_f32, sin_f32, tan_f32};
 use t3dd_math::{Aabb, Affine, Mat4, Plane, Quat, Ray, Vec3, Vec4};
-use t3dd_reflect::shape::Fnv;
 
 use crate::bands::Bands;
 use crate::numbers::{AXES, BACK, HALF, RGB_CHANNELS, SPAN_ENDS, TWICE_F32, TWICE_F64};
@@ -591,6 +590,7 @@ const ON_TOP: f32 = f32::MAX;
 
 /// Fixed (structure): the fingerprint of the view (what tells a view drawn again from one kept)
 /// reads one pixel in so many, across and down.
+#[cfg(any(test, feature = "self-test"))]
 const FINGERPRINT_STRIDE: usize = 5;
 
 /// Fixed (math): the depth of the background: as far as can be (the depth is reversed, nearer is larger).
@@ -2293,8 +2293,9 @@ impl Space {
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and
 /// down. Two images that differ in what the view shows differ in it, but for a change smaller than
 /// its stride.
+#[cfg(any(test, feature = "self-test"))]
 pub(crate) fn fingerprint(canvas: &Canvas, viewport: Rect) -> u64 {
-    let mut hash = Fnv::start();
+    let mut hash = t3dd_base::Fnv::start();
     for y in (viewport.y..viewport.bottom()).step_by(FINGERPRINT_STRIDE) {
         for x in (viewport.x..viewport.right()).step_by(FINGERPRINT_STRIDE) {
             hash = hash.bytes(&canvas.pixel(x, y).unwrap_or_default());

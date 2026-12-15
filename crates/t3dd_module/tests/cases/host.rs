@@ -293,6 +293,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
     let blocking = JobTraits {
         priority: JobPriority::Normal,
         blocking: true,
+        indivisible: false,
     };
     scheduler.job_spawner().spawn_job(
         Box::new(HoldsTheWorker {
@@ -909,7 +910,10 @@ fn a_reserve_past_the_receipt_is_refused_at_birth() -> Outcome {
     );
     let text = refused.to_string();
     assert!(text.contains(&largest.to_string()), "{text}");
-    assert!(text.contains("module.switch_requests_per_module"), "{text}");
+    assert!(
+        text.contains(t3dd_module::ModuleStateSettings::SWITCH_REQUESTS_PER_MODULE_NAME),
+        "{text}"
+    );
     let born = ModuleHost::declare(
         &[&P_RESERVE],
         DIRECTORY,

@@ -23,26 +23,29 @@
 //! a runner, and is blocked when the target's standard library or the runner is missing; another
 //! architecture is measured by the same command on a host of it.
 
+// The counts of a round trip, one file for the measured program and the rules.
+#[path = "../timed/src/fields.rs"]
+mod fields;
 mod machine;
+// The reading of a rate, one file for both.
+#[path = "../timed/src/rate_text.rs"]
+mod rate_text;
 mod rules;
 mod settings;
 
 use bench_runner::{
-    Bench, Context, CpuLevel, PINNED_RELEASE, Stop, TimedBuild, TimedProgram, VariantOutput,
-    failed_on, text_in,
+    Bench, Context, PINNED_RELEASE, Stop, TimedBuild, TimedProgram, VariantOutput, failed_on,
+    text_in,
 };
 use serde_json::{Map, Value, json};
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-/// The folder of the timed program, relative to the root, and its build folders.
-const TIMED: &str = "bench/prep-pistes/timed";
-const BUILD_FOLDER: &str = "target/bench/prep-pistes-timed";
-const WASM_BUILD_FOLDER: &str = "target/bench/prep-pistes-timed-wasm";
-const PROGRAM: &str = "prep-pistes-timed";
-/// Where the CPU level of the build is read, written in the result with it.
-const CPU_READ_IN: &str = "the folder of the timed program (its toolchain)";
+/// The folder and the program of `TIMED_PROGRAM`, and the build folder of its WebAssembly build.
+const TIMED: &str = TIMED_PROGRAM.folder;
+const WASM_BUILD_FOLDER: &str = concat!(bench_runner::timed_build_folder!("timed"), "-wasm");
+const PROGRAM: &str = TIMED_PROGRAM.program;
 /// The architecture a WebAssembly build says it was compiled for.
 const WASM_ARCH: &str = "wasm32";
 /// What a missing program of the part `wasm` is: software, not hardware.
@@ -94,22 +97,19 @@ fn wasm_blocked_written(missing: &[Missing], s: &Settings) -> Value {
     })
 }
 
-/// The program the bench runs and measures, as `ps` names it.
-const MEASURED_PROGRAMS: &[&str] = &[PROGRAM];
-
 /// The packages whose version and licence the result writes.
 const RECORDED_PACKAGES: [&str; 6] = [
     "toml_parser",
     "winnow",
     "memchr",
-    "ryu",
-    "zmij",
+    fields::RYU,
+    fields::ZMIJ,
     "serde_json",
 ];
 
 /// The result file: `bench/resultats/P1/prep-pistes.json` with the default parts; otherwise
 /// named after them (`Settings::variant_parts`).
-static OUTPUT: VariantOutput = VariantOutput::new("bench/resultats/P1/prep-pistes.json");
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
 
 /// The part `wasm`, when asked: built and run, or blocked and why.
 enum Wasm {
@@ -157,13 +157,8 @@ fn replay_wasm_build(target: &str) -> String {
 }
 
 /// The timed program, built for the host at the CPU level of the machine.
-const TIMED_PROGRAM: TimedProgram = TimedProgram {
-    bench: "prep-pistes",
-    folder: TIMED,
-    build_folder: BUILD_FOLDER,
-    recorded_packages: &RECORDED_PACKAGES,
-    program: PROGRAM,
-};
+const TIMED_PROGRAM: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
 fn wasm_program(root: &Path, target: &str) -> PathBuf {
     bench_runner::released_program(
@@ -209,7 +204,10 @@ fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
     let runner = &s.wasm_runner[0];
     if !found(runner) {
         missing.push(Missing {
-            why: format!("the runner '{runner}' (T3DD_PREP_PISTES_WASM_RUNNER) is not found"),
+            why: format!(
+                "the runner '{runner}' ({}) is not found",
+                settings::WASM_RUNNER_VAR
+            ),
             install: if s.wasm_runner_is_default() {
                 WASMTIME_INSTALL.to_owned()
             } else {
@@ -236,26 +234,24 @@ fn period_ns(rate: &str) -> f64 {
 
 impl PrepPistes {
     fn read_settings(&self) -> Result<&Settings, Stop> {
-        bench_runner::read_before(&self.settings, "the settings")
-    }
-
-    fn cpu(&self) -> Result<&CpuLevel, Stop> {
-        bench_runner::read_before(&self.built.cpu, "the CPU level")
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
     }
 
     /// Runs `part` of the native build with `params`; its output in the raw folder under `part`.
     fn run_part(&self, context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
         let output = context.raw.join(format!("{part}.json"));
-        let status = Command::new(TIMED_PROGRAM.program_path(&context.root))
-            .args(["--part", part, "--params", &params.to_string(), "--output"])
+        let status = TIMED_PROGRAM
+            .part_command(&context.root, part, params)
+            .arg(bench_runner::OUTPUT_OPTION)
             .arg(&output)
             .status()
-            .map_err(|e| Stop::Failed(format!("{PROGRAM}: {e}")))?;
+            .map_err(bench_runner::not_run(PROGRAM))?;
         if !status.success() {
             return Err(Stop::Failed(format!("the part {part} failed ({status})")));
         }
         let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
-        self.cpu()?
+        self.built
+            .cpu_level()?
             .check_release_described(&read["compiled"])
             .map_err(|why| {
                 Stop::Failed(format!(
@@ -273,14 +269,8 @@ impl PrepPistes {
             Some(Wasm::Blocked(missing)) => Ok(wasm_blocked_written(missing, s)),
             Some(Wasm::Built { program, compiled }) => {
                 let mut runner = under_runner(s, program);
-                runner.args([
-                    "--part",
-                    "evaluate",
-                    "--params",
-                    &s.evaluate().to_string(),
-                    "--output",
-                    "-",
-                ]);
+                bench_runner::add_part(&mut runner, fields::EVALUATE, &s.evaluate().to_string())
+                    .args([bench_runner::OUTPUT_OPTION, "-"]);
                 let mut read =
                     bench_runner::printed_json("the part evaluate under the runner", &mut runner)?;
                 let raw = context.raw.join("wasm-evaluate.json");
@@ -291,7 +281,7 @@ impl PrepPistes {
                     "runner": s.wasm_runner,
                     "build": replay_wasm_build(&s.wasm_target),
                     "compiled": compiled,
-                    "evaluate": rules::evaluate(&read["result"].take(), period_ns),
+                    fields::EVALUATE: rules::evaluate(&read["result"].take(), period_ns),
                 }))
             }
         }
@@ -299,28 +289,15 @@ impl PrepPistes {
 }
 
 impl Bench for PrepPistes {
-    fn name(&self) -> &'static str {
-        "prep-pistes"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT.get()
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
+    bench_runner::bench_identity! {
+        default_output: OUTPUT.get(),
+        programs: &[PROGRAM],
     }
 
     fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
         let s = settings::read(trial)?;
-        self.built.environment = bench_runner::rust_build_environment_or_stop()?;
         OUTPUT.name(&s.variant_parts());
-        let mut written = s.written();
-        written["build_environment"] = json!(self.built.environment);
+        let written = TimedBuild::with_build_environment(s.written())?;
         self.settings = Some(s);
         Ok(written)
     }
@@ -339,7 +316,7 @@ impl Bench for PrepPistes {
             let missing = wasm_blocked(&timed, s);
             Some(if missing.is_empty() {
                 let target = &s.wasm_target;
-                eprintln!("prep-pistes: building the timed program for {target}");
+                bench_runner::say!("building the timed program for {target}");
                 bench_runner::logged_cargo(
                     &timed,
                     &wasm_build_args(target),
@@ -349,7 +326,7 @@ impl Bench for PrepPistes {
                 let wasm = wasm_program(&context.root, target);
                 let compiled = bench_runner::printed_json(
                     "the WebAssembly build under the runner",
-                    under_runner(s, &wasm).arg("--describe"),
+                    under_runner(s, &wasm).arg(bench_runner::DESCRIBE_OPTION),
                 )?;
                 if compiled["target_arch"] != WASM_ARCH {
                     return Err(Stop::Failed(format!(
@@ -363,7 +340,7 @@ impl Bench for PrepPistes {
                 }
             } else {
                 let why: Vec<&str> = missing.iter().map(|m| m.why.as_str()).collect();
-                eprintln!("prep-pistes: the part wasm is blocked: {}", why.join("; "));
+                bench_runner::say!("the part wasm is blocked: {}", why.join("; "));
                 Wasm::Blocked(missing)
             })
         };
@@ -376,21 +353,25 @@ impl Bench for PrepPistes {
         let period = period_ns(&s.frame_rate);
         let (mut evaluate, mut roundtrip, mut wasm) = (Value::Null, Value::Null, Value::Null);
         let mut conditions = Map::new();
-        if s.runs("evaluate") {
-            eprintln!("prep-pistes: part evaluate");
-            evaluate = rules::evaluate(&self.run_part(context, "evaluate", &s.evaluate())?, period);
-            conditions.insert("evaluate".into(), context.machine.conditions());
+        if s.runs(fields::EVALUATE) {
+            bench_runner::say!("part evaluate");
+            evaluate = rules::evaluate(
+                &self.run_part(context, fields::EVALUATE, &s.evaluate())?,
+                period,
+            );
+            conditions.insert(fields::EVALUATE.into(), context.machine.conditions());
         }
-        if s.runs("roundtrip") {
-            eprintln!("prep-pistes: part roundtrip");
-            roundtrip = rules::roundtrip(&self.run_part(context, "roundtrip", &s.roundtrip())?);
-            conditions.insert("roundtrip".into(), context.machine.conditions());
+        if s.runs(fields::ROUNDTRIP) {
+            bench_runner::say!("part roundtrip");
+            roundtrip =
+                rules::roundtrip(&self.run_part(context, fields::ROUNDTRIP, &s.roundtrip())?);
+            conditions.insert(fields::ROUNDTRIP.into(), context.machine.conditions());
         }
         if s.runs("wasm") {
             wasm = self.run_wasm(context, s, period)?;
             conditions.insert("wasm".into(), context.machine.conditions());
         }
-        let cpu = self.cpu()?;
+        let cpu = self.built.cpu_level()?;
         let x86_64 = if cpu.arch == "x86_64" {
             json!({ "status": "measured here", "reason": "this host is x86-64" })
         } else {
@@ -406,20 +387,15 @@ impl Bench for PrepPistes {
         };
         let webassembly = match &self.wasm {
             None => {
-                json!({ "status": "not asked", "reason": "T3DD_PREP_PISTES_PARTS has no wasm" })
+                json!({ "status": "not asked", "reason": format!("{} has no wasm", settings::PARTS_VAR) })
             }
             Some(Wasm::Blocked(missing)) => wasm_blocked_written(missing, s),
             Some(Wasm::Built { .. }) => json!({ "status": "measured here", "reason": "part wasm" }),
         };
-        Ok(json!({
-            "toolchain": self.built.toolchain,
-            "resolved_versions": self.built.versions,
-            "cpu_level": cpu.written_with_default_check(&self.built.compiled, CPU_READ_IN),
-            "build": self.built.replay,
-            "compiled": self.built.compiled,
+        self.built.result_with(json!({
             "noise_rule": rules::noise_rule(),
-            "evaluate": evaluate,
-            "roundtrip": roundtrip,
+            fields::EVALUATE: evaluate,
+            fields::ROUNDTRIP: roundtrip,
             "wasm": wasm,
             "conditions_after_each_part": conditions,
             "machine_traits": self.traits,

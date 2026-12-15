@@ -219,12 +219,12 @@ os = "macos"
         parsed.conditions,
         [
             FileCondition {
-                fact: Box::from("os"),
+                fact: Box::from(t3dd_settings::fact_names::OS),
                 test: ConditionTest::Equals(FactValue::Text(Box::from("macos"))),
                 at: FilePosition { line: 4, column: 1 },
             },
             FileCondition {
-                fact: Box::from("memory.allowed_bytes"),
+                fact: Box::from(t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES),
                 test: ConditionTest::Within {
                     min: None,
                     max: Some(17_179_869_184.0),

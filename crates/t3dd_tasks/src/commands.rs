@@ -33,8 +33,8 @@ pub(crate) use settings::{
     service_workers_within, wake_fill_valid, workers_valid,
 };
 pub use topics::{
-    TaskEventWords, TaskEvents, ThrottleEvents, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
-    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
+    TaskEvents, ThrottleEvents, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN,
+    WORKER_PANIC_PLACE,
 };
 
 use t3dd_base::{ErrorCode, NS_PER_SECOND, NS_PER_US, NanoDuration};

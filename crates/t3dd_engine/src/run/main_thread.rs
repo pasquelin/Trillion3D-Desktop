@@ -15,9 +15,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, Sender, TryRecvError, channel};
 
-use t3dd_base::{EngineError, HostProfile, ModuleName, message};
+use t3dd_base::{EngineError, HostProfile, message};
 use t3dd_frame::conductor::ConductorStop;
-use t3dd_module::{EngineEnd, LeaveAsker, MainThreadDoor, MainThreadLoop, ModuleHost};
+use t3dd_module::{
+    EngineEnd, LeaveAsker, MAIN_THREAD_MODULE, MainThreadDoor, MainThreadLoop, ModuleHost,
+};
 use t3dd_settings::SettingsRegistry;
 use t3dd_tasks::{CoreOccupancy, DedicatedRole, DedicatedSpec, TaskSettings};
 
@@ -26,9 +28,6 @@ use crate::boot::{StartParts, error};
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
 use crate::stop;
-
-/// Fixed (format): the module whose loop takes the main thread.
-const WINDOW_MODULE: ModuleName = ModuleName("window");
 
 /// Fixed (format): the name of the thread of the conductor.
 const CONDUCTOR_THREAD: &str = "t3dd-conductor";
@@ -70,8 +69,10 @@ pub(crate) fn takes_the_main_thread(
 ) -> Option<(MainThreadDoor, MainThreadWait)> {
     let present = host
         .declarations()
-        .any(|(module, _)| module == WINDOW_MODULE);
-    if profile == HostProfile::Headless || !present || !start::initially_on(registry, WINDOW_MODULE)
+        .any(|(module, _)| module == MAIN_THREAD_MODULE);
+    if profile == HostProfile::Headless
+        || !present
+        || !start::initially_on(registry, MAIN_THREAD_MODULE)
     {
         return None;
     }
@@ -279,7 +280,10 @@ pub(super) fn start_away(
     t3dd_journal::journal!(
         info,
         "engine",
-        "the conductor runs on its thread {}: the main thread goes to the loop of the module window",
+        t3dd_base::joined_text!(
+            "the conductor runs on its thread {}: the main thread goes to the loop of the module ",
+            t3dd_module::MAIN_THREAD_MODULE.0
+        ),
         CONDUCTOR_THREAD
     );
     let mut waiting = None;

@@ -13,8 +13,9 @@ mod common;
 mod service;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
@@ -159,8 +160,8 @@ impl ModuleDefinition for Watcher {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
-        *PREPARED_ON.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clock());
+        *LENT.locked() = Some(context.shared_commands());
+        *PREPARED_ON.locked() = Some(context.clock());
         Ok(Box::new(Watcher))
     }
 }
@@ -204,8 +205,7 @@ fn started_with(
 ) -> (t3dd_engine::Engine, Arc<Registry>) {
     let engine = started(builder.modules(present, &DIRECTORY, BuildMark("")));
     let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     (engine, lent)
@@ -334,6 +334,20 @@ fn foundation_answers(registry: &Registry, host: &str) {
             "{name} answers without a refusal in {host}: {value}"
         );
     }
+    // `memory.status` names each fact of the machine by the name the facts declare.
+    let value = answer(registry, "memory.status", "{}")
+        .unwrap_or_else(|| panic!("memory.status answers at once in {host}"));
+    let facts = value["result"]["facts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("memory.status lists its facts: {value}"));
+    assert!(!facts.is_empty(), "memory.status lists its facts: {value}");
+    for fact in facts {
+        let named = fact["name"].as_str().unwrap_or_default();
+        assert!(
+            t3dd_settings::known_fact(named).is_some(),
+            "memory.status names the fact `{named}`, which the facts declare: {value}"
+        );
+    }
 }
 
 /// The commands of the foundation answer in a host without a track and in a host with a
@@ -345,6 +359,17 @@ fn the_foundation_commands_answer_in_every_host() {
     let project = Project::new(None);
     let mut host = project.launch(&[], &[]);
     foundation_answers(host.commands(), "a host without a track");
+    // No module runs there: no window of loading.
+    let status = answer(host.commands(), "engine.loading.status", "{}")
+        .unwrap_or_else(|| panic!("engine.loading.status answers at once"));
+    assert_eq!(
+        status["error"]["code"], "command.unavailable",
+        "a host without a conductor has no window of loading: {status}"
+    );
+    assert_eq!(
+        status["error"]["hint"], "start the engine with its frame loop to have them",
+        "the refusal says what to do: {status}"
+    );
     assert!(
         answer(host.commands(), "engine.stop", "{}").is_none(),
         "engine.stop waits for the boundary"
@@ -485,7 +510,7 @@ struct Coded;
 impl ModuleDefinition for Coded {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        if let Some(list) = *CODES.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(list) = *CODES.locked() {
             declared.error_codes(list);
         }
         Ok(declared)
@@ -548,12 +573,12 @@ fn error_list_describes_every_code_of_the_foundation() {
         assert!(!about.is_empty(), "{code} has a description");
         assert!(!owner.is_empty(), "{code} has an owner");
     }
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
+    *CODES.locked() = Some(&coded_codes::OWN_CODES);
     let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
     drop(engine);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *CODES.locked() = None;
     assert_ne!(
         version, version_with_module,
         "a code added changes the version"
@@ -579,13 +604,13 @@ fn error_list_describes_every_code_of_the_foundation() {
 fn a_module_code_taken_by_the_foundation_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::TAKEN_CODES);
+    *CODES.locked() = Some(&coded_codes::TAKEN_CODES);
     let refused = builder(&project, &[])
         .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *CODES.locked() = None;
     assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
     let said = t3dd_engine::error_text(&refused);
     for name in ["base.text_invalid", "t3dd_base", "coded"] {
@@ -655,7 +680,7 @@ fn codes_in(source: &str) -> Vec<String> {
             open_braces += braces(line);
             continue;
         }
-        if line.starts_with("//") || line.is_empty() {
+        if t3dd_base::test_support::is_comment_line(line) || line.is_empty() {
             continue;
         }
         if line == "#[cfg(test)]" {
@@ -792,10 +817,7 @@ impl ModuleDefinition for Budgeted {
         declared.family(t3dd_frame::family::SystemFamily {
             name,
             cadence: t3dd_frame::family::FamilyCadence::EveryStep,
-            default_budget: t3dd_settings::key_default!(
-                ModuleName("budgeted"),
-                BUDGETED_FAMILY_BUDGET
-            ),
+            default_budget: t3dd_settings::key_default!(BUDGETED.name, BUDGETED_FAMILY_BUDGET),
             passes: None,
         });
         Ok(declared)
@@ -1012,9 +1034,8 @@ fn keep_requester(
     context: &mut PrepareContext<'_>,
     slot: &Mutex<Option<t3dd_module::ServiceRequester>>,
 ) {
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(context.opener().service_requester());
-    *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+    *slot.locked() = Some(context.opener().service_requester());
+    *LENT.locked() = Some(context.shared_commands());
 }
 
 /// A module of the tests that reads, at each service, the share of a step a batch of a service
@@ -1092,8 +1113,7 @@ fn ecs_rules_reach_every_world() {
     RULED_DONE.store(false, Ordering::Relaxed);
     let (mut engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
     let requester = RULED_REQUESTER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     let _written = lent.call(
@@ -1283,7 +1303,7 @@ fn run_driven<T: Send + 'static>(
         .run()
         .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
+    drop(LENT.locked().take());
     (found, run, engine)
 }
 
@@ -1994,11 +2014,7 @@ fn a_due_at_rest_is_served_on_time() {
     let (services, waits, idle, asleep, late, late_sum) = driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         // Taken, so that no static keeps the board of the engine once it stopped.
-        if let Some(requester) = TICK_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(requester) = TICK_REQUESTER.locked().take() {
             requester.request();
         }
         wait_until(lent, "the module is served", |_| {
@@ -2103,8 +2119,7 @@ fn every_clock_of_the_host_reads_one_origin() {
         let project = Project::new(None);
         let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .take()
             .unwrap_or_else(|| panic!("the module was prepared"));
         let journal = t3dd_journal::shared_clock();
@@ -2457,10 +2472,7 @@ impl ModuleDefinition for Noting {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(std::thread::current());
+        NOTED_ON.locked().push(std::thread::current());
         Watcher.prepare(context)
     }
 }
@@ -2620,10 +2632,7 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
 #[test]
 fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     held_service_in_play(|lent| {
-        NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        NOTED_ON.locked().clear();
         written_in_play(
             lent,
             "module.disable",
@@ -2636,10 +2645,7 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
         wait_until(lent, "the module is on again", |lent| {
             Effect::On("noting").seen(lent)
         })?;
-        let noted = NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let noted = NOTED_ON.locked().clone();
         match noted.as_slice() {
             [thread]
                 if t3dd_tasks::test_support::worker_role_of(thread.name().unwrap_or(""))
@@ -2665,18 +2671,12 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 #[test]
 fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
     let _alone = alone();
-    NOTED_ON
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    NOTED_ON.locked().clear();
     let launch = std::thread::current().id();
     let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, move |_| {
-        let noted = NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let noted = NOTED_ON.locked().clone();
         match noted.as_slice() {
             [thread]
                 if thread.id() == launch
@@ -2744,7 +2744,10 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
         call_asleep(
             lent,
             "setting.fact.simulate",
-            r#"{"facts":[{"name":"power.low_power_mode","value":"true"}]}"#,
+            &format!(
+                r#"{{"facts":[{{"name":"{}","value":"true"}}]}}"#,
+                t3dd_settings::fact_names::POWER_LOW_POWER_MODE
+            ),
         )?;
         wait_until(
             lent,
@@ -3159,10 +3162,7 @@ fn listening(registry: &Registry) -> Result<Heard, String> {
 
 /// Every event of `engine.stopped_on_panic` `ears` heard on `registry` so far; an event lost
 /// fails the test.
-fn stops_on_panic(
-    registry: &Registry,
-    ears: &mut Heard,
-) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+fn stops_on_panic(registry: &Registry, ears: &mut Heard) -> Vec<t3dd_command::EventPayload> {
     ears.all(registry, EVENTS_READ_AT_MOST)
         .into_iter()
         .map(|(_, words)| words)
@@ -3439,7 +3439,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
         answered_within(registry, "setting.set", invocation, patience)
     };
     if try_number > 0 {
-        set("task.panic.on_system", "suspend", patience)?;
+        set(
+            t3dd_tasks::TaskPanicSettings::ON_SYSTEM_NAME,
+            "suspend",
+            patience,
+        )?;
     }
     // A change at each try: a value unchanged is not done.
     let limit = if try_number.is_multiple_of(2) {
@@ -3447,7 +3451,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
     } else {
         "4"
     };
-    let changed = set("command.list_limit", limit, patience)?;
+    let changed = set(
+        t3dd_engine::settings::command::CommandSettings::LIST_LIMIT_NAME,
+        limit,
+        patience,
+    )?;
     wait_within(
         registry,
         "the loop at rest after the lot of the change",
@@ -3455,7 +3463,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
         |_| state.asleep(),
     )?;
     a_worker_panics_within(registry, patience)?;
-    let stopped = set("task.panic.on_system", "stop", patience)?;
+    let stopped = set(
+        t3dd_tasks::TaskPanicSettings::ON_SYSTEM_NAME,
+        "stop",
+        patience,
+    )?;
     // The word of the panic may be published after the lot of `stop` looked: a neutral lot, the
     // loop and the engine at rest, reads it then, `stop` in force all the same. Its value
     // differs from the one before, and from those of the changes of the tries.
@@ -3467,7 +3479,11 @@ fn a_panic_first_read_by_the_lot_of_stop(
             } else {
                 "6"
             };
-            set("command.list_limit", neutral, patience)?;
+            set(
+                t3dd_engine::settings::command::CommandSettings::LIST_LIMIT_NAME,
+                neutral,
+                patience,
+            )?;
             neutral_lots = neutral_lots.saturating_add(1);
         }
         if patience.spent(registry) {
@@ -3494,7 +3510,7 @@ impl ModuleDefinition for PanicsAtStop {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let lent = context.shared_commands();
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&lent));
+        *LENT.locked() = Some(Arc::clone(&lent));
         Ok(Box::new(PanicsAtStopRunning(lent)))
     }
 }
@@ -3508,9 +3524,7 @@ impl RunningModule for PanicsAtStopRunning {
 
     /// A task of the frame panics, once counted; what came of it kept for the test.
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        *PANICKED_AT_STOP
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics(&self.0));
+        *PANICKED_AT_STOP.locked() = Some(a_worker_panics(&self.0));
     }
 }
 
@@ -3541,10 +3555,7 @@ fn a_worker_panic_at_the_stop_of_a_module_fails_the_exit() {
     found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     let stop = engine.stop();
-    let panicked = PANICKED_AT_STOP
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    let panicked = PANICKED_AT_STOP.locked().take();
     assert_eq!(
         panicked,
         Some(Ok(())),
@@ -3781,10 +3792,8 @@ impl ModuleDefinition for Placer {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *PLACED_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        *PLACED_REQUESTER.locked() = Some(context.opener().service_requester());
+        *LENT.locked() = Some(context.shared_commands());
         Ok(Box::new(PlacerRunning {
             commands: context.shared_commands(),
         }))
@@ -3805,7 +3814,7 @@ impl PreparedModule for PlacerRunning {
                 &placed_at(),
             )]))
             .unwrap_or_else(|refused| panic!("the entity is placed: {refused}"));
-        *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(placed);
+        *PLACED.locked() = Some(placed);
         Ok(self)
     }
 }
@@ -3818,7 +3827,7 @@ impl RunningModule for PlacerRunning {
             return;
         }
         PLACED_SERVES.fetch_add(1, Ordering::Relaxed);
-        let placed = *PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+        let placed = *PLACED.locked();
         if let Some(placed) = placed
             && !PLACED_MOVED.load(Ordering::Relaxed)
         {
@@ -3885,8 +3894,7 @@ fn a_host_world_publishes_its_first_step() {
         &PLACER_LIST,
     );
     let requester = PLACED_REQUESTER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
@@ -3928,7 +3936,7 @@ fn a_host_world_publishes_its_first_step() {
             "{code}: {written:?}"
         );
     }
-    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *PLACED.locked() = None;
 }
 
 /// The classes the workers of service of the engine of `registry` asked, as `task.thread.list`
@@ -4241,4 +4249,174 @@ fn a_waiting_event_read_at_rest_is_served_within_the_interval() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
+}
+
+/// The module of the tests that holds the window of loading: it says each window done at its
+/// service while `HOLDER_RELEASES` says so, and keeps its opener for the test.
+struct Holder;
+
+/// Whether the holder says the window done at its service.
+static HOLDER_RELEASES: AtomicBool = AtomicBool::new(true);
+
+/// The opener of the last preparation of the holder: what the test asks its service through.
+static HOLDER_OPENER: Mutex<Option<t3dd_module::ModuleOpener>> = Mutex::new(None);
+
+impl ModuleDefinition for Holder {
+    t3dd_module::declares_nothing!();
+
+    fn prepare(
+        &self,
+        context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        *LENT.locked() = Some(context.shared_commands());
+        let opener = context.opener();
+        *HOLDER_OPENER.locked() = Some(opener.clone());
+        Ok(Box::new(Holding {
+            hold: opener.loading_hold()?,
+            watch: opener.loading_watch(),
+        }))
+    }
+}
+
+/// The holder running: its hold and its watch of the window.
+struct Holding {
+    hold: t3dd_module::LoadingHold,
+    watch: t3dd_module::LoadingWatch,
+}
+
+impl PreparedModule for Holding {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Holding {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+
+    fn serve(&mut self, _ctx: &mut ServiceContext<'_>) {
+        if let t3dd_module::LoadingPhase::Open { epoch } = self.watch.phase()
+            && HOLDER_RELEASES.load(Ordering::Acquire)
+        {
+            self.hold.done(epoch);
+        }
+    }
+}
+
+/// The holder, written by hand.
+static HOLDER: PresentModule = PresentModule::new(
+    ModuleName("holder"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &Holder,
+);
+
+/// The modules of a program of the tests that holds the window: the holder alone.
+static HOLDING: [&PresentModule; 1] = [&HOLDER];
+
+/// The final envelope of `engine.loading.open` called with `args` on `registry` — its plan alone
+/// under `dry_run` —, as JSON: at once, or once its boundary answered it.
+fn loading_opened(
+    registry: &Registry,
+    args: &str,
+    dry_run: bool,
+) -> Result<serde_json::Value, String> {
+    let request = CallRequest::json("engine.loading.open", args);
+    let request = if dry_run { request.dry_run() } else { request };
+    let invocation = match registry.call(&mut interface_person(), request) {
+        CallTicket::Ready(envelope) => return Ok(envelope_json(registry, &envelope)),
+        CallTicket::Queued(invocation) => invocation,
+    };
+    let mut answers = KeptAnswers::default();
+    let mut patience = Patience::new();
+    loop {
+        if let Some(envelope) = answers.take_final(registry, invocation) {
+            return Ok(envelope_json(registry, &envelope));
+        }
+        if patience.spent(registry) {
+            return Err(format!(
+                "engine.loading.open: not answered within {}",
+                patience.said()
+            ));
+        }
+        std::thread::sleep(DRIVER_LOOK);
+    }
+}
+
+/// The window of loading as `engine.loading.status` says it: its number, and whether it is open.
+fn loading_window(registry: &Registry) -> Option<(u64, bool)> {
+    let status = answer(registry, "engine.loading.status", "{}")?;
+    Some((
+        // A number of 64 bits is written as text in an answer.
+        status["result"]["epoch"].as_str()?.parse().ok()?,
+        status["result"]["open"].as_bool()?,
+    ))
+}
+
+/// Fixed (test): the topics two windows tell, each opened and closed.
+const TOPICS_OF_TWO_WINDOWS: usize = 4;
+
+/// In a running engine, the window of loading goes by its commands and its topics: the first
+/// window, held by a module, closes once it says it done; `engine.loading.open` opens the second,
+/// of the kind asked; a second opening while it is held is refused with
+/// `engine.loading_already_open`, its plan too; it closes once its module says it done; and
+/// `engine.loading_opened` then `engine.loading_done` say each window, in order.
+#[test]
+fn the_window_of_loading_goes_by_its_commands_and_topics() {
+    let _alone = alone();
+    let project = Project::new(None);
+    HOLDER_RELEASES.store(true, Ordering::Release);
+    let (engine, lent) = started_with(builder(&project, &[]), &HOLDING);
+    let mut heard =
+        Heard::sorted_by_the_host(&lent, &["engine.loading_opened", "engine.loading_done"])
+            .unwrap_or_else(|said| panic!("{said}"));
+    driven(engine, lent, move |lent| {
+        wait_until(lent, "the first window closes", |registry| {
+            loading_window(registry) == Some((1, false))
+        })?;
+        HOLDER_RELEASES.store(false, Ordering::Release);
+        let opened = loading_opened(lent, r#"{"reason":"t","kind":"in_play"}"#, false)?;
+        if opened["result"]["epoch"] != "2" {
+            return Err(format!("the second window opens: {opened}"));
+        }
+        wait_until(lent, "the second window is open", |registry| {
+            loading_window(registry) == Some((2, true))
+        })?;
+        let again = loading_opened(lent, r#"{"reason":"again"}"#, false)?;
+        if again["error"]["code"] != "engine.loading_already_open" {
+            return Err(format!("a second opening is refused: {again}"));
+        }
+        let plan = loading_opened(lent, r#"{"reason":"again"}"#, true)?;
+        if plan["error"]["code"] != "engine.loading_already_open" {
+            return Err(format!("the plan of a second opening is refused: {plan}"));
+        }
+        HOLDER_RELEASES.store(true, Ordering::Release);
+        HOLDER_OPENER
+            .locked()
+            .as_ref()
+            .ok_or("the holder kept its opener")?
+            .request_service();
+        wait_until(lent, "the second window closes", |registry| {
+            loading_window(registry) == Some((2, false))
+        })?;
+        // The window is closed as soon as the host decides it, at its service point; its topic is
+        // told just after, and heard once the host sorted it: the four topics are awaited, never
+        // read at the closing.
+        let mut told: Vec<(usize, u64, u64)> = Vec::new();
+        wait_until(
+            lent,
+            "the topics of the two windows are heard",
+            |registry| {
+                told.extend(heard.since(registry, EVENTS_READ_AT_MOST).into_iter().map(
+                    |(topic, words)| (topic, words[0], if topic == 0 { words[2] } else { 0 }),
+                ));
+                told.len() >= TOPICS_OF_TWO_WINDOWS
+            },
+        )?;
+        let kind_in_play = t3dd_tasks::WindowKind::InPlay.word();
+        if told != [(0, 1, 0), (1, 1, 0), (0, 2, kind_in_play), (1, 2, 0)] {
+            return Err(format!("the topics of the two windows, in order: {told:?}"));
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|said| panic!("{said}"));
+    drop(HOLDER_OPENER.locked().take());
 }

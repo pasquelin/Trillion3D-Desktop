@@ -11,7 +11,8 @@ use std::io::Write;
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
-    EVENT_PAYLOAD_WORDS, EventSorter, InvocationId, Registry, SourceId, SubscriptionId, TopicDecl,
+    EVENT_PAYLOAD_WORDS, EventPayload, EventSorter, InvocationId, Registry, SourceId,
+    SubscriptionId, TopicDecl,
 };
 
 /// The topics of the tooling, with the types of their payloads.
@@ -19,7 +20,7 @@ use t3dd_command::{
 pub mod topics {
     use super::{
         BenchEndedPayload, BenchStartedPayload, BenchWaitingPayload, CheckStepPayload,
-        CoverageStepPayload, ProjectDonePayload, TrialDonePayload,
+        CoverageStepPayload, ProjectDonePayload, TestShadersSealedPayload, TrialDonePayload,
     };
 
     /// A timed build of a build-time measure passed its check.
@@ -51,6 +52,10 @@ pub mod topics {
     /// The points: the test, the games, the constants of settings, the report.
     #[event_topic(name = "dev.settings_coverage.step_done")]
     pub type CoverageStepDone = CoverageStepPayload;
+
+    /// The test shaders were sealed, or the seal said why it compiled nothing.
+    #[event_topic(name = "dev.test_shaders.sealed")]
+    pub type TestShadersSealed = TestShadersSealedPayload;
 }
 
 /// The payload of `dev.build_time.trial_done`.
@@ -144,6 +149,26 @@ pub struct CoverageStepPayload {
     pub passed: u64,
 }
 
+/// The payload of `dev.test_shaders.sealed`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.test_shaders_sealed_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestShadersSealedPayload {
+    /// The artifacts of the package.
+    pub artifacts: u64,
+    /// 1 the package was made again, 0 it was kept as it was or nothing was compiled.
+    pub resealed: u64,
+    /// The first number of the version of `slangc` (its year), 0 when it did not run.
+    pub slangc_year: u64,
+    /// The second number of the version of `slangc` (its release), 0 when it has none.
+    pub slangc_release: u64,
+    /// The third number of the version of `slangc` (its patch), 0 when it has none.
+    pub slangc_patch: u64,
+    /// Why nothing was compiled: 0 the package is made, 1 the system has no Metal, 2 `slangc`
+    /// was not found.
+    pub skipped: u64,
+}
+
 /// What a call follows of the events of its registry.
 struct Follower {
     source: SourceId,
@@ -213,7 +238,7 @@ pub fn word(count: usize) -> u64 {
 }
 
 /// The words of a payload, in the order of its fields, the others zero.
-fn words<const N: usize>(fields: [u64; N]) -> [u64; EVENT_PAYLOAD_WORDS] {
+fn words<const N: usize>(fields: [u64; N]) -> EventPayload {
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     for (word, field) in words.iter_mut().zip(fields) {
         *word = field;

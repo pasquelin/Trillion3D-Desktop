@@ -1108,7 +1108,7 @@ impl Planner<'_> {
                 {
                     t3dd_journal::journal!(
                         warn,
-                        "ecs",
+                        crate::CHANNEL,
                         "ecs.reserved_kept: a handle reserved by a stopped plan could not be given back"
                     );
                 }
@@ -1300,8 +1300,9 @@ impl Planner<'_> {
         self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
         t3dd_journal::journal!(
             warn,
-            "ecs",
-            "world.value_refused: a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
+            crate::CHANNEL,
+            line = crate::deferred::VALUE_REFUSED_LINE,
+            "a value holds a reference to an entity deeper than a path to a field can name; its change was refused"
         );
     }
 
@@ -1379,8 +1380,9 @@ impl Planner<'_> {
             self.refused();
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "world.authority_refused: a change of an entity of another machine was refused"
+                crate::CHANNEL,
+                line = crate::deferred::AUTHORITY_REFUSED_LINE,
+                "a change of an entity of another machine was refused"
             );
         }
         Ok(foreign)
@@ -1852,8 +1854,9 @@ impl Planner<'_> {
                 self.st.counters.identities_refused.saturating_add(1);
             t3dd_journal::journal!(
                 warn,
-                "ecs",
-                "world.identity_refused: a stable identity already held was not given to a new entity"
+                crate::CHANNEL,
+                line = crate::deferred::IDENTITY_REFUSED_LINE,
+                "a stable identity already held was not given to a new entity"
             );
         }
         self.st.report.created = self.st.report.created.saturating_add(1);
@@ -2001,8 +2004,9 @@ impl Planner<'_> {
                 self.refused();
                 t3dd_journal::journal!(
                     warn,
-                    "ecs",
-                    "world.identity_refused: a stable identity already held was not added"
+                    crate::CHANNEL,
+                    line = crate::deferred::IDENTITY_REFUSED_LINE,
+                    "a stable identity already held was not added"
                 );
                 return Ok(());
             }

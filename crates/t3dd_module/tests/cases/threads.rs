@@ -6,8 +6,9 @@
 //! suffices.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
@@ -73,8 +74,7 @@ impl Lingers {
     /// Whether the thread its last preparation started finished, as the host reads it.
     fn last_finished(&self) -> bool {
         self.last
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .is_some_and(ThreadWatch::is_finished)
     }
@@ -138,7 +138,7 @@ impl ModuleDefinition for Lingering {
                 count.fetch_add(1, Ordering::Relaxed);
             }),
         )?;
-        *seen.last.lock().unwrap_or_else(PoisonError::into_inner) = Some(thread.watch());
+        *seen.last.locked() = Some(thread.watch());
         Ok(Box::new(Holding {
             closed,
             trim_panics: self.trim_panics,

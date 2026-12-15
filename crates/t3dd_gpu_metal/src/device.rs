@@ -10,8 +10,8 @@ use std::sync::Arc;
 use arc_swap::ArcSwapOption;
 use crossbeam_queue::ArrayQueue;
 use t3dd_gpu::{
-    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, NativeQueue, ObjectSizes,
-    QueueMap, QueueRole,
+    DeviceBackend, DeviceOptions, GpuApiLevel, GpuCapabilities, GpuError, GpuPoolSettings,
+    NativeQueue, ObjectSizes, QueueMap, QueueRole,
 };
 use t3dd_metal_bridge as bridge;
 
@@ -222,7 +222,7 @@ pub(crate) fn open(
         bridge::BridgeError::TableFull => GpuError::TableFull {
             table: "command pools of a native queue",
             capacity: pools.max_per_queue.get(),
-            setting: "gpu.pools.max_per_queue",
+            setting: GpuPoolSettings::MAX_PER_QUEUE_NAME,
         },
         other => refusal(other),
     })?;
@@ -299,6 +299,10 @@ pub(crate) const fn blocked(capability: &'static str) -> GpuError {
 /// each call that may meet them says them itself (`MetalDevice::table_full`,
 /// `MetalDevice::wait_refusal`, the queues of the opening, `MetalDevice::pool_refusal`); the
 /// forms here are what is left without a caller's word, and name no value.
+///
+/// The boundary gives each code as its constant of `t3dd_gpu_words::codes` (`docs/design/gpu.md`
+/// amendment 68): those the layer declares, and those of the boundary alone, declared there once
+/// outside the registry of the layer, each turned here into an error of the layer.
 pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
     use bridge::BridgeError as B;
     match error {
@@ -387,6 +391,36 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::TargetTimeWithLink => GpuError::SurfaceTargetTimeWithLink,
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
+        },
+        // The check of the declared accesses, the seal of the artifacts and the stencil and the
+        // samples not made yet, of the boundary (`docs/design/gpu.md` amendment 62): no call of
+        // this realization meets them before `gpu-L5` and `metal-dessin`, which declare their
+        // codes and give them their own forms (amendment 65 line 18).
+        B::AccessUndeclared { .. } => GpuError::InvalidDescription {
+            reason: "a resource a command names, which its pass did not declare",
+        },
+        B::CutMissing { .. } => GpuError::InvalidDescription {
+            reason: "an access declared without the cut or the wait that orders it",
+        },
+        B::AccessRecordsFull { .. } => GpuError::NativeRefused {
+            object: "a record of the check of the declared accesses, its table full",
+        },
+        B::ArtifactUnsealed => GpuError::InvalidDescription {
+            reason: "bytes of a shader outside their seal",
+        },
+        // The capability named is the first the device lacks, by the name of its path (the
+        // boundary names each by its `PathId`); the set is never empty when the boundary refuses.
+        B::ArtifactNeedsUnsupported { missing, .. } => match missing.paths().next() {
+            Some(path) => GpuError::PathBlocked {
+                capability: path.name(),
+                reason: "an artifact needs what the device does not carry",
+            },
+            None => GpuError::InvalidDescription {
+                reason: "an artifact refused for needs it does not name",
+            },
+        },
+        B::StencilOrSamplesUnsupported => GpuError::InvalidDescription {
+            reason: "a stencil, or several samples, before the boundary makes them",
         },
     }
 }

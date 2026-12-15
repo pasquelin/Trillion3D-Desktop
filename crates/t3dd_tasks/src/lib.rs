@@ -31,6 +31,7 @@ mod local;
 mod opener;
 mod output;
 mod participant;
+mod preparation;
 mod priming;
 #[cfg(test)]
 mod priming_model;
@@ -48,14 +49,14 @@ pub use commands::{
     GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, SYSTEM_RESUMED, ServiceClass,
     ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, TASK_SETS, THROTTLED,
     TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskEventWords, TaskEvents, TaskFixedTaskSlotsSettings,
-    TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
-    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD,
-    WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets, service_class_rule, task_codes,
+    TaskEditorSettings, TaskEvents, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
+    TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets,
+    TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings,
+    TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
+    WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets,
+    service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -90,6 +91,7 @@ pub use participant::{
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
     on_conductor_thread, probe_age_rule_ms,
 };
+pub use preparation::WindowKind;
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]
 pub use probe::install_allocation_probe;

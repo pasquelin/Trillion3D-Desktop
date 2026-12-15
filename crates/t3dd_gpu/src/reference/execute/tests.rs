@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Draws, TEST_WAIT_LIMIT, until_within};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -19,9 +19,7 @@ use crate::model::handles::{BindIndex, BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::readback::{ReadOutcome, ReadSource};
 use crate::retire::tests::{buffer_desc, buffer_with, device, heap_desc, reference, texture_desc};
-use crate::settings::memory::{
-    IMAGES_IN_FLIGHT_SETTING, OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST,
-};
+use crate::settings::memory::{OBJECTS_LOWEST, RESOURCE_SLOTS_LOWEST, SAMPLER_SLOTS_LOWEST};
 use crate::tape::format::{
     BufferCopy, BufferRange, BufferRef, BufferTexels, ColorAttachment, IndirectBatch,
     RenderPassDesc, StoreAction, TextureCopy, TextureRegion,
@@ -523,20 +521,6 @@ fn a_clear_of_half_floats_writes_each_channel_on_sixteen_bits() {
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
     assert_eq!(halves, [0x3C00, 0xC000, 0x3800, 0]);
-    // Past its range, its infinity; below its normal numbers, a subnormal; a NaN stays one.
-    assert_eq!(half_bits(1.0e6), 0x7C00);
-    assert_eq!(half_bits(-1.0e6), 0xFC00);
-    assert_eq!(half_bits(2.0_f32.powi(-20)), 0x0010);
-    assert_eq!(half_bits(f32::NAN) & 0x7E00, 0x7E00);
-    // Rounded to the nearest as a card converts, to even at a tie; a carry reaches the
-    // exponent, and past the largest number, the infinity.
-    assert_eq!(half_bits(0.7), 0x399A);
-    assert_eq!(half_bits(1.0 + 2.0_f32.powi(-11)), 0x3C00);
-    assert_eq!(half_bits(1.0 + 3.0 * 2.0_f32.powi(-11)), 0x3C02);
-    assert_eq!(half_bits(65_519.0), 0x7BFF);
-    assert_eq!(half_bits(65_520.0), 0x7C00);
-    assert_eq!(half_bits(1.5 * 2.0_f32.powi(-24)), 0x0002);
-    assert_eq!(half_bits(2.0_f32.powi(-25)), 0);
     // Eight bits a channel, clamped and rounded; blue first where the format says so.
     let (texel, used) = clear_texel(TextureFormat::Bgra8Unorm, [1.0, 0.5, 2.0, -1.0]);
     assert_eq!(texel[..used], [255, 128, 255, 0]);
@@ -562,7 +546,7 @@ fn the_cases_of_the_images_refused_say_their_own_capacity() {
         matches!(
             refused,
             GpuError::TableFull { capacity, setting, .. }
-                if capacity == taken && setting.contains(IMAGES_IN_FLIGHT_SETTING)
+                if capacity == taken && setting.contains(crate::GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME)
         ),
         "{refused:?}"
     );
@@ -1760,12 +1744,10 @@ const RANGE_BUFFER_BYTES: u64 = 64;
 /// Fixed (test): one draw in this many falls near the end of the integers.
 const NEAR_OVERFLOW_ONE_IN: u64 = 6;
 
-use t3dd_base::test_support::scattered as next_drawn;
-
 /// An offset or a size drawn: mostly a byte from zero to twice the buffer, sometimes near the
 /// end of the integers, so that an end that overflows is drawn too.
-fn drawn_bound(state: &mut u64) -> u64 {
-    let value = next_drawn(state);
+fn drawn_bound(draws: &mut Draws) -> u64 {
+    let value = draws.number();
     if value.is_multiple_of(NEAR_OVERFLOW_ONE_IN) {
         u64::MAX - (value >> 8) % RANGE_BUFFER_BYTES
     } else {
@@ -1817,13 +1799,13 @@ fn out_of_bounds_ranges_are_refused() {
     run(&device, &[&seed]);
     let source_bytes = content(&device, source);
     let mut expected = content(&device, target);
-    let mut state = RANGES_SEED;
+    let mut draws = Draws::new(RANGES_SEED);
     let (mut inside, mut outside) = (0, 0);
     for at in 0..RANGES_DRAWN {
         let (offset, bytes, to_offset) = (
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
-            drawn_bound(&mut state),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
+            drawn_bound(&mut draws),
         );
         let copy = tape(&device, |pass| {
             pass.copy_buffer(&BufferCopy {

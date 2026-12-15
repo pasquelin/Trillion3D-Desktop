@@ -1,0 +1,285 @@
+//! The host the tool is attached to, through the link (docs/design/commandes.md §3.1, §3.12;
+//! amendment 27 point 2; amendment 43 point 9): connections made on demand and kept idle, one per
+//! call in flight, so that no lock is held while a call waits for its answer; the catalogue read
+//! once per fingerprint and kept on the disk; the bound of the host compared to the tool's. When
+//! the tool stops, every call in flight is cut ([`RemoteHost::cut`]): none waits for its answer
+//! past the stop.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_link::{
+    ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkCutter, LinkError, SessionToken,
+};
+
+/// Fixed (format): the command that gives the catalogue of a host, by its name in the catalogue
+/// (§9.1).
+const COMMAND_GET_CATALOG: &str = "command.get_catalog";
+/// Fixed (format): the arguments of `command.get_catalog` that ask only the fingerprint.
+const FINGERPRINT_ONLY: &str = r#"{"format":"index","fingerprint_only":true}"#;
+/// Fixed (format): the arguments of `command.get_catalog` that ask the whole catalogue.
+const FULL_CATALOG: &str = r#"{"format":"full"}"#;
+/// Fixed (format): the start of the name of a catalogue kept on the disk, followed by its
+/// fingerprint.
+const CACHED_PREFIX: &str = "catalog-";
+/// Fixed (format): the end of the name of a catalogue kept on the disk: a file of JSON.
+const CACHED_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
+
+/// A host reached through the link.
+pub(crate) struct RemoteHost {
+    announcement: HostAnnouncement,
+    token: SessionToken,
+    identity: ClientIdentity,
+    /// How long a call waits for its answer.
+    timeout: Duration,
+    /// The connections not in use, each with what cuts it, made once with it: a call takes one,
+    /// or makes one, and gives it back.
+    idle: Mutex<Vec<(LinkClient, LinkCutter)>>,
+    /// The generation of the catalogue of the host, as its last welcome said it.
+    generation: AtomicU64,
+    /// What cuts each call in flight, by the number the call took.
+    in_flight: Mutex<Vec<(u64, LinkCutter)>>,
+    /// The number of the next call.
+    next_call: AtomicU64,
+    /// Cut: every call in flight was cut, every call after is refused `Interrupted`.
+    cut: AtomicBool,
+}
+
+impl std::fmt::Debug for RemoteHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteHost")
+            .field("pid", &self.announcement.pid)
+            .field("generation", &self.generation.load(Ordering::Acquire))
+            .finish_non_exhaustive()
+    }
+}
+
+impl RemoteHost {
+    /// Reaches the host of `announcement` as `identity`: its token read, a first connection made
+    /// and kept, which proves the host answers. A call waits `timeout` for its answer.
+    ///
+    /// # Errors
+    ///
+    /// The token cannot be read, or the host does not welcome the tool.
+    pub(crate) fn attach(
+        announcement: HostAnnouncement,
+        identity: ClientIdentity,
+        timeout: Duration,
+    ) -> Result<Self, LinkError> {
+        let token = announcement.read_token()?;
+        let first = LinkClient::attach_as(&announcement, &token, &identity)?;
+        let generation = AtomicU64::new(first.generation());
+        let first_cutter = first.cutter()?;
+        Ok(Self {
+            announcement,
+            token,
+            identity,
+            timeout,
+            idle: Mutex::new(vec![(first, first_cutter)]),
+            generation,
+            in_flight: Mutex::new(Vec::new()),
+            next_call: AtomicU64::new(0),
+            cut: AtomicBool::new(false),
+        })
+    }
+
+    /// Cuts every call in flight, and every call after: each ends `Interrupted` at once, none
+    /// waits for its answer. What the tool does when it stops.
+    pub(crate) fn cut(&self) {
+        self.cut.store(true, Ordering::Release);
+        // Cut once the lock is given back.
+        let in_flight = std::mem::take(&mut *self.in_flight.locked());
+        for (_, cutter) in in_flight {
+            cutter.cut();
+        }
+        self.idle.locked().clear();
+    }
+
+    /// What the host announced.
+    pub(crate) fn announcement(&self) -> &HostAnnouncement {
+        &self.announcement
+    }
+
+    /// The generation of the catalogue of the host, as its last welcome said it.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// The longest message the host reads (`link.max_message_bytes`).
+    pub(crate) fn max_message_bytes(&self) -> u64 {
+        self.announcement.max_message_bytes
+    }
+
+    /// One call, alone on a connection: the envelope `t3dd.result.v1` it answers, as JSON. A
+    /// connection that broke is not given back; one whose read ran out is not either, since its
+    /// answer would come to the next call.
+    ///
+    /// # Errors
+    ///
+    /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
+    /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
+    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+        if self.cut.load(Ordering::Acquire) {
+            return Err(LinkError::Interrupted);
+        }
+        let taken = self.idle.locked().pop();
+        let (mut client, cutter) = match taken {
+            Some(pair) => pair,
+            None => {
+                let client =
+                    LinkClient::attach_as(&self.announcement, &self.token, &self.identity)?;
+                self.generation
+                    .fetch_max(client.generation(), Ordering::AcqRel);
+                let cutter = client.cutter()?;
+                (client, cutter)
+            }
+        };
+        client.set_read_timeout(Some(self.timeout))?;
+        // Known before it waits: a cut that comes while it waits ends it; one that came before
+        // it was known is seen just after.
+        let number = self.next_call.fetch_add(1, Ordering::Relaxed);
+        self.in_flight.locked().push((number, cutter));
+        if self.cut.load(Ordering::Acquire) {
+            let _cut = self.forget(number);
+            return Err(LinkError::Interrupted);
+        }
+        let answered = client.call(call);
+        // Taken by a cut already: the connection is cut, never given back.
+        let cutter = self.forget(number);
+        if let (Ok(_) | Err(LinkError::TooLarge { .. } | LinkError::Refused { .. }), Some(cutter)) =
+            (&answered, cutter)
+        {
+            // The mark read under the lock of the idle connections: a cut that comes after
+            // empties them once this one is in.
+            let mut idle = self.idle.locked();
+            if !self.cut.load(Ordering::Acquire) {
+                idle.push((client, cutter));
+            }
+        }
+        answered.map(|envelope| envelope.bytes().to_vec())
+    }
+
+    /// The call `number` is no longer in flight: what cuts its connection, unless a cut took it.
+    fn forget(&self, number: u64) -> Option<LinkCutter> {
+        let mut in_flight = self.in_flight.locked();
+        let at = in_flight.iter().position(|(known, _)| *known == number)?;
+        Some(in_flight.swap_remove(at).1)
+    }
+
+    /// The whole catalogue of the host, `t3dd.catalog.v1`, as JSON: read from `cache` when a
+    /// catalogue of the same fingerprint is kept there, else asked of the host and kept.
+    ///
+    /// # Errors
+    ///
+    /// The host does not answer, or its answer holds no catalogue.
+    pub(crate) fn catalog(&self, cache: Option<&Path>) -> Result<Vec<u8>, LinkError> {
+        let fingerprint = catalog_field(
+            &self.call(&ClientCall::new(COMMAND_GET_CATALOG, FINGERPRINT_ONLY))?,
+            "fingerprint",
+        )?;
+        // A fingerprint is a name of a file of the folder: one that is not hexadecimal is never
+        // kept nor read there.
+        let kept = cache
+            .filter(|_| plain_fingerprint(&fingerprint))
+            .map(|dir| kept_catalog(dir, &fingerprint));
+        if let Some(Ok(bytes)) = kept.as_ref().map(std::fs::read) {
+            return Ok(bytes);
+        }
+        let catalog = catalog_field(
+            &self.call(&ClientCall::new(COMMAND_GET_CATALOG, FULL_CATALOG))?,
+            "catalog",
+        )?
+        .into_bytes();
+        if let Some(path) = kept {
+            // A catalogue not kept is read again next time: never an error of the call.
+            let _kept = keep(&path, &catalog);
+        }
+        Ok(catalog)
+    }
+}
+
+/// Whether `fingerprint` is hexadecimal, and so a name of file that names nothing else (C10).
+fn plain_fingerprint(fingerprint: &str) -> bool {
+    !fingerprint.is_empty() && fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The path of the catalogue of `fingerprint` kept in `dir`.
+fn kept_catalog(dir: &Path, fingerprint: &str) -> PathBuf {
+    dir.join(format!("{CACHED_PREFIX}{fingerprint}{CACHED_SUFFIX}"))
+}
+
+/// Writes `bytes` at `path`, its folder made, by a file beside it renamed over it: a reader never
+/// sees half a catalogue.
+fn keep(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_by_rename(path, bytes, false)
+}
+
+/// Writes `bytes` at `path` by a file beside it, named by the process and by the write, renamed
+/// over it: a reader finds the whole file or none, and two writes — of two processes, or of two
+/// threads of one — never share the file beside. Readable by the user alone when `private`. The
+/// file beside is removed when it fails.
+pub(crate) fn write_by_rename(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}.{write}", std::process::id()));
+    let beside = PathBuf::from(beside);
+    let written = if private {
+        t3dd_link::write_private_file(&beside, bytes).map_err(io::Error::other)
+    } else {
+        std::fs::write(&beside, bytes)
+    };
+    written
+        .and_then(|()| std::fs::rename(&beside, path))
+        .inspect_err(|_| {
+            let _removed = std::fs::remove_file(&beside);
+        })
+}
+
+/// The text field `field` of the result of an envelope of `command.get_catalog`; a malformed
+/// message when the envelope failed or holds none.
+fn catalog_field(envelope: &[u8], field: &'static str) -> Result<String, LinkError> {
+    let read = t3dd_command::WrittenEnvelope::read(envelope).ok_or(LinkError::Malformed {
+        why: "the answer of command.get_catalog is not an envelope",
+    })?;
+    read.result_text(field)
+        .map(str::to_owned)
+        .ok_or(LinkError::Malformed {
+            why: "the answer of command.get_catalog holds no catalogue",
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::TestFolder;
+
+    use super::*;
+
+    #[test]
+    fn a_catalogue_is_kept_by_its_fingerprint() -> io::Result<()> {
+        let folder = TestFolder::new("cli-catalogue");
+        let path = kept_catalog(folder.path(), "abc");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("catalog-abc.json")
+        );
+        keep(&path, b"{}")?;
+        assert_eq!(std::fs::read(&path)?, b"{}");
+        Ok(())
+    }
+
+    /// A fingerprint that is not hexadecimal never names a file of the folder (C10).
+    #[test]
+    fn a_fingerprint_names_a_file_only_when_hexadecimal() {
+        assert!(plain_fingerprint("0a1B"));
+        assert!(!plain_fingerprint("../../etc/x"));
+        assert!(!plain_fingerprint(""));
+    }
+}

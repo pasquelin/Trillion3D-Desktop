@@ -4,9 +4,10 @@
 //! module that offered it.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
 
 use super::common::{
@@ -60,20 +61,12 @@ impl Seen {
     }
 
     pub(super) fn found(&self) -> Vec<Vec<u32>> {
-        self.found
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.found.locked().clone()
     }
 
     /// Ends the thread holding the lease.
     pub(super) fn release(&self) {
-        drop(
-            self.release
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
-        );
+        drop(self.release.locked().take());
     }
 }
 
@@ -153,11 +146,7 @@ impl ModuleDefinition for Taker {
         let Some(marks) = lease.value_mut().downcast_mut::<Marks>() else {
             panic!("the offer is not the marks");
         };
-        self.seen
-            .found
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(marks.marks.clone());
+        self.seen.found.locked().push(marks.marks.clone());
         let next = t3dd_base::noise::saturated_u32(marks.marks.len());
         marks.marks.push(next);
         assert!(
@@ -168,11 +157,7 @@ impl ModuleDefinition for Taker {
             return Ok(Box::new(Leasing { _lease: lease }));
         }
         let (release, released) = channel::<()>();
-        *self
-            .seen
-            .release
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(release);
+        *self.seen.release.locked() = Some(release);
         // The lease stays on the thread until `released` closes.
         let hold = move || {
             let _ = released.recv_timeout(TEST_RUN_LIMIT);
@@ -790,7 +775,7 @@ impl ModuleDefinition for Asker {
             .offer_taken(UNDECLARED)
             .err()
             .map(|error| error.code);
-        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some((taken, undeclared));
+        *self.answers.locked() = Some((taken, undeclared));
         Ok(Box::new(Inert))
     }
 }
@@ -837,11 +822,7 @@ fn an_offer_knows_whether_it_is_taken() -> Outcome {
     ] {
         let mut host = prepared_host(present, false, &scheduler, &commands)?;
         switch_and_serve(&mut host, &mut ctx, name, true)?;
-        let read = answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or("the asker was prepared")?;
+        let read = answers.locked().take().ok_or("the asker was prepared")?;
         assert_eq!(
             read,
             (Ok(expected), Some(codes::OFFER_UNDECLARED)),
@@ -884,7 +865,7 @@ impl ModuleDefinition for Silent {
         let offered = context
             .offer(RING, Box::new(()))
             .map_err(|error| error.code);
-        *self.answers.lock().unwrap_or_else(PoisonError::into_inner) = Some((taken, offered));
+        *self.answers.locked() = Some((taken, offered));
         Ok(Box::new(Inert))
     }
 }
@@ -911,8 +892,7 @@ fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
     let mut host = prepared_host(&[&P_SILENT], false, &scheduler, &commands)?;
     switch_and_serve(&mut host, &mut ctx, "silent_ring", true)?;
     let read = SILENT_ANSWERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the module was prepared")?;
     assert_eq!(
@@ -953,10 +933,7 @@ impl ModuleDefinition for HostTaker {
                 .ok_or(codes::OFFER_UNDECLARED),
             Err(error) => Err(error.code),
         };
-        self.seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(read);
+        self.seen.locked().push(read);
         // The module goes on without the value: an absent value is no failure.
         Ok(Box::new(Inert))
     }
@@ -988,10 +965,7 @@ fn a_host_offer_reaches_its_module() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     switch_and_serve(&mut host, &mut ctx, "host_taker", false)?;
     switch_and_serve(&mut host, &mut ctx, "host_taker", true)?;
-    assert_eq!(
-        *REACHED_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
-        [Ok(HOST_NUMBER), Ok(HOST_NUMBER)]
-    );
+    assert_eq!(*REACHED_SEEN.locked(), [Ok(HOST_NUMBER), Ok(HOST_NUMBER)]);
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -1018,10 +992,7 @@ fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
         output: None,
     };
     install_launch(&mut host, &mut ctx)?;
-    assert_eq!(
-        *MISSING_SEEN.lock().unwrap_or_else(PoisonError::into_inner),
-        [Err(codes::OFFER_ABSENT)]
-    );
+    assert_eq!(*MISSING_SEEN.locked(), [Err(codes::OFFER_ABSENT)]);
     assert_eq!(host.board().state_of("host_taker"), Some(ModuleState::On));
     host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     scheduler.stop();

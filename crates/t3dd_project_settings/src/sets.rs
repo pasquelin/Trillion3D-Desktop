@@ -118,8 +118,11 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     VcsSettings::DECL,
 ];
 
-/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
-/// place among the settings of the declaration. The one way to name a setting of these sets.
+/// The name of `setting`, read from its declaration by the rank of its field, at compile time
+/// as well: what `t3dd_project` calls to cite a setting it holds by its `SettingRef`. The name to
+/// write is the set's `<FIELD>_NAME` constant (`CargoSettings::PROGRAM_NAME`); this function stays
+/// for its one caller until a lot of the session that holds `t3dd_project` takes the constant
+/// (docs/design/reglages.md, amendment 58 point 1).
 pub const fn setting_name(setting: SettingRef) -> &'static str {
     setting.set.settings[setting.field.index()].name
 }
@@ -152,15 +155,15 @@ mod tests {
             .flat_map(|set| set.settings.iter().map(|setting| setting.name))
             .collect();
         for name in [
-            "project.build_mark.max_variants",
-            "project.presence.read_block_bytes",
-            "project.create.lock_reopen_tries",
-            "project.cargo.program",
-            "project.rustc.program",
-            "project.vcs.prepare",
-            "project.vcs.program",
-            "project.vcs.lfs_patterns",
-            "project.vcs.ignore_patterns",
+            BuildMarkSettings::MAX_VARIANTS_NAME,
+            PresenceSettings::READ_BLOCK_BYTES_NAME,
+            CreateSettings::LOCK_REOPEN_TRIES_NAME,
+            CargoSettings::PROGRAM_NAME,
+            RustcSettings::PROGRAM_NAME,
+            VcsSettings::PREPARE_NAME,
+            VcsSettings::PROGRAM_NAME,
+            VcsSettings::LFS_PATTERNS_NAME,
+            VcsSettings::IGNORE_PATTERNS_NAME,
         ] {
             assert!(names.contains(&name), "{name}");
         }
@@ -174,7 +177,7 @@ mod tests {
             SETTING_SETS.iter().map(|set| (MODULE, *set)).collect();
         let mut registry = registry_of_sets(HostKind::Editor, &sets, FactSet::new(), None)
             .map_err(|error| format!("{error:?}"))?;
-        let program = setting_name(CargoSettings::PROGRAM);
+        let program = CargoSettings::PROGRAM_NAME;
         assert_eq!(
             effective_value(&registry, program),
             SettingValue::Text(Box::from("cargo"))

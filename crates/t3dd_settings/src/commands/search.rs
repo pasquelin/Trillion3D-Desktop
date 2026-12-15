@@ -11,6 +11,7 @@
 //! description, the rest of it, and the unit, the group and the module. Built once.
 
 use serde_json::{Map, Value};
+use t3dd_base::CODE_SEPARATOR;
 use t3dd_command::settings::SearchSettings;
 use t3dd_command::{FIELDS, SearchIndex};
 use t3dd_reflect::{Reflect, ReflectError, check_bounds, resolve, value_as};
@@ -243,12 +244,14 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         }
         match (decl.origin, decl.machine) {
             (DefaultOrigin::ToMeasure(text), _) => {
-                result.to_measure.push(format!("{}: {text}", decl.name));
+                result
+                    .to_measure
+                    .push(format!("{}{CODE_SEPARATOR}{text}", decl.name));
             }
             (DefaultOrigin::Measure(text), MachineRule::None) => {
                 result
                     .measured_without_machine
-                    .push(format!("{}: {text}", decl.name));
+                    .push(format!("{}{CODE_SEPARATOR}{text}", decl.name));
             }
             _ => {}
         }
@@ -538,12 +541,19 @@ mod tests {
         assert!(result.incomplete.is_empty(), "{:?}", result.incomplete);
         // The one `machine = none` from a measure: the reader of the files of the author.
         assert_eq!(result.measured_without_machine.len(), 1);
-        assert!(result.measured_without_machine[0].starts_with("setting.author_files: "));
+        let author_files = format!(
+            "{}{CODE_SEPARATOR}",
+            crate::RegistrySettings::AUTHOR_FILES_NAME
+        );
+        assert!(result.measured_without_machine[0].starts_with(&author_files));
         assert!(
             result
                 .to_measure
                 .iter()
-                .any(|line| line.starts_with("setting.queue_capacity: "))
+                .any(|line| line.starts_with(&format!(
+                    "{}{CODE_SEPARATOR}",
+                    FileSettings::QUEUE_CAPACITY_NAME
+                )))
         );
         // A bound named by a constant: the size of a page, by the limit of the protocol.
         assert!(
@@ -586,9 +596,21 @@ mod tests {
         let all = hits_of("page", &[]);
         assert!(all > 1, "{all}");
         // The page of the search is its own setting...
-        assert_eq!(hits_of("page", &[("setting.search_page_size", 1)]), 1);
+        assert_eq!(
+            hits_of(
+                "page",
+                &[(crate::commands::FileSettings::SEARCH_PAGE_SIZE_NAME, 1)]
+            ),
+            1
+        );
         // ... never that of the list.
-        assert_eq!(hits_of("page", &[("setting.list_page_size", 1)]), all);
+        assert_eq!(
+            hits_of(
+                "page",
+                &[(crate::commands::FileSettings::LIST_PAGE_SIZE_NAME, 1)]
+            ),
+            all
+        );
     }
 
     /// A set whose default lies out of its bounds, which only the coverage refuses.

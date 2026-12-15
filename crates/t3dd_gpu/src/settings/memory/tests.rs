@@ -55,7 +55,7 @@ fn a_set_size_out_of_its_range_is_refused() {
         assert_eq!(
             options.sizes(&profile),
             Err(GpuError::SettingOutOfRange {
-                key: "gpu.retire.capacity",
+                key: crate::GpuRetireSettings::CAPACITY_NAME,
                 value: u64::from(value),
                 lowest: u64::from(lowest),
                 highest: u64::from(highest),
@@ -68,7 +68,7 @@ fn a_set_size_out_of_its_range_is_refused() {
     assert!(matches!(
         options.sizes(&profile),
         Err(GpuError::SettingOutOfRange {
-            key: "gpu.heap.block_bytes",
+            key: crate::GpuHeapSettings::BLOCK_BYTES_NAME,
             ..
         })
     ));

@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use t3dd_base::PERMILLE;
+use t3dd_command::grammar::TOOL_NAME;
 use t3dd_command::{
     CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, EVENT_UNSUBSCRIBE, JOB_CANCEL,
     RUN_BATCH, codes,
@@ -36,7 +37,7 @@ pub const PROTOCOL_WITH_INITIALIZE: &str = "2025-11-25";
 pub const PROTOCOL_VERSIONS: [&str; 2] = [PROTOCOL_LATEST, PROTOCOL_WITH_INITIALIZE];
 
 /// The name this server gives of itself.
-pub const SERVER_NAME: &str = "t3dd";
+pub const SERVER_NAME: &str = TOOL_NAME;
 
 /// What the server tells an agent before anything else (docs/design/commandes.md §3.12.2).
 /// Written in the code, never from data.
@@ -262,8 +263,6 @@ pub(crate) enum Completion {
     Cancelled(Option<String>),
 }
 
-/// The code of a call that waits for a person.
-const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// The name of the argument of a wait, in any command that waits on demand (`job.wait`,
 /// `event.read`, and any to come): in the arguments of the command, and in the nested
 /// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
@@ -1489,7 +1488,7 @@ impl McpServer {
         if let Some(job) = pending_job(&envelope) {
             self.follow(call.id.clone(), job.to_owned());
         }
-        if call.elicits && code == Some(NEEDS_CONFIRMATION) {
+        if call.elicits && code == Some(codes::NEEDS_CONFIRMATION.as_str()) {
             let details = &envelope["error"]["details"];
             return Ok(Outcome::InputRequired(elicitation(
                 call,
@@ -1683,7 +1682,7 @@ fn asked_again(call: &PreparedCall, asked: &Asked, listed: &Value) -> Result<Out
         Some(_) => Err(RpcError::new(
             INVALID_PARAMS,
             format!(
-                "{} still waits for a person: `t3dd confirm {}`",
+                "{} still waits for a person: `{TOOL_NAME} confirm {}`",
                 call.called(),
                 asked.token
             ),
@@ -1708,7 +1707,7 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
     let name = &call.name;
     let message = format!(
         "{} waits for a person to confirm it. What it would do: {}. A person confirms it \
-         with `t3dd confirm {token}` or at the interface; answering here confirms nothing.",
+         with `{TOOL_NAME} confirm {token}` or at the interface; answering here confirms nothing.",
         call.called(),
         Bounded(plan)
     );

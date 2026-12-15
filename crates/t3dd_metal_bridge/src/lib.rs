@@ -5,8 +5,11 @@
 //! native call; §14).
 //!
 //! A boundary crate wraps a library that is not Rust and offers a safe interface over it; no
-//! logic of the engine lives here, and the crate uses no crate of the engine. Its one user is
-//! the Metal backend of the engine, `t3dd_gpu_metal`, which stays in safe Rust.
+//! logic of the engine lives here, and the crate uses no crate of the engine but crates of data
+//! without state: among them `t3dd_gpu_words`, the words of the GPU it shares with the layer (the
+//! kinds of memory, the uses, the formats, the words of a surface, the codes of its refusals),
+//! which it takes as they are and turns into native values only where it calls Metal. Its one
+//! user is the Metal backend of the engine, `t3dd_gpu_metal`, which stays in safe Rust.
 //!
 //! What the crate holds, and how it is held:
 //!
@@ -31,7 +34,10 @@
 //! It holds the device and its queues, the shared events and their notifications, buffers,
 //! textures, heaps and placement, views and the table of resources, the residency set, command
 //! pools and batches, the clearing pass and the copies, the upload ring, the readback slots, the
-//! submission, and the presentation layer of a window; under macOS, the place of the three buttons
+//! submission; the seal of the artifacts of shaders, the pipelines of render and of compute made
+//! from them, the states of depth and stencil, the passes of drawing and of compute, their draws
+//! and dispatches, direct and indirect, and the check of the declared accesses of a submission
+//! (amendment 62); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
 //! AppKit on the row and their signs, the band of the menu bar read (F36).
@@ -50,20 +56,29 @@
     target_os = "visionos"
 ))]
 
+mod access;
+mod argument_table;
 mod autorelease;
 mod budget;
+mod compute;
 mod cut;
+mod depth_stencil;
 mod device;
 mod display;
+mod draw;
 mod encode;
 mod epoch;
 mod event;
 mod full_screen_head;
 mod memory;
+mod pipeline;
 mod pool;
 mod queue;
 mod readback;
 mod residency;
+mod seal;
+#[cfg(test)]
+mod sealed_tests;
 mod surface;
 mod table;
 mod times;
@@ -72,14 +87,25 @@ mod window_buttons;
 
 // The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
 // they take and give; nothing else is public.
+pub use access::{
+    ACCESS_RECORD_BYTES, AccessCheck, AccessCheckReport, AccessEntry, AccessMask, CutEntry,
+    LastAccess, PassEntry, QueueRole, StageMask, SubmitEntry, WaitEntry,
+};
 pub use budget::MemoryBudget;
-pub use cut::{Cut, PassStages};
+pub use compute::DISPATCH_ARGUMENTS_BYTES;
+pub use cut::{Cut, PassKinds};
+pub use depth_stencil::{CompareOp, DepthStencilDesc, FACES, StencilFace, StencilOp};
 pub use device::{
     AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, MISSING_APPLE_FAMILY,
     MISSING_ARGUMENT_BUFFERS, MISSING_SYSTEM_VERSION, OpenOptions, OpenedDevice, adapters,
     kept_at_close, open,
 };
 pub use display::drives_display;
+pub use draw::{
+    BindAddresses, ColorAttachmentDesc, CullFaces, DEPTH_BIAS_VALUES, DRAW_ARGUMENTS_BYTES,
+    DepthAttachmentDesc, DrawCall, FrontWinding, INDIRECT_ARGUMENTS_ALIGNMENT, LoadOp, PushData,
+    RasterState, RenderTargets, SCISSOR_VALUES, StoreOp, VIEWPORT_VALUES,
+};
 #[cfg(all(feature = "hold-on-gpu", debug_assertions))]
 pub use encode::GpuHold;
 pub use encode::{
@@ -98,6 +124,11 @@ pub use memory::{
     BufferDesc, BufferUsage, Footprint, HeapCreator, HeapDesc, MemoryKind, NewHeap, ResourceDesc,
     TextureDesc, TextureFormat, TextureUsage, ViewDesc,
 };
+pub use pipeline::{
+    BlendFactor, BlendOp, BlendState, BlendTerm, ColorTargetState, ComputePipelineDesc,
+    PrimitiveKind, RenderPipelineDesc, ShaderEntry, WRITE_ALPHA, WRITE_BLUE, WRITE_GREEN,
+    WRITE_RED,
+};
 pub use pool::{
     BackgroundPool, BackgroundPools, BackgroundRefusal, FramePool, PoolCounts, PoolExhausted,
     PoolSizes, PresentReserves, Reservoir,
@@ -105,11 +136,12 @@ pub use pool::{
 pub use queue::{ApiPath, NativeQueue, NativeWait};
 pub use readback::{MappedRead, ReadOutcome, ReadRingId, ReadSlot};
 pub use residency::{ServiceError, ServicePoint};
+pub use seal::{NeedSet, SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 pub use surface::{
     APPLE_LINK_LATENCY_FRAMES, BridgeSurface, DisplayLinkControl, DisplayLinkDesc, DisplayLinkSink,
-    FinalCopy, FrameRateRange, HdrMetadata, LayerColorSpace, LayerDesc, LayerExtent, LinkUpdate,
-    MainThreadMarker, NANOSECONDS_PER_SECOND, SurfaceCounters, SurfaceImage, SurfaceTimes,
-    create_surface, main_thread, media_time, nanoseconds,
+    FinalCopy, FrameRateRange, HdrMetadata, LayerDesc, LayerExtent, LinkUpdate, MainThreadMarker,
+    SurfaceColorSpace, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
+    media_time,
 };
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
@@ -128,6 +160,8 @@ pub use window_buttons::{
 pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
     let _ = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
 }
+
+use t3dd_gpu_words::codes;
 
 /// A refusal of the boundary: the call was not made, nothing native was touched.
 ///
@@ -234,48 +268,108 @@ pub enum BridgeError {
     /// buttons a call just made; refused before anything is written
     /// (`gpu.surface.button_row_invalid`, F35 and F36).
     ButtonRowInvalid,
+    /// An access declared to a submission not ordered after the last one of its resource, neither
+    /// by the cut at the border of its pass nor by a wait of the submission (`gpu.cut_missing`,
+    /// §3.9): refused before any native call.
+    CutMissing {
+        /// The index of the pass in the submission.
+        pass: u32,
+        /// The index of the access declared among the accesses of that pass: the access, and its
+        /// resource, are those the caller declared there (the refusal stays small: every result
+        /// of the boundary carries it).
+        access: u32,
+        /// The last access of the resource it is not ordered after.
+        last: LastAccess,
+    },
+    /// A target, or a buffer of indirect arguments, named by a command of a pass whose declaration
+    /// does not hold it with a compatible access (`gpu.access_undeclared`, §3.9 "Ce que l'encodage
+    /// vérifie en plus"): the command is refused, nothing written.
+    AccessUndeclared {
+        /// The resource.
+        resource: NativeSlot,
+    },
+    /// The table of the records of the check of the declared accesses is full: the buffer or the
+    /// texture is not made (`gpu.access_records_full`, §3.9; set by
+    /// `gpu.validate.access_memory_permille`).
+    AccessRecordsFull {
+        /// The records of the table.
+        capacity: u32,
+    },
+    /// Bytes or a table outside their seal: a signature that does not verify under the key of the
+    /// build, a table of another form or naming a capability the boundary does not know, bytes whose
+    /// hash is not the table's, an index past the package (`gpu.artifact_unsealed`, §3.14, P18).
+    ArtifactUnsealed,
+    /// An artifact needs what the device does not carry (`gpu.artifact_needs_unsupported`, §3.14,
+    /// P119): under Metal, absent from the device, nothing being turned on at the opening.
+    ArtifactNeedsUnsupported {
+        /// The index of the artifact in its package.
+        artifact: u32,
+        /// The capabilities missing, by their paths ([`NeedSet::paths`]).
+        missing: NeedSet,
+    },
+    /// A stencil, or more than one sample per pixel, asked while the boundary makes no format of
+    /// depth and stencil and no texture of several samples
+    /// (`gpu.stencil_or_samples_unsupported`, amendment 65 line 7): the lot
+    /// `metal-gabarit-echantillons` makes them.
+    StencilOrSamplesUnsupported,
 }
 
+/// Fixed (structure): the most bytes a refusal of the boundary takes. Every result of the boundary
+/// carries a `BridgeError`, a value copied, never boxed: its largest case, `CutMissing` (two
+/// indexes and a `LastAccess` of a value of 64 bits, two masks, a queue and a flag, the compiler
+/// packing its fields), sets it; a case larger would be refused here before it costs every call.
+const BRIDGE_ERROR_MOST_BYTES: usize = 40;
+
+const _: () = assert!(size_of::<BridgeError>() <= BRIDGE_ERROR_MOST_BYTES);
+
 impl BridgeError {
-    /// The stable code of the refusal.
-    pub fn code(self) -> &'static str {
+    /// The stable code of the refusal; constant: each is a constant of `t3dd_gpu_words::codes`,
+    /// never a second text, those the layer declares and those of the boundary alone, which the
+    /// realization turns into a refusal of the layer.
+    pub const fn code(self) -> &'static str {
         match self {
-            Self::WrongDevice => "gpu.wrong_device",
-            Self::StaleHandle => "gpu.stale_handle",
-            Self::AlreadyRetiring => "gpu.already_retiring",
-            Self::NotLive => "gpu.use_after_destroy",
-            Self::TableFull => "gpu.table_full",
-            Self::ProcessorMemoryRefused { .. } => "gpu.processor_memory_refused",
-            Self::DeviceOpensExhausted => "gpu.device_opens_exhausted",
-            Self::InvalidDescription => "gpu.invalid_description",
-            Self::ReadbackInUse => "gpu.readback_in_use",
-            Self::ReadbackNotRequested => "gpu.readback_not_requested",
-            Self::ReadbackUnavailable => "gpu.readback_unavailable",
-            Self::ReadbackAbandoned => "gpu.readback_abandoned",
-            Self::QueueBusy => "gpu.queue_busy",
-            Self::UnknownQueue => "gpu.unknown_queue",
-            Self::WaitNotSubmitted => "gpu.wait_not_submitted",
-            Self::AdapterNotFound => "gpu.adapter_not_found",
-            Self::BelowFloor => "gpu.adapter_below_floor",
-            Self::PathBlocked => "gpu.path_blocked",
-            Self::NativeRefused => "gpu.native_refused",
-            Self::OutOfBounds => "gpu.out_of_bounds",
-            Self::UsageMismatch => "gpu.usage_mismatch",
-            Self::ViewNotAllowed => "gpu.view_not_allowed",
-            Self::CaseTaken => "gpu.case_taken",
-            Self::PoolBusy => "gpu.pool_busy",
-            Self::NotWatchThread => "gpu.not_watch_thread",
-            Self::NotResidentYet => "gpu.not_resident_yet",
-            Self::PoolMismatch => "gpu.pool_mismatch",
-            Self::PoolExhausted => "gpu.pool_exhausted",
-            Self::NotMainThread => "gpu.not_main_thread",
-            Self::WindowKindUnsupported => "gpu.surface.window_kind_unsupported",
-            Self::WindowUnavailable => "gpu.surface.window_unavailable",
-            Self::LinkEnded => "gpu.surface.link_ended",
-            Self::LinkOutOfBounds => "gpu.surface.link_out_of_bounds",
-            Self::SurfaceImageStale => "gpu.surface.image_stale",
-            Self::TargetTimeWithLink => "gpu.surface.target_time_with_link",
-            Self::ButtonRowInvalid => "gpu.surface.button_row_invalid",
+            Self::WrongDevice => codes::WRONG_DEVICE.as_str(),
+            Self::StaleHandle => codes::STALE_HANDLE.as_str(),
+            Self::AlreadyRetiring => codes::ALREADY_RETIRING.as_str(),
+            Self::NotLive => codes::USE_AFTER_DESTROY.as_str(),
+            Self::TableFull => codes::TABLE_FULL.as_str(),
+            Self::ProcessorMemoryRefused { .. } => codes::PROCESSOR_MEMORY_REFUSED.as_str(),
+            Self::DeviceOpensExhausted => codes::DEVICE_OPENS_EXHAUSTED.as_str(),
+            Self::InvalidDescription => codes::INVALID_DESCRIPTION.as_str(),
+            Self::ReadbackInUse => codes::READBACK_IN_USE.as_str(),
+            Self::ReadbackNotRequested => codes::READBACK_NOT_REQUESTED.as_str(),
+            Self::ReadbackUnavailable => codes::READBACK_UNAVAILABLE.as_str(),
+            Self::ReadbackAbandoned => codes::READBACK_ABANDONED.as_str(),
+            Self::QueueBusy => codes::QUEUE_BUSY.as_str(),
+            Self::UnknownQueue => codes::UNKNOWN_QUEUE.as_str(),
+            Self::WaitNotSubmitted => codes::WAIT_NOT_SUBMITTED.as_str(),
+            Self::AdapterNotFound => codes::ADAPTER_NOT_FOUND.as_str(),
+            Self::BelowFloor => codes::ADAPTER_BELOW_FLOOR.as_str(),
+            Self::PathBlocked => codes::PATH_BLOCKED.as_str(),
+            Self::NativeRefused => codes::NATIVE_REFUSED.as_str(),
+            Self::OutOfBounds => codes::OUT_OF_BOUNDS.as_str(),
+            Self::UsageMismatch => codes::USAGE_MISMATCH.as_str(),
+            Self::ViewNotAllowed => codes::VIEW_NOT_ALLOWED.as_str(),
+            Self::CaseTaken => codes::CASE_TAKEN.as_str(),
+            Self::PoolBusy => codes::POOL_BUSY.as_str(),
+            Self::NotWatchThread => codes::NOT_WATCH_THREAD.as_str(),
+            Self::NotResidentYet => codes::NOT_RESIDENT_YET.as_str(),
+            Self::PoolMismatch => codes::POOL_MISMATCH.as_str(),
+            Self::PoolExhausted => codes::POOL_EXHAUSTED.as_str(),
+            Self::NotMainThread => codes::NOT_MAIN_THREAD.as_str(),
+            Self::WindowKindUnsupported => codes::SURFACE_WINDOW_KIND_UNSUPPORTED.as_str(),
+            Self::WindowUnavailable => codes::SURFACE_WINDOW_UNAVAILABLE.as_str(),
+            Self::LinkEnded => codes::SURFACE_LINK_ENDED.as_str(),
+            Self::LinkOutOfBounds => codes::SURFACE_LINK_OUT_OF_BOUNDS.as_str(),
+            Self::SurfaceImageStale => codes::SURFACE_IMAGE_STALE.as_str(),
+            Self::TargetTimeWithLink => codes::SURFACE_TARGET_TIME_WITH_LINK.as_str(),
+            Self::ButtonRowInvalid => codes::SURFACE_BUTTON_ROW_INVALID.as_str(),
+            Self::CutMissing { .. } => codes::CUT_MISSING.as_str(),
+            Self::AccessUndeclared { .. } => codes::ACCESS_UNDECLARED.as_str(),
+            Self::AccessRecordsFull { .. } => codes::ACCESS_RECORDS_FULL.as_str(),
+            Self::ArtifactUnsealed => codes::ARTIFACT_UNSEALED.as_str(),
+            Self::ArtifactNeedsUnsupported { .. } => codes::ARTIFACT_NEEDS_UNSUPPORTED.as_str(),
+            Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED.as_str(),
         }
     }
 }

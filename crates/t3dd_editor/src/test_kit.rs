@@ -3,6 +3,7 @@
 //! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
 //! option `test-support`), never written again here.
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
@@ -159,7 +160,7 @@ pub(crate) fn settle(
 /// The value the file of the project of the host of the tests gives a setting, which
 /// `the_window_reads_the_value_of_the_project_file` reads.
 pub(crate) const PROJECT_VALUE: (&str, t3dd_settings::SettingValue) = (
-    "history.max_steps",
+    t3dd_engine::settings::command::HistorySettings::MAX_STEPS_NAME,
     t3dd_settings::SettingValue::Unsigned(777),
 );
 
@@ -200,7 +201,10 @@ impl HostTestFolder {
         let root = std::env::temp_dir().join(format!("{FOLDER_PREFIX}{name}"));
         // A folder of an earlier program under the same number of process, left: its lock is ours.
         let _stale = std::fs::remove_dir_all(&root);
-        for made in [root.join("project").join("settings"), root.join("user")] {
+        for made in [
+            root.join("project").join(t3dd_settings::SETTINGS_FOLDER),
+            root.join("user"),
+        ] {
             if let Err(error) = std::fs::create_dir_all(&made) {
                 panic!("the folder of a test is made: {error}");
             }
@@ -211,7 +215,8 @@ impl HostTestFolder {
             held: Some(held),
         };
         if let Some(text) = project_toml
-            && let Err(error) = std::fs::write(folder.project().join("settings/project.toml"), text)
+            && let Err(error) =
+                std::fs::write(folder.project().join(t3dd_settings::PROJECT_FILE), text)
         {
             panic!("the file of the project is written: {error}");
         }
@@ -346,10 +351,7 @@ pub(crate) struct HostTurn(std::sync::MutexGuard<'static, Option<SharedHost>>);
 
 /// The turn of the calling test on the host of the program, once the test before it ended.
 pub(crate) fn host_turn() -> HostTurn {
-    HostTurn(
-        HOST.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    HostTurn(HOST.locked())
 }
 
 impl HostTurn {

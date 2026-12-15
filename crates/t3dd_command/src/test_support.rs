@@ -18,9 +18,10 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, IdSource, KnownModule, SessionSeed, TickIndex, TrackId,
 };
@@ -30,11 +31,11 @@ use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
     BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventSorter,
-    GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll, JobPriority,
-    JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, SentCommandSink,
-    ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId, TrackCommands,
-    apply_global_writes, apply_surface_writes,
+    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventPayload,
+    EventSorter, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll,
+    JobPriority, JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
+    SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId,
+    TrackCommands, apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -940,11 +941,6 @@ pub struct HeldJobs {
 }
 
 impl HeldJobs {
-    /// What the runner keeps; a lock a panic of another test poisoned is taken all the same.
-    fn locked(&self) -> MutexGuard<'_, HeldQueue> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// Steps each job waiting once, a job that goes on held again: how many were stepped.
     pub fn run_once(&self, registry: &Registry) -> usize {
         let taken = self.take_all();
@@ -970,35 +966,36 @@ impl HeldJobs {
 
     /// Every job waiting, taken out of the runner, oldest first.
     pub fn take_all(&self) -> Vec<JobTask> {
-        self.locked().waiting.drain(..).collect()
+        self.held.locked().waiting.drain(..).collect()
     }
 
     /// The job waiting first, taken out of the runner, when one is.
     pub fn take_first(&self) -> Option<JobTask> {
-        self.locked().waiting.pop_front()
+        self.held.locked().waiting.pop_front()
     }
 
     /// Holds `task` again, last, as a step that goes on does.
     pub fn hold(&self, task: JobTask) {
-        self.locked().waiting.push_back(task);
+        self.held.locked().waiting.push_back(task);
     }
 
     /// Room for `more` jobs given without growing: to call before any counted span that gives
     /// jobs, so that a test of the allocations counts none of the runner's.
     pub fn reserve(&self, more: usize) {
-        let mut held = self.locked();
+        let mut held = self.held.locked();
         held.waiting.reserve(more);
         held.given.reserve(more);
     }
 
     /// The jobs given so far.
     pub fn given(&self) -> usize {
-        self.locked().given.len()
+        self.held.locked().given.len()
     }
 
     /// The jobs of the command `name` given so far.
     pub fn given_of(&self, name: &str) -> usize {
-        self.locked()
+        self.held
+            .locked()
             .given
             .iter()
             .filter(|(command, _)| *command == name)
@@ -1007,17 +1004,22 @@ impl HeldJobs {
 
     /// The band of each job given, in the order given.
     pub fn bands(&self) -> Vec<JobPriority> {
-        self.locked().given.iter().map(|&(_, band)| band).collect()
+        self.held
+            .locked()
+            .given
+            .iter()
+            .map(|&(_, band)| band)
+            .collect()
     }
 
     /// The jobs waiting for a step.
     pub fn held(&self) -> usize {
-        self.locked().waiting.len()
+        self.held.locked().waiting.len()
     }
 
     /// The job waiting first, when one is.
     pub fn first(&self) -> Option<JobId> {
-        self.locked().waiting.front().map(JobTask::id)
+        self.held.locked().waiting.front().map(JobTask::id)
     }
 
     /// The panics of handlers the registry told so far.
@@ -1028,7 +1030,7 @@ impl HeldJobs {
 
 impl BackgroundRunner for HeldJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        let mut held = self.locked();
+        let mut held = self.held.locked();
         held.given.push((job.command(), job.priority()));
         held.waiting.push_back(job);
         Ok(())
@@ -1041,10 +1043,7 @@ impl BackgroundRunner for HeldJobs {
 
 /// The events of `read` on `topics`, in order: the rank of each one's topic among `topics`, and
 /// its words. An event on another topic is left out.
-fn ranked_events(
-    topics: &[TopicId],
-    read: &crate::EventsRead,
-) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+fn ranked_events(topics: &[TopicId], read: &crate::EventsRead) -> Vec<(usize, EventPayload)> {
     read.events
         .iter()
         .filter_map(|event| {
@@ -1101,11 +1100,7 @@ impl Heard {
     /// with a conductor at the return of each lot of service and at the end of its cycles
     /// (`docs/design/core.md` amendments 64 to 66). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
-    pub fn all(
-        &mut self,
-        registry: &Registry,
-        at_most: usize,
-    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+    pub fn all(&mut self, registry: &Registry, at_most: usize) -> Vec<(usize, EventPayload)> {
         let read = self.read_from(registry, 0, at_most);
         ranked_events(&self.topics, &read)
     }
@@ -1113,11 +1108,7 @@ impl Heard {
     /// The events heard since the last reading, in order: the rank of each one's topic among the
     /// names heard, and its words (`ranked_events`). An event lost (by the queue or the ring)
     /// fails the test, and so do more than `at_most`: never cut in silence.
-    pub fn since(
-        &mut self,
-        registry: &Registry,
-        at_most: usize,
-    ) -> Vec<(usize, [u64; crate::EVENT_PAYLOAD_WORDS])> {
+    pub fn since(&mut self, registry: &Registry, at_most: usize) -> Vec<(usize, EventPayload)> {
         let read = self.read_from(registry, self.after, at_most);
         self.after = read.last;
         ranked_events(&self.topics, &read)

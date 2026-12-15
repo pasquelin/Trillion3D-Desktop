@@ -8,6 +8,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 
 use super::{MOST_GRAPHS, MOST_NODES};
 use crate::participant::TaskError;
+use crate::{GraphTableSettings, TaskPortsSettings, TaskSettings};
 
 /// The codes of the graphs.
 pub mod codes {
@@ -211,16 +212,21 @@ impl fmt::Display for GraphError {
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
             Self::TooManyGraphs => write!(
                 f,
-                "every slot of graph is taken (`task.graphs.limit`, which goes up to {} living graphs)",
-                Spaced(MOST_GRAPHS)
+                "every slot of graph is taken (`{setting}`, which goes up to {} living graphs)",
+                Spaced(MOST_GRAPHS),
+                setting = GraphTableSettings::LIMIT_NAME,
             ),
             Self::UnknownPort => f.write_str("this port of end is not registered"),
-            Self::InboxTooSmall => f.write_str(
-                "the inbox of an attached thread cannot hold the nodes bound to it (`task.attached_inbox_slots`): nothing is installed",
-            ),
-            Self::PortTableFull => {
-                f.write_str("every place of port of end is taken (`task.ports.max`)")
-            }
+            Self::InboxTooSmall => f.write_str(t3dd_base::joined_text!(
+                "the inbox of an attached thread cannot hold the nodes bound to it (`",
+                TaskSettings::ATTACHED_INBOX_SLOTS_NAME,
+                "`): nothing is installed",
+            )),
+            Self::PortTableFull => f.write_str(t3dd_base::joined_text!(
+                "every place of port of end is taken (`",
+                TaskPortsSettings::MAX_NAME,
+                "`)",
+            )),
             Self::GpuVariantOnDeterministicNode { node } => write!(
                 f,
                 "`{node}` declares a GPU version and requires determinism: a simulation identical from one machine to another stays on the processor"
@@ -236,9 +242,11 @@ impl fmt::Display for GraphError {
             Self::MilestoneRefused => f.write_str(
                 "this milestone is signalled with no run of its graph in flight, or a second time in this step",
             ),
-            Self::RetiredFull => f.write_str(
-                "too many bodies replaced are not freed yet (`task.graphs.limit`): retry once the participants rested",
-            ),
+            Self::RetiredFull => f.write_str(t3dd_base::joined_text!(
+                "too many bodies replaced are not freed yet (`",
+                GraphTableSettings::LIMIT_NAME,
+                "`): retry once the participants rested",
+            )),
             Self::Task(error) => fmt::Display::fmt(error, f),
         }
     }

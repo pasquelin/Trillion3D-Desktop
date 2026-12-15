@@ -376,6 +376,16 @@ pub enum EcsError {
         /// Why, in a sentence.
         reason: &'static str,
     },
+    /// A refusal of another crate, said through the world by what that crate builds or plans
+    /// there (a parameter of a system, a node): the code of the crate that refuses, which the
+    /// error gives as its own, and why, in a sentence that says what to change
+    /// (docs/design/ecs.md amendment 71).
+    Refused {
+        /// The code of the crate that refuses.
+        code: ErrorCode,
+        /// Why, in a sentence, with its remedy.
+        reason: &'static str,
+    },
     /// `ecs.too_many_types`: the module whose types pass the count.
     TooManyTypes {
         /// The module being declared when the count passed.
@@ -626,6 +636,7 @@ impl HasErrorCode for EcsError {
             Self::DeclarationRefused { .. } | Self::DescriptionOfAnotherType { .. } => {
                 codes::DECLARATION_REFUSED
             }
+            Self::Refused { code, .. } => *code,
             Self::TooManyTypes { .. } => codes::TOO_MANY_TYPES,
             Self::CellKeyOutOfRange { .. } => codes::CELL_KEY_OUT_OF_RANGE,
             Self::NotToggle => codes::NOT_TOGGLE,
@@ -703,8 +714,10 @@ impl fmt::Display for EcsError {
                 write!(f, "the stable identity is already held by {existing}")
             }
             Self::NotCopyable => f.write_str("the type is not `Clone`: its rows cannot be copied"),
-            Self::Full => f.write_str(
-                "the world is full: as many entities as `ecs.entity.max`, or no more room, the memory refused or a count at its bound",
+            Self::Full => write!(
+                f,
+                "the world is full: as many entities as `{setting}`, or no more room, the memory refused or a count at its bound",
+                setting = crate::settings::EcsEntitySettings::MAX_NAME
             ),
             Self::Busy => f.write_str(
                 "a cell of the world is borrowed elsewhere: a defect of ordering, refused without waiting",
@@ -729,6 +742,7 @@ impl fmt::Display for EcsError {
             Self::DeclarationRefused { ty, reason } => {
                 write!(f, "the declaration of `{ty}` is refused: {reason}")
             }
+            Self::Refused { code, reason } => write!(f, "{reason} ({})", code.as_str()),
             Self::DescriptionOfAnotherType { name, module } => write!(
                 f,
                 "a declaration of the module `{module}` is given the description of `{name}`, which belongs to another type: give it the description of its own type"
@@ -922,6 +936,23 @@ mod tests {
         assert!(message.contains("forbidden in a system"), "{message}");
     }
 
+    /// A refusal of another crate keeps that crate's code as its own, and says why with it
+    /// (docs/design/ecs.md amendment 71).
+    #[test]
+    fn a_refusal_of_another_crate_keeps_its_code() {
+        let code = t3dd_tasks::graph_codes::GRAPH_TOO_LARGE;
+        let refused = EcsError::Refused {
+            code,
+            reason: "the graph holds too many nodes: split it",
+        };
+        assert_eq!(refused.code(), code);
+        let message = refused.to_string();
+        assert!(
+            message.contains("split it") && message.contains(code.as_str()),
+            "{message}"
+        );
+    }
+
     #[test]
     fn codes_are_listed_and_distinct() -> Result<(), t3dd_base::BaseError> {
         let module = NameKey::new("audio")?;
@@ -997,7 +1028,7 @@ mod tests {
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {
-                setting: "ecs.chunk.min_rows",
+                setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
                 value: BoundValue(0.0),
                 min: BoundValue(1.0),
                 max: BoundValue(64.0),
@@ -1087,26 +1118,31 @@ mod tests {
         // A window a reader asks past the bound: under the code of the rules, and said as the
         // range of a request, not of the setting.
         let window = EcsError::WindowOutOfRange {
-            setting: "ecs.log.retained_ticks",
+            setting: crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
             value: BoundValue(65_537.0),
             min: BoundValue(0.0),
             max: BoundValue(65_536.0),
         };
         assert_eq!(window.code(), codes::RULES_OUT_OF_RANGE);
         let said = window.to_string();
-        for part in ["ecs.log.retained_ticks", "65537", "request", "65536"] {
+        for part in [
+            crate::settings::EcsLogSettings::RETAINED_TICKS_NAME,
+            "65537",
+            "request",
+            "65536",
+        ] {
             assert!(said.contains(part), "{said}");
         }
         // A refusal of the rules names the setting, the value received and the range.
         let said = EcsError::RulesOutOfRange {
-            setting: "ecs.chunk.min_rows",
+            setting: crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             value: BoundValue(65.0),
             min: BoundValue(1.0),
             max: BoundValue(64.0),
         }
         .to_string();
         for part in [
-            "ecs.chunk.min_rows",
+            crate::settings::EcsChunkSettings::MIN_ROWS_NAME,
             "65",
             "1",
             "64",

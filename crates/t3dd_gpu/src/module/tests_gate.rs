@@ -8,11 +8,12 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
 use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_base::{ModuleName, TrackId};
 use t3dd_ecs::World;
@@ -187,8 +188,7 @@ impl Holder {
         let (me, access) = (Arc::clone(self), access.clone());
         step("hold", move || {
             if let Some(device) = access.enter() {
-                *me.thread.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(std::thread::current().id());
+                *me.thread.locked() = Some(std::thread::current().id());
                 me.inside.store(true, Ordering::SeqCst);
                 // Let go by the guard of the test (`Holder::releasing`), whatever way it ends;
                 // at most the bound of a whole test, as a last resort.
@@ -211,7 +211,7 @@ impl Holder {
 
     /// The thread the node held the device on.
     fn thread(&self) -> Option<ThreadId> {
-        *self.thread.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.thread.locked()
     }
 }
 
@@ -243,7 +243,7 @@ fn first_recorder(slot: &ImageTapesSlot, given: &Arc<Mutex<Vec<ImageTape>>>) -> 
         let Some(mut tapes) = slot.take_for_new_image() else {
             return Ok(ExclusiveOutcome::Continue);
         };
-        if let Some(tape) = given.lock().unwrap_or_else(PoisonError::into_inner).pop() {
+        if let Some(tape) = given.locked().pop() {
             assert!(tapes.push(tape).is_ok(), "a place for the tape");
         }
         slot.put(tapes);
@@ -284,11 +284,7 @@ impl KeptRecorder {
                 return Ok(ExclusiveOutcome::Continue);
             };
             let kept = me.slot.take_kept(me.rank).or_else(|| {
-                let source = me
-                    .source
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .take();
+                let source = me.source.locked().take();
                 if source.is_some() {
                     me.from_source.fetch_add(1, Ordering::SeqCst);
                 }
@@ -450,9 +446,7 @@ static ENDS_ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The turn of a test that reads `ENDS`, held until its end.
 fn ends_alone() -> MutexGuard<'static, ()> {
-    ENDS_ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    ENDS_ONE_AT_A_TIME.locked()
 }
 
 /// The device of the module, a task of an image holding it in its gate on a worker of frame,
@@ -734,9 +728,7 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
                 if let Some(device) = access.enter()
                     && check(&device, &slot, before)
                 {
-                    seen.lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(name);
+                    seen.locked().push(name);
                 }
                 Ok(ExclusiveOutcome::Continue)
             })
@@ -769,7 +761,7 @@ fn image_nodes_lend_encode_submit_take_back_in_order() -> Outcome {
     let image = images.graph(nodes)?;
     assert_eq!(images.run(image)?, RunOutcome::Done);
     assert_eq!(
-        *seen.lock().unwrap_or_else(PoisonError::into_inner),
+        *seen.locked(),
         ["lent", "encoded", "submitted", "taken_back"]
     );
     assert_eq!(words(&device, x), [9]);

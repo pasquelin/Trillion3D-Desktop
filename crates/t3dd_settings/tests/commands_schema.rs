@@ -12,7 +12,7 @@ use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate};
 use t3dd_collections::ContentHash;
 use t3dd_math::Vec3;
 use t3dd_reflect::Reflect;
-use t3dd_settings::commands::{SettingsCatalog, declare_sets};
+use t3dd_settings::commands::{SETTING_MODULE, SettingsCatalog, declare_sets};
 use t3dd_settings::file::{FORMAT, FileLimits, parse_player_file};
 use t3dd_settings::test_support::setting_key;
 use t3dd_settings::{
@@ -662,7 +662,7 @@ fn manual_matches_schema() {
     const MANUAL_END: &str = "<!-- END GENERATED: settings reference -->\n";
     let catalog = SettingsCatalog::freeze(&registry(HostProfile::Development, false));
     let generated = t3dd_settings::commands::settings_manual(&catalog);
-    let path = repository().join("docs/manual/settings.md");
+    let path = repository().join("docs/help/en/settings/settings.md");
     let page = match std::fs::read_to_string(&path) {
         Ok(page) => page,
         Err(error) => panic!("{}: {error}", path.display()),
@@ -790,7 +790,7 @@ fn shipped_files(
         };
         let json = path
             .extension()
-            .is_some_and(|extension| extension == "json");
+            .is_some_and(|extension| extension == t3dd_base::JSON_EXTENSION_NAME);
         let document = if json {
             match serde_json::from_str::<Value>(&text) {
                 Ok(document) => document,
@@ -872,7 +872,10 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
             SettingValue::List(Box::from([SettingValue::Unsigned(3)])),
         ),
         ("probe.level.sun", SettingValue::Unsigned(4)),
-        ("setting.strict_files", SettingValue::Bool(true)),
+        (
+            t3dd_settings::commands::FileSettings::STRICT_FILES_NAME,
+            SettingValue::Bool(true),
+        ),
     ];
     let mut edits: Vec<FileEdit> = values
         .iter()
@@ -893,7 +896,7 @@ fn written_author_file(index: &t3dd_settings::DeclIndex) -> Option<(String, Valu
         max: Some(SettingValue::Unsigned(32)),
     });
     edits.push(FileEdit::SetCondition {
-        fact: Box::from("os"),
+        fact: Box::from(t3dd_settings::fact_names::OS),
         test: ConditionTest::Equals(FactValue::Text(Box::from("linux"))),
     });
     let author =
@@ -1019,15 +1022,15 @@ fn two_setting_sets_pass_the_domain_check() {
     // The set of the registry itself and the two sets of the files and the profiles: domain
     // `setting`, and `setting.user`, taken by the module `setting` at the freeze.
     for name in [
-        "setting.max_text_bytes",
-        "setting.file_max_depth",
-        "setting.user_save_delay_ms",
-        "setting.user.follow_platform",
+        t3dd_settings::RegistrySettings::MAX_TEXT_BYTES_NAME,
+        t3dd_settings::commands::FileSettings::FILE_MAX_DEPTH_NAME,
+        t3dd_settings::commands::FileSettings::USER_SAVE_DELAY_MS_NAME,
+        t3dd_settings::commands::UserSettings::FOLLOW_PLATFORM_NAME,
     ] {
         let Lookup::Found { key, .. } = index.lookup(name) else {
             panic!("{name} is declared");
         };
-        assert_eq!(index.module(key), Some(ModuleName("setting")));
+        assert_eq!(index.module(key), Some(SETTING_MODULE));
     }
     // Declared twice, a set is refused for its names, never taken twice.
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
@@ -1154,7 +1157,7 @@ fn schema_has_its_domains_and_selectors() {
     );
     assert_eq!(
         schema["x-t3dd-domains"]["setting.user"]["settings"],
-        json!(["setting.user.follow_platform"])
+        json!([t3dd_settings::commands::UserSettings::FOLLOW_PLATFORM_NAME])
     );
     assert_eq!(
         schema["x-t3dd-selectors"],
@@ -1356,7 +1359,7 @@ fn counted_rule(_view: &FactView<'_>) -> SettingValue {
 pub struct CountedSettings {
     /// A rule that counts.
     #[reflect(range(0..=8), unit = "none")]
-    #[setting(default = derived(counted_rule, reads = ["memory.allowed_bytes"]),
+    #[setting(default = derived(counted_rule, reads = [t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES]),
               origin = "fact: memory.allowed_bytes", sources = "project, session",
               writer = author)]
     pub value: u32,

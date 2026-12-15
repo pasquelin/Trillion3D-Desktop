@@ -22,18 +22,18 @@ mod journal;
 use bench_runner::{Bench, Context, Gap, Stop, bounded_whole_setting, whole_setting};
 use editor_run::{BuiltEditor, EDITOR, MILLI, build_editor, launch, losses};
 use journal::{
-    Image, MEDIAN, cadence, images, presented_and_replaced, screen_period_ms, shown_ms,
-    skipped_share, summary,
+    Image, cadence, images, presented_and_replaced, screen_period_ms, shown_ms, skipped_share,
+    summary,
 };
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
 /// The folder the editor is built into, relative to the root.
-const BUILD_FOLDER: &str = "target/bench/editeur-interface-locale-editor";
+const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
 
 /// The result of a measure.
-const OUTPUT: &str = "bench/resultats/P3b/editeur-interface-locale.json";
+const OUTPUT: &str = bench_runner::result_file!("P3b");
 
 /// Setting default (bench.editeur_interface_locale.seconds): 10 s a launch, the time of C-6. Read
 /// from `T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS`.
@@ -149,11 +149,10 @@ fn local_figures(read: &[Image], work_most_us: u64) -> Value {
     let work: Vec<f64> = read.iter().map(|image| image.work_ms).collect();
     let bytes: Vec<f64> = read.iter().map(|image| image.bytes as f64).collect();
     let whole = read.iter().filter(|image| image.whole).count();
-    let mut sorted = work.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median = bench_runner::quantile(&sorted, MEDIAN);
+    let work_ms = summary(&work);
+    let median = work_ms["median"].as_f64().unwrap_or(f64::NAN);
     json!({
-        "work_ms": summary(&work),
+        "work_ms": work_ms,
         "bytes_sent": summary(&bytes),
         "images_sent_whole": whole,
         "local_change": {
@@ -193,33 +192,26 @@ fn settled(
     Ok((images, times))
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `in_flight_few`.
+const IN_FLIGHT_FEW_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW";
+/// The variable of the setting `in_flight_many`.
+const IN_FLIGHT_MANY_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY";
+/// The variable of the setting `settle_ms`.
+const SETTLE_MS_VAR: &str = "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS";
+
 impl Bench for LocalChange {
-    fn name(&self) -> &'static str {
-        "editeur-interface-locale"
-    }
-
-    fn default_output(&self) -> &'static str {
-        OUTPUT
-    }
-
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        &[EDITOR]
+    bench_runner::bench_identity! {
+        default_output: OUTPUT,
+        programs: &[EDITOR],
     }
 
     fn settings(&mut self, _root: &Path, _trial: bool) -> Result<Value, Stop> {
         let seconds = whole_setting("T3DD_EDITEUR_INTERFACE_LOCALE_SECONDS", SECONDS_DEFAULT, 1)?;
-        let settle_ms = whole_setting(
-            "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS",
-            SETTLE_MS_DEFAULT,
-            0,
-        )?;
+        let settle_ms = whole_setting(SETTLE_MS_VAR, SETTLE_MS_DEFAULT, 0)?;
         if settle_ms as f64 >= seconds as f64 * MILLI {
             return Err(Stop::Usage(format!(
-                "T3DD_EDITEUR_INTERFACE_LOCALE_SETTLE_MS {settle_ms} leaves nothing of a launch of \
+                "{SETTLE_MS_VAR} {settle_ms} leaves nothing of a launch of \
                  {seconds} s"
             )));
         }
@@ -245,22 +237,16 @@ impl Bench for LocalChange {
                 SPIN_RUNS_LEAST,
             )?,
             in_flight: (
-                in_flight(
-                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY",
-                    IN_FLIGHT_MANY_DEFAULT,
-                )?,
-                in_flight(
-                    "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW",
-                    IN_FLIGHT_FEW_DEFAULT,
-                )?,
+                in_flight(IN_FLIGHT_MANY_VAR, IN_FLIGHT_MANY_DEFAULT)?,
+                in_flight(IN_FLIGHT_FEW_VAR, IN_FLIGHT_FEW_DEFAULT)?,
             ),
         };
         // T-LAT-2 compares fewer images in flight with more: the same, or more, compares nothing.
         let (many, few) = settings.in_flight;
         if few >= many {
             return Err(Stop::Usage(format!(
-                "T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_FEW {few} is not fewer than \
-                 T3DD_EDITEUR_INTERFACE_LOCALE_IN_FLIGHT_MANY {many}"
+                "{IN_FLIGHT_FEW_VAR} {few} is not fewer than \
+                 {IN_FLIGHT_MANY_VAR} {many}"
             )));
         }
         self.settings = Some(settings);
@@ -281,8 +267,8 @@ impl Bench for LocalChange {
     }
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
-        let settings = *bench_runner::read_before(&self.settings, "the settings")?;
-        let editor = bench_runner::read_before(&self.editor, "the build of the editor")?;
+        let settings = *bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
+        let editor = bench_runner::read_before(&self.editor, editor_run::THE_EDITOR_BUILD)?;
         let (many, few) = settings.in_flight;
         // The sweeps once each; the turns of the camera, each count of images in flight
         // `spin_runs` times, in turn, the order of each pair turned round.
@@ -364,7 +350,7 @@ impl Bench for LocalChange {
                 "presented_and_replaced": counts,
                 "share_skipped": share,
                 "end_lines": run.stdout,
-                "machine_not_at_rest": context.not_at_rest_around("the launch", &before, &after),
+                "machine_not_at_rest": context.not_at_rest_around(bench_runner::THE_LAUNCH, &before, &after),
             }));
         }
         let ((many_skipped, many_deviation), (few_skipped, few_deviation)) = &spun;
@@ -422,7 +408,7 @@ fn t_lat_2(many: (f64, f64), few: (f64, f64)) -> (Option<bool>, &'static str) {
             Some(true),
             "the few skip no more than the many: take the few",
         ),
-        Gap::NotMeasured => (None, bench_runner::GAP_NOT_MEASURED),
+        Gap::NotMeasured => (None, bench_runner::NOT_MEASURED),
     }
 }
 
