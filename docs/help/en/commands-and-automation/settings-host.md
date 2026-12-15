@@ -262,7 +262,7 @@ queues of the commands: it has a place of its own on its way, and one for its an
 asked before it are served first; it goes ahead of them only when they stay stuck, none of them
 moving on, for `command.stop_wait_max_ms` (one second by default; 0 lets it pass at once). The host
 sleeps meanwhile: it wakes when an answer is read, or when that time is up, never to look in a
-loop. The frame loop page, [frame.md](frame.md), says more.
+loop. The frame loop page, [frame.md](../frame/frame.md), says more.
 
 What ended the host decides its exit code: stopped by `engine.stop`, it ends in success,
 whatever its server says as it stops; stopped on a panic, in failure; ended by its input, in

@@ -49,11 +49,12 @@ use t3dd_mcp::{
 use t3dd_utcp::refusal_of;
 use tokio::sync::Notify;
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use crate::codes::{
     HTTP_BAD_REQUEST, HTTP_BODY_TIMEOUT, HTTP_BODY_TOO_LARGE, HTTP_FORBIDDEN, HTTP_ROUTE_UNKNOWN,
     HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED,
 };
-use crate::commands::locked;
 use crate::relay::ToolHost;
 use crate::remote::write_by_rename;
 use crate::settings::HttpSettings;
@@ -349,7 +350,7 @@ async fn accept(listener: TcpListener, served: Served) {
     loop {
         // Room first: past the bound, the next connection waits at the door.
         loop {
-            let most = locked(&served.gate.settings).max_connections();
+            let most = served.gate.settings.locked().max_connections();
             if shared.connections.load(Ordering::Acquire) < most {
                 break;
             }
@@ -364,7 +365,7 @@ async fn accept(listener: TcpListener, served: Served) {
         let stream = match accepted {
             Ok((stream, _peer)) => stream,
             Err(error) => {
-                let retry = locked(&served.gate.settings).accept_retry();
+                let retry = served.gate.settings.locked().accept_retry();
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
@@ -386,7 +387,7 @@ async fn accept(listener: TcpListener, served: Served) {
         let served = served.clone();
         tokio::spawn(async move {
             let _counted = counted;
-            let idle = locked(&served.gate.settings).idle_timeout();
+            let idle = served.gate.settings.locked().idle_timeout();
             let rate = Arc::new(Mutex::new((Instant::now(), 0_u32)));
             let service = hyper::service::service_fn(move |request| {
                 let (served, rate) = (served.clone(), Arc::clone(&rate));
@@ -432,7 +433,7 @@ fn local_host(host: &str, port: u16) -> bool {
 
 /// Whether a request of a connection passes its count of the second: counts it.
 fn within_rate(rate: &Mutex<(Instant, u32)>, most: u32) -> bool {
-    let mut rate = locked(rate);
+    let mut rate = rate.locked();
     if rate.0.elapsed() >= RATE_WINDOW {
         *rate = (Instant::now(), 0);
     }
@@ -663,7 +664,7 @@ async fn serve(
     };
     let origin = header(ORIGIN.as_str());
     let (most_per_s, idle, origin_admitted) = {
-        let settings = locked(&gate.settings);
+        let settings = gate.settings.locked();
         (
             settings.max_requests_per_s(),
             settings.idle_timeout(),
@@ -801,7 +802,7 @@ async fn serve_mcp(
         mcp_name,
         body,
     };
-    let mut step = answer_http(&mut locked(&gate.mcp), &exchange);
+    let mut step = answer_http(&mut gate.mcp.locked(), &exchange);
     loop {
         match step {
             HttpStep::Answered(reply) => {
@@ -813,7 +814,7 @@ async fn serve_mcp(
                 let Ok(called) = tokio::task::spawn_blocking(move || call.call_host()).await else {
                     return internal(&gate.host);
                 };
-                step = finish_http(&mut locked(&gate.mcp), called);
+                step = finish_http(&mut gate.mcp.locked(), called);
             }
         }
     }
@@ -821,6 +822,8 @@ async fn serve_mcp(
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::sync::CondvarThroughPoison;
+
     use super::*;
 
     /// A private folder whose parents are missing is made; one open to others is refused, the
@@ -946,20 +949,17 @@ mod tests {
 
     /// Moves the command of the test to `step`, and tells whoever waits.
     fn look_at(step: u8) {
-        *locked(&LOOK.0) = step;
+        *LOOK.0.locked() = step;
         LOOK.1.notify_all();
     }
 
     /// Waits until the command of the test is at `step`, the bound of a wait of the tests at most.
     fn look_reached(step: u8) -> bool {
-        let (_reached, waited) = LOOK
-            .1
-            .wait_timeout_while(
-                locked(&LOOK.0),
-                t3dd_base::test_support::TEST_WAIT_LIMIT,
-                |now| *now < step,
-            )
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (_reached, waited) = LOOK.1.wait_timeout_while_locked(
+            LOOK.0.locked(),
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+            |now| *now < step,
+        );
         !waited.timed_out()
     }
 
@@ -967,6 +967,7 @@ mod tests {
     /// test lets it.
     #[t3dd_command::command_set]
     mod look_commands {
+        use t3dd_base::sync::MutexThroughPoison;
         use t3dd_command::{CommandError, NoArgs, NoResult, ObserveCtx};
 
         /// Read the server of the tool of the test once let go on.
@@ -976,7 +977,7 @@ mod tests {
             super::look_at(1);
             let _reached = super::look_reached(2);
             if let Some(context) = super::CONTEXT_OF_TEST.get() {
-                drop(super::locked(&context.http));
+                drop(context.http.locked());
             }
             Ok(NoResult::default())
         }
@@ -1012,7 +1013,7 @@ mod tests {
             http: Mutex::new(None),
             stops: Mutex::default(),
         });
-        *locked(&context.http) = Some(running);
+        *context.http.locked() = Some(running);
         let (ended, heard) = std::sync::mpsc::channel();
         let calling = Arc::clone(&gate);
         let call_ended = ended.clone();

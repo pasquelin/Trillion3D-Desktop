@@ -9,8 +9,9 @@
 
 use core::fmt;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ErrorCode, HasErrorCode};
 
 use crate::cache::CacheAligned;
@@ -163,7 +164,7 @@ static DECLARING: Mutex<()> = Mutex::new(());
 /// Declares the memory tag `name`, or gives back the tag already declared under that name.
 /// At a module's `declare` step, never in a frame.
 pub fn declare_account(name: &'static str) -> Result<MemoryAccount, AccountsFull> {
-    let _one_at_a_time = DECLARING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one_at_a_time = DECLARING.locked();
     let declared = NEXT_TAG.load(Ordering::Acquire);
     if let Some(existing) = declared_up_to(declared)
         .find(|account| account.counters().and_then(TagCounters::name) == Some(name))

@@ -173,4 +173,4 @@ refused (`gpu.invalid_description`) before anything is made. The texture needs t
 | `gpu.wait.max_waiters` | `job.max_running` + 1 | how many threads may sleep on a value of the card at once; past it, a wait is refused at once |
 
 The reference of every setting, with its range and when it takes effect, is generated from the
-registry: see [Settings](settings.md).
+registry: see [Settings](../settings/settings.md).

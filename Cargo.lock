@@ -3790,6 +3790,7 @@ dependencies = [
  "process-wrap",
  "rustix 1.1.6",
  "t3dd_alloc",
+ "t3dd_base",
  "t3dd_command",
  "t3dd_journal",
 ]

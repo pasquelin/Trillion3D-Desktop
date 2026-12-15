@@ -15,9 +15,10 @@ mod machine;
 use core::marker::PhantomData;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
 use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryRun, QueryState, RowsChanged};
 use t3dd_ecs::{
@@ -103,10 +104,7 @@ static ASK_SINCE: [AtomicU64; SLOTS] = [const { AtomicU64::new(NO_SINCE) }; SLOT
 
 /// What the probe of `slot` saw, kept by a test that failed or not.
 fn seen(slot: usize) -> MutexGuard<'static, Seen> {
-    SEEN.get(slot)
-        .unwrap_or(&SEEN[0])
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    SEEN.get(slot).unwrap_or(&SEEN[0]).locked()
 }
 
 /// A probe asks the rows per block of the plan.
@@ -625,10 +623,7 @@ impl<'w> SystemNeed for NeedsHost<'w> {
                 ty: need.system(),
                 reason: "no host of the tests lent",
             })?;
-        host.worlds
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(need.world());
+        host.worlds.locked().push(need.world());
         Ok(())
     }
 
@@ -655,10 +650,7 @@ fn the_host_lent_at_build_reaches_the_parameters() -> Outcome {
         let setup = SystemSetup::new(world.id(), world.types(), NodeRank(0)).with_host(&probe);
         WITH_HOST.build_for(&setup)?;
     }
-    assert_eq!(
-        *probe.worlds.lock().unwrap_or_else(PoisonError::into_inner),
-        [first.id(), second.id()]
-    );
+    assert_eq!(*probe.worlds.locked(), [first.id(), second.id()]);
     let setup = SystemSetup::new(first.id(), first.types(), NodeRank(0));
     assert!(matches!(
         WITH_HOST.build_for(&setup).err(),

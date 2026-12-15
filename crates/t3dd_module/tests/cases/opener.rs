@@ -4,7 +4,8 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
@@ -74,10 +75,7 @@ impl PreparedModule for KeptHandle {
             Ok(thread) => (Ok(()), Some(thread)),
             Err(error) => (Err(error), None),
         };
-        OPENED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(answer);
+        OPENED.locked().push(answer);
         Ok(Box::new(Running { thread }))
     }
 }
@@ -109,7 +107,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
         output: None,
     };
     install_launch(&mut host, &mut ctx)?;
-    let opened = core::mem::take(&mut *OPENED.lock().unwrap_or_else(PoisonError::into_inner));
+    let opened = core::mem::take(&mut *OPENED.locked());
     assert_eq!(opened, [Ok(())]);
     assert!(listed(&scheduler, AT_INSTALL));
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -348,7 +346,7 @@ impl ModuleDefinition for Timed {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *TIMED_CLOCK.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clock());
+        *TIMED_CLOCK.locked() = Some(context.clock());
         Ok(Box::new(Inert))
     }
 }
@@ -365,10 +363,7 @@ fn a_module_clock_reads_the_engine_clock() -> Outcome {
     // The clock of the engine: the registry's, as in the facade.
     let engine = commands.clock();
     let _host = prepared_host_on(&[&P_TIMED], true, &scheduler, &commands, engine)?;
-    let kept = TIMED_CLOCK
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .ok_or("the module kept no clock")?;
+    let kept = TIMED_CLOCK.locked().ok_or("the module kept no clock")?;
     let before = engine.now();
     let read = kept.now();
     let after = engine.now();

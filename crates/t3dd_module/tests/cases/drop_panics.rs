@@ -6,7 +6,8 @@
 //! modules run.
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome};
 
 use super::common::{
@@ -356,10 +357,7 @@ impl ModuleDefinition for KeepsBomb {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *self
-            .requester
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
+        *self.requester.locked() = Some(context.opener().service_requester());
         Err(context.blocked(
             "test_bomb_card",
             t3dd_base::message!("no card of the tests"),
@@ -399,8 +397,7 @@ fn kept_inputs_dropped_at_a_refused_job_leave_the_host_up() -> Outcome {
         Some(ModuleState::Blocked { .. })
     ));
     let requester = KEEPS_REQUESTER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the blocked module handed no requester")?;
     // Every place of the table of the jobs held: its next preparation is refused.
@@ -466,10 +463,7 @@ struct Noted {
 
 impl Drop for Noted {
     fn drop(&mut self) {
-        self.order
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(self.name);
+        self.order.locked().push(self.name);
     }
 }
 
@@ -536,10 +530,7 @@ fn a_host_dropped_without_its_stop_drops_dependents_first() -> Outcome {
     ));
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
-    assert_eq!(
-        *DROP_ORDER.lock().unwrap_or_else(PoisonError::into_inner),
-        ["noted_dependent", "noted_required"]
-    );
+    assert_eq!(*DROP_ORDER.locked(), ["noted_dependent", "noted_required"]);
     Ok(())
 }
 

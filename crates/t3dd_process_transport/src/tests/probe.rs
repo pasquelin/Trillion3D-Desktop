@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::locked;
+use t3dd_base::sync::MutexThroughPoison;
 
 /// A step of a tree, in its order.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,27 +127,27 @@ impl Probe {
     /// A step of a tree.
     pub(crate) fn step(&self, step: TreeStep) {
         let launch = Self::count(&self.launches);
-        locked(&self.steps).push((launch, step));
+        self.steps.locked().push((launch, step));
     }
 
     /// The file of the output of a call launched.
     pub(crate) fn output(&self, path: &Path) {
-        locked(&self.outputs).push(path.to_path_buf());
+        self.outputs.locked().push(path.to_path_buf());
     }
 
     /// The files of the outputs of the calls launched so far.
     pub(crate) fn outputs(&self) -> Vec<PathBuf> {
-        locked(&self.outputs).clone()
+        self.outputs.locked().clone()
     }
 
     /// The steps of the trees so far, in their order, each with the number of its launch.
     pub(crate) fn steps(&self) -> Vec<(u64, TreeStep)> {
-        locked(&self.steps).clone()
+        self.steps.locked().clone()
     }
 
     /// The error stream a test handed for the next call, taken.
     pub(crate) fn foreign_stream(&self) -> Option<std::process::ChildStderr> {
-        locked(&self.foreign).take()
+        self.foreign.locked().take()
     }
 
     /// Holds the reading thread that ends, when a test asks, until it is released, at most the

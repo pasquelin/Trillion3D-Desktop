@@ -17,8 +17,9 @@ use std::collections::BinaryHeap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError, TryLockError};
+use std::sync::{Mutex, OnceLock};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EncodedArgs, Nanos};
 use t3dd_collections::{RingReader, SequencedRing, SpscConsumer};
 
@@ -190,7 +191,7 @@ pub fn set_record_subscribers(count: u32) {
 /// pending, and is woken if idle, so that a file to close is not held open. In the browser,
 /// which has no file system, a file asked for is said to fail.
 pub fn set_journal_file(path: Option<&Path>) {
-    *FILE_REQUEST.lock().unwrap_or_else(PoisonError::into_inner) = path.map(Path::to_path_buf);
+    *FILE_REQUEST.locked() = path.map(Path::to_path_buf);
     FILE_REQUEST_VERSION.fetch_add(1, Ordering::Release);
     wake_idle_loop();
 }
@@ -211,15 +212,11 @@ pub(crate) fn file_request_waits() -> bool {
 /// when another drain is at work. Allocates nothing in steady state: the history is made at
 /// the first drain, a site enters its table at its first record, a ring at its first drain.
 pub fn drain() -> DrainReport {
-    let mut state = match SERVICE.try_lock() {
-        Ok(state) => state,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => {
-            return DrainReport {
-                busy: true,
-                ..DrainReport::default()
-            };
-        }
+    let Some(mut state) = SERVICE.try_locked() else {
+        return DrainReport {
+            busy: true,
+            ..DrainReport::default()
+        };
     };
     state.drain()
 }
@@ -341,10 +338,7 @@ impl ServiceState {
         }
         self.file_version = version;
         FILE_APPLIED_VERSION.store(version, Ordering::Relaxed);
-        let asked = FILE_REQUEST
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let asked = FILE_REQUEST.locked().clone();
         if self.file.as_ref().map(|file| &file.path) == asked.as_ref() {
             return;
         }

@@ -6,7 +6,9 @@ use core::sync::atomic::AtomicU64;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 use core::sync::atomic::Ordering;
 #[cfg(test)]
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+#[cfg(test)]
+use t3dd_base::sync::MutexThroughPoison;
 
 #[cfg(test)]
 use std::time::Instant;
@@ -160,16 +162,9 @@ impl ReferenceTrial {
     /// What the service point says: the refusal set, once; the hold of the epochs set, its time
     /// held grown since it was set.
     fn service_note(&self) -> ServiceNote {
-        let epochs_held = *self
-            .epochs_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let epochs_held = *self.epochs_held.locked();
         ServiceNote {
-            growth_refused: self
-                .growth_refused
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take(),
+            growth_refused: self.growth_refused.locked().take(),
             epochs_held: epochs_held.map(|(hold, set)| EpochHold {
                 held: NanoDuration(
                     hold.held
@@ -230,21 +225,13 @@ impl ReferenceDevice {
     /// time held growing from now; `None`: they advance.
     #[cfg(test)]
     pub(crate) fn hold_epochs(&self, hold: Option<EpochHold>) {
-        *self
-            .trial
-            .epochs_held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = hold.map(|hold| (hold, Instant::now()));
+        *self.trial.epochs_held.locked() = hold.map(|hold| (hold, Instant::now()));
     }
 
     /// For the tests: the next service point returns `refusal`.
     #[cfg(test)]
     pub(crate) fn refuse_growth_once(&self, refusal: GrowthRefusal) {
-        *self
-            .trial
-            .growth_refused
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(refusal);
+        *self.trial.growth_refused.locked() = Some(refusal);
     }
 }
 

@@ -104,7 +104,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Les gabarits (spec, design, rapport, banc) | `docs/gabarits/` |
 | Ce que fait Unreal, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
-| La documentation d'utilisation, en anglais | `docs/manual/` |
+| La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
 | L'architecture Rust, système par système | `docs/design/` |
 | Les rapports de chantier | `docs/rapports/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
@@ -194,7 +194,7 @@ Détail : `docs/regles/07-conventions-rust.md`.
   liste ou de ligne n'a qu'une écriture, que tous les panneaux emploient ; un panneau ne dessine
   jamais un champ à la main, et un composant qui manque se demande, il ne se réécrit pas sur place.
 - Code, identifiants et commentaires en anglais. Documentation de développement en
-  français, provisoire ; documentation d'utilisation en anglais, dans `docs/manual/`.
+  français, provisoire ; documentation technique en anglais, dans `docs/help/en/` (une langue par dossier, DEC-309).
 
 ## Machine de mesure
 

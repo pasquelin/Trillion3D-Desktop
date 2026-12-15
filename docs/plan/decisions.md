@@ -25,7 +25,7 @@
 - **DEC-045** : compilateur Rust stable ; P0 mesure le gain de l'expérimental, le mainteneur décide sur ces chiffres. Ferme O-9. Détail : archive.
 - **DEC-053** : les jeux créés vivent dans des dépôts séparés ; ce dépôt ne garde que de petits exemples (P7). Ferme O-12. Détail : archive.
 - **DEC-058** : le moteur s'appelle Trillion3D Desktop, crates préfixées `t3dd_` ; « Trillion3D » seul = moteur web et son éditeur. Remplace DEC-008. Détail : archive.
-- **DEC-059** : documentation de développement en français (provisoire, supprimée à la fin) ; documentation d'utilisation en anglais (`docs/manual/`) ; code en anglais. Remplace DEC-007. Détail : archive.
+- **DEC-059** : documentation de développement en français (provisoire, supprimée à la fin) ; documentation d'utilisation en anglais (`docs/help/`) ; code en anglais. Remplace DEC-007. Détail : archive.
 
 ### Unreal : une référence, jamais un modèle
 - **DEC-017** : Unreal est une base d'étude que tout agent peut lire ; on ne fait jamais pareil, on fait toujours mieux, mesure à l'appui. Renverse DEC-011. Détail : archive.

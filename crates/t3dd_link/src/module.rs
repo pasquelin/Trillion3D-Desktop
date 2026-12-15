@@ -263,8 +263,9 @@ struct Running {
 /// read its counters without passing through the gate.
 #[cfg(all(test, unix))]
 pub(crate) mod lives {
-    use std::sync::{Arc, Mutex, PoisonError, Weak};
+    use std::sync::{Arc, Mutex, Weak};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_command::Registry;
 
     use crate::endpoint::EndpointHandle;
@@ -277,7 +278,7 @@ pub(crate) mod lives {
     /// registries gone let go.
     pub(crate) fn record(registry: &Arc<Registry>, handle: EndpointHandle) {
         let mine = Arc::downgrade(registry);
-        let mut newest = NEWEST.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut newest = NEWEST.locked();
         newest.retain(|(kept, _)| kept.strong_count() > 0 && !kept.ptr_eq(&mine));
         newest.push((mine, handle));
     }
@@ -286,8 +287,7 @@ pub(crate) mod lives {
     pub(crate) fn newest(registry: &Arc<Registry>) -> Option<EndpointHandle> {
         let mine = Arc::downgrade(registry);
         NEWEST
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .iter()
             .find(|(kept, _)| kept.ptr_eq(&mine))
             .map(|(_, handle)| handle.clone())

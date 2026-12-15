@@ -11,9 +11,10 @@ mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 
 use l4_common::{one_level, until, within};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ModuleName, MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
@@ -68,16 +69,13 @@ static CLOCKS: [Mutex<Option<MonotonicClock>>; 3] = [const { Mutex::new(None) };
 
 /// The clock of test `at`, now.
 fn now_of(at: usize) -> u64 {
-    CLOCKS[at]
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .map_or(0, |clock| clock.now().0)
+    CLOCKS[at].locked().map_or(0, |clock| clock.now().0)
 }
 
 /// Keeps the clock of `scheduler` for test `at`.
 fn keep_clock(at: usize, scheduler: &Scheduler) -> MonotonicClock {
     let clock = scheduler.clock();
-    *CLOCKS[at].lock().unwrap_or_else(PoisonError::into_inner) = Some(clock);
+    *CLOCKS[at].locked() = Some(clock);
     clock
 }
 
@@ -86,9 +84,7 @@ static LEFT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
 fn note_left(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     let now = now_of(0);
-    LEFT.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push((payload.0[0], now));
+    LEFT.locked().push((payload.0[0], now));
 }
 
 static NOTE_LEFT: TaskKind = TaskKind {
@@ -111,7 +107,7 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
     config.timers.tolerance_fraction = fraction;
     let scheduler = Scheduler::start(&config, &one_level(4))?;
     let clock = keep_clock(0, &scheduler);
-    LEFT.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    LEFT.locked().clear();
     let start = clock.now().0 + 20 * MS;
     let mut handles = Vec::new();
     for (at, period) in PERIODS_MS.iter().enumerate() {
@@ -131,7 +127,7 @@ fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
         assert!(scheduler.disarm_timer(handle));
     }
     let status = scheduler.status().timers;
-    let left = LEFT.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let left = LEFT.locked().clone();
     let mut fired = [0_u64; PERIODS_MS.len()];
     // A machine so loaded that a round came a whole period late skipped periods: the due of
     // each departure is then not its count of departures, and only the lower bound holds.
@@ -187,10 +183,7 @@ static ONE_SHOT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 fn one_shot(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let now = now_of(1);
-    ONE_SHOT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(now);
+    ONE_SHOT.locked().push(now);
 }
 
 static ONE_SHOT_KIND: TaskKind = TaskKind {
@@ -225,15 +218,8 @@ fn timer_never_fires_before_due_nor_after_window() {
             period: None,
             tolerance_ns: Some(5 * MS),
         })?;
-        assert!(until(|| ONE_SHOT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
-            == 2));
-        let left = ONE_SHOT
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        assert!(until(|| ONE_SHOT.locked().len() == 2));
+        let left = ONE_SHOT.locked().clone();
         assert!(
             left.iter().all(|now| *now >= narrow_due),
             "a timer left before its due"

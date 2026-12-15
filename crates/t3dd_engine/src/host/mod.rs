@@ -12,8 +12,9 @@ mod status;
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, TickIndex, TrackId};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, BoundaryReads, CallOrigin, CallSource, Effect, Grants, PlayLimits,
@@ -315,10 +316,7 @@ impl ServedBy {
                 Box::new(move |_context| body()),
             )
             .map_err(|refused| error::part(DEDICATED_THREAD, &refused))?;
-        self.threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(thread);
+        self.threads.locked().push(thread);
         Ok(())
     }
 

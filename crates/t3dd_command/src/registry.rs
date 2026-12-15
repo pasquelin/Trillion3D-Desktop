@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use arc_swap::ArcSwapOption;
 use t3dd_alloc::CacheAligned;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS, Nanos, SessionSeed,
     TrackId,
@@ -2500,10 +2501,7 @@ impl Registry {
         // The place published under the lock of the births, then the lock let go, before the
         // track is open: a job that slept until one of its steps before saw no place and left
         // its state for the sweep of `open_track`; one that sleeps after sees the place.
-        let births = self
-            .track_births
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let births = self.track_births.locked();
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
