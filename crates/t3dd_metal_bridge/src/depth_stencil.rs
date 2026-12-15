@@ -7,66 +7,27 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLCompareFunction, MTLDepthStencilDescriptor, MTLDepthStencilState, MTLDevice};
 
+// The comparisons and the actions of a stencil are the words of the layer (`t3dd_gpu_words`,
+// `docs/design/gpu.md` amendment 72 line 4), turned into their native value at the making.
+pub use t3dd_gpu_words::{CompareOp, StencilOp};
+
 use crate::BridgeError;
 use crate::device::BridgeDevice;
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
 
-/// How a value is compared with the one held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CompareOp {
-    /// Never passes.
-    Never,
-    /// Passes when lower.
-    Less,
-    /// Passes when equal.
-    Equal,
-    /// Passes when lower or equal.
-    LessEqual,
-    /// Passes when greater.
-    Greater,
-    /// Passes when different.
-    NotEqual,
-    /// Passes when greater or equal.
-    GreaterEqual,
-    /// Always passes.
-    Always,
-}
-
-impl CompareOp {
-    fn native(self) -> MTLCompareFunction {
-        match self {
-            Self::Never => MTLCompareFunction::Never,
-            Self::Less => MTLCompareFunction::Less,
-            Self::Equal => MTLCompareFunction::Equal,
-            Self::LessEqual => MTLCompareFunction::LessEqual,
-            Self::Greater => MTLCompareFunction::Greater,
-            Self::NotEqual => MTLCompareFunction::NotEqual,
-            Self::GreaterEqual => MTLCompareFunction::GreaterEqual,
-            Self::Always => MTLCompareFunction::Always,
-        }
+/// The native comparison of `op`.
+fn native_compare(op: CompareOp) -> MTLCompareFunction {
+    match op {
+        CompareOp::Never => MTLCompareFunction::Never,
+        CompareOp::Less => MTLCompareFunction::Less,
+        CompareOp::Equal => MTLCompareFunction::Equal,
+        CompareOp::LessEqual => MTLCompareFunction::LessEqual,
+        CompareOp::Greater => MTLCompareFunction::Greater,
+        CompareOp::NotEqual => MTLCompareFunction::NotEqual,
+        CompareOp::GreaterEqual => MTLCompareFunction::GreaterEqual,
+        CompareOp::Always => MTLCompareFunction::Always,
     }
-}
-
-/// What a test of stencil does to the value held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StencilOp {
-    /// Keeps it.
-    Keep,
-    /// Writes zero.
-    Zero,
-    /// Writes the reference.
-    Replace,
-    /// Adds one, up to the largest value.
-    IncrementClamp,
-    /// Takes one, down to zero.
-    DecrementClamp,
-    /// Inverts its bits.
-    Invert,
-    /// Adds one, wrapping.
-    IncrementWrap,
-    /// Takes one, wrapping.
-    DecrementWrap,
 }
 
 /// The test of stencil of one face.
@@ -122,7 +83,7 @@ fn new_state(
     desc: &DepthStencilDesc,
 ) -> Result<Retained<ProtocolObject<dyn MTLDepthStencilState>>, BridgeError> {
     let native = MTLDepthStencilDescriptor::new();
-    native.setDepthCompareFunction(desc.compare.native());
+    native.setDepthCompareFunction(native_compare(desc.compare));
     native.setDepthWriteEnabled(desc.write);
     device
         .newDepthStencilStateWithDescriptor(&native)

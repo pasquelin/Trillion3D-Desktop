@@ -10,6 +10,7 @@ use std::path::Path;
 use conformity_check::crate_map::{CRATE_TABLE, table_rows};
 
 use crate::error::{Error, Result};
+use crate::words::{LOCK_FILE, action};
 
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 pub const ENGINE_DIRECTORY: &str = "crates";
@@ -17,9 +18,6 @@ pub const ENGINE_DIRECTORY: &str = "crates";
 /// Fixed (format): the column of `tools/crates.tsv` that holds the layer of the crate, counted
 /// from zero.
 const TABLE_LAYER_COLUMN: usize = 2;
-
-/// The lock file of the workspace, under its root: it lists every package a build uses.
-pub const LOCK_FILE: &str = "Cargo.lock";
 
 /// What starts a package in the lock file.
 const LOCK_PACKAGE_HEADER: &str = "[[package]]";
@@ -70,7 +68,7 @@ impl Declarations {
         let read = |relative: &str| {
             let path = root.join(relative);
             fs::read_to_string(&path)
-                .map_err(Error::io("read", &path))
+                .map_err(Error::io(action::READ, &path))
                 .map(|text| (text, path))
         };
         let (table, table_path) = read(CRATE_TABLE)?;

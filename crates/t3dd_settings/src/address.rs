@@ -7,6 +7,27 @@ use core::fmt;
 
 use t3dd_base::{NameKey, TrackId};
 
+/// Fixed (format): what separates the name of a setting from its address, read and written.
+const ADDRESS_MARK: &str = "@";
+
+/// The same mark, as the one character it is: a search for it scans the bytes, with no
+/// searcher to set up.
+const ADDRESS_MARK_CHAR: char = ADDRESS_MARK.as_bytes()[0] as char;
+const _: () = assert!(
+    ADDRESS_MARK.len() == 1,
+    "the address mark is one ASCII character"
+);
+
+/// Fixed (format): what starts the address of a track in its long form (`name@track:<track>`);
+/// the address is written in its short form, `name@<track>`.
+const TRACK_PREFIX: &str = "track:";
+
+/// Fixed (format): what starts the address of an output stage, read and written.
+const OUTPUT_PREFIX: &str = "output:";
+
+/// Fixed (format): what starts the address of a user profile, read and written.
+const USER_PREFIX: &str = "user:";
+
 /// A local person: the account of a console, the user of the system, a profile made in a
 /// menu. Several live at once on a shared screen.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -47,17 +68,38 @@ pub struct AddressInvalid;
 
 impl fmt::Display for AddressInvalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(
-            "an address is `@<track>`, `@track:<track>`, `@output:<stage>` or `@user:<profile>`, each a name `[a-z][a-z0-9_]*` or, for a track, its number",
-        )
+        f.write_str(t3dd_base::joined_text!(
+            "an address is `",
+            ADDRESS_MARK,
+            "<track>`, `",
+            ADDRESS_MARK,
+            TRACK_PREFIX,
+            "<track>`, `",
+            ADDRESS_MARK,
+            OUTPUT_PREFIX,
+            "<stage>` or `",
+            ADDRESS_MARK,
+            USER_PREFIX,
+            "<profile>`, each a name `[a-z][a-z0-9_]*` or, for a track, its number",
+        ))
     }
 }
 
 impl std::error::Error for AddressInvalid {}
 
+/// The name of a setting written before the address of `text`; none when `text` has no address.
+pub(crate) fn addressed_name(text: &str) -> Option<&str> {
+    text.split_once(ADDRESS_MARK_CHAR).map(|(name, _)| name)
+}
+
+/// The name of a setting in `text`, its address `@…` aside, if it has one.
+pub(crate) fn bare_name(text: &str) -> &str {
+    addressed_name(text).unwrap_or(text)
+}
+
 /// Splits `text` into the name of a setting and its address.
 pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvalid> {
-    let Some((name, address)) = text.split_once('@') else {
+    let Some((name, address)) = text.split_once(ADDRESS_MARK_CHAR) else {
         return Ok((text, Address::Common));
     };
     let key = |text: &str| NameKey::new(text).map_err(|_| AddressInvalid);
@@ -65,11 +107,11 @@ pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvali
         Ok(number) if !text.starts_with('+') => Ok(TrackName::Id(TrackId::from_raw(number))),
         _ => key(text).map(TrackName::Named),
     };
-    let address = if let Some(stage) = address.strip_prefix("output:") {
+    let address = if let Some(stage) = address.strip_prefix(OUTPUT_PREFIX) {
         Address::Output(key(stage)?)
-    } else if let Some(profile) = address.strip_prefix("user:") {
+    } else if let Some(profile) = address.strip_prefix(USER_PREFIX) {
         Address::User(UserProfileId(key(profile)?))
-    } else if let Some(name) = address.strip_prefix("track:") {
+    } else if let Some(name) = address.strip_prefix(TRACK_PREFIX) {
         Address::Track(track(name)?)
     } else {
         Address::Track(track(address)?)
@@ -81,10 +123,10 @@ impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Common => Ok(()),
-            Self::Track(TrackName::Id(id)) => write!(f, "@{id}"),
-            Self::Track(TrackName::Named(name)) => write!(f, "@{name}"),
-            Self::Output(stage) => write!(f, "@output:{stage}"),
-            Self::User(profile) => write!(f, "@user:{profile}"),
+            Self::Track(TrackName::Id(id)) => write!(f, "{ADDRESS_MARK}{id}"),
+            Self::Track(TrackName::Named(name)) => write!(f, "{ADDRESS_MARK}{name}"),
+            Self::Output(stage) => write!(f, "{ADDRESS_MARK}{OUTPUT_PREFIX}{stage}"),
+            Self::User(profile) => write!(f, "{ADDRESS_MARK}{USER_PREFIX}{profile}"),
         }
     }
 }

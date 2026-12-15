@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::document::{self, Shape};
 use crate::error::{Error, Result};
 use crate::process;
+use crate::words::action;
 use crate::workspace::{
     CARGO_CONFIGURATION_DIRECTORY, CARGO_HOME_VARIABLE, CargoConfigurationPlace,
     cargo_configuration_files, cargo_home, default_cargo_home,
@@ -190,7 +191,7 @@ impl Repository {
         };
         let top = PathBuf::from(top);
         Ok(Self {
-            resolved_top: fs::canonicalize(&top).map_err(Error::io("resolve", &top))?,
+            resolved_top: fs::canonicalize(&top).map_err(Error::io(action::RESOLVE, &top))?,
             top,
             commit: commit.to_owned(),
         })
@@ -851,7 +852,7 @@ fn configuration_files(
     let inside: Vec<Option<PathBuf>> = found
         .iter()
         .map(|(_, file)| {
-            let resolved = fs::canonicalize(file).map_err(Error::io("resolve", file))?;
+            let resolved = fs::canonicalize(file).map_err(Error::io(action::RESOLVE, file))?;
             Ok(resolved
                 .strip_prefix(&repository.resolved_top)
                 .ok()
@@ -864,7 +865,7 @@ fn configuration_files(
         .into_iter()
         .zip(inside)
         .map(|((label, file), relative)| {
-            let content = fs::read(&file).map_err(Error::io("read", &file))?;
+            let content = fs::read(&file).map_err(Error::io(action::READ, &file))?;
             let in_commit = relative.is_some_and(|relative| committed.contains(&relative));
             Ok(ConfigurationFile {
                 label,

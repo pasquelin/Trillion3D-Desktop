@@ -36,8 +36,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
-use t3dd_base::HEX_DIGITS_PER_BYTE;
-use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+use t3dd_collections::ContentHash;
+use t3dd_gpu_words::{SealWritten, write_seal_table};
 
 use crate::error::{Error, Result};
 use crate::process;
@@ -51,9 +51,10 @@ const KEY_FOLDER: &str =
 /// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
 const SEED_FILE: &str = "seed";
 
-/// Fixed (format): the variable of the build setting `gpu.shader.trust_key`, which the boundary
-/// reads at compile time: the public key it trusts, in lowercase hexadecimal.
-pub const TRUST_KEY_VARIABLE: &str = "T3DD_GPU_SHADER_TRUST_KEY";
+/// The variable of the build setting `gpu.shader.trust_key`, which the readers of the seal read
+/// at compile time: the public key they trust, in lowercase hexadecimal (written once, in
+/// `t3dd_gpu_words`, docs/design/gpu.md amendment 72 line 1).
+pub use t3dd_gpu_words::TRUST_KEY_VARIABLE;
 
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
@@ -93,12 +94,6 @@ const RECORD_FILE: &str = "made-from";
 
 /// Fixed (format): the first line of the record of a package, which names its form.
 const RECORD_FORMAT: &str = "format t3dd.test-shaders.v1";
-
-/// Fixed (format): the version of the signed table this tool writes, its first word: then the
-/// count of the artifacts and, for each, its BLAKE3 hash, the count of the capabilities it needs
-/// and each of their names, its length before it; every count and length a little-endian word of
-/// 32 bits (docs/design/gpu.md, amendment 62, line 13 (b)).
-const TABLE_VERSION: u32 = 1;
 
 /// Fixed (structure): what is added to the name of a file or a folder made beside its place,
 /// before it is put there.
@@ -279,7 +274,7 @@ struct Source {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TableEntry {
     /// The BLAKE3 hash of the artifact.
-    hash: [u8; CONTENT_HASH_BYTES],
+    hash: ContentHash,
     /// The names of the capabilities it needs, as the table of the paths names them.
     needs: Vec<String>,
 }
@@ -289,9 +284,17 @@ pub const fn host_has_metal() -> bool {
     cfg!(target_vendor = "apple")
 }
 
-/// `bytes` in lowercase hexadecimal.
+/// The text of the public key `key`, the one text of a key of the build
+/// (`t3dd_gpu_words::trust_key_text`, docs/design/gpu.md amendment 72 line 1).
+fn key_text(key: &PublicKey) -> String {
+    t3dd_gpu_words::trust_key_text(**key).to_string()
+}
+
+/// `bytes` in lowercase hexadecimal, for the tests of the shipped build
+/// (`xtask/src/shipped_build.rs`), which take it until they take [`key_text`].
+#[cfg(test)]
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut digits = vec![0; bytes.len() * HEX_DIGITS_PER_BYTE];
+    let mut digits = vec![0; bytes.len() * t3dd_base::HEX_DIGITS_PER_BYTE];
     t3dd_base::write_hex(bytes, &mut digits);
     digits.into_iter().map(char::from).collect()
 }
@@ -505,7 +508,7 @@ pub fn development_public_key(data: Option<&Path>) -> Option<String> {
     read_seed(&path, false)
         .ok()
         .flatten()
-        .map(|key| hex(key.pk.as_ref()))
+        .map(|key| key_text(&key.pk))
 }
 
 /// The compiler of the shaders: the path the setting `setting` names; when it is empty, the one
@@ -686,25 +689,24 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
         .collect()
 }
 
-/// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)): the one writing
-/// of its form, [`TABLE_VERSION`].
+/// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)), by the one
+/// writing of its form, `t3dd_gpu_words::write_seal_table` (amendment 72 line 1).
 fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
-    let word = |count: usize| {
-        u32::try_from(count)
-            .map(u32::to_le_bytes)
-            .map_err(|_| failed(format!("{count} does not fit a word of the signed table")))
-    };
+    let names: Vec<Vec<&str>> = entries
+        .iter()
+        .map(|entry| entry.needs.iter().map(String::as_str).collect())
+        .collect();
+    let written: Vec<SealWritten<'_>> = entries
+        .iter()
+        .zip(&names)
+        .map(|(entry, needs)| SealWritten {
+            hash: entry.hash,
+            needs,
+        })
+        .collect();
     let mut table = Vec::new();
-    table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
-    table.extend_from_slice(&word(entries.len())?);
-    for entry in entries {
-        table.extend_from_slice(&entry.hash);
-        table.extend_from_slice(&word(entry.needs.len())?);
-        for need in &entry.needs {
-            table.extend_from_slice(&word(need.len())?);
-            table.extend_from_slice(need.as_bytes());
-        }
-    }
+    write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes))
+        .map_err(|count| failed(format!("{count} does not fit a word of the signed table")))?;
     Ok(table)
 }
 
@@ -730,7 +732,7 @@ fn artifact_of(source: &Source, bytes: &[u8]) -> (TableEntry, SealedArtifact) {
     let hash = ContentHash::of(bytes);
     (
         TableEntry {
-            hash: hash.0,
+            hash,
             needs: source.needs.clone(),
         },
         SealedArtifact {
@@ -981,12 +983,12 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     // (docs/design/workspace.md, amendment 50, point 10).
     if !request.metal {
         return Ok(match machine_key(request.data_folder) {
-            Ok(key) => skipped(Skipped::NotApple, hex(key.pk.as_ref()), None),
+            Ok(key) => skipped(Skipped::NotApple, key_text(&key.pk), None),
             Err(error) => skipped(Skipped::NotApple, String::new(), Some(error.to_string())),
         });
     }
     let key = machine_key(request.data_folder).map_err(SealError::Key)?;
-    let trust_key = hex(key.pk.as_ref());
+    let trust_key = key_text(&key.pk);
     let found = find_slangc(
         request.root,
         &request.settings.slangc,
@@ -1051,6 +1053,8 @@ mod tests {
     use std::path::Path;
 
     use t3dd_base::test_support::{TestFolder, write_file};
+    use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+    use t3dd_gpu_words::{PathId, PathSet, SealEntry, SealTable};
 
     use super::{
         KEY_FOLDER, SEED_FILE, SealError, SealRequest, Sealed, Skipped, TableEntry, machine_key,
@@ -1203,7 +1207,7 @@ mod tests {
         assert_eq!(
             table,
             table_bytes(&[TableEntry {
-                hash: hash.0,
+                hash,
                 needs: vec!["mesh_shader".to_owned()]
             }])?
         );
@@ -1270,7 +1274,7 @@ mod tests {
         assert_eq!(
             table,
             table_bytes(&[TableEntry {
-                hash: hash.0,
+                hash,
                 needs: Vec::new()
             }])?
         );
@@ -1570,30 +1574,42 @@ mod tests {
         assert_eq!(left, [std::ffi::OsStr::new("other"), lock.as_os_str()]);
     }
 
-    /// The signed table has the form its reader reads, and its signature verifies under the key
-    /// that signed it only, for those bytes only.
+    /// The signed table has the form its reader reads (its bytes are held once, by the test
+    /// `signed_table_form_is_unchanged` of `t3dd_gpu_words`, docs/design/gpu.md amendment 72
+    /// line 1), and its signature verifies under the key that signed it only, for those bytes
+    /// only.
     #[test]
     fn the_signed_table_has_its_form() -> Outcome {
+        let first = ContentHash([7; CONTENT_HASH_BYTES]);
+        let second = ContentHash([9; CONTENT_HASH_BYTES]);
         let table = table_bytes(&[
             TableEntry {
-                hash: [7; t3dd_collections::CONTENT_HASH_BYTES],
+                hash: first,
                 needs: vec!["mesh_shader".to_owned()],
             },
             TableEntry {
-                hash: [9; t3dd_collections::CONTENT_HASH_BYTES],
+                hash: second,
                 needs: Vec::new(),
             },
         ])?;
-        let mut expected = Vec::new();
-        expected.extend_from_slice(&1_u32.to_le_bytes());
-        expected.extend_from_slice(&2_u32.to_le_bytes());
-        expected.extend_from_slice(&[7; 32]);
-        expected.extend_from_slice(&1_u32.to_le_bytes());
-        expected.extend_from_slice(&11_u32.to_le_bytes());
-        expected.extend_from_slice(b"mesh_shader");
-        expected.extend_from_slice(&[9; 32]);
-        expected.extend_from_slice(&0_u32.to_le_bytes());
-        assert_eq!(table, expected);
+        let mut read = Vec::new();
+        let head = SealTable::open(&table);
+        let whole = head.and_then(|head| head.read(&mut |entry| read.push(entry)));
+        assert_eq!(whole, Some(()));
+        let mesh = PathSet::EMPTY.with(PathId::MESH_SHADER);
+        assert_eq!(
+            read,
+            [
+                SealEntry {
+                    hash: first,
+                    needs: mesh,
+                },
+                SealEntry {
+                    hash: second,
+                    needs: PathSet::EMPTY,
+                },
+            ]
+        );
         let folder = TestFolder::new("seal-table");
         let key = machine_key(Some(folder.path()))?;
         let signature = sign(&key, &table);

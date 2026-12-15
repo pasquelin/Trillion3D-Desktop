@@ -12,8 +12,9 @@ use t3dd_base::{ErrorCode, MessageTemplate};
 use t3dd_command::{CommandError, ObserveCtx, Registry, published};
 use t3dd_reflect::{Admitted, NumericRange};
 
+use crate::address::{Address, TrackName};
 use crate::codes;
-use crate::commands::catalog::SettingsCatalog;
+use crate::commands::catalog::{SettingsCatalog, reload_word};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{ReloadTarget, Source, TakesEffect};
@@ -239,12 +240,7 @@ pub(crate) fn read_value(
         .into_iter()
         .next()
         .map(|setting| setting.value)
-        .ok_or_else(|| {
-            failure(
-                codes::WRONG_TYPE,
-                format!("{target}: a value it does not hold"),
-            )
-        })
+        .ok_or_else(|| failure(codes::WRONG_TYPE, codes::wrong_type_text(target)))
 }
 
 /// Writes values as the player's file writes them: the text a command, a file and the command
@@ -329,42 +325,103 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
 }
 
 /// The world, output stage or user profile a value is for, as an address after a name:
-/// `@<world>`, `@output:<stage>`, `@user:<profile>`; empty for the common value.
+/// `@<world>`, `@output:<stage>`, `@user:<profile>`; empty for the common value. Written by the
+/// address itself, the one writing of its form.
 pub(crate) fn target_text(target: Option<PublishTarget>) -> String {
-    match target {
-        None => String::new(),
-        Some(PublishTarget::Track(track)) => format!("@{track}"),
-        Some(PublishTarget::Output(stage)) => format!("@output:{stage}"),
-        Some(PublishTarget::User(profile)) => format!("@user:{profile}"),
-    }
+    let address = match target {
+        None => Address::Common,
+        Some(PublishTarget::Track(track)) => Address::Track(TrackName::Id(track)),
+        Some(PublishTarget::Output(stage)) => Address::Output(stage),
+        Some(PublishTarget::User(profile)) => Address::User(profile),
+    };
+    address.to_string()
 }
 
-/// The text of what reloads.
+/// The text of what reloads, in the words of the answers: `resource <name>`, or the schema word
+/// `scene`/`module`/`host`.
 pub(crate) fn reload_text(target: ReloadTarget) -> String {
     match target {
         ReloadTarget::Resource(name) => format!("resource {name}"),
-        ReloadTarget::Scene => String::from("scene"),
-        ReloadTarget::Module => String::from("module"),
-        ReloadTarget::Host => String::from("host"),
+        other => String::from(reload_word(other)),
     }
+}
+
+/// The words of a value that takes effect at the next step, in the answers and the manual.
+pub(crate) const NEXT_STEP_TEXT: &str = "next step";
+
+/// The words of a value that takes effect when the host restarts, in the answers and the
+/// manual.
+pub(crate) const RESTART_TEXT: &str = "restart of the program";
+
+/// The words of a value fixed by the build, in the answers and the manual.
+pub(crate) const BUILD_TEXT: &str = "build";
+
+/// The words of a value that takes effect when `what` reloads, in the answers and the manual:
+/// `what` is the scene, the module, or the name of a resource, its underscores said as spaces.
+///
+/// One allocation, of the final length; the pieces between the underscores are copied whole,
+/// a space between two.
+pub(crate) fn reload_effect_text(what: &str) -> String {
+    let mut text = String::with_capacity(RELOAD_OF_THE.len() + what.len());
+    push_reload_effect(&mut text, what);
+    text
+}
+
+/// What starts the words of a reload, before what reloads; the manual writes it before a target
+/// the schema does not name.
+pub(crate) const RELOAD_OF: &str = "reload of ";
+
+/// What starts the words of a reload of a target the schema names.
+const RELOAD_OF_THE: &str = t3dd_base::joined_text!(RELOAD_OF, "the ");
+
+/// Writes the words of [`reload_effect_text`] at the end of `text`, which holds room for them.
+fn push_reload_effect(text: &mut String, what: &str) {
+    text.push_str(RELOAD_OF_THE);
+    for (at, piece) in what.split('_').enumerate() {
+        if at > 0 {
+            text.push(' ');
+        }
+        text.push_str(piece);
+    }
+}
+
+/// The length of the words of [`reload_target_effect_text`] for `target`, in bytes.
+pub(crate) const fn reload_target_effect_len(target: ReloadTarget) -> usize {
+    match target {
+        ReloadTarget::Host => RESTART_TEXT.len(),
+        other => RELOAD_OF_THE.len() + reload_word(other).len(),
+    }
+}
+
+/// Writes the words of [`reload_target_effect_text`] for `target` at the end of `text`, which
+/// holds room for them ([`reload_target_effect_len`]).
+pub(crate) fn push_reload_target_effect(text: &mut String, target: ReloadTarget) {
+    match target {
+        ReloadTarget::Host => text.push_str(RESTART_TEXT),
+        other => push_reload_effect(text, reload_word(other)),
+    }
+}
+
+/// The words of a value that takes effect when `target` reloads, in the answers, the manual and
+/// the plan of a session: the restart of the program for the host, the reload of the scene, of
+/// the module or of a named resource otherwise. One allocation, of the final length.
+pub(crate) fn reload_target_effect_text(target: ReloadTarget) -> String {
+    let mut text = String::with_capacity(reload_target_effect_len(target));
+    push_reload_target_effect(&mut text, target);
+    text
 }
 
 /// When a new value takes effect, in the words of the manual of the settings.
 pub(crate) fn effect_text(effect: TakesEffect) -> String {
     match effect {
-        TakesEffect::NextBoundary => String::from("next step"),
-        TakesEffect::Reload {
-            target: ReloadTarget::Host,
-            ..
-        } => String::from("restart of the program"),
-        TakesEffect::Reload {
-            target: ReloadTarget::Resource(name),
-            ..
-        } => format!("reload of the {}", name.replace('_', " ")),
-        TakesEffect::Reload { target, .. } => format!("reload of the {}", reload_text(target)),
-        TakesEffect::Build { .. } => String::from("build"),
+        TakesEffect::NextBoundary => String::from(NEXT_STEP_TEXT),
+        TakesEffect::Reload { target, .. } => reload_target_effect_text(target),
+        TakesEffect::Build { .. } => String::from(BUILD_TEXT),
     }
 }
+
+/// What a setting of names of the engine holds, for a person, in the answers and the manual.
+pub(crate) const NAME_KEY_TEXT: &str = "name key";
 
 /// What a setting holds, for a person: `u32`, `list of text`, `optional f64`…
 pub(crate) fn kind_text(kind: SettingKind) -> String {
@@ -376,7 +433,7 @@ pub(crate) fn kind_text(kind: SettingKind) -> String {
         ScalarKind::ColorSpace => String::from("color space"),
         ScalarKind::Rate => String::from("rate"),
         ScalarKind::Name => String::from("profile name"),
-        ScalarKind::NameKey => String::from("name key"),
+        ScalarKind::NameKey => String::from(NAME_KEY_TEXT),
         ScalarKind::Vector { lanes } => format!("vector of {lanes}"),
         ScalarKind::Text => String::from("text"),
     };
@@ -397,7 +454,7 @@ pub(crate) fn named_keys(
 ) -> Result<Vec<SettingKey>, CommandError> {
     let mut keys = Vec::with_capacity(names.len());
     for name in names {
-        if name.contains('@') {
+        if crate::address::addressed_name(name).is_some() {
             return Err(failure(
                 codes::ADDRESS_INVALID,
                 format!(

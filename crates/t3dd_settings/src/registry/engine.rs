@@ -26,9 +26,9 @@ use crate::registry::types::{
     SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
-    CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
-    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at,
-    release_into, running_of, sorted_get, write_at,
+    CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, RESOLVED_VALUE_FITS,
+    RUNNING_VALUE_FITS, Resolved, SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for,
+    put_at, read_at, release_into, running_of, sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceEntry,
@@ -424,7 +424,7 @@ impl SettingsRegistry {
     /// For a target whose address is badly written: when the name before its `@` is that of
     /// a setting, the refusal names the address, not the name.
     pub(crate) fn address_refusal(&self, text: &str) -> Option<Refusal> {
-        let (name, _) = text.split_once('@')?;
+        let name = crate::address::addressed_name(text)?;
         match self.index.lookup(name) {
             Lookup::Found { .. } => Some(Refusal::AddressInvalid),
             // The name is that of a module the project does not take: say so first.
@@ -436,7 +436,7 @@ impl SettingsRegistry {
     /// The refusal of a name no setting has, with the names close to it; an address badly
     /// written proposes the names close to what comes before its `@`.
     pub(crate) fn unknown(&self, text: &str) -> Refusal {
-        let name = text.split_once('@').map_or(text, |(name, _)| name);
+        let name = crate::address::bare_name(text);
         Refusal::Unknown {
             suggestions: self.index.suggest(
                 name,
@@ -749,7 +749,7 @@ impl SettingsRegistry {
                 if let Some(info) = self.info(key) {
                     let written =
                         put_at(&mut *copy, info.field, info.key_slot, value.read(), leaving);
-                    debug_assert!(written.is_ok(), "a resolved value fits its field");
+                    debug_assert!(written.is_ok(), "{RESOLVED_VALUE_FITS}");
                 }
             },
         );
@@ -4029,7 +4029,7 @@ impl SettingsRegistry {
         if let (Some(value), Some(reference)) = (value, reference) {
             // A running value is of the kind of its setting: the write cannot miss.
             let written = put_at(reference, field, key_slot, value, leaving);
-            debug_assert!(written.is_ok(), "a running value fits its field");
+            debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
         }
     }
 
@@ -4276,7 +4276,7 @@ impl SettingsRegistry {
             .and_then(|context| context.references.iter_mut().find(|(held, _)| *held == set))
         {
             let written = put_at(&mut **copy, field, key_slot, value, leaving);
-            debug_assert!(written.is_ok(), "a running value fits its field");
+            debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
         }
     }
 
@@ -4672,7 +4672,7 @@ impl SettingsRegistry {
             {
                 // A resolved value is of the kind of its setting: the write cannot miss.
                 let written = write_at(&mut **reference, field, key_slot, &fresh.value);
-                debug_assert!(written.is_ok(), "a resolved value fits its field");
+                debug_assert!(written.is_ok(), "{RESOLVED_VALUE_FITS}");
             }
             if let Some(held) = self.resolved_at_mut(key, ctx) {
                 *held = fresh;
@@ -4920,7 +4920,7 @@ fn catch_up(
         };
         if let Some(value) = running_of(pending, key, Ctx::Common, common.get(key.index())) {
             let written = put_at(&mut **copy, info.field, info.key_slot, value, leaving);
-            debug_assert!(written.is_ok(), "a running value fits its field");
+            debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
         }
     }
 }

@@ -38,6 +38,7 @@ use crate::hardcoded::{
 };
 use crate::math_api::{SOURCE_FOLDER, joined, with_rust_text};
 use crate::process::{self, say};
+use crate::words::action;
 
 /// The two bounds every build setting of a crate is set to in turn, as the words its variable
 /// takes.
@@ -245,7 +246,7 @@ pub fn borrowed_files(
 /// The files the code of `file` names as code; none when it is not UTF-8, not Rust, or names
 /// none in its text.
 fn named_files(file: &Path) -> Result<Vec<PathBuf>> {
-    let bytes = fs::read(file).map_err(Error::io("read", file))?;
+    let bytes = fs::read(file).map_err(Error::io(action::READ, file))?;
     let Ok(text) = std::str::from_utf8(&bytes) else {
         return Ok(Vec::new());
     };
@@ -516,7 +517,7 @@ fn run_tests(command: &mut Command, bound: &'static str, echo: &mut dyn Write) -
 /// harness says failed, by its name.
 fn read_tests(output: impl BufRead, failed: &mut Vec<String>, echo: &mut dyn Write) -> Result<()> {
     for line in output.split(b'\n') {
-        let line = line.map_err(Error::io("read", "the output of cargo test"))?;
+        let line = line.map_err(Error::io(action::READ, "the output of cargo test"))?;
         let line = String::from_utf8_lossy(&line);
         say(echo, &line)?;
         if let Some(name) = failed_test(&line) {
@@ -755,7 +756,7 @@ mod tests {
             &not_utf8,
             b"include!(\"../../owner/src/deep.rs\"); // \xe9\n",
         )
-        .map_err(Error::io("write", &not_utf8))?;
+        .map_err(Error::io(action::WRITE, &not_utf8))?;
         let listed: Vec<ListedBuildSetting> = [
             "tables", "deep", "kept", "chosen", "script", "tool", "comma",
         ]
@@ -1008,10 +1009,11 @@ mod tests {
         );
         assert_eq!(BOUNDS, ["least", "most"]);
         let bare = test_command(root, &reader, t3dd_base::BUILD_VALUE_LEAST, &[]);
-        assert!(
-            bare.get_args()
-                .all(|argument| !argument.to_string_lossy().starts_with("--features"))
-        );
+        assert!(bare.get_args().all(|argument| {
+            !argument
+                .to_string_lossy()
+                .starts_with(crate::words::FEATURES_OPTION)
+        }));
     }
 
     /// The tests the harness says failed are read, by their names, the unit tests and the
