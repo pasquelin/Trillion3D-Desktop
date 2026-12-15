@@ -51,3 +51,7 @@ Trente-sept, répartis sur quinze chantiers. La liste et leur état sont dans
 
 Un architecte peut scinder un design trop gros en annexes ; chaque annexe a alors sa
 propre validation, et les crates concernées pointent vers elle dans leur manifeste.
+
+## Rangement en parties
+
+Un design long garde son fichier `docs/design/<x>.md` comme **index** et range son texte, intact, dans le dossier `docs/design/<x>/` : le fichier garde l'en-tête, la table des parties, les sections que les contrôles lisent (§7, §8, `Statut`, bloc « Validation », lignes de la pile du §10), et pour chaque section déplacée son titre et le lien vers sa partie. Les amendements sont rangés par tranches (`<x>/amendements-NNN-MMM.md`) ; la table du §15 de l'index dit quelle tranche porte quel numéro. Un renvoi « `<x>.md` §3.9 » ou « amendement 62 » se retrouve par l'index. Un amendement nouveau s'ajoute à la dernière tranche, ou à une neuve si elle dépasse environ 800 lignes, et à la table du §15.
