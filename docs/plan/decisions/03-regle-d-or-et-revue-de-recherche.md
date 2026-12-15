@@ -1,0 +1,77 @@
+# Décisions du mainteneur — Règle d'or et revue de recherche (2026-11-18)
+Index : [decisions.md](../decisions.md)
+
+## Décisions du mainteneur
+
+### Règle d'or et revue de recherche (2026-11-18)
+- **DEC-148** : la machine du mainteneur n'est pas une référence : toutes plateformes et tous matériels à égalité ; aucun trait de machine supposé, tout se lit au démarrage ; « machine de référence » = « machine de mesure du moment » ; les trois backends (Metal, Vulkan, D3D12) s'implémentent en P2. Généralise DEC-141, 142. Détail : archive.
+- **DEC-149** : la famille ReSTIR est écartée (brevets) ; on fait mieux par arbre de lumières, caches monde, sondes à nous, passes à l'écran. Précise DEC-146 (1). Détail : archive.
+- **DEC-150** : tour complet de recherche sur tout le plan (chaque spec et module a son étude, 120 images par seconde sans céder sur l'image) ; une étude est « verrouillée » quand ses recommandations sont dans `regles/03` et ses questions tranchées. Applique DEC-140. Détail : archive.
+- **DEC-151** : le monde de P1 gagne liens entre entités, opérations en masse, regroupement par clé et passage d'entités d'un monde à l'autre. Détail : archive.
+- **DEC-152** : tout texte venu d'un document est marqué « non fiable » dans les résultats de commandes ; un agent ne se sert d'un outil nouveau qu'avec l'accord de l'utilisateur. Détail : archive.
+- **DEC-153** : sur téléphone et tablette le jeu livré prend l'allocateur du système ; mimalloc ailleurs. Détail : archive.
+- **DEC-154** : les autres questions des quatre études de P1 prennent l'option recommandée (mimalloc 3.x, `deterministic` testé ARM/x86-64, cadence 120, `rmcp` derrière un trait à nous…). Détail : archive.
+- **DEC-155** : la génération d'images ne compte jamais pour C-10 : les 120 images par seconde se comptent en images rendues. Détail : archive.
+- **DEC-156** : les outils fermés des fabricants (Reflex, Anti-Lag 2, XeLL) passent par le pilote, jamais liés au moteur. Détail : archive.
+- **DEC-157** : la latence se mesure par les marqueurs du moteur seuls, pas de capteur d'écran ; C-7 = latence mesurée par le moteur. Détail : archive.
+- **DEC-158** : autres questions GPU et affichage : option recommandée (plancher D3D12 SM 6.6, Vulkan 1.3, Metal 4 voie principale avec chemin Metal 3, FIFO piloté à l'heure par défaut, aucun plafond d'écran en dur). Amende T-LAT-1. Détail : archive.
+- **DEC-159** : chantier P3d « personnages » (peau, cheveux, yeux, tissu) entre P3c et P4. Détail : archive.
+- **DEC-160** : toutes les lumières portent une ombre, à coût plafonné (atlas à cache puis rayon stochastique sous budget réglable, ombre de contact en repli). Détail : archive.
+- **DEC-161** : un conseil en brevets relit les techniques d'ombre avant le design de P10. Détail : archive.
+- **DEC-162** : autres questions matières-éclairage et ombres : option recommandée (OpenPBR en import, modèle interne à nous, cheveux en brins, FLIP en Rust…). Détail : archive.
+- **DEC-163** : image dans le temps : option recommandée sauf matériel d'entraînement (DEC-165) ; agrandissement analytique en P3, réseau à nous en P3c ; DLSS, FSR, MetalFX, XeSS en modules éteints. Détail : archive.
+- **DEC-164** : une seule étude de recherche à la fois (200 recherches web par session, ≈ 100 rechargées par heure). Détail : archive.
+- **DEC-165** : le réseau d'agrandissement s'entraîne sur un GPU loué le moment venu, sur des scènes à nous ou à licence libre vérifiée. Détail : archive.
+- **DEC-166** : la peau suit une méthode à nous hors des brevets Disney US 9,659,404 et NVIDIA US 8,064,726, module éteint jusqu'à l'avis d'un conseil. Détail : archive.
+- **DEC-167** : autres questions assets-streaming et brevets du rendu : option recommandée (codec neuronal réservé, zstd/LZ4/GDeflate sans Oodle, texture virtuelle à deux chemins dès P4, `symphonia` exclu car MPL-2.0). Détail : archive.
+- **DEC-168** : en P1 une paire locale = un serveur et un client ; deux ordinateurs doivent pouvoir jouer ensemble sans serveur externe (`host`/`join`, P9). Détail : archive.
+- **DEC-169** : en P1 un niveau se charge dans une paire en pause ; chargement daté en P9. Détail : archive.
+- **DEC-170** : chantier P6d « PNJ, navigation et foules » après P6b, avant P7. Remplace DEC-051 pour navigation et IA ; tranche O-3. Détail : archive.
+- **DEC-171** : pas de cible fixe de PNJ : budget de temps d'IA par pas réglable (≈ 1 ms, banc `foule-120`), niveaux d'IA plus simples au-delà. Détail : archive.
+- **DEC-172** : autres questions PNJ : option recommandée (PNJ à modèle de langage en module éteint, conseil sur brevets avant P6d, déterminisme « même binaire, même machine »). Détail : archive.
+- **DEC-173** : un répartiteur CPU/GPU mesure la charge, déplace le travail à deux versions et donne au GPU des travaux de fond sans dépasser le budget d'image (place en P1, code en P2) ; jamais de relecture GPU dans la même image. Détail : archive.
+- **DEC-174** : la physique de jeu tourne sur le processeur ; la physique d'effets va sur le GPU sans retour, avec repli visible. Détail : archive.
+- **DEC-175** : le moteur physique se choisit par un banc avant P5 (Rapier, Box3D, Jolt, PhysX), Rust sûr d'abord ; écrire le nôtre reste ouvert. Détail : archive.
+- **DEC-176** : autres questions physique : option recommandée (pas à 120 Hz, déterminisme même binaire par défaut, contrôleur de personnage à nous, véhicules en module éteint). Détail : archive.
+- **DEC-177** : le moteur ne sert pas qu'au jeu (cinéma, vidéo, architecture, industrie, production virtuelle, VR/AR) ; chaque usage est un module ; une étude précède les chantiers. Détail : archive.
+- **DEC-178** : données de mouvement seulement de bases à licence libre permettant l'usage commercial (100STYLE admise ; LAFAN1, AMASS écartées). Détail : archive.
+- **DEC-179** : format de clips d'animation compressés écrit par nous ; ACL en étalon de banc, jamais en dépendance. Détail : archive.
+- **DEC-180** : autres questions animation : option recommandée (motion matching en module, classes d'état A autorité / B cosmétique dès P1, visages par visèmes cuits). Détail : archive.
+- **DEC-181** : le temps du cinéma et de la vidéo est posé dès P1 (cadence rationnelle, code temporel, horloge image par image, horloge extérieure, commandes longues et annulables). Détail : archive.
+- **DEC-182** : chantiers P6e « séquenceur et film », P9c « production virtuelle », P11 « configurateurs, jumeaux numériques, revue » ; CAO/BIM en P4. Tranche O-3 pour le séquenceur. Détail : archive.
+- **DEC-183** : la licence TOSL 1.0 d'OpenUSD est admise (amende la liste blanche de DEC-061 pour elle seule). Détail : archive.
+- **DEC-184** : autres questions hors jeu : kits fermés de la vidéo pro chargés à l'exécution et éteints, protocoles ouverts en Rust sûr, aucun codec propriétaire. Détail : archive.
+- **DEC-185** : le mélangeur audio est écrit par nous sur `cpal` sans `realtime` ; idées de kira et Firewheel, pas leur code (MPL-2.0). Remplace DEC-064 ; ferme O-17. Détail : archive.
+- **DEC-186** : outils de conception sonore à nous dans l'éditeur ; aucun pont vers Wwise ou FMOD. Détail : archive.
+- **DEC-187** : autres questions audio : option recommandée (audio spatial par API système, pas de HRTF personnalisée en v1, décodeurs en Rust sûr, jamais `symphonia`). Détail : archive.
+- **DEC-188** : un conflit de fusion se garde dans le fichier, table `[[merge_conflict]]`, fichier valide ; `project.validate` refuse un conflit gardé. Détail : archive.
+- **DEC-189** : autres choix de l'architecte : modules PNJ en anglais, `tomllib` en outil de contrôle du TOML, AF_UNIX sous Windows mesuré contre TCP. Détail : archive.
+- **DEC-190** : le moteur fournit le système des PNJ, le jeu écrit leurs comportements (quelques comportements de base en module éteint et en exemples) ; aucun script visuel. Détail : archive.
+- **DEC-191** : texte de l'interface à deux chemins : atlas calé sur les pixels pour le courant, courbes exactes sur GPU (méthode Slug) pour grandes tailles, monde 3D et VR. Détail : archive.
+- **DEC-192** : autres questions interface : option recommandée (arbre dans l'ECS, Taffy, Parley, AccessKit, Fluent/ICU4X, Slint et Blitz écartés). Détail : archive.
+- **DEC-193** : deux types d'heure murale : `WallTime` (se caler sur une horloge extérieure) et `UtcTime` (journal d'audit). Détail : archive.
+- **DEC-194** : `memory.prefault` allumé par défaut jusqu'au banc B2. Détail : archive.
+- **DEC-195** : une cellule de monde se partage en autorité (dans le monde simulé, rejouée comme commande datée) et présentation (hors de la photo du monde). Détail : archive.
+- **DEC-196** : génération des mondes déterministe en deux étages : lourd au cook, léger sur GPU ; même graine, mêmes résultats sur toutes les architectures. Détail : archive.
+- **DEC-197** : brevet de l'océan en couches de fréquence lu avant P6c (repli Gerstner) ; le brevet de « visibilité par région de vue » n'est jamais conçu. Détail : archive.
+- **DEC-198** : monde réel : lecteur 3D Tiles 1.1 à nous (`geo`, P11), tuiles Google en ligne seulement ; serveurs par zones conçus en P9b ; origine flottante en option ; IA générative du monde en outil P8c. Détail : archive.
+- **DEC-199** : brevets des effets visuels lus par le conseil avant P3c ; d'ici là la conception les évite. Détail : archive.
+- **DEC-200** : fumée et feu en grille 3D creuse dès P6b avec version processeur à grille réduite. Détail : archive.
+- **DEC-201** : rendu image par image des effets : identique au bit près sur une même machine, tolérance bornée entre GPU. Détail : archive.
+- **DEC-202** : autres choix des effets : particules éclairées par la grille de lumières, décalques en UV, fluides MLS-MPM éteints, quatre niveaux de détail d'effets. Détail : archive.
+- **DEC-203** : itération du code de jeu en trois couches : données rechargées partout, code Rust rechargé sur le poste de développement (`subsecond`), mods en WebAssembly seulement ; jeu livré statique. Détail : archive.
+- **DEC-204** : une panique dans un système du jeu livré est attrapée : le système est suspendu et signalé, le jeu continue ; accepté si le surcoût reste dans le bruit au banc, sinon le choix revient au mainteneur avec la mesure. Détail : archive.
+- **DEC-205** : P7 : design `mecaniques-de-jeu.md` ; entrées, caméra de base, sauvegarde actives par défaut ; inventaire, dialogues, quêtes, capacités éteints. Détail : archive.
+- **DEC-206** : autres choix du code de jeu : caméra par ressort amorti, accessibilité XAG 107, dialogues sans langage embarqué. Détail : archive.
+- **DEC-207** : « Jouer » dans l'éditeur lance un processus enfant depuis un instantané de la scène ; seul chemin ; l'éditeur complet n'entre jamais dans un jeu livré. Détail : archive.
+- **DEC-208** : édition en direct à plusieurs : un hôte ordonne, dernier arrivé gagne champ par champ, aucun verrou de région. Détail : archive.
+- **DEC-209** : extensions de l'éditeur sur deux étages : Rust de confiance et WebAssembly isolé, interface versionnée. Détail : archive.
+- **DEC-210** : autres choix de l'éditeur : conseil sur brevets élargi, manipulateurs à nous, assistant d'IA en lecture seule par défaut, pas d'éditeur dans le navigateur. Détail : archive.
+- **DEC-211** : l'export web livre deux binaires (fils et SIMD si page isolée, un seul fil sinon) ; le moteur tourne avec zéro fil. Détail : archive.
+- **DEC-212** : la variante web à fils peut employer un Rust de nuit épinglé, isolé dans l'outil d'export ; le reste reste en stable. Détail : archive.
+- **DEC-213** : navigateurs garantis : Chrome, Edge, Safari 26, Firefox (Windows, macOS) ; ailleurs le jeu dit que le navigateur bloque. Détail : archive.
+- **DEC-214** : autres choix de l'export web : textures Basis par défaut, `wasm-pack` remplacé, conseil sur brevets avant P4 et P8b. Détail : archive.
+- **DEC-215** : deux chemins d'export web : l'export par Trillion3D (principal) et, plus tard, notre moteur dans le navigateur avec WebGPU (P8b). Détail : archive.
+- **DEC-216** : lecture seule par défaut pour tout agent d'IA connecté par MCP (`mcp.grants = observe`), chaque modification confirmée. Détail : archive.
+- **DEC-217** : `CellKey` en 64 bits par défaut (6/20/18/20), option `cell-key-128`. Détail : archive.
+- **DEC-218** : le domaine `world` reste au socle ; le module des grands mondes n'en reçoit que les sous-domaines cédés. Détail : archive.

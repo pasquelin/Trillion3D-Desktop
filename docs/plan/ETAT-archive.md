@@ -8,6 +8,17 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 
 | Partie | Lignes | Contenu |
 |---|---|---|
+| [00-sortie-2026-12-15-p1.md](ETAT-archive/00-sortie-2026-12-15-p1.md) | 67 | Sortie de ETAT.md du 2026-12-15, partie 1/11 : entrées de 2026-12-15 à 2026-12-06 |
+| [00-sortie-2026-12-15-p2.md](ETAT-archive/00-sortie-2026-12-15-p2.md) | 89 | Sortie de ETAT.md du 2026-12-15, partie 2/11 : entrées de 2026-12-14 à 2026-12-13 |
+| [00-sortie-2026-12-15-p3.md](ETAT-archive/00-sortie-2026-12-15-p3.md) | 75 | Sortie de ETAT.md du 2026-12-15, partie 3/11 : entrées de 2026-12-13 à 2026-12-03 |
+| [00-sortie-2026-12-15-p4.md](ETAT-archive/00-sortie-2026-12-15-p4.md) | 69 | Sortie de ETAT.md du 2026-12-15, partie 4/11 : entrées de 2026-12-11 à 2026-12-09 |
+| [00-sortie-2026-12-15-p5.md](ETAT-archive/00-sortie-2026-12-15-p5.md) | 85 | Sortie de ETAT.md du 2026-12-15, partie 5/11 : entrées de 2026-12-15 à 2026-12-08 |
+| [00-sortie-2026-12-15-p6.md](ETAT-archive/00-sortie-2026-12-15-p6.md) | 55 | Sortie de ETAT.md du 2026-12-15, partie 6/11 : entrées de 2026-12-15 à 2026-12-08 |
+| [00-sortie-2026-12-15-p7.md](ETAT-archive/00-sortie-2026-12-15-p7.md) | 47 | Sortie de ETAT.md du 2026-12-15, partie 7/11 : entrées de 2026-12-08 à 2026-12-07 |
+| [00-sortie-2026-12-15-p8.md](ETAT-archive/00-sortie-2026-12-15-p8.md) | 60 | Sortie de ETAT.md du 2026-12-15, partie 8/11 : entrées de 2026-12-15 à 2026-12-03 |
+| [00-sortie-2026-12-15-p9.md](ETAT-archive/00-sortie-2026-12-15-p9.md) | 51 | Sortie de ETAT.md du 2026-12-15, partie 9/11 : entrées de 2026-12-05 à 2026-11-24 |
+| [00-sortie-2026-12-15-p10.md](ETAT-archive/00-sortie-2026-12-15-p10.md) | 71 | Sortie de ETAT.md du 2026-12-15, partie 10/11 : entrées de 2026-12-15 à 2026-11-16 |
+| [00-sortie-2026-12-15-p11.md](ETAT-archive/00-sortie-2026-12-15-p11.md) | 304 | Sortie de ETAT.md du 2026-12-15, partie 11/11 : entrées de 2026-12-15 à 2026-11-12 |
 | [01-entrees-closes-de-ou-on-en-est.md](ETAT-archive/01-entrees-closes-de-ou-on-en-est.md) | 15 | Entrées closes de « Où on en est » … 2026-12-06 |
 | [02-2026-12-05.md](ETAT-archive/02-2026-12-05.md) | 53 | 2026-12-05 |
 | [03-suite-2026-12-05-gpu-md-amendement-2.md](ETAT-archive/03-suite-2026-12-05-gpu-md-amendement-2.md) | 25 | suite : - 2026-12-05 : gpu.md amendement 25 écrit (BROUILLON, « validé par : » vide), les cinq arrêts du second temps de … |
