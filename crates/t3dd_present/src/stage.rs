@@ -16,6 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, 
 use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::{ImageGroup, ImageInput, ImageReport, ImageRequest, OutputStage};
@@ -564,10 +565,7 @@ impl OutputShared {
     /// Keeps a clone of the case of the tapes of the stage posed, for the tests.
     #[cfg(test)]
     pub(crate) fn keep_slot_for_tests(&self, slot: &ImageTapesSlot) {
-        *self
-            .slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(slot.clone());
+        *self.slot.locked() = Some(slot.clone());
     }
 
     /// Takes the list of the tapes out of the case of the stage posed last, as a fault of a node
@@ -575,8 +573,7 @@ impl OutputShared {
     #[cfg(test)]
     pub(crate) fn lose_list_for_tests(&self) -> bool {
         self.slot
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .locked()
             .as_ref()
             .and_then(ImageTapesSlot::take)
             .is_some()
@@ -684,11 +681,7 @@ pub(crate) type ProducerSlot = std::sync::Mutex<Option<t3dd_module::ServiceReque
 
 /// Asks the service of the producer of `slot`, when one is given.
 pub(crate) fn ask_producer(slot: &ProducerSlot) {
-    if let Some(producer) = slot
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-    {
+    if let Some(producer) = slot.locked().as_ref() {
         producer.request();
     }
 }

@@ -18,7 +18,9 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use crate::backend::objects::{
     CreateRequest, Footprint, MemoryReading, NativeQueue, NativeSlot, NativeTableReading,
@@ -255,7 +257,7 @@ impl ReferenceRing {
         let span = usize::try_from(base + start).unwrap_or(usize::MAX)
             ..usize::try_from(base + end).unwrap_or(usize::MAX);
         {
-            let mut held = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = self.bytes.locked();
             if let Some(slice) = held.get_mut(span) {
                 write(&mut UploadBytes::held(slice));
             }
@@ -282,7 +284,7 @@ impl ReferenceRing {
         let end = offset.checked_add(bytes).ok_or(outside)?;
         let span = usize::try_from(offset).map_err(|_| outside)?
             ..usize::try_from(end).map_err(|_| outside)?;
-        let held = self.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self.bytes.locked();
         read(held.get(span).ok_or(outside)?);
         Ok(())
     }
@@ -290,11 +292,8 @@ impl ReferenceRing {
     /// Notes `slot`, a buffer of `bytes` made with the mark of the upload ring.
     /// The first one is the buffer the slices come from.
     fn note_marked(&self, slot: NativeSlot, bytes: u64) {
-        *self.marked.lock().unwrap_or_else(PoisonError::into_inner) = Some((slot, bytes));
-        self.serving
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(slot);
+        *self.marked.locked() = Some((slot, bytes));
+        self.serving.locked().get_or_insert(slot);
     }
 
     /// The bytes taken in the current turn of `region`.
@@ -312,13 +311,13 @@ impl ReferenceRing {
     fn switch(&self, ring: NativeSlot) -> Result<RegionOutcome, GpuError> {
         // The ring in use first, as every realization says it: even once a newer ring carries
         // the mark, the one in use is refused as in use.
-        let mut serving = self.serving.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut serving = self.serving.locked();
         if *serving == Some(ring) {
             return Err(GpuError::UsageMismatch {
                 what: "a switch to the upload ring in use",
             });
         }
-        let marked = *self.marked.lock().unwrap_or_else(PoisonError::into_inner);
+        let marked = *self.marked.locked();
         let Some((_, bytes)) = marked.filter(|(slot, _)| *slot == ring) else {
             return Err(GpuError::UsageMismatch {
                 what: "a ring switched to a buffer without the mark of the upload ring",
@@ -354,10 +353,7 @@ impl ReferenceRing {
         // Made before the lock and given back after it: a write or a copy of the ring waits
         // for the exchange alone, never for an allocation.
         let fresh = vec![0; usize::try_from(bytes).unwrap_or(usize::MAX)].into_boxed_slice();
-        let left = core::mem::replace(
-            &mut *self.bytes.lock().unwrap_or_else(PoisonError::into_inner),
-            fresh,
-        );
+        let left = core::mem::replace(&mut *self.bytes.locked(), fresh);
         drop(left);
         // Relaxed: published by the release store of each word below.
         self.region_bytes.store(bytes / regions, Ordering::Relaxed);

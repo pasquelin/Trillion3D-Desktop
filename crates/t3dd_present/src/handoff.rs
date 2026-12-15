@@ -13,9 +13,11 @@
 //! `window.surface_release_warn_ms`.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering, fence};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
@@ -214,7 +216,7 @@ impl WindowEntry {
     /// hold of the window the line parked, both under the lock the line parks under, so that the
     /// line never parks a second hold beside the surface.
     pub(crate) fn take_case_and_hold(&self) -> CaseTake {
-        let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parked = self.hold.locked();
         if parked.is_none() {
             return CaseTake::NoHold;
         }
@@ -226,11 +228,7 @@ impl WindowEntry {
 
     /// Lets go the hold parked for a surface to come: the window closes.
     pub(crate) fn drop_hold(&self) {
-        let parked = self
-            .hold
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let parked = self.hold.locked().take();
         drop(parked);
     }
 
@@ -239,7 +237,7 @@ impl WindowEntry {
     /// parks under. A hold not parked again is let go before the case says `none`: a closing that
     /// reads `none` finds the main thread the window's only holder.
     pub(crate) fn give_case_and_hold_back(&self, hold: WindowKeepAlive) {
-        let mut parked = self.hold.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut parked = self.hold.locked();
         if parked.is_none() && !self.loan.wanted_back() {
             *parked = Some(hold);
         } else {
@@ -298,27 +296,18 @@ impl WindowEntry {
     /// Sets the device of the surface of the window and the stage of its output, by the life
     /// that presents on it; `None` clears them.
     pub fn present_with(&self, access: Option<ImageAccess>, stage: Option<OutputId>) {
-        *self
-            .presenting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = (access, stage);
+        *self.presenting.locked() = (access, stage);
     }
 
     /// The thread that presents on the window from now on: off the image, as it starts.
     pub fn presented_by(&self, thread: std::thread::Thread) {
-        *self
-            .presenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(thread);
+        *self.presenter.locked() = Some(thread);
     }
 
     /// The thread `ended` no longer presents on the window, as it ends: no hold is parked for
     /// it any more. A thread that started since keeps its place.
     pub(crate) fn presenter_ended(&self, ended: std::thread::ThreadId) {
-        let mut presenter = self
-            .presenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut presenter = self.presenter.locked();
         if presenter
             .as_ref()
             .is_some_and(|thread| thread.id() == ended)
@@ -329,19 +318,12 @@ impl WindowEntry {
 
     /// Whether a thread presents on the window now.
     fn presenter_runs(&self) -> bool {
-        self.presenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
+        self.presenter.locked().is_some()
     }
 
     /// Wakes the thread that presents on the window, if any.
     fn wake_presenter(&self) {
-        if let Some(thread) = &*self
-            .presenter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-        {
+        if let Some(thread) = &*self.presenter.locked() {
             thread.unpark();
         }
     }
@@ -354,28 +336,17 @@ impl WindowEntry {
     /// Whether a life presents on the window: its access to the device set, read without a
     /// clone.
     fn is_presented(&self) -> bool {
-        self.presenting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .is_some()
+        self.presenting.locked().0.is_some()
     }
 
     /// The gate of the device of its surface.
     pub(crate) fn access(&self) -> Option<ImageAccess> {
-        self.presenting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .0
-            .clone()
+        self.presenting.locked().0.clone()
     }
 
     /// The stage of its output.
     fn stage(&self) -> Option<OutputId> {
-        self.presenting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .1
+        self.presenting.locked().1
     }
 }
 
@@ -465,16 +436,11 @@ impl Handoff {
         }
     }
 
-    /// The entries, locked.
-    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<Arc<WindowEntry>>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     /// The entry of `window`, made when it has none: off the image.
     /// `occluded` is whether the window is hidden as its description says it now: a notice of it
     /// that came before the entry is not lost.
     pub fn entry(&self, window: WindowId, occluded: &dyn Fn() -> bool) -> Arc<WindowEntry> {
-        let mut entries = self.locked();
+        let mut entries = self.entries.locked();
         if let Some(entry) = entries.iter().find(|entry| entry.loan.window() == window) {
             return Arc::clone(entry);
         }
@@ -488,7 +454,8 @@ impl Handoff {
 
     /// The entry of `window`, if it has one.
     fn find(&self, window: WindowId) -> Option<Arc<WindowEntry>> {
-        self.locked()
+        self.entries
+            .locked()
             .iter()
             .find(|entry| entry.loan.window() == window)
             .map(Arc::clone)
@@ -496,7 +463,7 @@ impl Handoff {
 
     /// Lets go the entries of the windows no longer open whose surface went.
     pub fn forget_closed(&self, open: &[WindowId]) {
-        self.locked().retain(|entry| {
+        self.entries.locked().retain(|entry| {
             open.contains(&entry.loan.window()) || entry.loan.state() != LoanState::None
         });
     }
@@ -511,7 +478,7 @@ impl Handoff {
         if let Some(requests) = requests {
             let _ = self.requests.set(requests);
         }
-        *self.service.lock().unwrap_or_else(PoisonError::into_inner) = Some(service);
+        *self.service.locked() = Some(service);
         self.set_layer_images(layer_images);
     }
 
@@ -617,7 +584,7 @@ impl Handoff {
         commands: &t3dd_command::Registry,
         call: impl FnOnce(&mut t3dd_command::CallSource) -> bool,
     ) -> bool {
-        let mut caller = self.caller.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut caller = self.caller.locked();
         if caller.is_none() {
             *caller = commands.take_source_number().map(|number| {
                 Caller(t3dd_command::CallSource::new(
@@ -636,8 +603,7 @@ impl Handoff {
     /// the image, as a command applies.
     pub(crate) fn is_own_source(&self, source: t3dd_command::SourceId) -> bool {
         self.caller
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .is_some_and(|caller| caller.0.id() == source)
     }
@@ -679,7 +645,7 @@ impl Handoff {
 
     /// Asks the service of the module.
     fn ask_service(&self) {
-        if let Some(service) = &*self.service.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(service) = &*self.service.locked() {
             service.request();
         }
     }
@@ -816,7 +782,7 @@ impl Handoff {
         // the commands is the one the hold followed.
         let state;
         {
-            let mut hold = entry.hold.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut hold = entry.hold.locked();
             state = entry.loan.state();
             held_before = hold.is_some();
             if state == LoanState::None && !wanted_back && presented {
@@ -868,7 +834,7 @@ impl PresentLine {
     fn take_batch(&mut self) {
         self.batch.clear();
         self.batch
-            .extend(self.handoff.locked().iter().map(Arc::clone));
+            .extend(self.handoff.entries.locked().iter().map(Arc::clone));
     }
 }
 
@@ -991,10 +957,7 @@ impl SurfaceLine for PresentLine {
         let warn = Duration::from_millis(windows.release_warn_ms());
         if !waits {
             let gone = self.handoff.apply(&entry, windows);
-            let mut since = entry
-                .closing_since
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut since = entry.closing_since.locked();
             if gone {
                 *since = None;
                 drop(since);

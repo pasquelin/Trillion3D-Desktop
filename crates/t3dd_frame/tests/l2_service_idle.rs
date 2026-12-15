@@ -44,6 +44,7 @@ mod tally;
 #[path = "l3_cases/trial.rs"]
 mod trial;
 
+use t3dd_base::sync::MutexThroughPoison;
 /// What the commands of the boundary of the tests name of the crate.
 pub(crate) use t3dd_frame::clock::SimStep;
 pub(crate) use t3dd_frame::step::{BoundarySettingsReader, STEP_RESOURCES};
@@ -81,7 +82,7 @@ use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
-use crate::l2_common::{Rig, config, locked, wait_for, wakes, within, within_alone, world_of};
+use crate::l2_common::{Rig, config, wait_for, wakes, within, within_alone, world_of};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
@@ -280,12 +281,12 @@ impl Outside {
             track,
             ..CallRequest::json(name, args)
         };
-        t3dd_command::test_support::queued(self.registry.call(&mut locked(&self.source), request))
+        t3dd_command::test_support::queued(self.registry.call(&mut self.source.locked(), request))
     }
 
     /// The last status given back to `invocation`, if any.
     fn status(&self, invocation: InvocationId) -> Option<Status> {
-        let mut answers = locked(&self.answers);
+        let mut answers = self.answers.locked();
         while let Some(envelope) = self.registry.take_outbound() {
             answers.push((envelope.invocation, envelope.status));
         }
@@ -936,10 +937,12 @@ fn a_paused_track_cut_by_its_budget_gets_its_next_lot() {
                 |outside| {
                     for digit in 1..=PAUSED_CALLS {
                         let args = format!(r#"{{"digit": {digit}}}"#);
-                        locked(&calls).push(outside.call(Some(main), "tally.digit.add", &args));
+                        calls
+                            .locked()
+                            .push(outside.call(Some(main), "tally.digit.add", &args));
                     }
                 },
-                |outside| locked(&calls).iter().all(|&call| outside.done(call)),
+                |outside| calls.locked().iter().all(|&call| outside.done(call)),
             );
         });
         // One call a lot: a lot of no step for each, no call made since.

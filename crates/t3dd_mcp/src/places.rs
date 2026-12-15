@@ -9,7 +9,9 @@ use std::collections::VecDeque;
 #[cfg(feature = "rmcp")]
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 
 #[cfg(feature = "rmcp")]
 use tokio::sync::Notify;
@@ -60,7 +62,7 @@ impl Places {
 
     /// The places and those that wait; a poisoned lock is taken as it is (a count stays whole).
     fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.locked()
     }
 
     /// A place given back: to the first that waits, woken alone; free when none waits.
@@ -119,10 +121,7 @@ impl Places {
                 self.leave(&waiter);
                 return None;
             }
-            state = waiter
-                .thread
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+            state = waiter.thread.wait_locked(state);
         }
     }
 

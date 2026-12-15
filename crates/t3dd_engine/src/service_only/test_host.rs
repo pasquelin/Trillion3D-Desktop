@@ -4,8 +4,9 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::{MemoryStorage, StorageBackend, StorageRoot};
 
@@ -44,7 +45,7 @@ fn files_of_the_test(_roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBack
 /// `more` arguments; the reading of the pressure off unless `more` turns it on. It waits for
 /// the host of another test to end.
 pub(crate) fn host(more: &[&str]) -> TestHost {
-    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let alone = ONE_AT_A_TIME.locked();
     let files = Arc::new(MemoryStorage::new());
     FILES.with(|held| *held.borrow_mut() = Some(Arc::clone(&files)));
     let mut arguments = vec![String::from("--project=/t3dd-test/project")];

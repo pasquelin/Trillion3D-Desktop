@@ -5,6 +5,7 @@
 
 use core::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
 use super::common::{
@@ -225,8 +226,7 @@ impl ModuleDefinition for NotesWhere {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         PREPARED_ON
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .locked()
             .push((current_worker_role(), t3dd_topology::current_thread_class()));
         self.0.prepare(context)
     }
@@ -281,9 +281,5 @@ fn prepared_where(
 ) -> Outcome<Vec<(Option<WorkerRole>, ReadBack)>> {
     let mut host = ModuleHost::declare(&[&P_NOTES_WHERE], DIRECTORY, values(), clock)?;
     prepare_on(&mut host, true, scheduler, commands, clock)?;
-    Ok(PREPARED_ON
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain(..)
-        .collect())
+    Ok(PREPARED_ON.locked().drain(..).collect())
 }

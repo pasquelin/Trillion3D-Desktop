@@ -62,7 +62,7 @@ pub struct FindingEntry {
     /// The section, by name.
     #[reflect(trusted)]
     pub section: String,
-    /// Its stable identifier (`docs/manual/workspace-tools.md`).
+    /// Its stable identifier (`docs/help/en/tools/workspace-tools.md`).
     #[reflect(trusted)]
     pub kind: String,
     /// The file, relative to the root of the repository; empty when about no file.

@@ -24,7 +24,9 @@
 
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use crate::backend::objects::{CreateRequest, NativeQueue, NativeSlot, NotYet};
 use crate::backend::submit::{ReadRingId, SlotRead};
@@ -125,7 +127,7 @@ impl ReadRing {
         write: impl FnOnce(&mut [u8]) -> Option<()>,
     ) -> Option<()> {
         let case = self.cases.get(widen(slot))?;
-        let mut bytes = case.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut bytes = case.bytes.locked();
         write(&mut bytes)?;
         // Relaxed: read by the end of its chain, after, on this thread.
         case.copied.store(true, Ordering::Relaxed);
@@ -177,12 +179,7 @@ impl ReferenceReadback {
 
     /// The place `rank`, locked.
     fn place(&self, rank: u32) -> Option<MutexGuard<'_, Place>> {
-        Some(
-            self.places
-                .get(widen(rank))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        Some(self.places.get(widen(rank))?.locked())
     }
 
     /// The live ring of the rank `rank`, whatever its generation: what a chain names, whose
@@ -240,7 +237,7 @@ impl ReferenceReadback {
             what: "the bytes of a case of reading back",
         })?;
         let found = self.places.iter().enumerate().find_map(|(rank, place)| {
-            let held = place.lock().unwrap_or_else(PoisonError::into_inner);
+            let held = place.locked();
             (held.ring.is_none() && held.retiring.is_none()).then_some((rank, held))
         });
         let Some((rank, mut place)) = found else {
@@ -534,7 +531,7 @@ impl ReferenceReadback {
             };
         }
         let _freed = FreeOnDrop(&case.state);
-        let bytes = case.bytes.lock().unwrap_or_else(PoisonError::into_inner);
+        let bytes = case.bytes.locked();
         read(&bytes);
         // The lock is given back before the case is free: `_freed` drops after `bytes`.
         drop(bytes);
@@ -582,7 +579,7 @@ impl ReferenceReadback {
             return;
         }
         for place in &self.places {
-            let mut held = place.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut held = place.locked();
             if let Some(native) = held.retiring
                 && objects.release(native) != Err(NotYet)
             {

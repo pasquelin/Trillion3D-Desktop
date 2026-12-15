@@ -21,8 +21,9 @@ mod machine;
 mod track;
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NS_PER_MS, NS_PER_SECOND, Rate, RateAnchor, SimInstant, TickIndex, tick_start};
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, StepTime, TestWorld, WakeAt, World, system};
 
@@ -33,11 +34,6 @@ use t3dd_base::test_support::Outcome;
 /// A world of no type of its own, its systems kept from one run to the next.
 fn test_world() -> Result<TestWorld, EcsError> {
     TestWorld::new(&[], &[], &machine::rules())
-}
-
-/// Locks `records`, kept by a test that failed or not.
-fn locked<T>(records: &Mutex<T>) -> MutexGuard<'_, T> {
-    records.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The last step the track plays before it sleeps.
@@ -180,7 +176,7 @@ static HALF_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At each run, notes its step and asks to be called back half a second on.
 #[system(module = "track_step")]
 fn in_half_a_second(mut wake: WakeAt<'_>) {
-    locked(&HALF_RUNS).push(wake.now().0);
+    HALF_RUNS.locked().push(wake.now().0);
     wake.after_duration(HALF_SECOND);
 }
 
@@ -196,14 +192,15 @@ fn after_duration_is_the_same_instant_at_every_rate() -> Outcome {
     for hz in RATES_HZ {
         let anchor = RateAnchor::at_birth(Rate::whole(hz));
         let mut world = test_world()?;
-        locked(&HALF_RUNS).clear();
+        HALF_RUNS.locked().clear();
         // From the step that starts at 1 s, for one second of steps.
         let first = u64::from(hz);
         for tick in first..=2 * first {
             track_step(&mut world, on(anchor, tick))?;
             world.run(&IN_HALF_A_SECOND)?;
         }
-        let ran: Vec<u64> = locked(&HALF_RUNS)
+        let ran: Vec<u64> = HALF_RUNS
+            .locked()
             .iter()
             .map(|&tick| tick_start(anchor, TickIndex(tick)).0)
             .collect();
@@ -255,7 +252,7 @@ static VARIABLE_RUN_TICKS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At each run, notes its step and asks to be called back 50 ms of simulated time on.
 #[system(module = "track_step")]
 fn variable_wait(mut wake: WakeAt<'_>) {
-    locked(&VARIABLE_RUN_TICKS).push(wake.now().0);
+    VARIABLE_RUN_TICKS.locked().push(wake.now().0);
     wake.after_duration(VARIABLE_WAIT_NS);
 }
 
@@ -277,7 +274,7 @@ fn after_duration_is_exact_in_variable_step() -> Outcome {
         );
         start += duration_ms * NS_PER_MS;
     }
-    assert_eq!(*locked(&VARIABLE_RUN_TICKS), VARIABLE_RUNS);
+    assert_eq!(*VARIABLE_RUN_TICKS.locked(), VARIABLE_RUNS);
     Ok(())
 }
 
@@ -307,7 +304,7 @@ static STEP_FIRST_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 /// At its first run, asks a far step, then a near duration.
 #[system(module = "track_step")]
 fn duration_first(mut wake: WakeAt<'_>) {
-    locked(&DURATION_FIRST_RUNS).push(wake.now().0);
+    DURATION_FIRST_RUNS.locked().push(wake.now().0);
     if wake.now() == TickIndex(0) {
         wake.after(FAR_STEPS);
         wake.after_duration(NEAR_WAIT_NS);
@@ -317,7 +314,7 @@ fn duration_first(mut wake: WakeAt<'_>) {
 /// At its first run, asks a far duration, then a near step.
 #[system(module = "track_step")]
 fn step_first(mut wake: WakeAt<'_>) {
-    locked(&STEP_FIRST_RUNS).push(wake.now().0);
+    STEP_FIRST_RUNS.locked().push(wake.now().0);
     if wake.now() == TickIndex(0) {
         wake.after_duration(FAR_WAIT_NS);
         wake.after(NEAR_STEPS);
@@ -338,8 +335,8 @@ fn a_step_and_a_duration_wake_at_the_first_of_the_two() -> Outcome {
         world.run(&DURATION_FIRST)?;
         world.run(&STEP_FIRST)?;
     }
-    assert_eq!(*locked(&DURATION_FIRST_RUNS), [0, 5]);
-    assert_eq!(*locked(&STEP_FIRST_RUNS), [0, u64::from(NEAR_STEPS)]);
+    assert_eq!(*DURATION_FIRST_RUNS.locked(), [0, 5]);
+    assert_eq!(*STEP_FIRST_RUNS.locked(), [0, u64::from(NEAR_STEPS)]);
     Ok(())
 }
 
@@ -360,7 +357,7 @@ static TURNED_RUNS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 /// Notes the step `wake` runs at in `runs`; at the first step, asks to wait `nanos` from it.
 fn runs_then_waits(wake: &mut WakeAt<'_>, runs: &Mutex<Vec<u64>>, nanos: u64) {
-    locked(runs).push(wake.now().0);
+    runs.locked().push(wake.now().0);
     if wake.now() == TickIndex(0) {
         wake.after_duration(nanos);
     }
@@ -400,7 +397,7 @@ fn a_duration_set_under_a_variable_step_turns_into_a_step_when_the_step_is_fixed
         );
         world.run(&TURNED_WAIT)?;
     }
-    assert_eq!(*locked(&TURNED_RUNS), [0, TURNED_AT]);
+    assert_eq!(*TURNED_RUNS.locked(), [0, TURNED_AT]);
     Ok(())
 }
 
@@ -458,7 +455,7 @@ fn a_duration_set_under_a_fixed_step_is_kept_by_its_instant_when_the_step_turns_
         world.run(&CROSSING_WAIT)?;
         start += CROSSING_STEP_MS * NS_PER_MS;
     }
-    assert_eq!(*locked(&CROSSING_RUNS), [0, CROSSING_AT]);
+    assert_eq!(*CROSSING_RUNS.locked(), [0, CROSSING_AT]);
     Ok(())
 }
 
@@ -493,7 +490,7 @@ const RATE_CHANGES: [(Rate, u64, Rate, u64); 3] = [
 fn a_duration_follows_a_change_of_rate() -> Outcome {
     for (before, change_at, after, expected) in RATE_CHANGES {
         let mut world = test_world()?;
-        locked(&RATE_RUNS).clear();
+        RATE_RUNS.locked().clear();
         let first = RateAnchor::at_birth(before);
         let moved = first.moved_to(TickIndex(change_at), after);
         for tick in 0..=expected + 1 {
@@ -509,7 +506,7 @@ fn a_duration_follows_a_change_of_rate() -> Outcome {
             world.run(&RATE_WAIT)?;
         }
         assert_eq!(
-            *locked(&RATE_RUNS),
+            *RATE_RUNS.locked(),
             [0, expected],
             "{before:?} to {after:?}"
         );
@@ -574,10 +571,10 @@ fn a_fixed_step_after_a_failed_variable_step_turns_the_instants_into_steps() -> 
         );
         world.run(&FAILED_WAIT)?;
     }
-    assert_eq!(*locked(&FAILED_RUNS), [0, AFTER_FAILED_AT]);
+    assert_eq!(*FAILED_RUNS.locked(), [0, AFTER_FAILED_AT]);
 
     let mut world = test_world()?;
-    locked(&FAILED_RUNS).clear();
+    FAILED_RUNS.locked().clear();
     let fixed = RateAnchor::at_birth(NOMINAL_RATE);
     track_step(&mut world, on(fixed, 0))?;
     world.run(&FAILED_WAIT)?;
@@ -594,7 +591,7 @@ fn a_fixed_step_after_a_failed_variable_step_turns_the_instants_into_steps() -> 
         );
         world.run(&FAILED_WAIT)?;
     }
-    assert_eq!(*locked(&FAILED_RUNS), [0, FIXED_AGAIN_AT]);
+    assert_eq!(*FAILED_RUNS.locked(), [0, FIXED_AGAIN_AT]);
     Ok(())
 }
 
@@ -647,6 +644,6 @@ fn a_deadline_back_in_a_prepared_graph_follows_the_change_of_rate() -> Outcome {
             );
         }
     }
-    assert_eq!(*locked(&RETURN_RUNS), [0, RETURN_AT]);
+    assert_eq!(*RETURN_RUNS.locked(), [0, RETURN_AT]);
     Ok(())
 }

@@ -6,10 +6,11 @@
 //! One test in its own process: it sets the observer of the records.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use t3dd_base::ArgValue;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_journal::{
     JournalEntry, JournalGap, RecordObserver, drain, journal, register_current_thread,
     set_record_observer, set_record_subscribers,
@@ -75,7 +76,7 @@ impl RecordObserver for OrderCheck {
             return;
         };
         let instant = entry.instant().0;
-        let mut seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = SEEN.locked();
         let Some(seen) = seen.as_mut() else {
             return;
         };
@@ -133,7 +134,7 @@ fn wait_for(flag: &AtomicU64, value: u64) {
 #[test]
 fn journal_merge_keeps_cross_thread_order() {
     let rounds = usize::try_from(ROUNDS).unwrap_or(usize::MAX);
-    *SEEN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seen {
+    *SEEN.locked() = Some(Seen {
         pairs: (0..PAIRS)
             .map(|_| PairSeen {
                 first: vec![UNSEEN; rounds],
@@ -198,7 +199,7 @@ fn journal_merge_keeps_cross_thread_order() {
         drop(draining_on);
         assert!(joined, "a writer failed");
     });
-    let seen = SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = SEEN.locked();
     let Some(seen) = seen.as_ref() else {
         panic!("the observer kept nothing");
     };

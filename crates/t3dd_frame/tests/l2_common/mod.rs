@@ -12,12 +12,13 @@ pub mod trim;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, held_while};
 use t3dd_tasks::test_support::exclusive_node;
 
+use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
 use t3dd_command::{Registry, ServiceWaker};
@@ -132,10 +133,10 @@ pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static
 fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
     t3dd_base::test_support::within_limit(move || {
         if alone {
-            let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
+            let _alone = REAL_TIME.write_locked();
             body()
         } else {
-            let _beside = REAL_TIME.read().unwrap_or_else(PoisonError::into_inner);
+            let _beside = REAL_TIME.read_locked();
             body()
         }
     })
@@ -260,13 +261,6 @@ pub struct Probe {
     pub sleep_after: AtomicBool,
 }
 
-/// Locks a mutex of the tests, whatever a panicked holder left.
-pub fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 impl Probe {
     /// The count of the steps played by `track`: one read, no lock.
     pub fn count_of(&self, track: TrackId) -> usize {
@@ -279,7 +273,8 @@ impl Probe {
 
     /// The steps played by `track`.
     pub fn steps_of(&self, track: TrackId) -> Vec<u64> {
-        locked(&self.ticks)
+        self.ticks
+            .locked()
             .iter()
             .filter(|(of, _)| *of == track)
             .map(|(_, tick)| *tick)
@@ -294,7 +289,10 @@ fn take_settings(probe: &Probe, lot: &mut TrackLot, first: u64) {
         let Some((delta, at)) = lot.mailbox.pop() else {
             break;
         };
-        locked(&probe.applied).push((lot.track(), delta.version(), at.0.max(first)));
+        probe
+            .applied
+            .locked()
+            .push((lot.track(), delta.version(), at.0.max(first)));
         if let Err(delta) = lot.returns.push(delta) {
             let _ = lot.mailbox.push(delta, at);
             break;
@@ -313,7 +311,7 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         let ticks = lot.plan.ticks;
         if ticks == 0 {
             take_settings(&probe, lot, first);
-            locked(&probe.empty_lots).push((lot.track(), first));
+            probe.empty_lots.locked().push((lot.track(), first));
             return Ok(ExclusiveOutcome::EndRun);
         }
         let Some(slot) = lot.slot.as_ref() else {
@@ -337,14 +335,14 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         {
             panic!("a slot holds every step of its lot");
         }
-        locked(&probe.ticks).push((track, first + u64::from(done)));
-        locked(&probe.versions).push(ctx.version());
+        probe.ticks.locked().push((track, first + u64::from(done)));
+        probe.versions.locked().push(ctx.version());
         let Some(count) = probe.counts.get(usize::from(track.to_raw())) else {
             panic!("a probe counts 16 tracks at most: {track:?}");
         };
         count.fetch_add(1, Ordering::AcqRel);
         if done == 0 {
-            locked(&probe.lots).push(LotSeen {
+            probe.lots.locked().push(LotSeen {
                 track,
                 first,
                 ticks,
@@ -356,7 +354,9 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         if done + 1 < ticks {
             return Ok(ExclusiveOutcome::RepeatStep);
         }
-        if let Some(seen) = locked(&probe.lots)
+        if let Some(seen) = probe
+            .lots
+            .locked()
             .iter_mut()
             .rev()
             .find(|seen| seen.track == track)
@@ -419,7 +419,7 @@ impl ServiceScript {
 
     /// Queues a write for a later lot.
     pub fn write(&self, name: &'static str, value: u64) {
-        locked(&self.writes).push_back((name, value));
+        self.writes.locked().push_back((name, value));
     }
 }
 
@@ -429,8 +429,8 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
     graph_of(scheduler, "test.main_service", move |_, input| {
         held_while(&script.hold);
         let lot = lot(input);
-        locked(&script.lots).push(script.clock.now());
-        let mut settings = locked(&script.settings);
+        script.lots.locked().push(script.clock.now());
+        let mut settings = script.settings.locked();
         // S1: the buffers applied go back to the service.
         while let Some(delta) = lot.returns.pop() {
             settings.give_back(delta);
@@ -451,11 +451,11 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
             script.route_leftovers.fetch_add(1, Ordering::AcqRel);
         }
         // S2: one write, one version, its buffers on the route.
-        let write = locked(&script.writes).pop_front();
+        let write = script.writes.locked().pop_front();
         if let Some((name, value)) = write
             && let Ok(mut version) = settings.write(name, value)
         {
-            locked(&script.versions).push(version.number());
+            script.versions.locked().push(version.number());
             for delta in version.drain() {
                 let target = delta.target();
                 let at = match target {
@@ -474,7 +474,7 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
             settings.give_back_version(version);
         }
         // S6: the deadline of the service.
-        load.due = t3dd_frame::conductor::ServiceDue(locked(&script.dues).pop_front().flatten());
+        load.due = t3dd_frame::conductor::ServiceDue(script.dues.locked().pop_front().flatten());
         // As a node that accepted global commands would: the next lot is a lot of service.
         if script.ask_again.load(Ordering::Acquire) {
             lot.wants_service = true;
@@ -541,12 +541,12 @@ pub struct ImageProbe {
 impl ImageProbe {
     /// The images made.
     pub fn images_count(&self) -> usize {
-        locked(&self.images).len()
+        self.images.locked().len()
     }
 
     /// The buffers of settings its images applied, all told.
     pub fn applied_count(&self) -> u32 {
-        locked(&self.images).iter().map(|image| image.applied).sum()
+        self.images.locked().iter().map(|image| image.applied).sum()
     }
 }
 
@@ -563,7 +563,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
             .map(|slot| (slot.first().0, slot.ticks()))
             .collect();
         let rate_setting = settings::value_of(&image.copies, settings::TrialOutput::RATE);
-        locked(&probe.images).push(ImageSeen {
+        probe.images.locked().push(ImageSeen {
             image: image.image.0,
             spans,
             applied,

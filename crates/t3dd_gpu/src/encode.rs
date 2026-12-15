@@ -2091,6 +2091,7 @@ pub(crate) mod tests {
     use crate::tape::format::{BufferRange, BufferRef, HandleKind, HandleWord};
     use crate::tape::recorder::{PassHeader, PassRegion};
 
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_tasks::SchedulerConfig;
     use t3dd_topology::test_support::one_level_machine;
 
@@ -3593,10 +3594,7 @@ pub(crate) mod tests {
                 skipped,
                 fill_on(&device, QueueRole::Main, next, 50),
             ];
-            passes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            passes.locked().clear();
             run_waiting(
                 &device,
                 &mut images,
@@ -3604,9 +3602,7 @@ pub(crate) mod tests {
                 &[(QueueRole::Main, QueueRole::Compute)],
             );
             assert_eq!(
-                *passes
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                *passes.locked(),
                 [50],
                 "the cut moves to the next tape of the queue that waits"
             );
@@ -3645,10 +3641,7 @@ pub(crate) mod tests {
             .unwrap_or_else(|| panic!("the read given back"));
         let faulty = || device.image.skipped()[SkipReason::Faulty.rank()];
         let before = faulty();
-        passes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        passes.locked().clear();
         let copy = tape_on(&device, QueueRole::Main, COPY_PASS, |pass| {
             pass.copy_buffer(&crate::tape::format::BufferCopy {
                 from: word_of(first),
@@ -3674,9 +3667,7 @@ pub(crate) mod tests {
         );
         assert_eq!(faulty(), before + 1, "the read skipped and said");
         assert_eq!(
-            *passes
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            *passes.locked(),
             [COPY_PASS],
             "the mark moves to the rank 0 of the next block of the queue"
         );

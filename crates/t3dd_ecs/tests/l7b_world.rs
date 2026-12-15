@@ -22,8 +22,9 @@ mod page_rules;
 mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::query::QueryState;
@@ -206,7 +207,7 @@ struct Records {
 
 impl StructureObserver for Records {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
-        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.locked();
         seen.extend(records.iter().map(|record| {
             let name = record.key().map(|key| self.types.name_of(key));
             (record.kind(), name, record.entity())
@@ -216,7 +217,7 @@ impl StructureObserver for Records {
 
 /// What a log shared with the test holds since the last call, taken.
 fn taken<T>(log: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
-    core::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
+    core::mem::take(&mut *log.locked())
 }
 
 /// A world of `types`, of chunks of a page, with `observer`, one lane and one writer.
@@ -359,10 +360,7 @@ impl StructureObserver for Moves {
 
     fn moved(&mut self, _world: &World, entities: &[EntityHandle]) {
         assert!(!entities.is_empty());
-        self.moved
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(entities);
+        self.moved.locked().extend_from_slice(entities);
     }
 }
 

@@ -10,9 +10,10 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::EngineError;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_ecs::settings::EcsSpatialSettings;
 use t3dd_ecs::spatial::PropagationCosts;
@@ -113,14 +114,10 @@ impl TopologyFollow {
     /// main track, which the work raised asks; a measure in flight on the topology before is
     /// dropped at its end.
     pub(crate) fn topology_changed(&self, topology: CpuTopology) {
-        *self
-            .shared
-            .topology
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = topology;
+        *self.shared.topology.locked() = topology;
         // The measure the process kept was made on the topology before: replaced, never given
         // again.
-        *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *MEASURED.locked() = None;
         self.shared.due.store(true, Ordering::SeqCst);
         self.shared.board.raise(ModuleDemand::WORK);
     }
@@ -181,14 +178,9 @@ impl PropagationMeasure {
     /// The measure the process keeps for this machine, these chunks and this placement, if any.
     fn kept(&self) -> Option<PropagationCosts> {
         let inputs = &self.shared.inputs;
-        let topology = self
-            .shared
-            .topology
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let topology = self.shared.topology.locked();
         MEASURED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .filter(|kept| {
                 kept.topology.same_machine(&topology)
@@ -300,11 +292,7 @@ fn measure_body(shared: &MeasureShared) {
         handed: false,
     };
     let _zone = t3dd_profiling::cpu_zone!("engine measure of the propagation");
-    let topology = shared
-        .topology
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let topology = shared.topology.locked().clone();
     let inputs = &shared.inputs;
     // The frame workers and the wake are the conductor's to complete: it reads them when it takes
     // the measure.
@@ -319,7 +307,7 @@ fn measure_body(shared: &MeasureShared) {
         Ok(costs) => {
             #[cfg(test)]
             MEASURES.fetch_add(1, Ordering::SeqCst);
-            *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = Some(Measured {
+            *MEASURED.locked() = Some(Measured {
                 topology,
                 chunks: ChunkShape::of(&inputs.rules),
                 spatial: inputs.spatial,
@@ -341,16 +329,12 @@ fn measure_body(shared: &MeasureShared) {
 impl PropagationMeasure {
     /// For the tests: the topology the next measure is made on.
     pub(crate) fn topology(&self) -> CpuTopology {
-        self.shared
-            .topology
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.shared.topology.locked().clone()
     }
 }
 
 /// For the tests: the process forgets its measure, as a process that never measured.
 #[cfg(test)]
 pub(crate) fn forget_measure() {
-    *MEASURED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *MEASURED.locked() = None;
 }

@@ -7,7 +7,7 @@ and a small file that tells a tool how to reach the host.
 
 ## Switching it on and off
 
-`link` is a module like any other (see [Modules](modules.md)). A new project takes it, marked
+`link` is a module like any other (see [Modules](../engine-core/modules.md)). A new project takes it, marked
 `test`:
 
 - in a host of development (the editor, the examples, a game launched in development), it is
@@ -32,7 +32,7 @@ again.
 The entry point serves every connection on **one thread**, `t3dd-link`, listed by
 `task.thread.list` with the role `dedicated:service`. Its class and its
 stack are the settings `task.dedicated_class.link` and `task.stack_bytes.dedicated.link` (see
-[The scheduler](scheduler.md)). At rest the thread sleeps in the wait of the system: a host
+[The scheduler](../scheduler/scheduler.md)). At rest the thread sleeps in the wait of the system: a host
 nobody talks to pays nothing per image. When answers wait for a client, the frame rings the
 thread once, by one call to the system, without a lock and without an allocation. The queue
 the link reads carries the answers of its connections only: a window of the program that calls
@@ -114,7 +114,7 @@ starts the entry point.
 ## Settings
 
 The settings `link.*` are listed, with their defaults and their bounds, in the reference of the
-settings (see [Settings](settings.md)). The module reads them all when it starts. While it runs,
+settings (see [Settings](../settings/settings.md)). The module reads them all when it starts. While it runs,
 most of them take effect without switching it off, each at its next use:
 
 | Setting | Takes effect |

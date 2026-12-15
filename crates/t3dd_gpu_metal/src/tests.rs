@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
@@ -1403,9 +1404,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         panic!("the object is a heap");
     };
     // A placement in progress, held in the lock of the placer by this thread.
-    let placing = creator
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let placing = creator.locked();
     let (said, heard) = std::sync::mpsc::channel();
     let released = std::thread::scope(|scope| {
         scope.spawn(|| {
