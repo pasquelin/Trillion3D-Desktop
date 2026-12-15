@@ -777,12 +777,13 @@ A project that lacks its link to the maths library of Trillion3D (the loops of
 failure to read the dependencies fails it.
 
 With `locks_only`, the check reads the lock of each project alone, and builds nothing: Cargo
-reads its dependencies with `--locked`, offline first, then once more with the network if
-that fails, since offline Cargo only knows the packages already downloaded. A lock that no
-longer matches its manifests, as when a crate of the engine a bench builds gains a
+resolves the project again with `cargo update --workspace --locked`, which reads the index of
+the registry only, downloads no package and writes nothing; offline first, then once more
+with the network if that fails, since offline Cargo only knows what it already holds. A lock
+that no longer matches its manifests, as when a crate of the engine a bench builds gains a
 dependency, fails its project, with the command that writes it again from the root:
-`cargo update --workspace --offline --manifest-path bench/<project>/Cargo.toml`, which adds
-only what is missing. A project without its link to the maths library of Trillion3D is
+`cargo update --workspace --manifest-path bench/<project>/Cargo.toml`, which adds only what
+is missing and keeps every other version. A project without its link to the maths library of Trillion3D is
 reported not verified, as in the whole check. It needs no `cargo-deny`, and it is the
 default step `bench-locks` of `tools/check.sh` and of the CI.
 

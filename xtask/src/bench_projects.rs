@@ -33,7 +33,7 @@ use syn::visit::{self, Visit};
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
 use crate::process::{self, say};
-use crate::workspace::{MANIFEST, METADATA_FORMAT_VERSION};
+use crate::workspace::MANIFEST;
 
 /// The library of the machine side, a folder of [`BENCH_FOLDER`]: a member of the workspace,
 /// checked by its steps.
@@ -319,7 +319,7 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
 }
 
 /// Checks the lock of the project in the folder `project`, relative to `root`, alone
-/// ([`Part::Locks`]): verified when Cargo reads its dependencies with `--locked`; not verified,
+/// ([`Part::Locks`]): verified when Cargo resolves its workspace with `--locked`; not verified,
 /// without failing, when it lacks its link to a library of [`BENCH_LICENCE_EXCLUSIONS`], which
 /// the command of its bench makes at its launch; failed otherwise, a stale lock named with the
 /// command that writes it again.
@@ -345,7 +345,7 @@ fn check_lock(root: &Path, project: &Path) -> Result<Outcome> {
 /// What the reading of the lock of a project gave.
 #[derive(Debug, PartialEq, Eq)]
 enum LockState {
-    /// Cargo reads its dependencies with `--locked`: the lock matches its manifests.
+    /// Cargo resolves its workspace with `--locked`: the lock matches its manifests.
     Fresh,
     /// The link to this library of [`BENCH_LICENCE_EXCLUSIONS`] is missing: not read.
     Unlinked(&'static str),
@@ -359,41 +359,61 @@ fn unlinked(name: &str) -> String {
 }
 
 /// Reads the lock of the project in `project` (relative to the root), in `folder`, whose manifest
-/// names `excluded` of [`BENCH_LICENCE_EXCLUSIONS`]: `cargo metadata --locked`, first offline,
-/// then, only when that fails, with the network. Offline, Cargo keeps to the packages already
-/// downloaded and may resolve otherwise than online (cargo-metadata(1), `--offline`): a machine
-/// whose cache lacks a package of a bench, as the CI's, which holds those of the workspace,
-/// would read a fresh lock as stale. A project whose link to `excluded` is missing is not read.
+/// names `excluded` of [`BENCH_LICENCE_EXCLUSIONS`]: Cargo resolves its workspace again with
+/// `cargo update --workspace --locked`, first offline, then, only when that fails, with the
+/// network. The resolution reads the index alone, never downloads a package, and writes nothing:
+/// `--locked` refuses any change to the lock. Offline, Cargo keeps to what it already holds and
+/// may resolve otherwise than online (cargo-update(1), `--offline`): a machine whose cache lacks
+/// an entry of the index a bench needs, as a cold cache of the CI, would read a fresh lock as
+/// stale. A lock the offline reading finds stale stays said stale when the reading with the
+/// network fails for another reason, which is said beside it. A project whose link to
+/// `excluded` is missing is not read.
 fn lock_state(project: &Path, folder: &Path, excluded: Option<&'static str>) -> Result<LockState> {
     if let Some(name) = excluded.filter(|name| !folder.join(name).join(MANIFEST).is_file()) {
         return Ok(LockState::Unlinked(name));
     }
-    let offline = read_locked(folder, true)?;
+    let offline = resolve_locked(folder, true)?;
     if offline.status.success() {
         return Ok(LockState::Fresh);
     }
-    let online = read_locked(folder, false)?;
+    let online = resolve_locked(folder, false)?;
     if online.status.success() {
         return Ok(LockState::Fresh);
     }
-    let message = String::from_utf8_lossy(&online.stderr);
-    Ok(LockState::Refused(if message.contains(STALE_LOCK_SIGN) {
-        format!(
-            "stale lock {}: write it again, from the root, with `cargo update --workspace \
-             --offline --manifest-path {}` (only what is missing is added)",
-            project.join(LOCK_FILE).display(),
-            project.join(MANIFEST).display()
-        )
-    } else {
-        format!("dependencies: {}", message.trim())
-    }))
+    Ok(LockState::Refused(lock_refusal(
+        project,
+        &String::from_utf8_lossy(&offline.stderr),
+        &String::from_utf8_lossy(&online.stderr),
+    )))
 }
 
-/// `cargo metadata --locked` in `folder`, `--offline` when `offline`: what Cargo said.
-fn read_locked(folder: &Path, offline: bool) -> Result<Output> {
+/// Why the lock of the project in `project` (relative to the root) is refused, from what Cargo
+/// said offline and online: a stale lock, named with the command that writes it again, when
+/// either reading says so (with what the reading with the network said, when only the offline one
+/// found it stale); otherwise what the reading with the network said.
+fn lock_refusal(project: &Path, said_offline: &str, said_online: &str) -> String {
+    let stale = format!(
+        "stale lock {}: write it again, from the root, with `cargo update --workspace \
+         --manifest-path {}` (only what is missing is added)",
+        project.join(LOCK_FILE).display(),
+        project.join(MANIFEST).display()
+    );
+    if said_online.contains(STALE_LOCK_SIGN) {
+        stale
+    } else if said_offline.contains(STALE_LOCK_SIGN) {
+        format!(
+            "{stale}; the reading with the network failed too: {}",
+            said_online.trim()
+        )
+    } else {
+        format!("dependencies: {}", said_online.trim())
+    }
+}
+
+/// `cargo update --workspace --locked` in `folder`, `--offline` when `offline`: what Cargo said.
+fn resolve_locked(folder: &Path, offline: bool) -> Result<Output> {
     let mut reading = process::cargo();
-    reading.args(["metadata", "--locked", "--format-version"]);
-    reading.arg(METADATA_FORMAT_VERSION);
+    reading.args(["update", "--workspace", "--locked"]);
     if offline {
         reading.arg("--offline");
     }
@@ -402,7 +422,7 @@ fn read_locked(folder: &Path, offline: bool) -> Result<Output> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .output()
-        .map_err(Error::io("run cargo metadata in", folder))
+        .map_err(Error::io("run cargo update in", folder))
 }
 
 /// What `dev.bench.run` holds of a bench of `bench/` (a folder of its own whose program runs
@@ -1494,13 +1514,11 @@ mod tests {
             &mut |rank, total, verdict| done.push((rank, total, verdict)),
         )?;
         let stale = Path::new(BENCH_FOLDER).join("stale");
-        assert_eq!(report.verified, ["bench/fresh"]);
+        let shown = |name: &str| Path::new(BENCH_FOLDER).join(name).display().to_string();
+        assert_eq!(report.verified, [shown("fresh")]);
         assert_eq!(
             report.unverified,
-            [(
-                "bench/unlinked".to_owned(),
-                "no link to trillion3d-math".to_owned()
-            )]
+            [(shown("unlinked"), "no link to trillion3d-math".to_owned())]
         );
         let [(project, why)] = report.failed.as_slice() else {
             panic!("expected one failure, got {:?}", report.failed);
@@ -1509,7 +1527,7 @@ mod tests {
         assert!(
             why.starts_with(&format!("stale lock {}", stale.join(LOCK_FILE).display()))
                 && why.contains(&format!(
-                    "cargo update --workspace --offline --manifest-path {}",
+                    "cargo update --workspace --manifest-path {}",
                     stale.join(MANIFEST).display()
                 )),
             "{why}"
@@ -1526,6 +1544,36 @@ mod tests {
         assert!(!root.path().join(CHECK_TARGET).exists());
         assert!(report.outcome().is_err());
         Ok(())
+    }
+
+    /// A lock found stale offline stays said stale, with its command, when the reading with the
+    /// network fails for another reason, which is kept beside it; a failure that is no stale
+    /// lock is said as Cargo said it.
+    #[test]
+    fn a_stale_lock_is_said_whatever_the_network_gives() {
+        let project = Path::new(BENCH_FOLDER).join("p");
+        let stale = format!("error: cannot update the lock file because {STALE_LOCK_SIGN}");
+        let unreachable = "error: failed to reach the registry";
+        let command = format!(
+            "cargo update --workspace --manifest-path {}",
+            project.join(MANIFEST).display()
+        );
+        let both = lock_refusal(&project, &stale, &stale);
+        assert!(
+            both.starts_with("stale lock") && both.contains(&command),
+            "{both}"
+        );
+        let offline_only = lock_refusal(&project, &stale, unreachable);
+        assert!(
+            offline_only.starts_with("stale lock")
+                && offline_only.contains(&command)
+                && offline_only.ends_with(unreachable),
+            "{offline_only}"
+        );
+        assert_eq!(
+            lock_refusal(&project, unreachable, unreachable),
+            format!("dependencies: {unreachable}")
+        );
     }
 
     #[test]
