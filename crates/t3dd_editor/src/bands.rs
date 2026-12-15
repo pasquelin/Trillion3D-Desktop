@@ -196,7 +196,8 @@ impl Band {
         }
     }
 
-    /// Draws the band `band` of `split`: its ground, then each mark of `sketch` that reaches it,
+    /// Draws the band `band` of `split`: its ground (under the tint of the floor), then each mark
+    /// of `sketch` that reaches it,
     /// in their order. Its buffers made to hold it first: they allocate only past their storage.
     fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
         // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
@@ -208,8 +209,8 @@ impl Band {
         }
         let rows = split.band(band);
         let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
-        target.ground();
         let (marks, floor) = sketch.of_band(band);
+        target.ground(floor);
         for mark in marks {
             mark.draw(&mut target, floor);
         }
