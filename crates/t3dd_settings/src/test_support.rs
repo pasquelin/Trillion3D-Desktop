@@ -7,7 +7,8 @@
 //! of the sets of a crate, the facts of a synthetic machine, the waits of a reload a lot said, the
 //! rows of `setting.pending.list`, a list of notes long enough to meet a cap of lists, a path
 //! of the project, the settings service of a registry of the tests (reglages.md amendment
-//! 43), a chain of derived defaults under a check, and the entry that swaps in a project file.
+//! 43), a chain of derived defaults under a check, the entry that swaps in a project file, and
+//! the frees a measure of the allocations counted (`frees_counted`, reglages.md amendment 67).
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::{ContentHash, NameId, intern};

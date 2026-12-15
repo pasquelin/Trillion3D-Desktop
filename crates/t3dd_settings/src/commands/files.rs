@@ -9,8 +9,7 @@
 //! of the moment); the job reads the files and answers. A call that reads no file answers at
 //! S2, from its preparation, without a job.
 
-use t3dd_base::NO_MODULES;
-use t3dd_base::{HostProfile, NameKey};
+use t3dd_base::{HostProfile, NO_MODULES, NameKey};
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobStep, Prepared, StoragePath,
     published,
