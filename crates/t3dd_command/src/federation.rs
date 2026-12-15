@@ -1036,9 +1036,9 @@ impl Registry {
                         source: SourceId::from_word(case.source.load(Ordering::Relaxed)),
                         seq: case.seq.load(Ordering::Relaxed),
                     };
-                    let track = TrackId::from_raw(
-                        u16::try_from(case.track.load(Ordering::Relaxed)).unwrap_or(u16::MAX),
-                    );
+                    let track = TrackId::from_raw(t3dd_base::saturated_u16(
+                        case.track.load(Ordering::Relaxed),
+                    ));
                     self.publish_job_progress(job, (invocation, track), permille, stage);
                 }
                 Mark::End(job) => {

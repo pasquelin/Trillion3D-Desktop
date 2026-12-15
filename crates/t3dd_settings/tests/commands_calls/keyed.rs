@@ -314,7 +314,7 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
     let past = SettingValue::Unsigned(u64::from(*LaneSettings::WEIGHT_RANGE.end()) + 1);
     // A rank past the choices of the pace: as many as it has variants.
     let past_choices =
-        SettingValue::Choice(u16::try_from(Pace::TYPE_DESC.variants.len()).unwrap_or(u16::MAX));
+        SettingValue::Choice(t3dd_base::saturated_u16(Pace::TYPE_DESC.variants.len()));
     let refusals = [
         (
             &LANE_SET,

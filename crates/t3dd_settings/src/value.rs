@@ -550,7 +550,7 @@ impl PackedKey {
             digits[at] = byte;
         }
         Self {
-            len: u8::try_from(text.len()).unwrap_or(u8::MAX),
+            len: t3dd_base::saturated_u8(text.len()),
             digits,
         }
     }
