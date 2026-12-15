@@ -249,6 +249,8 @@ pub(crate) struct PipelineShared {
     queue: BoundedQueue<Box<Creation>>,
     /// The works that create, running.
     running: AtomicU32,
+    /// Those of them in a call of the driver now: the others are free to take a creation.
+    calling: AtomicU32,
     /// The works that create at most (`gpu.pipeline.creation_works`).
     works: u32,
     /// Who posts them.
@@ -296,9 +298,11 @@ impl Pipelines {
     ) -> Result<Self, GpuError> {
         let works = options.creation_works()?.get();
         let ends_per_watcher = options.ends_per_watcher()?;
-        options.cache.keep()?;
-        options.cache.set_max_bytes()?;
+        // The settings of the cache are read only when it is on: a cache off reads none of them.
         let loaded = if options.cache_folder.is_some() {
+            options.cache.keep()?;
+            options.cache.set_max_bytes()?;
+            options.cache.orphan_age()?;
             backend.load_pipeline_cache(&identity, &options.cache)
         } else {
             CacheLoad::Off
@@ -317,6 +321,7 @@ impl Pipelines {
                 table: PipelineTable::new(capacity)?,
                 queue: BoundedQueue::new(slots),
                 running: AtomicU32::new(0),
+                calling: AtomicU32::new(0),
                 works,
                 poster: Mutex::new(Poster::Unarmed),
                 refusal_said: AtomicBool::new(false),
@@ -339,15 +344,20 @@ impl Pipelines {
     }
 }
 
-impl Drop for Pipelines {
-    /// Closes the pipelines as the device ends, on the thread it ends on (its watcher's, never a
-    /// worker of the image): the creation running ends first (the close takes the lock of the
-    /// cache it holds), the cache is written when a creation made a pipeline since its last
-    /// writing, and every creation still asked is refused; no work reaches the realization after.
-    fn drop(&mut self) {
+impl Pipelines {
+    /// Closes the pipelines as the device ends, first of all its parts (`impl Drop for
+    /// GpuDevice`), on the thread it ends on (its watcher's, never a worker of the image): the
+    /// creation running ends first (the close takes the lock of the cache it holds), the cache is
+    /// written when a creation made a pipeline since its last writing, and every creation still
+    /// asked is refused; no work reaches the realization nor any part of the device after. Once:
+    /// a second call does nothing.
+    pub(crate) fn close(&self) {
         let shared = &self.shared;
         let guard = shared.cache_alone();
-        shared.closed.store(true, Ordering::Release);
+        if shared.closed.swap(true, Ordering::AcqRel) {
+            drop(guard);
+            return;
+        }
         if shared.cache_to_write() {
             shared.write_cache_held();
         }
@@ -513,16 +523,20 @@ impl PipelineShared {
             return CreationStep::Empty;
         };
         *running = Some(creation.id);
+        self.calling.fetch_add(1, Ordering::AcqRel);
         let started = self.clock.now();
         let made = creation.make(backend.as_ref());
+        self.calling.fetch_sub(1, Ordering::AcqRel);
         drop(backend);
         drop(guard);
         let took = self.clock.now().saturating_since(started);
         if made.is_ok() {
             self.cache.dirty.store(true, Ordering::Release);
         }
-        self.finish(creation.id, made, Some(took));
+        self.table.end(creation.id, made, Some(took));
+        // Ended in the table: a panic of what follows fails no pipeline made.
         *running = None;
+        self.ends.tell(creation.id);
         // The bytes of its artifacts are given back here, on the worker of service.
         drop(creation);
         CreationStep::Ran
@@ -557,13 +571,18 @@ impl PipelineShared {
             .saturating_sub(1)
     }
 
-    /// A place of a work taken, while one is free and fewer works run than creations wait: never
-    /// a work posted for nothing.
+    /// A place of a work taken, while one is free and fewer works are free (running, not in a call
+    /// of the driver) than creations wait: a creation asked while the others are in their calls
+    /// gets a work of its own at once (constat 1 of the second round of the review), and never a
+    /// work posted for nothing. The count of the calls is read apart: at worst a work too many,
+    /// which finds nothing and leaves.
     fn enter(&self) -> bool {
         let waiting = u32::try_from(self.queue.len()).unwrap_or(u32::MAX);
+        let calling = self.calling.load(Ordering::Acquire);
         self.running
             .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
-                (running < self.works.min(waiting)).then_some(running + 1)
+                (running < self.works && running.saturating_sub(calling) < waiting)
+                    .then_some(running + 1)
             })
             .is_ok()
     }
@@ -581,10 +600,15 @@ impl PipelineShared {
                 Poster::Module(opener) => match opener
                     .spawn_background(Box::new(CreationWork::new(self)), self.creation_traits())
                 {
-                    Ok(_) => true,
+                    Ok(_) => {
+                        // Posted again: a later refusal is a new one, said again.
+                        self.refusal_said.store(false, Ordering::Release);
+                        true
+                    }
                     Err(error) => {
-                        // Said once per loading: past `module.background_per_module` works of the
-                        // module, every post until a work ends is refused alike.
+                        // Said once until a post succeeds or a work ends: past
+                        // `module.background_per_module` works of the module, every post until
+                        // then is refused alike.
                         if !self.refusal_said.swap(true, Ordering::AcqRel) {
                             journal!(
                                 warn,
@@ -619,6 +643,8 @@ impl PipelineShared {
     /// the cache written in the background once the creations asked before the end of the loading
     /// are made.
     pub(crate) fn after_work(self: &Arc<Self>) {
+        // A work ended: a refusal of a post is a new one, said again.
+        self.refusal_said.store(false, Ordering::Release);
         self.post_works();
         if self.queue.is_empty()
             && self.running.load(Ordering::Acquire) == 0
@@ -842,9 +868,9 @@ impl GpuDevice {
         self.pipelines.shared.table.check_ready(id)
     }
 
-    /// What the pipeline `id` reads of the indices of resources (G-S2): a copy, off the image
-    /// (the compilation of a shape of the graph of rendering). `gpu.stale_handle` for a handle no
-    /// slot holds.
+    /// What the pipeline `id` reads of the indices of resources (G-S2): shared, without a copy nor
+    /// an allocation, off the image (the compilation of a shape of the graph of rendering).
+    /// `gpu.stale_handle` for a handle no slot holds.
     ///
     /// # Errors
     ///
@@ -975,6 +1001,26 @@ impl GpuDevice {
     /// of the work that wrote it.
     pub(crate) fn resume_pipeline_creation(&self) {
         self.pipelines.shared.after_work();
+    }
+}
+
+/// For the tests: a step run at the close of a device.
+#[cfg(test)]
+type CloseStep = Box<dyn FnOnce(&GpuDevice)>;
+
+#[cfg(test)]
+thread_local! {
+    /// For the tests: what the drop of a device runs once its pipelines are closed, every other
+    /// part of it still there.
+    pub(crate) static AT_DEVICE_CLOSE: core::cell::Cell<Option<CloseStep>> =
+        const { core::cell::Cell::new(None) };
+}
+
+/// For the tests: runs the step a test set at the close of a device, once.
+#[cfg(test)]
+pub(crate) fn at_device_close(device: &GpuDevice) {
+    if let Some(step) = AT_DEVICE_CLOSE.with(core::cell::Cell::take) {
+        step(device);
     }
 }
 

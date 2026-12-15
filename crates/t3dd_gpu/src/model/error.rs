@@ -629,6 +629,11 @@ impl fmt::Display for GpuError {
                 not_turned_on,
             } => {
                 write!(f, "{code}: the artifact {artifact} needs")?;
+                if absent.is_empty() && not_turned_on.is_empty() {
+                    return f.write_str(
+                        " what the device has not turned on, without naming it; read the needs of its table",
+                    );
+                }
                 if !absent.is_empty() {
                     write!(f, " [{absent}], which the device does not carry")?;
                 }
@@ -808,6 +813,15 @@ mod tests {
         assert_eq!(
             rank.to_string(),
             "gpu.adapter_not_found: no adapter rank:4; read the adapters again and choose one of the list"
+        );
+        let none_named = GpuError::ArtifactNeedsUnsupported {
+            artifact: 3,
+            absent: PathSet::EMPTY,
+            not_turned_on: PathSet::EMPTY,
+        };
+        assert_eq!(
+            none_named.to_string(),
+            "gpu.artifact_needs_unsupported: the artifact 3 needs what the device has not turned on, without naming it; read the needs of its table"
         );
         let absent_only = GpuError::ArtifactNeedsUnsupported {
             artifact: 1,

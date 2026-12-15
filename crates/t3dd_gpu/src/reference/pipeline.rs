@@ -161,6 +161,7 @@ impl ReferencePipelines {
         };
         let max_bytes = settings.write_limit()?;
         let keep = settings.keep()?.get();
+        let orphan_age = settings.orphan_age()?;
         // Counted and built under one hold of the lock: refused bytes are never built.
         let content = {
             let kept = self.kept();
@@ -176,8 +177,10 @@ impl ReferencePipelines {
             }
             kept.cache_bytes()
         };
-        write_cache(folder, identity, &content, keep).map_err(|_| GpuError::NativeRefused {
-            object: "the file of the cache of pipelines",
+        write_cache(folder, identity, &content, keep, orphan_age).map_err(|_| {
+            GpuError::NativeRefused {
+                object: "the file of the cache of pipelines",
+            }
         })
     }
 }

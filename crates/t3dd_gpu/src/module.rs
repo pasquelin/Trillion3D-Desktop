@@ -1002,9 +1002,11 @@ impl RunningModule for Running {
         }
     }
 
-    fn background_done(&mut self, _done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
+    fn background_done(&mut self, done: BackgroundDone, _ctx: &mut ServiceContext<'_>) {
         // Its works are the creations of pipelines and the writing of their cache: the end of one
-        // may let the creations held by a writing go on.
+        // may let the creations held by a writing go on. The end is let go first: a work that
+        // creates gives its place back as it drops, before the works are posted again.
+        drop(done);
         if let Some(device) = self.live.as_ref().and_then(|live| live.device.as_ref()) {
             device.resume_pipeline_creation();
         }

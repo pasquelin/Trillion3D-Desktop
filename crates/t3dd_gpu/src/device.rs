@@ -351,6 +351,17 @@ impl GpuDevice {
     }
 }
 
+impl Drop for GpuDevice {
+    /// Closes its pipelines before any of its parts drops (constat 2 of the second round of the
+    /// review of `gpu-L6`): the creation running ends while the objects, the tapes, the image, the
+    /// background work and the watcher are all there, and no creation runs after.
+    fn drop(&mut self) {
+        self.pipelines.close();
+        #[cfg(test)]
+        crate::pipeline::at_device_close(self);
+    }
+}
+
 impl core::fmt::Debug for GpuDevice {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("GpuDevice")

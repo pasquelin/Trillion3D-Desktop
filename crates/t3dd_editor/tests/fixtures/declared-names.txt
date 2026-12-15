@@ -726,6 +726,7 @@ setting gpu.pipeline_cache.enable
 setting gpu.pipeline_cache.folder
 setting gpu.pipeline_cache.keep_identities
 setting gpu.pipeline_cache.max_bytes
+setting gpu.pipeline_cache.orphan_age_s
 setting gpu.pools.background
 setting gpu.pools.image_cases
 setting gpu.pools.max_growth_factor

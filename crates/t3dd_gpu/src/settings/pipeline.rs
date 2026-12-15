@@ -34,6 +34,12 @@ pub(crate) const KEEP_IDENTITIES_HIGHEST: u32 = 64;
 pub(crate) const CACHE_BYTES_LOWEST: u64 = 1 << 20;
 /// Setting bound (gpu.pipeline_cache.max_bytes): `standard:` 16 GiB, the design's highest bound.
 pub(crate) const CACHE_BYTES_HIGHEST: u64 = 16 << 30;
+/// Setting bound (gpu.pipeline_cache.orphan_age_s): `reasoning:` a minute, past any writing of a
+/// cache in progress.
+pub(crate) const ORPHAN_AGE_S_LOWEST: u32 = 60;
+/// Setting bound (gpu.pipeline_cache.orphan_age_s): `reasoning:` a week, past which a temporary is
+/// an orphan whatever the machine.
+pub(crate) const ORPHAN_AGE_S_HIGHEST: u32 = 604_800;
 /// Setting default (gpu.pipeline_cache.max_bytes): `reasoning:` a cache grows only by what a
 /// loading adds: twice the size of the last cache written, within the bounds.
 pub const CACHE_BYTES_GROWTH: u64 = 2;
@@ -84,14 +90,24 @@ pub struct GpuPipelineCacheSettings {
               sources = "project, platform, user, session", writer = player)]
     pub keep_identities: u32,
 
-    /// The largest cache read or written. Empty: a cache read is bounded by the rule, twice the
-    /// size of the last cache written, within the bounds; a cache written by the highest bound
-    /// alone, so that it grows with each loading.
+    /// The largest cache read or written. Empty: a cache written is bounded by the highest bound
+    /// alone, so that it grows with each loading; a cache read by the rule, twice the size of its
+    /// file within the bounds, which refuses a header that announces more than its file holds (a
+    /// content changed is refused by its hash).
     #[reflect(range(CACHE_BYTES_LOWEST..=CACHE_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = None, machine = none,
               origin = "reasoning: a cache grows only by what a loading adds; empty is the rule on the last cache written",
               sources = "project, platform, user, session", writer = player)]
     pub max_bytes: Option<u64>,
+
+    /// The age past which a temporary file of a writing of the cache that never ended (a process
+    /// stopped in the middle) is removed by the next writing; a younger one may be another
+    /// process's writing in progress, and is left.
+    #[reflect(range(ORPHAN_AGE_S_LOWEST..=ORPHAN_AGE_S_HIGHEST), unit = "s")]
+    #[setting(default = 3_600, machine = none,
+              origin = "reasoning: an hour, far past the longest writing of a cache (a few seconds for gigabytes), so that a writing in progress of another process is never taken for an orphan",
+              sources = "project, platform, user, session", writer = player)]
+    pub orphan_age_s: u32,
 
     /// The folder of the cache, under the folder of cache of the person (`os.user_cache_dir`).
     /// Empty: the rule, `t3dd/pipelines/<the name of the program>`, so that two programs never
@@ -153,10 +169,12 @@ impl GpuPipelineCacheSettings {
             .transpose()
     }
 
-    /// The largest cache **read** when the last one written held `last` bytes: the value set,
-    /// checked; empty, the rule (twice the last cache written, within the bounds). The rule bounds
-    /// the reading alone (gpu.md amendment 69 line 5 (e)): a file grown on disk past what a
-    /// loading adds is refused.
+    /// The largest cache **read** when the file of the cache holds `last` bytes past its header:
+    /// the value set, checked; empty, the rule (twice that size, within the bounds). Read on the
+    /// file itself, the rule never refuses a file grown on disk (its content is guarded by its
+    /// BLAKE3 hash: a file changed is `corrupt`); what it guards is a header that announces more
+    /// than its file holds, refused before a buffer of that size is asked (gpu.md amendment 69
+    /// line 5 (e)).
     ///
     /// # Errors
     ///
@@ -176,6 +194,20 @@ impl GpuPipelineCacheSettings {
     /// `gpu.setting_out_of_range` for a value set outside its range.
     pub fn write_limit(&self) -> Result<u64, GpuError> {
         Ok(self.set_max_bytes()?.unwrap_or(CACHE_BYTES_HIGHEST))
+    }
+
+    /// The age past which a temporary file of a writing is an orphan, checked.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub fn orphan_age(&self) -> Result<core::time::Duration, GpuError> {
+        let seconds = within(
+            Self::ORPHAN_AGE_S,
+            Self::ORPHAN_AGE_S_RANGE,
+            self.orphan_age_s,
+        )?;
+        Ok(core::time::Duration::from_secs(u64::from(seconds)))
     }
 
     /// The identities kept, checked.

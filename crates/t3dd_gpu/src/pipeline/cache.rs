@@ -23,6 +23,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
@@ -266,6 +267,7 @@ pub fn write_cache(
     identity: &DriverIdentity,
     content: &[u8],
     keep: u32,
+    orphan_age: Duration,
 ) -> io::Result<u64> {
     fs::create_dir_all(folder)?;
     let file = cache_file(folder, identity);
@@ -282,7 +284,7 @@ pub fn write_cache(
         drop(fs::remove_file(&temporary));
         return Err(error);
     }
-    remove_past(folder, &file, keep);
+    remove_past(folder, &file, keep, orphan_age);
     Ok(u64::try_from(HEADER_BYTES + content.len()).unwrap_or(u64::MAX))
 }
 
@@ -299,23 +301,31 @@ pub fn written_bytes(folder: &Path, identity: &DriverIdentity) -> u64 {
 }
 
 /// Keeps, in `folder`, the file `written` and the `keep` − 1 other files of cache most recently
-/// written, and removes the others, and the temporaries a writing stopped before its end left
-/// (this writing renamed its own already); a file the system refuses to remove is left for the
-/// next writing.
-fn remove_past(folder: &Path, written: &Path, keep: u32) {
+/// written, and removes the others, and the temporaries older than `orphan_age`, which a writing
+/// stopped before its end left (a younger one may be a writing of another process in progress;
+/// this writing renamed its own already); a file the system refuses to remove is left for the next
+/// writing.
+fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
+    let now = SystemTime::now();
     let Ok(listed) = fs::read_dir(folder) else {
         return;
     };
-    let mut files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
     for path in listed.filter_map(Result::ok).map(|entry| entry.path()) {
         let extension = path.extension();
+        let modified = fs::metadata(&path)
+            .ok()
+            .and_then(|data| data.modified().ok());
         if extension.is_some_and(|extension| extension == TEMPORARY) {
-            drop(fs::remove_file(&path));
+            let old = modified
+                .and_then(|modified| now.duration_since(modified).ok())
+                .is_some_and(|age| age >= orphan_age);
+            if old {
+                drop(fs::remove_file(&path));
+            }
         } else if extension.is_some_and(|extension| extension == EXTENSION)
             && path != written
-            && let Some(modified) = fs::metadata(&path)
-                .ok()
-                .and_then(|data| data.modified().ok())
+            && let Some(modified) = modified
         {
             files.push((modified, path));
         }
@@ -353,12 +363,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// Fixed (test): the age of an orphan of the tests, an hour.
+    const ORPHAN_AGE: Duration = Duration::from_secs(3_600);
+
+    /// Sets the time of the last writing of `file` to `at`.
+    fn dated(file: &Path, at: SystemTime) {
+        let opened = fs::OpenOptions::new().write(true).open(file);
+        assert!(opened.and_then(|opened| opened.set_modified(at)).is_ok());
+    }
+
     /// What is written is read back whole, for its identity alone.
     #[test]
     fn a_cache_written_is_read_back() {
         let folder = fresh_folder("back");
         let content = b"bytes the API gave";
-        let written = write_cache(&folder, &identity(7), content, 4).unwrap_or(0);
+        let written = write_cache(&folder, &identity(7), content, 4, ORPHAN_AGE).unwrap_or(0);
         assert_eq!(
             written,
             u64::try_from(HEADER_BYTES + content.len()).unwrap_or(0)
@@ -375,35 +394,45 @@ pub(crate) mod tests {
     #[test]
     fn only_the_newest_identities_are_kept() {
         let folder = fresh_folder("keep");
-        for version in 0..3 {
-            assert!(write_cache(&folder, &identity(version), b"x", 2).is_ok());
-            // The times of two writings told apart by the system.
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        let now = SystemTime::now();
+        for version in 0..2 {
+            assert!(write_cache(&folder, &identity(version), b"x", 2, ORPHAN_AGE).is_ok());
+            // Dated by the test, no wait: the older the lower the version.
+            let age = Duration::from_secs(u64::from(2 - u32::try_from(version).unwrap_or(0)));
+            dated(&cache_file(&folder, &identity(version)), now - age);
         }
+        assert!(write_cache(&folder, &identity(2), b"x", 2, ORPHAN_AGE).is_ok());
         assert!(!cache_file(&folder, &identity(0)).exists());
         assert!(cache_file(&folder, &identity(1)).exists());
         assert!(cache_file(&folder, &identity(2)).exists());
         drop(fs::remove_dir_all(folder));
     }
 
-    /// The file written is always kept, whatever the times the system gives, with `keep` - 1
-    /// others; a temporary a writing left is removed.
+    /// The file written is always kept, even when another file of cache says a later time (a
+    /// clock moved back), with `keep` - 1 others; a temporary older than the age of an orphan is
+    /// removed, a younger one (a writing of another process in progress) is left.
     #[test]
     fn the_file_written_is_kept_and_orphans_removed() {
         let folder = fresh_folder("written");
-        assert!(write_cache(&folder, &identity(1), b"x", 2).is_ok());
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(write_cache(&folder, &identity(1), b"x", 2, ORPHAN_AGE).is_ok());
+        let later = cache_file(&folder, &identity(1));
+        dated(&later, SystemTime::now() + Duration::from_secs(3_600));
         let orphan = folder.join(format!("left.{TEMPORARY}"));
-        assert!(fs::write(&orphan, b"half").is_ok());
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(write_cache(&folder, &identity(2), b"x", 2).is_ok());
-        // A file written later than the one this writing makes, as a clock moved back would.
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        assert!(write_cache(&folder, &identity(3), b"x", 1).is_ok());
-        assert!(cache_file(&folder, &identity(3)).exists());
-        assert!(!cache_file(&folder, &identity(2)).exists());
+        let in_progress = folder.join(format!("writing.{TEMPORARY}"));
+        assert!(fs::write(&orphan, b"half").is_ok() && fs::write(&in_progress, b"half").is_ok());
+        dated(
+            &orphan,
+            SystemTime::now() - ORPHAN_AGE - Duration::from_secs(1),
+        );
+        assert!(write_cache(&folder, &identity(2), b"x", 1, ORPHAN_AGE).is_ok());
+        assert!(
+            cache_file(&folder, &identity(2)).exists(),
+            "the file written stays"
+        );
+        assert!(!later.exists(), "keep 1: the file written alone");
         assert!(!orphan.exists());
-        let name = cache_file(&folder, &identity(3));
+        assert!(in_progress.exists());
+        let name = cache_file(&folder, &identity(2));
         let name = name.to_string_lossy();
         assert!(name.contains(&format!("-{POINTER_BITS}.")), "{name}");
         drop(fs::remove_dir_all(folder));

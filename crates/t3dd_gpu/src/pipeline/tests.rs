@@ -1081,6 +1081,103 @@ fn creation_traits_are_indivisible() {
     );
 }
 
+/// Constat 1 of the second round of the review: a creation asked while every work running is in a
+/// call of the driver gets a work of its own at once, never waiting for the call before it.
+#[test]
+fn a_creation_asked_during_a_call_gets_a_work_at_once() {
+    let sealed = package();
+    let device = device();
+    let shared = &device.pipelines.shared;
+    let first = device.create_pipeline(&kernel_desc(&sealed));
+    assert!(shared.enter(), "a work for the first");
+    // The work takes the first and is in its call of the driver.
+    let taken = shared.queue.pop().map(|creation| creation.id);
+    assert_eq!(taken, Some(first));
+    shared.calling.fetch_add(1, Ordering::SeqCst);
+    device.create_pipeline(&kernel_desc(&sealed));
+    assert!(
+        shared.enter(),
+        "the second does not wait for the call of the first"
+    );
+    assert!(
+        !shared.enter(),
+        "never a work for nothing: one creation waits, one work is free"
+    );
+    shared.calling.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Constat 2 of the second round of the review: the pipelines close before any other part of the
+/// device drops: the creations still asked are refused while every part is there.
+#[test]
+fn the_pipelines_close_first_of_the_device() {
+    let sealed = package();
+    let device = device();
+    let id = device.create_pipeline(&kernel_desc(&sealed));
+    let shared = Arc::clone(&device.pipelines.shared);
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let noted = Arc::clone(&seen);
+    crate::pipeline::AT_DEVICE_CLOSE.with(|step| {
+        step.set(Some(Box::new(move |device: &GpuDevice| {
+            let state = device.pipeline_state(id);
+            let objects_there = device.objects.sizes.max_pipelines > 0;
+            *noted
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((state, objects_there));
+        })));
+    });
+    drop(device);
+    let seen = *seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(matches!(
+        seen,
+        Some((
+            PipelineState::Failed {
+                error: GpuError::PathBlocked { .. }
+            },
+            true
+        ))
+    ));
+    assert!(shared.closed.load(Ordering::SeqCst));
+}
+
+/// Constat 7 of the second round of the review: a refused post is said again once a work ended.
+#[test]
+fn a_refusal_is_said_again_after_a_work_ended() {
+    let device = device();
+    let shared = &device.pipelines.shared;
+    shared.refusal_said.store(true, Ordering::SeqCst);
+    device.resume_pipeline_creation();
+    assert!(!shared.refusal_said.load(Ordering::SeqCst));
+}
+
+/// Constat 11 of the second round of the review: the settings of a cache off are not read.
+#[test]
+fn a_cache_off_reads_none_of_its_settings() {
+    let with = |cache_folder: Option<PathBuf>| DeviceOptions {
+        pipelines: PipelineOptions {
+            cache: crate::settings::pipeline::GpuPipelineCacheSettings {
+                keep_identities: 0,
+                ..Default::default()
+            },
+            cache_folder,
+            ..PipelineOptions::default()
+        },
+        ..DeviceOptions::default()
+    };
+    let backend: Box<dyn GpuBackend> =
+        Box::new(ReferenceBackend::new(vec![adapter_on(ApiFamily::Vulkan)]));
+    let mut system = GpuSystem::new(backend, None)
+        .unwrap_or_else(|error| panic!("the backend lists its adapter: {error}"));
+    assert!(system.open(AdapterId(1), &with(None)).is_ok());
+    let folder = fresh_folder("settings-off");
+    assert!(matches!(
+        system.open(AdapterId(1), &with(Some(folder.clone()))),
+        Err(GpuError::SettingOutOfRange { .. })
+    ));
+    drop(fs::remove_dir_all(folder));
+}
+
 mod through_the_module {
     //! The creation through the module and its scheduler: posted as works of the background,
     //! played by the workers of service, ready with no step of the test.
