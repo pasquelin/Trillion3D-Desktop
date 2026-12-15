@@ -3381,7 +3381,7 @@ pub(crate) fn write_name(out: &mut String, naming: swarm::Naming, given: &[Strin
     out.clear();
     out.push_str(naming.stem(given));
     if naming.number > 0 {
-        let _ = write!(out, " {}", naming.number);
+        let _ = write!(out, "{}{}", swarm::NUMBER_SPACE, naming.number);
     }
 }
 
@@ -4510,6 +4510,19 @@ pub(crate) enum FileEntry<'a> {
     Scene(&'a str),
 }
 
+/// How the row `entry` of the file browser shows (none: an empty folder's): its name, its glyph
+/// and tint, and its kind among `kind` (a folder's, a scene's).
+fn file_look<'a>(
+    entry: Option<FileEntry<'a>>,
+    kind: (&'a str, &'a str),
+) -> (&'a str, (Icon, Pixel), &'a str) {
+    match entry {
+        Some(FileEntry::Scene(name)) => (name, (Icon::Scene, theme::chart().tint_scene), kind.1),
+        Some(FileEntry::Folder(name)) => (name, folder_icon(name), kind.0),
+        None => ("", folder_icon(""), kind.0),
+    }
+}
+
 /// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
 pub(crate) fn folders_in(path: &std::path::Path) -> Vec<String> {
     folders_listed(std::fs::read_dir(path))
@@ -4571,8 +4584,7 @@ impl Project {
         }
         let scene = self.scenes.get(place - self.folders.len())?;
         let file = scene.rsplit('/').next().unwrap_or(scene);
-        let end = crate::scene_file::SCENE_EXTENSION;
-        Some(FileEntry::Scene(file.strip_suffix(end).unwrap_or(file)))
+        Some(FileEntry::Scene(crate::scene_file::scene_stem(file)))
     }
 
     /// The file of the scene of place `place` (past the folders), as a command names it: its path
@@ -4586,11 +4598,12 @@ impl Project {
 
 /// The files of scenes under the folder `root`, their paths in it (`/` between folders), sorted,
 /// `most` at most: its folders walked one after the other, those whose name begins with a point
-/// (hidden) passed over. Off the images.
-pub(crate) fn scenes_under(root: &std::path::Path, most: usize) -> Vec<String> {
+/// (hidden) passed over; the walk stops at the `most`-th. Off the images.
+fn scenes_under(root: &std::path::Path, most: usize) -> Vec<String> {
     let mut found = Vec::new();
-    let mut folders = vec![std::path::PathBuf::new()];
-    while let Some(folder) = folders.pop() {
+    // Each folder to walk by its path in the project, `/` after each of its folders.
+    let mut folders = vec![String::new()];
+    'walk: while let Some(folder) = folders.pop() {
         let Ok(entries) = std::fs::read_dir(root.join(&folder)) else {
             continue;
         };
@@ -4602,12 +4615,13 @@ pub(crate) fn scenes_under(root: &std::path::Path, most: usize) -> Vec<String> {
             if name.starts_with('.') {
                 continue;
             }
-            let path = folder.join(name);
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => folders.push(path),
-                Ok(_) if crate::scene_file::is_scene(&path) && found.len() < most => {
-                    let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
-                    found.push(parts.join("/"));
+                Ok(kind) if kind.is_dir() => folders.push(format!("{folder}{name}/")),
+                Ok(_) if crate::scene_file::is_scene(std::path::Path::new(name)) => {
+                    if found.len() == most {
+                        break 'walk;
+                    }
+                    found.push(format!("{folder}{name}"));
                 }
                 _ => {}
             }
@@ -4846,12 +4860,7 @@ impl t3dd_controls::widgets::Branches for FileBranches<'_> {
 
     fn row(&self, index: usize) -> TreeSpec<'_> {
         let place = self.rows.place(index);
-        let entry = self.entry(index);
-        let (name, (icon, tint)) = match entry {
-            Some(FileEntry::Scene(name)) => (name, scene_icon()),
-            Some(FileEntry::Folder(name)) => (name, folder_icon(name)),
-            None => ("", folder_icon("")),
-        };
+        let (name, (icon, tint), _) = file_look(self.entry(index), self.kind);
         TreeSpec {
             depth: 0,
             branch: None,
@@ -4869,10 +4878,10 @@ impl t3dd_controls::widgets::Branches for FileBranches<'_> {
     }
 
     fn cell(&self, index: usize, column: usize) -> &str {
-        match (column, self.entry(index)) {
-            (1, Some(FileEntry::Scene(_))) => self.kind.1,
-            (1, _) => self.kind.0,
-            _ => NO_VALUE,
+        if column == 1 {
+            file_look(self.entry(index), self.kind).2
+        } else {
+            NO_VALUE
         }
     }
 }
@@ -4883,11 +4892,6 @@ impl FileBranches<'_> {
         let place = usize::try_from(self.rows.place(index)?).ok()?;
         self.project.entry(place)
     }
-}
-
-/// The glyph and the tint of a file of a scene, as the documents of a scene wear them.
-fn scene_icon() -> (Icon, Pixel) {
-    (Icon::Scene, theme::chart().tint_scene)
 }
 
 /// Fixed (structure): the most tiles the file browser shows as icons.
@@ -4912,22 +4916,11 @@ fn files_as_tiles(
         let entry = usize::try_from(*place)
             .ok()
             .and_then(|place| project.entry(place));
-        *slot = match entry {
-            Some(FileEntry::Scene(name)) => TileSpec {
-                kind: scene_icon(),
-                title: name,
-                sentence: kind.1,
-            },
-            Some(FileEntry::Folder(name)) => TileSpec {
-                kind: folder_icon(name),
-                title: name,
-                sentence: kind.0,
-            },
-            None => TileSpec {
-                kind: folder_icon(""),
-                title: "",
-                sentence: kind.0,
-            },
+        let (title, look, sentence) = file_look(entry, kind);
+        *slot = TileSpec {
+            kind: look,
+            title,
+            sentence,
         };
     }
     paint.note(list, Hit::FileTiles);

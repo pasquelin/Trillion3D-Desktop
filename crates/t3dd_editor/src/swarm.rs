@@ -187,6 +187,9 @@ pub(crate) struct Naming {
     pub(crate) number: u32,
 }
 
+/// Fixed (format): what parts the stem of the name of an entity from its number (« Box 3 »).
+pub(crate) const NUMBER_SPACE: char = ' ';
+
 /// Fixed (format): the longest name a rename gives an entity, in bytes.
 pub(crate) const NAME_BYTES: usize = 48;
 

@@ -342,7 +342,7 @@ pub(crate) struct Editor {
 /// was opened from or last saved to, and what its commands asked of the window, which reads and
 /// writes the files off the images. Written by the commands, and by the window once a file is
 /// read or written.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct SceneDocument {
     /// The file of the scene, none for the scene of example (it has none until saved).
     pub(crate) file: Option<std::path::PathBuf>,
@@ -367,7 +367,7 @@ pub(crate) struct SceneDocument {
 
 /// A saving asked by `editor.scene.save` or `editor.scene.save_as`: where, the entities of the
 /// scene and their names as they stood at the call, and the point of the history they stood at.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct SaveAsk {
     pub(crate) path: std::path::PathBuf,
     pub(crate) objects: Vec<crate::scene_file::SceneObject>,

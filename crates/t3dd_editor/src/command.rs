@@ -1362,6 +1362,16 @@ pub mod commands {
         Ok(Plan::default())
     }
 
+    /// Whether closing the tab `tab` closes the scene: the one rule the window asks by before it
+    /// closes it, and its command refuses by.
+    pub(crate) fn closes_scene(editor: &crate::session::Editor, tab: u32) -> bool {
+        editor
+            .kept()
+            .documents
+            .document(usize::try_from(tab).unwrap_or(usize::MAX))
+            == Some(crate::documents::SCENE)
+    }
+
     /// The scene has no change not saved, or `discard` forgets them: the one check of what
     /// closes or replaces the scene; refused (`editor.unsaved`) otherwise.
     fn kept_or_forgotten(
@@ -1434,9 +1444,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(&session.editor)?;
-        let path = a_scene(scene_path(&session.editor.scene, &args.path)?)?;
-        kept_or_forgotten(&session.editor, args.discard)?;
+        let path = open_target(&session.editor, args)?;
         session.editor.scene.open_asked = Some(Some(path));
         session
             .editor
@@ -1447,19 +1455,23 @@ pub mod commands {
     }
     #[plan]
     fn scene_open_plan(args: &SceneOpenArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let Some(session) = observed(ctx) else {
-            return Ok(plan_of(format!(
-                "the scene {} is read, then shown",
-                args.path
-            )));
+        let path = match observed(ctx) {
+            Some(session) => open_target(&session.editor, args)?.display().to_string(),
+            None => args.path.clone(),
         };
-        not_making(&session.editor)?;
-        let path = a_scene(scene_path(&session.editor.scene, &args.path)?)?;
-        kept_or_forgotten(&session.editor, args.discard)?;
-        Ok(plan_of(format!(
-            "the scene {} is read, then shown",
-            path.display()
-        )))
+        Ok(plan_of(format!("the scene {path} is read, then shown")))
+    }
+
+    /// The file `editor.scene.open` reads, by its checks: refused while a world is made, for a
+    /// file that is no scene, and while the scene has changes not saved and not forgotten.
+    fn open_target(
+        editor: &crate::session::Editor,
+        args: &SceneOpenArgs,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        not_making(editor)?;
+        let path = a_scene(scene_path(&editor.scene, &args.path)?)?;
+        kept_or_forgotten(editor, args.discard)?;
+        Ok(path)
     }
 
     /// The image of the scene as it stands, to write: its entities that stay still (the boxes of
@@ -1476,10 +1488,7 @@ pub mod commands {
         let given = session.names.all();
         Ok(still
             .into_iter()
-            .map(|(_, values)| crate::scene_file::SceneObject {
-                name: crate::scene_file::name_words(values.naming, given),
-                values,
-            })
+            .map(|(_, values)| crate::scene_file::SceneObject::named(values, given))
             .collect())
     }
 
@@ -1552,8 +1561,7 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
-        not_making(&session.editor)?;
-        let path = with_scene_end(scene_path(&session.editor.scene, &args.path)?);
+        let path = save_as_target(&session.editor, args)?;
         save_into(session, path)?;
         Ok(NoResult::default())
     }
@@ -1562,15 +1570,21 @@ pub mod commands {
         args: &ScenePathArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let Some(session) = observed(ctx) else {
-            return Ok(plan_of(format!("the scene is written into {}", args.path)));
+        let path = match observed(ctx) {
+            Some(session) => save_as_target(&session.editor, args)?.display().to_string(),
+            None => args.path.clone(),
         };
-        not_making(&session.editor)?;
-        let path = with_scene_end(scene_path(&session.editor.scene, &args.path)?);
-        Ok(plan_of(format!(
-            "the scene is written into {}",
-            path.display()
-        )))
+        Ok(plan_of(format!("the scene is written into {path}")))
+    }
+
+    /// The file `editor.scene.save_as` writes, by its checks: refused while a world is made; the
+    /// end of a scene added when it lacks.
+    fn save_as_target(
+        editor: &crate::session::Editor,
+        args: &ScenePathArgs,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        not_making(editor)?;
+        Ok(with_scene_end(scene_path(&editor.scene, &args.path)?))
     }
 
     /// The scene: its file, its name, whether it has changes not saved.
@@ -2356,8 +2370,7 @@ pub mod commands {
     ) -> Result<NoResult, CommandError> {
         let session = session(ctx)?;
         let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
-        let scene = session.editor.kept().documents.document(tab) == Some(crate::documents::SCENE);
-        if scene {
+        if closes_scene(&session.editor, args.tab) {
             kept_or_forgotten(&session.editor, args.discard)?;
             if session.editor.history.unsaved() {
                 not_making(&session.editor)?;
@@ -2389,9 +2402,8 @@ pub mod commands {
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
-            let documents = &session.editor.kept().documents;
-            let tab = tab_of(documents, args.tab)?;
-            if documents.document(tab) == Some(crate::documents::SCENE) {
+            tab_of(&session.editor.kept().documents, args.tab)?;
+            if closes_scene(&session.editor, args.tab) {
                 kept_or_forgotten(&session.editor, args.discard)?;
             }
         }

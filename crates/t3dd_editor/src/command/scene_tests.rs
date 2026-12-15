@@ -37,7 +37,7 @@ fn opened_in(folder: &std::path::Path) -> (Host, Session) {
 fn write_asked(session: &mut Session, keeper: &mut SceneKeeper) {
     for ask in std::mem::take(&mut session.editor.scene.save_asked) {
         assert_eq!(keeper.apply(&ask.objects), Ok(()));
-        assert_eq!(keeper.write(&ask.path, true, None), Ok(()));
+        assert_eq!(keeper.write(&ask.path, true), Ok(()));
         session.editor.history.mark_saved(ask.point);
         session.editor.scene.shows(Some(ask.path));
     }
@@ -51,10 +51,7 @@ fn scene_of(session: &mut Session) -> Vec<SceneObject> {
     };
     let mut objects: Vec<SceneObject> = still
         .into_iter()
-        .map(|(_, values)| SceneObject {
-            name: crate::scene_file::name_words(values.naming, session.names.all()),
-            values,
-        })
+        .map(|(_, values)| SceneObject::named(values, session.names.all()))
         .collect();
     objects.sort_by_key(|object| object.values.identity.id());
     for object in &mut objects {

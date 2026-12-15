@@ -9,10 +9,7 @@ use t3dd_math::Vec3;
 fn example_objects() -> Vec<SceneObject> {
     EntityValues::example()
         .into_iter()
-        .map(|values| SceneObject {
-            name: name_words(values.naming, &[]),
-            values,
-        })
+        .map(|values| SceneObject::named(values, &[]))
         .collect()
 }
 
@@ -28,10 +25,7 @@ fn read_back(path: &Path) -> Vec<SceneObject> {
     };
     let mut objects: Vec<SceneObject> = entities
         .into_iter()
-        .map(|values| SceneObject {
-            name: name_words(values.naming, names.all()),
-            values,
-        })
+        .map(|values| SceneObject::named(values, names.all()))
         .collect();
     objects.sort_by_key(|object| object.values.identity.id());
     objects
@@ -88,7 +82,7 @@ fn a_scene_saved_then_opened_again_gives_the_same_world() {
     objects[1].values.position.at = Vec3::new(1.5, 0.5, -2.25);
     objects.remove(4);
     assert_eq!(keeper.apply(&objects), Ok(()));
-    assert_eq!(keeper.write(&path, true, None), Ok(()));
+    assert_eq!(keeper.write(&path, true), Ok(()));
     let read = read_back(&path);
     assert_eq!(as_written(&read), as_written(&objects));
     assert!(
@@ -110,7 +104,7 @@ fn a_scene_saved_then_opened_again_gives_the_same_world() {
         blue: 3,
     };
     assert_eq!(keeper.apply(&objects), Ok(()));
-    assert_eq!(keeper.write(&path, false, None), Ok(()));
+    assert_eq!(keeper.write(&path, false), Ok(()));
     assert_eq!(as_written(&read_back(&path)), as_written(&objects));
 }
 
@@ -147,7 +141,7 @@ fn a_saving_keeps_what_the_editor_does_not_show() {
     );
     shown[0].values.position.at = Vec3::new(0.0, 4.0, 0.0);
     assert_eq!(keeper.apply(&shown), Ok(()));
-    assert_eq!(keeper.write(&path, true, None), Ok(()));
+    assert_eq!(keeper.write(&path, true), Ok(()));
     let written = std::fs::read_to_string(&path).unwrap_or_default();
     for kept in [
         "# Placed by hand",

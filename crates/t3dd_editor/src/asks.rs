@@ -96,7 +96,7 @@ pub(crate) enum Keep {
 
 /// The question asked before a scene with changes not saved closes: its title and its message
 /// (names in them), the words of its three buttons.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub(crate) struct SaveQuestion {
     pub(crate) title: String,
     pub(crate) message: &'static str,

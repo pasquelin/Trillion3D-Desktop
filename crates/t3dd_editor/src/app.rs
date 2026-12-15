@@ -178,10 +178,16 @@ pub(crate) enum Wake {
     SceneFile,
 }
 
+/// The answer of the box of the system held in `slot`, with what it holds besides, once it gave
+/// one: the slot then emptied.
+fn answered<T, U>(slot: &mut Option<(Pending<T>, U)>) -> Option<(T, U)> {
+    let answer = slot.as_mut()?.0.answer()?;
+    slot.take().map(|(_, held)| (answer, held))
+}
+
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
 /// opens (docs/design/editeur.md, amendment 27 point 7).
-#[derive(Debug, Clone, PartialEq)]
 enum Leaving {
     Quit,
     CloseTab(u32),
@@ -3525,8 +3531,16 @@ impl Running {
     /// Whether the box of the folder of a project is asked, and no box nor question of the system
     /// is open (it waits for them to close).
     fn project_box_due(&self) -> bool {
-        let open = self.project_box.is_some() || self.picking.is_some() || self.question.is_some();
-        self.project_asked && !open
+        self.project_asked && !self.system_box_open()
+    }
+
+    /// Whether a box or a question of the system is open: one at a time.
+    fn system_box_open(&self) -> bool {
+        self.project_box.is_some()
+            || self.picking.is_some()
+            || self.question.is_some()
+            || self.save_box.is_some()
+            || self.scene_ask.is_some()
     }
 
     /// Reads the folder the system's box answered, if it did: chosen, it is opened by
@@ -3581,9 +3595,9 @@ impl Running {
             .and_then(|place| self.project.scene_at(usize::try_from(place).ok()?))
             .map(str::to_owned);
         if let Some(scene) = scene
-            && !self.ask_before_closing(Leaving::Open(scene.clone()))
+            && let Some(leaving) = self.ask_before_closing(Leaving::Open(scene))
         {
-            self.leave_now(Leaving::Open(scene), false, source);
+            self.leave_now(leaving, false, source);
         }
     }
 
@@ -3593,27 +3607,22 @@ impl Running {
         let leaving = match action {
             Action::Quit => Leaving::Quit,
             Action::DocumentClose(tab)
-                if self
-                    .session
-                    .editor
-                    .kept()
-                    .documents
-                    .document(usize::try_from(tab).unwrap_or(usize::MAX))
-                    == Some(crate::documents::SCENE) =>
+                if command::commands::closes_scene(&self.session.editor, tab) =>
             {
                 Leaving::CloseTab(tab)
             }
             _ => return false,
         };
-        self.ask_before_closing(leaving)
+        self.ask_before_closing(leaving).is_none()
     }
 
     /// The scene is to close for `leaving`: when it has changes not saved, the person is asked
     /// first (Save, Don't Save, Cancel), or, when `editor.scene_file.ask_on_close` is off, it
-    /// closes forgetting them. Whether it was taken here (nothing else to do for the caller).
-    fn ask_before_closing(&mut self, leaving: Leaving) -> bool {
+    /// closes forgetting them. `leaving` given back when it was not taken here (the scene has no
+    /// change not saved: the caller closes it).
+    fn ask_before_closing(&mut self, leaving: Leaving) -> Option<Leaving> {
         if !self.session.editor.history.unsaved() {
-            return false;
+            return Some(leaving);
         }
         if !self
             .session
@@ -3624,11 +3633,11 @@ impl Running {
             .ask_on_close
         {
             self.leave_now(leaving, true, Source::Window);
-            return true;
+            return None;
         }
         // One question at a time: another asked meanwhile is not asked twice.
-        if self.scene_ask.is_some() || self.save_box.is_some() {
-            return true;
+        if self.system_box_open() {
+            return None;
         }
         let language = self.language;
         let mut title = String::new();
@@ -3645,7 +3654,7 @@ impl Running {
             stay: Label::SetCancel.text(language),
         };
         self.scene_ask = Some((asks::save_alert(&question, &self.window), leaving));
-        true
+        None
     }
 
     /// Closes the scene for `leaving` by its command, its changes forgotten when `discard`.
@@ -3672,14 +3681,7 @@ impl Running {
     /// Reads the answer to the question asked before the scene closes, if the system gave it:
     /// saved first, closed forgetting its changes, or left open.
     fn read_scene_ask(&mut self) {
-        let Some(answer) = self
-            .scene_ask
-            .as_mut()
-            .and_then(|(pending, _)| pending.answer())
-        else {
-            return;
-        };
-        let Some((_, leaving)) = self.scene_ask.take() else {
+        let Some((answer, leaving)) = answered(&mut self.scene_ask) else {
             return;
         };
         self.woken = true;
@@ -3709,11 +3711,7 @@ impl Running {
     /// its file (the project's, for the scene of example), then closes the scene for `after`
     /// once written. Not while another box or question of the system is open.
     fn ask_save_box(&mut self, after: Option<Leaving>) {
-        let open = self.save_box.is_some()
-            || self.project_box.is_some()
-            || self.picking.is_some()
-            || self.question.is_some();
-        if open {
+        if self.system_box_open() {
             return;
         }
         let scene = &self.session.editor.scene;
@@ -3733,14 +3731,7 @@ impl Running {
     /// Reads the file the system's box answered, if it did: the scene is saved into it by its
     /// command; cancelled, nothing (and nothing closes).
     fn read_save_box(&mut self) {
-        let Some(answer) = self
-            .save_box
-            .as_mut()
-            .and_then(|(pending, _)| pending.answer())
-        else {
-            return;
-        };
-        let Some((_, after)) = self.save_box.take() else {
+        let Some((answer, after)) = answered(&mut self.save_box) else {
             return;
         };
         self.woken = true;
@@ -7104,9 +7095,13 @@ impl Running {
         };
         match intent {
             widgets::TreeIntent::Row(index, widgets::RowIntent::Choose { .. }) => {
-                let place = self.file_rows.place(index);
-                if let Some(place) = place
-                    && self.project.folders.len() > usize::try_from(place).unwrap_or(usize::MAX)
+                if let Some(place) = self.file_rows.place(index)
+                    && matches!(
+                        usize::try_from(place)
+                            .ok()
+                            .and_then(|at| self.project.entry(at)),
+                        Some(panels::FileEntry::Folder(_))
+                    )
                 {
                     self.call(Action::Folder(place), source);
                 }

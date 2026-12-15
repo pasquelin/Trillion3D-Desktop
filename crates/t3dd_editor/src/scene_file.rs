@@ -32,7 +32,7 @@ use t3dd_scene::format::{ReadReport, RecordReader};
 use t3dd_scene::migrate::MigrationRegistry;
 
 use crate::swarm::{
-    EntityValues, Extent, GivenNames, Kind, Naming, Position, Swarm, Tint, Visibility,
+    EntityValues, Extent, GivenNames, Kind, NUMBER_SPACE, Naming, Position, Swarm, Tint, Visibility,
 };
 
 /// Fixed (format): the end of the name of a file of a scene (docs/design/scene.md §3.4).
@@ -41,9 +41,6 @@ pub(crate) const SCENE_EXTENSION: &str = ".scene.toml";
 /// Fixed (name): the thread that reads and writes the files of the scenes, as a profiler lists
 /// it.
 const SCENE_FILES_THREAD: &str = "scene-files";
-
-/// Fixed (format): what parts the stem of the name of an entity from its number (« Box 3 »).
-const NUMBER_SPACE: char = ' ';
 
 /// Fixed (structure): the least count of copies `PersistOptions` holds, unread here: a saving keeps
 /// no copy of the version it replaces (`PersistOptions::keeps_copies` off), the rename alone never
@@ -70,15 +67,18 @@ pub(crate) fn is_scene(path: &Path) -> bool {
         .is_some_and(|name| name.len() > SCENE_EXTENSION.len() && name.ends_with(SCENE_EXTENSION))
 }
 
+/// The name of a file of a scene without the end of a scene.
+pub(crate) fn scene_stem(name: &str) -> &str {
+    name.strip_suffix(SCENE_EXTENSION).unwrap_or(name)
+}
+
 /// The name a scene shows for its file at `path`: its file's name without the end of a scene.
 pub(crate) fn scene_name(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy())
         .unwrap_or_default();
-    name.strip_suffix(SCENE_EXTENSION)
-        .unwrap_or(&name)
-        .to_owned()
+    scene_stem(&name).to_owned()
 }
 
 /// An entity of the scene as its file holds it: its values and its name in words.
@@ -88,18 +88,16 @@ pub(crate) struct SceneObject {
     pub(crate) name: String,
 }
 
-/// The words of the name `naming`, given the names given by a rename: its stem, then its number
-/// when it has one (« Box 3 »).
-pub(crate) fn name_words(naming: Naming, given: &[String]) -> String {
-    let stem = naming.stem(given);
-    if naming.number == 0 {
-        stem.to_owned()
-    } else {
-        format!("{stem}{NUMBER_SPACE}{}", naming.number)
+impl SceneObject {
+    /// The entity `values`, named as the editor names it, `given` the names given by a rename.
+    pub(crate) fn named(values: EntityValues, given: &[String]) -> Self {
+        let mut name = String::new();
+        crate::panels::write_name(&mut name, values.naming, given);
+        Self { values, name }
     }
 }
 
-/// The naming of the words `words`, read back: a stem and the number after its last space when
+/// The naming of the words `words` ([`crate::panels::write_name`] read back): a stem and the number after its last space when
 /// it is a number and the stem has no number of its own, else the words whole.
 fn naming_of(words: &str, names: &mut GivenNames) -> Option<Naming> {
     if let Some((stem, digits)) = words.rsplit_once(NUMBER_SPACE)
@@ -131,6 +129,8 @@ pub(crate) struct SceneKeeper {
     document: Document,
     /// The objects of the document the world shows: the only ones a saving may take away.
     shown: Vec<StableId>,
+    /// The objects a saving keeps, sorted: its room kept from one saving to the next.
+    kept: Vec<StableId>,
     replaced: Replaced,
     removed: Removed,
     order: String,
@@ -165,6 +165,7 @@ impl SceneKeeper {
             writer: DocumentWriter::new(),
             document: Document::new(),
             shown: Vec::new(),
+            kept: Vec::new(),
             replaced: Replaced::default(),
             removed: Removed::default(),
             order: String::new(),
@@ -189,15 +190,19 @@ impl SceneKeeper {
         path: &Path,
         most_bytes: u64,
     ) -> Result<(Vec<EntityValues>, GivenNames, usize), String> {
-        let shown = |error: std::io::Error| format!("{}: {error}", path.display());
-        let length = std::fs::metadata(path).map_err(shown)?.len();
-        if length > most_bytes {
+        let (backend, file) = local_file(path)?;
+        let most = usize::try_from(most_bytes).unwrap_or(usize::MAX);
+        let bytes = StorageCalls::immediate(&backend)
+            .read_at_most(&file, most)
+            .map_err(|error| format!("{}: {}", path.display(), error.cause))?;
+        if bytes.len() > most {
             return Err(format!(
-                "{}: {length} bytes, more than editor.scene_file.most_bytes ({most_bytes})",
+                "{}: more than editor.scene_file.most_bytes ({most_bytes}) bytes",
                 path.display()
             ));
         }
-        let text = std::fs::read_to_string(path).map_err(shown)?;
+        let text =
+            String::from_utf8(bytes).map_err(|error| format!("{}: {error}", path.display()))?;
         let mut document = Document::new();
         let mut report = ReadReport::new();
         let context = DocumentRead {
@@ -211,15 +216,13 @@ impl SceneKeeper {
         self.document = document;
         self.shown.clear();
         let mut names = GivenNames::default();
-        let mut entities = Vec::with_capacity(self.document.len());
-        let slots: Vec<ObjectSlot> = self.document.slots().collect();
-        for slot in slots {
-            let Some(values) = self.entity_of(slot, &mut names) else {
-                continue;
-            };
-            self.shown.push(values.identity.id());
-            entities.push(values);
-        }
+        let entities: Vec<EntityValues> = self
+            .document
+            .slots()
+            .filter_map(|slot| self.entity_of(slot, &mut names))
+            .collect();
+        self.shown
+            .extend(entities.iter().map(|values| values.identity.id()));
         Ok((entities, names, report.remarks.list().len()))
     }
 
@@ -256,12 +259,14 @@ impl SceneKeeper {
     /// the world does not show is left as it was read.
     pub(crate) fn apply(&mut self, objects: &[SceneObject]) -> Result<(), String> {
         let failed = |error: t3dd_scene::document::DocumentError| format!("{error}");
-        for at in 0..self.shown.len() {
-            let id = self.shown[at];
-            let kept = objects
-                .iter()
-                .any(|object| object.values.identity.id() == id);
-            if !kept && let Some(slot) = self.document.find(id) {
+        self.kept.clear();
+        self.kept
+            .extend(objects.iter().map(|object| object.values.identity.id()));
+        self.kept.sort_unstable();
+        for &id in &self.shown {
+            if self.kept.binary_search(&id).is_err()
+                && let Some(slot) = self.document.find(id)
+            {
                 self.document
                     .remove_subtree(slot, &self.types, &mut self.removed)
                     .map_err(failed)?;
@@ -304,14 +309,12 @@ impl SceneKeeper {
                     .map_err(failed)?;
             }
         }
-        self.shown.clear();
-        self.shown
-            .extend(objects.iter().map(|object| object.values.identity.id()));
+        std::mem::swap(&mut self.shown, &mut self.kept);
         Ok(())
     }
 
     /// The canonical text of the document, as a saving writes it.
-    pub(crate) fn text(&mut self) -> Result<&str, String> {
+    fn text(&mut self) -> Result<&str, String> {
         self.text.clear();
         self.writer
             .write_text(&self.document, &mut self.text)
@@ -320,15 +323,10 @@ impl SceneKeeper {
     }
 
     /// Writes the document at `path`, whole or not at all ([`write_whole`]), synced when
-    /// `durable`; `cut` cuts the writing where a test asks.
-    pub(crate) fn write(
-        &mut self,
-        path: &Path,
-        durable: bool,
-        cut: Option<CutPoint>,
-    ) -> Result<(), String> {
+    /// `durable`.
+    pub(crate) fn write(&mut self, path: &Path, durable: bool) -> Result<(), String> {
         self.text()?;
-        write_whole(path, self.text.as_bytes(), durable, cut)
+        write_whole(path, self.text.as_bytes(), durable, None)
     }
 }
 
@@ -336,24 +334,14 @@ impl SceneKeeper {
 /// (`replace_files`, docs/design/commandes.md §3.4.1): into a file beside it, locked and synced,
 /// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
 /// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
-/// held, or what is written.
-pub(crate) fn write_whole(
+/// held, or what is written. `cut` cuts the writing where a test asks.
+fn write_whole(
     path: &Path,
     bytes: &[u8],
     durable: bool,
     cut: Option<CutPoint>,
 ) -> Result<(), String> {
-    let folder = path
-        .parent()
-        .filter(|folder| !folder.as_os_str().is_empty())
-        .ok_or_else(|| format!("{}: no folder", path.display()))?;
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("{}: no name", path.display()))?;
-    let file = StoragePath::new(StorageRoot::Local, name)
-        .ok_or_else(|| format!("{}: not a name of a file", path.display()))?;
-    let backend = NativeFiles::new(vec![(StorageRoot::Local, folder.to_path_buf())]);
+    let (backend, file) = local_file(path)?;
     let options = PersistOptions {
         sync: if durable {
             PersistSync::Full
@@ -371,6 +359,23 @@ pub(crate) fn write_whole(
     )
     .map(drop)
     .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The engine's files rooted at the folder of `path`, and the name of its file in them: the one
+/// way the scenes are read and written.
+fn local_file(path: &Path) -> Result<(NativeFiles, StoragePath), String> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty())
+        .ok_or_else(|| format!("{}: no folder", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| format!("{}: no name", path.display()))?;
+    let file = StoragePath::new(StorageRoot::Local, name)
+        .ok_or_else(|| format!("{}: not a name of a file", path.display()))?;
+    let backend = NativeFiles::new(vec![(StorageRoot::Local, folder.to_path_buf())]);
+    Ok((backend, file))
 }
 
 /// What the thread of the files of the scenes is asked.
@@ -499,7 +504,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Answer {
         } => {
             let written = keeper
                 .apply(&objects)
-                .and_then(|()| keeper.write(&path, durable, None));
+                .and_then(|()| keeper.write(&path, durable));
             Answer::Saved(path, point, written)
         }
     }
