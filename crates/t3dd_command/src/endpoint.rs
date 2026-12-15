@@ -35,6 +35,10 @@ pub struct Grants {
 }
 
 impl Grants {
+    /// The word of the scope `admin`, as a launch (`--grant`), a project's catalogue
+    /// (`switch-scope`) and a surface's list of scopes write it beside the classes of effect.
+    pub const ADMIN_SCOPE: &'static str = "admin";
+
     /// Nothing granted.
     pub const NONE: Self = Self {
         granted: 0,

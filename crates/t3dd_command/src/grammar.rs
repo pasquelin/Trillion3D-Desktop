@@ -439,6 +439,35 @@ pub fn is_tool_domain(domain: &str) -> bool {
     TOOL_DOMAINS.contains(&domain) || domain == DEV_DOMAIN
 }
 
+/// The names of the commands that a crate cites below the crate that declares them, held once,
+/// here, in the lowest crate that every citer and every declaring crate see. A crate that sees
+/// the declaration takes the name of its command, `<Function>Command::NAME`; one that does not
+/// takes it from here, and the declaring crate checks beside its declaration, by
+/// `t3dd_base::named_below!`, that each is the name it declares: a renaming on one side alone
+/// does not compile (`docs/design/commandes.md`, amendment 105).
+pub mod cited_below {
+    /// `setting.get`, declared by `t3dd_settings`: the hint of a batch too long.
+    pub const SETTING_GET: &str = "setting.get";
+    /// `module.list`, declared by `t3dd_module`: the hint of a world without the state a
+    /// command reads.
+    pub const MODULE_LIST: &str = "module.list";
+    /// `frame.track.list`, declared by `t3dd_frame`: the hint of a command called off a track.
+    pub const FRAME_TRACK_LIST: &str = "frame.track.list";
+    /// `memory.status`, declared by the facade: the hint of a reservation refused.
+    pub const MEMORY_STATUS: &str = "memory.status";
+    /// `name.status`, declared by the facade: the hint of a table of names full.
+    pub const NAME_STATUS: &str = "name.status";
+    /// `engine.loading.status`, declared by the facade: the hint of a loading that waits.
+    pub const ENGINE_LOADING_STATUS: &str = "engine.loading.status";
+    /// `journal.read`, declared by the facade: the hint of a fault the journal tells.
+    pub const JOURNAL_READ: &str = "journal.read";
+    /// `http.status`, declared by the `t3dd` tool: where a client reads the address of its
+    /// server.
+    pub const HTTP_STATUS: &str = "http.status";
+    /// `http.enable`, declared by the `t3dd` tool: the call that opens its server.
+    pub const HTTP_ENABLE: &str = "http.enable";
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

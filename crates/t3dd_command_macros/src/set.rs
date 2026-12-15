@@ -1671,6 +1671,10 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
             ..
         } = ending;
         let failed = optional(failed.as_ref().map(|failed| quote!(#failed)));
+        let after_pending = match after_pending {
+            NameAttr::Text(name) => quote!(#name),
+            NameAttr::Declared(path) => quote!(#path),
+        };
         // Named out of the way of the module's names, as all the expansion adds: an answer the
         // module calls `ENDING` is never shadowed by it.
         fields.extend(quote!(ending: ::core::option::Option::Some(&__T3DD_ENDING),));
@@ -1956,6 +1960,11 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             "The command `{}`: {}",
             command.text, command.description.summary
         );
+        let name_doc = format!(
+            "The name of the command, `{}`, written once in its declaration: what a message, a \
+             surface or a test that names the command takes.",
+            command.text
+        );
         let ref_doc = format!(
             "The reference of the interface to `{}`, resolved by its name at each generation of \
              the catalogue.",
@@ -1988,8 +1997,11 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             }
 
             impl #marker {
+                #[doc = #name_doc]
+                pub const NAME: &'static str = #name;
+
                 #[doc = #ref_doc]
-                pub const REF: #c::CommandRef = #c::CommandRef::new(#name);
+                pub const REF: #c::CommandRef = #c::CommandRef::new(Self::NAME);
             }
 
             #sendable

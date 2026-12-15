@@ -191,6 +191,11 @@ fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
     }
 }
 
+/// The refusal of a value of `after_pending` that is neither a text nor a path.
+const AFTER_PENDING_FORM: &str = "`after_pending` takes the name of the command or the path of \
+                                  its name: write `after_pending = \"<domain>.<verb>\"` or \
+                                  `after_pending = <Function>Command::NAME`";
+
 /// The refusal of a value of `module` that is neither a text nor a path.
 const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
                            write `module = \"<name>\"` or `module = <path of its ModuleName>`";
@@ -251,13 +256,15 @@ pub(crate) struct EndingAttr {
     pub(crate) done: LitStr,
     pub(crate) failed: Option<LitStr>,
     pub(crate) answer: Path,
-    pub(crate) after_pending: LitStr,
+    /// The command written, or the path of its name (`<Function>Command::NAME`), so that the
+    /// name is written once.
+    pub(crate) after_pending: NameAttr,
     /// Where it is written.
     pub(crate) span: Span,
 }
 
-/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`; `failed` may be left
-/// out, for an end that cannot fail.
+/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`, `after_pending` also
+/// the path of the name of its command; `failed` may be left out, for an end that cannot fail.
 fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
     let (mut done, mut failed, mut answer, mut after_pending) = (None, None, None, None);
     meta.parse_nested_meta(|inner| {
@@ -268,7 +275,11 @@ fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
         } else if inner.path.is_ident("answer") {
             set_once(&mut answer, inner.value()?.parse()?, &inner)
         } else if inner.path.is_ident("after_pending") {
-            set_once(&mut after_pending, text_value(&inner)?, &inner)
+            set_once(
+                &mut after_pending,
+                name_value(&inner, AFTER_PENDING_FORM)?,
+                &inner,
+            )
         } else {
             Err(inner
                 .error("an end by an event takes `done`, `failed`, `answer` and `after_pending`"))

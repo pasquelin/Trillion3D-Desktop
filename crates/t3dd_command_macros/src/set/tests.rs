@@ -189,7 +189,8 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ;",
         // The static in a scope of its own: its address the identity, no name to meet.
         ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & __T3DD_DECL } ; }",
-        "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
+        "pub const NAME : & 'static str = \"demo.sim.step\" ;",
+        "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (Self :: NAME)",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
         "fn __t3dd_plan_step (args : & dyn :: t3dd_command :: __macro_support :: Reflect , ctx : & mut :: t3dd_command :: ObserveCtx < '_ > ,)",
@@ -2351,6 +2352,56 @@ fn condition_is_read_whatever_its_predicate_and_its_item() -> Result<(), String>
 #[test]
 fn path_of_the_support_is_said_once() {
     assert_eq!(compact(&reflect_crate().to_string()), MACRO_SUPPORT);
+}
+
+#[test]
+fn an_end_names_its_command_after_pending_by_the_path_of_its_name() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                scope = global,
+                switches_module = "name",
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = GetOutcomeCommand::NAME
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&code, "after_pending : GetOutcomeCommand :: NAME ,")?;
+    let refused = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                scope = global,
+                switches_module = "name",
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = 1
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    );
+    match refused {
+        Err(refusal) => holds(
+            &refusal,
+            "`after_pending` takes the name of the command or the path",
+        ),
+        Ok(code) => Err(format!("a number after pending is written: {code}")),
+    }
 }
 
 #[test]
