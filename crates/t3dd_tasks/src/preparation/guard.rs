@@ -35,6 +35,17 @@ struct Trend {
     filled: usize,
 }
 
+impl Trend {
+    /// An empty trend of `length` samples.
+    fn empty(length: usize) -> Self {
+        Self {
+            samples: vec![0; length].into_boxed_slice(),
+            next: 0,
+            filled: 0,
+        }
+    }
+}
+
 /// What the guard keeps beside its words.
 struct Inner {
     trends: Vec<Option<Trend>>,
@@ -61,11 +72,7 @@ impl Inner {
     /// off the image (`Guard::configure`).
     fn remake_trends(&mut self, length: usize) {
         for trend in self.trends.iter_mut().filter(|trend| trend.is_some()) {
-            *trend = Some(Trend {
-                samples: vec![0; length].into_boxed_slice(),
-                next: 0,
-                filled: 0,
-            });
+            *trend = Some(Trend::empty(length));
         }
         self.scratch.reserve(length);
     }
@@ -347,11 +354,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
             _ => {
                 // The scratch of the p95 takes its room with the trend, never at a late stage.
                 scratch.reserve(baseline);
-                place.insert(Trend {
-                    samples: vec![0; baseline].into_boxed_slice(),
-                    next: 0,
-                    filled: 0,
-                })
+                place.insert(Trend::empty(baseline))
             }
         };
         super::memory::push_sliding(
@@ -678,13 +681,12 @@ mod tests {
     fn a_report_of_another_window_writes_nothing() {
         let guard = guard();
         guard.reset_for(1);
-        let at = calm(&guard, u64::from(config().climb_images), 8, 0);
+        let _ = calm(&guard, u64::from(config().climb_images), 8, 0);
         assert_eq!(
             guard.allows(),
             0,
             "a report of window 0 climbed in window 1"
         );
-        let _ = at;
     }
 
     /// A new length of the trends makes them again in `configure`, off the image: the next

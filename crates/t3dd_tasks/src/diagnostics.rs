@@ -484,22 +484,17 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
+/// The family is the rank of its family, or `PREPARATION_FAMILY_WORD` for a helper of preparation
+/// (`ordonnanceur.md` amendment 72), which has none.
 fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
-    let family = t3dd_base::saturated_u32(family_word(family));
+    let family = t3dd_base::saturated_u32(family.map_or(PREPARATION_FAMILY_WORD, Family::rank));
     let origin = t3dd_base::saturated_u32(source.rank());
     (family << u16::BITS) | origin
 }
 
-/// The word of the family of a thread that panicked, as `task.worker_panicked` gives it: the rank
-/// of its family; `PREPARATION_FAMILY_WORD` for a helper of preparation (`ordonnanceur.md`
-/// amendment 72), which has none.
-pub(crate) fn family_word(family: Option<Family>) -> usize {
-    family.map_or(PREPARATION_FAMILY_WORD, Family::rank)
-}
-
 /// Fixed (format): the word of the family of a helper of preparation in `task.worker_panicked`,
 /// past the families.
-pub const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
+const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
 
 /// The name of the family of a thread that panicked: its family's, or `preparation`.
 pub(crate) fn family_name(family: Option<Family>) -> &'static str {

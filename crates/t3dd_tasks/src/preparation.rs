@@ -455,15 +455,11 @@ impl PreparationState {
         window_openings(self.window.load(Ordering::Acquire)) > 0
     }
 
-    /// The number of the window open now, or of the last one.
-    pub(crate) fn window_number(&self) -> u64 {
-        window_number(self.window.load(Ordering::Acquire))
-    }
-
     /// Whether a track of the window open now plays.
     fn tracks_playing_now(&self) -> bool {
         let word = self.tracks_playing.load(Ordering::Acquire);
-        word & TRACK_PLAYS != 0 && word >> TRACK_BITS == self.window_number()
+        word & TRACK_PLAYS != 0
+            && word >> TRACK_BITS == window_number(self.window.load(Ordering::Acquire))
     }
 
     /// The set whose rule applies now: none while the window is closed; play when an opening
@@ -856,6 +852,8 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
         })
         .unwrap_or_else(|word| word);
     let first = window_openings(before) == 0;
+    // The number of the window it opened: held by this opening, it moves no more until it closes.
+    let number = window_number(before) + u64::from(first);
     if first {
         state
             .opened_at
@@ -865,7 +863,7 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
             .store(shared.threads.occupying(), Ordering::Relaxed);
         // A new window learns its guard anew, at its own number: a report of an older one
         // never writes in it (amendment 76 point 8).
-        state.guard.reset_for(window_number(before) + 1);
+        state.guard.reset_for(number);
         memory::prepare_samples(shared);
         // Creations already in flight: their burst is measured from now (amendment 76 point 6).
         if state.in_flight.load(Ordering::SeqCst) > 0 {
@@ -877,7 +875,7 @@ pub(crate) fn open_window(shared: &Arc<Shared>, kind: WindowKind) -> Preparation
         shared: Arc::clone(shared),
         kind,
         open: true,
-        number: state.window_number(),
+        number,
     }
 }
 
