@@ -81,6 +81,11 @@ exact_narrowing!(
     u64 => usize
 );
 exact_narrowing!(
+    /// A count of the machine (the variants of a table) in 16 bits, exactly.
+    exact_u16_of_usize,
+    usize => u16
+);
+exact_narrowing!(
     /// A count of bits in a byte, exactly.
     exact_u8_of_u32,
     u32 => u8
@@ -94,9 +99,9 @@ exact_narrowing!(
 #[cfg(test)]
 mod tests {
     use super::{
-        exact_u8_of_u32, exact_u8_of_usize, exact_u32_of_u64, exact_u32_of_usize,
-        exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64,
-        greatest_common_divisor_u128,
+        exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64,
+        exact_u32_of_usize, exact_usize_of_u64, greatest_common_divisor_u32,
+        greatest_common_divisor_u64, greatest_common_divisor_u128,
     };
 
     #[test]
@@ -122,6 +127,7 @@ mod tests {
         assert_eq!(exact_usize_of_u64(1_024), 1_024);
         assert_eq!(exact_u8_of_u32(u64::BITS), 64);
         assert_eq!(exact_u8_of_usize(255), u8::MAX);
+        assert_eq!(exact_u16_of_usize(5), 5);
     }
 
     #[test]

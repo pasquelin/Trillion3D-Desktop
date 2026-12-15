@@ -108,8 +108,29 @@ pub const fn saturated_u32(count: usize) -> u32 {
 /// [`saturated_u32`], for a value held on 64 bits.
 #[must_use]
 #[inline]
-pub fn saturated_u32_of(value: u64) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
+pub const fn saturated_u32_of(value: u64) -> u32 {
+    // Widening cast: exact; compared in the wider width first.
+    if value > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        // Checked above: the cast is exact.
+        value as u32
+    }
+}
+
+/// A very wide value (a count of milliseconds or of microseconds of a duration) as a `u32`,
+/// `u32::MAX` past what a `u32` holds: the same rule as [`saturated_u32`], for a value held on
+/// 128 bits.
+#[must_use]
+#[inline]
+pub const fn saturated_u32_of_u128(value: u128) -> u32 {
+    // Widening cast: exact; compared in the wider width first.
+    if value > u32::MAX as u128 {
+        u32::MAX
+    } else {
+        // Checked above: the cast is exact.
+        value as u32
+    }
 }
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
@@ -199,6 +220,19 @@ pub fn median_and_range(sorted: &[u64]) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A count is kept up to what a `u32` holds and saturates past it, in each source width, in a
+    /// constant too.
+    #[test]
+    fn a_count_saturates_at_the_most_a_u32_holds() {
+        const IN_A_CONSTANT: u32 = saturated_u32_of(u64::MAX);
+        assert_eq!(IN_A_CONSTANT, u32::MAX);
+        assert_eq!(saturated_u32(7), 7);
+        assert_eq!(saturated_u32_of(u64::from(u32::MAX)), u32::MAX);
+        assert_eq!(saturated_u32_of(u64::from(u32::MAX) + 1), u32::MAX);
+        assert_eq!(saturated_u32_of_u128(9), 9);
+        assert_eq!(saturated_u32_of_u128(u128::from(u32::MAX) + 1), u32::MAX);
+    }
 
     /// Rounded up after the tolerance of the rounding down: a product a hair above a whole
     /// number gives that number; a part of a nanosecond or more above gives the next one.

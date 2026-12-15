@@ -73,8 +73,8 @@ pub use id::{
     STABLE_ID_TEXT_BYTES, SessionCounter, SessionSeed, StableId,
 };
 pub use integer::{
-    exact_u8_of_u32, exact_u8_of_usize, exact_u32_of_u64, exact_u32_of_usize, exact_usize_of_u64,
-    greatest_common_divisor_u32, greatest_common_divisor_u64,
+    exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64, exact_u32_of_usize,
+    exact_usize_of_u64, greatest_common_divisor_u32, greatest_common_divisor_u64,
 };
 pub use json_file::{JSON_EXTENSION, JSON_EXTENSION_NAME};
 pub use label::{
@@ -84,6 +84,7 @@ pub use label::{
 };
 pub use message::{
     BuiltDetail, BuiltMessage, CODE_SEPARATOR, EngineError, ErrorMessage, MessageTemplate,
+    write_code_head,
 };
 pub use module::{
     FINGERPRINT_PART_BYTES, HostKind, HostProfile, HostSet, InitialState, KnownModule,
