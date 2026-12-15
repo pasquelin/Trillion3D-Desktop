@@ -201,6 +201,7 @@ const TRAITS: JobTraits = JobTraits {
     priority: JobPriority::Normal,
     blocking: false,
     indivisible: true,
+    preparation: false,
 };
 
 /// Fixed (model): the job the scheduler of the games gives every post.

@@ -80,6 +80,12 @@ pub(crate) use worker::WORKER_THREAD_PREFIX;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
+// What a helper of preparation runs and how it leaves, as a worker (`ordonnanceur.md` amendment
+// 72 point 4).
+pub(crate) use caller::WorkerThread;
+pub(crate) use scheduler::wake_waiter;
+pub(crate) use take::{Found, indivisible_takeable};
+pub(crate) use worker::{Frontier, Life, Stage, leave, name_for_profiler, run_found};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
@@ -134,6 +140,9 @@ pub(crate) enum Occupant {
     /// A waited worker (amendment 42): a member of the service family, at
     /// `task.waited_class`, that takes the shelf of the waited steps alone.
     WaitedWorker,
+    /// A helper of preparation (`ordonnanceur.md` amendment 72): no family; it takes the shelf
+    /// of preparation alone, in a place reserved for it after the places of the families.
+    PreparationHelper,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Occupant {
@@ -142,7 +151,8 @@ t3dd_base::define_choice_table!(pub(crate) Occupant {
     ServiceWorker,
     AttachedParticipant,
     AttachedMain,
-    WaitedWorker
+    WaitedWorker,
+    PreparationHelper
 } read byte);
 
 impl Occupant {
@@ -161,6 +171,14 @@ impl Occupant {
             Self::ServiceWorker | Self::WaitedWorker => Some(Family::Service),
             _ => None,
         }
+    }
+
+    /// Whether it lives as a worker: one of a family, or a helper of preparation, which the
+    /// stop waits for and the inscription of a priming wakes as a worker (`ordonnanceur.md`
+    /// amendment 72 point 4 (a)).
+    #[inline]
+    pub(crate) fn lives_as_worker(self) -> bool {
+        self.family().is_some() || self == Self::PreparationHelper
     }
 
     /// The worker the rule of the numbers counts in `family` (§3.3): never a waited worker,
@@ -825,11 +843,17 @@ pub(crate) struct Shared {
     pub(crate) clock: MonotonicClock,
     /// Where threads come from.
     pub(crate) provider: Box<dyn ThreadProvider>,
-    /// The places of participants: `worker_places` workers, then the attached threads.
+    /// The places of participants: `worker_places` workers — the families and the waited workers,
+    /// then the helpers of preparation —, then the attached threads.
     pub(crate) slots: Box<[ParticipantSlot]>,
     /// The places of workers: those of `task.max_participants`, then those of the waited
     /// workers asked at start (`waited_places`).
     pub(crate) worker_places: usize,
+    /// The places of the two families and of the waited workers, the first of `worker_places`:
+    /// the places of the helpers of preparation follow them, never taken by a worker.
+    pub(crate) family_places: usize,
+    /// The window of preparation and its helpers (`ordonnanceur.md` amendment 72).
+    pub(crate) preparation: crate::preparation::PreparationState,
     /// The places reserved at start for the waited workers (`task.waited_workers` then,
     /// `ordonnanceur.md` amendment 46 point 1): never more waited workers at once, so that
     /// they never take a place of the two families.
@@ -895,6 +919,10 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
+    /// The waited workers running a step now: while fewer than those alive, one is free or
+    /// searching — it takes a step a person waits for of preparation, and the helpers leave it
+    /// to it (ordonnanceur amendment 76, round 5 point 1). Written by the waited workers only.
+    pub(crate) waited_running: CacheAligned<AtomicU32>,
     /// The waited workers that came into their turns, counted once each when their first take
     /// ended — counted free again when it found nothing — and never taken back: what the start
     /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.
@@ -1477,12 +1505,13 @@ mod class_tests {
             (Occupant::AttachedParticipant, 3),
             (Occupant::AttachedMain, 4),
             (Occupant::WaitedWorker, 5),
+            (Occupant::PreparationHelper, 6),
         ];
         for (occupant, byte) in occupants {
             assert_eq!(occupant.byte(), byte);
             assert_eq!(Occupant::from_u8(byte), occupant);
         }
-        assert_eq!(Occupant::from_u8(6), Occupant::Free);
+        assert_eq!(Occupant::from_u8(7), Occupant::Free);
     }
 
     #[test]

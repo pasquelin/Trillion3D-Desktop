@@ -19,11 +19,11 @@ use super::{
 use crate::commands::{
     GraphTableSettings, TaskDedicatedStackSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPerfHintSettings,
-    TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, calibration_runs_valid,
-    factors_valid, frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
-    wake_fill_valid,
+    TaskPortsSettings, TaskPreparationSettings, TaskPrimingSettings, TaskRuleSettings,
+    TaskServiceSettings, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
+    TaskStackSettings, TaskThreadsSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, calibration_runs_valid, factors_valid, frame_workers_valid,
+    interrupt_valid, local_queue_valid, reread_interval_valid, wake_fill_valid,
 };
 use crate::graph::GraphConfig;
 use crate::job::JobConfig;
@@ -189,6 +189,7 @@ pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
     type T = TaskSettings;
     every_field_is_judged(config);
     check_choices(config)?;
+    check_preparation(config)?;
     count(
         T::FRAME_WORKERS,
         config.frame_workers,
@@ -789,6 +790,143 @@ fn check_choices(config: &SchedulerConfig) -> Result<(), TaskError> {
     )
 }
 
+/// The settings `task.preparation.*` (`ordonnanceur.md` amendment 72 point 7): each within its
+/// range; the class of the screen of loading never above the class of the workers of service, the
+/// class of play never above it.
+fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
+    type P = TaskPreparationSettings;
+    let preparation = &config.preparation;
+    count(P::HELPERS, preparation.helpers, P::HELPERS_RANGE)?;
+    count(
+        P::MAX_HELPERS,
+        preparation.max_helpers,
+        P::MAX_HELPERS_RANGE,
+    )?;
+    within(
+        P::HELPER_STACK_BYTES,
+        u64::try_from(preparation.helper_stack_bytes).unwrap_or(u64::MAX),
+        P::HELPER_STACK_BYTES_RANGE,
+    )?;
+    within(
+        P::CREATION_BYTES,
+        preparation.creation_bytes,
+        P::CREATION_BYTES_RANGE,
+    )?;
+    within(
+        P::CREATION_FLOOR_BYTES,
+        preparation.creation_floor_bytes,
+        P::CREATION_FLOOR_BYTES_RANGE,
+    )?;
+    within(
+        P::MEASURE_WINDOW,
+        preparation.measure_window,
+        P::MEASURE_WINDOW_RANGE,
+    )?;
+    within(
+        P::MEASURE_MARGIN_PERMILLE,
+        preparation.measure_margin_permille,
+        P::MEASURE_MARGIN_PERMILLE_RANGE,
+    )?;
+    millis(
+        P::MEMORY_SAMPLE_MS,
+        preparation.memory_sample,
+        P::MEMORY_SAMPLE_MS_RANGE,
+    )?;
+    within(
+        P::MEMORY_SHARE_PERMILLE,
+        preparation.memory_share_permille,
+        P::MEMORY_SHARE_PERMILLE_RANGE,
+    )?;
+    within(
+        P::WARNING_SHARE_PERMILLE,
+        preparation.warning_share_permille,
+        P::WARNING_SHARE_PERMILLE_RANGE,
+    )?;
+    within(
+        P::IN_PLAY_SHARE_PERMILLE,
+        preparation.in_play_share_permille,
+        P::IN_PLAY_SHARE_PERMILLE_RANGE,
+    )?;
+    let guard = &preparation.guard;
+    let slack_us = guard.slack.0 / t3dd_base::NS_PER_US;
+    within_named(
+        P::GUARD_SLACK_US_NAME,
+        slack_us,
+        u64::from(*P::GUARD_SLACK_US_RANGE.start())..=u64::from(*P::GUARD_SLACK_US_RANGE.end()),
+    )?;
+    within(
+        P::GUARD_BASELINE_IMAGES,
+        guard.baseline_images,
+        P::GUARD_BASELINE_IMAGES_RANGE,
+    )?;
+    within(
+        P::GUARD_BLAME_PERMILLE,
+        guard.blame_permille,
+        P::GUARD_BLAME_PERMILLE_RANGE,
+    )?;
+    millis(P::GUARD_MEMORY_MS, guard.memory, P::GUARD_MEMORY_MS_RANGE)?;
+    within(
+        P::GUARD_FAIL_FACTOR_PERMILLE,
+        guard.fail_factor_permille,
+        P::GUARD_FAIL_FACTOR_PERMILLE_RANGE,
+    )?;
+    within(
+        P::GUARD_CLIMB_IMAGES,
+        guard.climb_images,
+        P::GUARD_CLIMB_IMAGES_RANGE,
+    )?;
+    within(
+        P::GUARD_CLIMB_PERMILLE,
+        guard.climb_permille,
+        P::GUARD_CLIMB_PERMILLE_RANGE,
+    )?;
+    within(
+        P::GUARD_LOAD_CHANGE_PERMILLE,
+        guard.load_change_permille,
+        P::GUARD_LOAD_CHANGE_PERMILLE_RANGE,
+    )?;
+    combined(crate::commands::creation_floor_valid(
+        Some(preparation.creation_floor_bytes),
+        Some(preparation.creation_bytes),
+    ))?;
+    // The class of the screen of loading against that of the workers of service is judged once
+    // that class is resolved (`preparation_classes`); here the two classes asked between them.
+    combined(crate::commands::in_play_class_valid(
+        preparation.helper_class,
+        preparation.in_play_class,
+    ))
+}
+
+/// The classes of the helpers of preparation against `service`, the class of the workers of
+/// service resolved — the one written, or the rule of the host —: neither the class of the screen
+/// of loading nor that of play above it, the class of play not above that of the screen of loading
+/// (amendment 72 point 4 (b); amendment 76 point 10). A value higher is refused, never brought
+/// back.
+pub(super) fn preparation_classes(
+    config: &SchedulerConfig,
+    service: ThreadClass,
+) -> Result<(), TaskError> {
+    type P = TaskPreparationSettings;
+    let preparation = &config.preparation;
+    for (setting, asked) in [
+        (P::HELPER_CLASS_NAME, preparation.helper_class),
+        (P::IN_PLAY_CLASS_NAME, preparation.in_play_class),
+    ] {
+        if let Some(asked) = asked
+            && asked.priority() > service.priority()
+        {
+            return Err(TaskError::SettingNotAChoice {
+                setting,
+                value: asked.name(),
+            });
+        }
+    }
+    combined(crate::commands::in_play_class_valid(
+        preparation.helper_class.or(Some(service)),
+        preparation.in_play_class,
+    ))
+}
+
 /// Every field of a configuration, named here without `..`: a field added to it stops the
 /// build until it is named here, judged above or said to be no setting of this crate.
 const fn every_field_is_judged(config: &SchedulerConfig) {
@@ -868,6 +1006,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         timers,
         priming_max_entries: _,
         jobs,
+        preparation,
     } = config;
     let ThrottleConfig {
         probe: _,
@@ -923,6 +1062,36 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         respect_energy: _,
         pause_at_thermal: _,
     } = jobs;
+    let crate::preparation::PreparationConfig {
+        helpers: _,
+        max_helpers: _,
+        helper_class: _,
+        helper_stack_bytes: _,
+        creation_bytes: _,
+        creation_floor_bytes: _,
+        measure_window: _,
+        measure_margin_permille: _,
+        memory_sample: _,
+        memory_share_permille: _,
+        warning_share_permille: _,
+        in_play_mode: _,
+        // Every value admitted: whether a source wrote the mode.
+        in_play_mode_written: _,
+        in_play_share_permille: _,
+        in_play_class: _,
+        guard,
+        linux_cgroup_idle: _,
+    } = preparation;
+    let crate::preparation::GuardConfig {
+        slack: _,
+        baseline_images: _,
+        blame_permille: _,
+        memory: _,
+        fail_factor_permille: _,
+        climb_images: _,
+        climb_permille: _,
+        load_change_permille: _,
+    } = guard;
     // The structures within, to their last field (amendment 26 point 19 (f)).
     let t3dd_topology::WorkerRules {
         frame_min_share: _,

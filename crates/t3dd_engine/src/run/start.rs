@@ -350,6 +350,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
         conductor,
     )?;
+    // The reading of the pressure: a timer of the scheduler, not the conductor's. Made before the
+    // first window, which gives the window of preparation the memory it reads.
+    let mut pressure = PressureTimer::start(
+        pressure,
+        memory_values,
+        socle.memory_facts.allowed_bytes,
+        conductor.wake_handle(),
+        Arc::clone(&scheduler),
+    );
     // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
     // start is installed, and closes once every module that holds it said it done
     // (`docs/design/core.md` amendment 90 point 2 (a)).
@@ -358,15 +367,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         Arc::clone(&commands),
         service.registry(),
         modules.into_iter(),
+        (Arc::clone(&scheduler), Arc::clone(pressure.out())),
     )));
-    // The reading of the pressure: a timer of the scheduler, not the conductor's.
-    let mut pressure = PressureTimer::start(
-        pressure,
-        memory_values,
-        socle.memory_facts.allowed_bytes,
-        conductor.wake_handle(),
-        Arc::clone(&scheduler),
-    );
     pressure.follow(true);
     // The sink of the foundation: node S3 is the one taker of the sets a pass changed.
     let task_values = Arc::new(TaskValues::new());

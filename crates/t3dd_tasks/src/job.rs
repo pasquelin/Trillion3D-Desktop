@@ -104,6 +104,13 @@ pub struct JobTraits {
     /// (`task.step_overran`), which guards the frame workers only (`ordonnanceur.md` amendments
     /// 70 and 71, `core.md` amendment 88).
     pub indivisible: bool,
+    /// It prepares what an image will need — a creation of a pipeline — (`ordonnanceur.md`
+    /// amendment 72): with `indivisible` and without `blocking`, its steps go to the shelf of
+    /// preparation, which the helpers of preparation take besides the takers of the indivisible
+    /// steps while a window of preparation is open, every taker within the bound of memory; a
+    /// step a person waits for (`Interactive`) goes to the waited workers first outside a window,
+    /// as before. Without `indivisible`, or with `blocking`, the marker changes nothing.
+    pub preparation: bool,
 }
 
 /// A job in steps, posted: its place and generation.
@@ -375,6 +382,8 @@ struct JobPlace {
     /// Its step does not give way (read at its spawn): the band `Deferred`, never a frame
     /// worker, never counted against the budget of a step.
     indivisible: AtomicBool,
+    /// Its steps are steps of preparation (read at its spawn): indivisible, not blocking, marked.
+    preparation: AtomicBool,
     /// The last job that ended here: its generation, shifted, and how it ended (`Ending`).
     ended: AtomicU64,
 }
@@ -398,6 +407,7 @@ impl JobPlace {
             priority: AtomicU8::new(priority_code(JobPriority::Normal)),
             blocking: AtomicBool::new(false),
             indivisible: AtomicBool::new(false),
+            preparation: AtomicBool::new(false),
             ended: AtomicU64::new(0),
         }
     }
@@ -421,12 +431,17 @@ const WAITED_RESUMES: usize = 5;
 const WAITED_UNCAPPED_RESUMES: usize = 6;
 /// Fixed (structure): the place of the list of resumes of the shelf of the indivisible steps.
 const INDIVISIBLE_RESUMES: usize = 7;
+/// Fixed (structure): the place of the list of resumes of the shelf of the steps of preparation.
+const PREPARATION_RESUMES: usize = 8;
+/// Fixed (structure): the place of the list of resumes of the shelf of the steps of preparation a
+/// person waits for.
+const PREPARATION_WAITED_RESUMES: usize = 9;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
 /// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
 /// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps,
-/// the shelf of the indivisible steps.
-const RESUME_PLACES: [usize; 8] = [
+/// the shelf of the indivisible steps, the shelf of the steps of preparation.
+const RESUME_PLACES: [usize; 10] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
@@ -435,6 +450,8 @@ const RESUME_PLACES: [usize; 8] = [
     WAITED_RESUMES,
     WAITED_UNCAPPED_RESUMES,
     INDIVISIBLE_RESUMES,
+    PREPARATION_RESUMES,
+    PREPARATION_WAITED_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -472,6 +489,8 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::Waited => Some(WAITED_RESUMES),
         Shelf::WaitedUncapped => Some(WAITED_UNCAPPED_RESUMES),
         Shelf::Indivisible => Some(INDIVISIBLE_RESUMES),
+        Shelf::Preparation => Some(PREPARATION_RESUMES),
+        Shelf::PreparationWaited => Some(PREPARATION_WAITED_RESUMES),
     }
 }
 
@@ -1047,6 +1066,25 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
     // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
     // `TaskTraits::waited`.
+    // A step of preparation goes to the shelf of preparation (amendment 72); a step a person
+    // waits for keeps its waited workers (amendment 76 point 2): while helpers may take it under
+    // the rule in force (`H > 0`), to the shelf of preparation a person waits for, which the
+    // waited workers take first and the helpers besides; otherwise — no window, play at `off`,
+    // the pressure `critical` — to the shelves of the waited steps, as any other.
+    if !command && held.preparation.load(Ordering::Relaxed) {
+        let waited = priority == JobPriority::Interactive
+            && !held.demoted.load(Ordering::Relaxed)
+            && shared.family_size(Family::Service) > 0;
+        if waited {
+            if shared.preparation.helpers_allowed_now() > 0 {
+                return Shelf::PreparationWaited;
+            }
+            if let Some(shelf) = waited_shelf(shared, false) {
+                return shelf;
+            }
+        }
+        return Shelf::Preparation;
+    }
     // Without a worker of service, an indivisible step goes to its own shelf whatever its
     // priority: the shelves of the waited steps are an attached participant's during a run too
     // (`core.md` amendment 88 point 1).
@@ -1127,15 +1165,16 @@ impl PostedBy {
 }
 
 /// Posts the token of the next step of the job of `place`, of generation `generation`; who
-/// serves the shelf is told by the rule of `by`. A token of the shelf of the waited steps is
-/// dated, for the longest wait before its start (amendment 42 point 16).
+/// serves the shelf is told by the rule of `by`. A token of a shelf of the waited steps — the
+/// steps of preparation a person waits for included — is dated, for the longest wait before its
+/// start (amendment 42 point 16, ordonnanceur amendment 76 round 5 point 7).
 fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     let Some(held) = shared.jobs.place(place) else {
         return;
     };
     let command = place < shared.jobs.command_places;
     let shelf = shelf_of_place(shared, held, command);
-    if shelf.is_waited() {
+    if shelf.is_waited() || shelf == Shelf::PreparationWaited {
         // Never 0, which says « not dated »; read by the step that takes the token, after the
         // queue that carries it.
         held.waited_posted_at
@@ -1154,6 +1193,7 @@ fn claim(shared: &Shared, free: &BoundedQueue<u32>, traits: JobTraits) -> Option
         priority,
         blocking,
         indivisible,
+        preparation,
     } = traits;
     let place = free.pop()?;
     let held = shared.jobs.place(place)?;
@@ -1175,6 +1215,8 @@ fn claim(shared: &Shared, free: &BoundedQueue<u32>, traits: JobTraits) -> Option
         .store(priority_code(priority), Ordering::Relaxed);
     held.blocking.store(blocking, Ordering::Relaxed);
     held.indivisible.store(indivisible, Ordering::Relaxed);
+    held.preparation
+        .store(preparation && indivisible && !blocking, Ordering::Relaxed);
     Some((place, generation))
 }
 
@@ -1468,8 +1510,7 @@ pub(crate) fn run_step(
                 && !held.started.load(Ordering::Relaxed)
             {
                 // Never begun: taken out without running.
-                drop(job);
-                end(shared, place, Ending::Cancelled);
+                ended_dropping(shared, place, job, Ending::Cancelled);
                 return;
             }
             held.started.store(true, Ordering::Relaxed);
@@ -1513,12 +1554,8 @@ pub(crate) fn run_step(
                     goes_on_unless_stopped(shared, held, place, generation, by, past_budget);
                 }
                 JobStep::Done => {
-                    drop(job);
-                    end(
-                        shared,
-                        place,
-                        Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation)),
-                    );
+                    let ending = Ending::of_cancel(cancelled::<Hardware>(&held.cancel, generation));
+                    ended_dropping(shared, place, job, ending);
                 }
             }
         }
@@ -1579,6 +1616,27 @@ fn stepped_step_panicked(
         );
     }
     end(shared, place, Ending::Failed);
+}
+
+/// The job of `place` ended as `ending`: dropped under the catch of a panic, as its step was —
+/// a fall that panics ends the job in fault, written to the journal, and the thread that played it
+/// goes on (amendment 76 point 1) —, then its place ended.
+fn ended_dropping(shared: &Shared, place: u32, job: Box<dyn SteppedJob>, ending: Ending) {
+    let name = job.name();
+    let ending = match std::panic::catch_unwind(AssertUnwindSafe(move || drop(job))) {
+        Ok(()) => ending,
+        Err(payload) => {
+            t3dd_journal::journal!(
+                error,
+                "task",
+                "the job in steps {} panicked as it was dropped at its end; it ends in fault, and the thread that played it goes on: {}",
+                name,
+                step_panic_message(payload.as_ref())
+            );
+            Ending::Failed
+        }
+    };
+    end(shared, place, ending);
 }
 
 /// The message of a panic of a step of a job. The stack the hook of panics kept for it is let
@@ -1701,6 +1759,7 @@ impl BackgroundRunner for JobRunner {
             priority,
             blocking,
             indivisible: false,
+            preparation: false,
         };
         let Some((place, generation)) = claim(shared, &shared.jobs.free_command, traits) else {
             return Err(refuse(job, TaskError::JobTableFull));
@@ -1758,6 +1817,7 @@ pub(crate) fn spawn_in_command_place(
         priority,
         blocking: true,
         indivisible: false,
+        preparation: false,
     };
     let (place, generation) =
         claim(shared, &shared.jobs.free_command, traits).ok_or(TaskError::JobTableFull)?;

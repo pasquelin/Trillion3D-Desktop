@@ -45,8 +45,14 @@ impl MemoryPressure {
         }
     }
 
-    /// The level of a code of the published byte; any code past `warning` is `critical`.
-    const fn from_bits(bits: u8) -> Self {
+    /// Its code in one byte, what an atomic holds it as; `from_code` reads it back.
+    pub const fn code(self) -> u8 {
+        self.byte()
+    }
+
+    /// The level of a code (`code`, or the published byte); any code past `warning` is
+    /// `critical`.
+    pub const fn from_code(bits: u8) -> Self {
         match Self::from_byte(bits) {
             Some(level) => level,
             None => Self::Critical,
@@ -72,8 +78,8 @@ const SIMULATED_SHIFT: u32 = 2;
 pub fn pressure() -> MemoryPressure {
     let published = PUBLISHED.load(Ordering::Relaxed);
     match published >> SIMULATED_SHIFT {
-        0 => MemoryPressure::from_bits(published & READ_MASK),
-        simulated => MemoryPressure::from_bits(simulated - 1),
+        0 => MemoryPressure::from_code(published & READ_MASK),
+        simulated => MemoryPressure::from_code(simulated - 1),
     }
 }
 
@@ -82,8 +88,8 @@ pub fn pressure_parts() -> (MemoryPressure, Option<MemoryPressure>) {
     let published = PUBLISHED.load(Ordering::Relaxed);
     let simulated = published >> SIMULATED_SHIFT;
     (
-        MemoryPressure::from_bits(published & READ_MASK),
-        (simulated != 0).then(|| MemoryPressure::from_bits(simulated - 1)),
+        MemoryPressure::from_code(published & READ_MASK),
+        (simulated != 0).then(|| MemoryPressure::from_code(simulated - 1)),
     )
 }
 

@@ -340,7 +340,7 @@ fn write_panic_stacks(scheduler: &Scheduler) -> bool {
                     "task",
                     "the stack of the panic caught by the worker {} of the family {}: {}",
                     kept.place,
-                    kept.family.name(),
+                    crate::diagnostics::family_name(kept.family),
                     line
                 );
             }
@@ -458,7 +458,8 @@ impl Scheduler {
 /// head of the message, panics so far}`, as the topic and the stop on a panic of a worker give
 /// them.
 pub const WORKER_PANIC_PLACE: usize = 0;
-/// Fixed (format): see `WORKER_PANIC_PLACE`.
+/// Fixed (format): see `WORKER_PANIC_PLACE`. The family is the rank of the family of the worker,
+/// or `PREPARATION_FAMILY_WORD` for a helper of preparation (`ordonnanceur.md` amendment 72).
 pub const WORKER_PANIC_FAMILY: usize = 1;
 /// Fixed (format): see `WORKER_PANIC_PLACE`.
 pub const WORKER_PANIC_ORIGIN: usize = 2;
@@ -593,7 +594,7 @@ mod tests {
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
             0,
-            Family::Frame,
+            Some(Family::Frame),
             PanicSource::Application,
             "the first panic",
             false,
@@ -601,7 +602,7 @@ mod tests {
         let (_, first) = signals.read(Signal::WorkerPanicked);
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Engine,
             "the second panic",
             false,
@@ -634,7 +635,7 @@ mod tests {
         let mut seen = scheduler.stopping_worker_panic_count();
         signals.worker_panicked(
             0,
-            Family::Frame,
+            Some(Family::Frame),
             PanicSource::Application,
             "the first panic",
             true,
@@ -673,7 +674,7 @@ mod tests {
         let signals = &scheduler.shared.signals;
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Application,
             "the first panic",
             false,
@@ -681,7 +682,7 @@ mod tests {
         let (_, first) = signals.read(Signal::WorkerPanicked);
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Engine,
             "the second panic",
             false,
@@ -717,7 +718,7 @@ mod tests {
         let mut seen = scheduler.stopping_worker_panic_count();
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Application,
             "the first panic",
             true,
@@ -725,7 +726,7 @@ mod tests {
         // The word of a panic of the same place from another origin, told under `suspend`.
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Engine,
             "a panic under suspend",
             false,
@@ -783,7 +784,7 @@ mod tests {
         );
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Application,
             "a panic since the last look",
             true,
@@ -801,7 +802,7 @@ mod tests {
         // A panic under `suspend` of the same place, before the host reads.
         signals.worker_panicked(
             1,
-            Family::Service,
+            Some(Family::Service),
             PanicSource::Engine,
             "a panic under suspend",
             false,

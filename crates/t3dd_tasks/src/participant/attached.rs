@@ -474,7 +474,7 @@ impl AttachedThread {
             if let Err(payload) = frontier.caught(
                 &shared,
                 place,
-                Family::Service,
+                Some(Family::Service),
                 Family::Service.name(),
                 payload,
             ) {
@@ -937,6 +937,7 @@ impl AttachedThread {
                 task,
                 band,
                 blocking: false,
+                preparation: None,
             };
             // A panic of the task leaves a bit possibly posed (§3.24 « 1 bis »).
             self.bits_left = true;

@@ -372,6 +372,8 @@ pub struct SchedulerConfig {
     pub priming_max_entries: u32,
     /// The background jobs (lot L4).
     pub jobs: crate::job::JobConfig,
+    /// The window of preparation and its helpers (`task.preparation.*`, amendment 72).
+    pub preparation: crate::preparation::PreparationConfig,
 }
 
 impl Default for SchedulerConfig {
