@@ -65,25 +65,10 @@ macro_rules! author_work {
     }};
 }
 
-/// The commands of the domain `setting`, each a thin call to the module that does its work;
-/// `commands::SET` is their set, without the topics (`SETTING_COMMANDS` has both).
-///
-/// A system never sends one: their scope is `global`, and `SystemSendable`, which
-/// `DeferredWriter::send` takes, is not theirs. This does not compile:
-///
-/// ```compile_fail
-/// fn sendable<C: t3dd_command::SystemSendable>() {}
-/// sendable::<t3dd_settings::commands::commands::SetCommand>();
-/// ```
-///
-/// while the same command is a typed command:
-///
-/// ```
-/// fn typed<C: t3dd_command::TypedCommand>() {}
-/// typed::<t3dd_settings::commands::commands::SetCommand>();
-/// ```
-#[t3dd_command::command_set]
-pub mod commands {
+/// The commands of the domain `setting`, each a thin call to the module that does its work.
+/// Private: only their markers leave the crate, through `commands`.
+#[t3dd_command::command_set(markers)]
+mod handlers {
     use super::ProfileTableUse;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
@@ -316,7 +301,7 @@ pub mod commands {
     /// the start: no value; `setting.get` reads the values of the settings found.
     #[command(name = "setting.search", effect = observe, phase = immediate,
               example(args = r#"{"query":"size of the shadow atlas"}"#))]
-    pub fn search(args: &SearchArgs, ctx: &ObserveCtx<'_>) -> Result<SearchResult, CommandError> {
+    fn search(args: &SearchArgs, ctx: &ObserveCtx<'_>) -> Result<SearchResult, CommandError> {
         Ok(published_search(ctx.registry())?.search(&args.query, args.limit))
     }
 
@@ -327,10 +312,7 @@ pub mod commands {
     #[command(name = "setting.get_schema", effect = observe, phase = immediate,
               example(args = r#"{"format":"index"}"#),
               example(args = r#"{"format":"full","fingerprint_only":true}"#))]
-    pub fn get_schema(
-        args: &SchemaArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<SchemaResult, CommandError> {
+    fn get_schema(args: &SchemaArgs, ctx: &ObserveCtx<'_>) -> Result<SchemaResult, CommandError> {
         Ok(schema_answer(catalog(ctx.registry())?, args))
     }
 
@@ -344,7 +326,7 @@ pub mod commands {
     #[command(name = "setting.coverage.check", effect = observe, phase = background,
               scope = global, priority = interactive, prepared_at_boundary = coverage_prepare,
               example(args = "{}"))]
-    pub fn coverage_check(
+    fn coverage_check(
         _args: &t3dd_command::NoArgs,
         _result: &mut CoverageResult,
         _ctx: &mut JobCtx<'_>,
@@ -377,7 +359,7 @@ pub mod commands {
               scope = global, priority = background,
               prepared_at_boundary = schema_generate_prepare, example(args = "{}"),
               errors = FILE_WRITE_ERRORS)]
-    pub fn schema_generate(
+    fn schema_generate(
         _args: &SchemaGenerateArgs,
         result: &mut SchemaWritten,
         ctx: &mut JobCtx<'_>,
@@ -426,7 +408,7 @@ pub mod commands {
     #[command(name = "setting.list", effect = observe, scope = global,
               example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#),
               errors = LIST_ERRORS)]
-    pub fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
+    fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
         let order = published_search(ctx.registry())?.name_order();
         read_service(ctx, |service| {
             observe::settings_page(
@@ -442,7 +424,7 @@ pub mod commands {
     #[command(name = "setting.describe", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
               errors = READ_ERRORS)]
-    pub fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
+    fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
         let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
         read_service(ctx, |service| {
             observe::describe(service, search, catalog, args)
@@ -461,7 +443,7 @@ pub mod commands {
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               example(args = r#"{"prefix":"setting.","facts":[{"name":"cpu.allowed_units","value":"2"}]}"#),
               errors = GET)]
-    pub fn get(
+    fn get(
         _args: &GetArgs,
         result: &mut GetResult,
         ctx: &mut JobCtx<'_>,
@@ -481,7 +463,7 @@ pub mod commands {
     #[command(name = "setting.source.list", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
               errors = READ_ERRORS)]
-    pub fn source_list(
+    fn source_list(
         args: &NameArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProvenanceResult, CommandError> {
@@ -493,7 +475,7 @@ pub mod commands {
     /// List the values that wait for their target to reload, and what runs meanwhile.
     #[command(name = "setting.pending.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn pending_list(
+    fn pending_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PendingResult, CommandError> {
@@ -506,7 +488,7 @@ pub mod commands {
     /// the groups that depart from the profile their level chooses for them.
     #[command(name = "setting.selector.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn selector_list(
+    fn selector_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<SelectorList, CommandError> {
@@ -517,7 +499,7 @@ pub mod commands {
     #[command(name = "setting.profile.list", effect = observe, scope = global,
               example(args = "{}"),
               errors = READ_ERRORS)]
-    pub fn profile_list(
+    fn profile_list(
         args: &ProfileListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProfileList, CommandError> {
@@ -528,7 +510,7 @@ pub mod commands {
     #[command(name = "setting.profile.describe", effect = observe, scope = global,
               example(args = r#"{"selector":"render.level","profile":"high"}"#),
               errors = READ_PROFILE)]
-    pub fn profile_describe(
+    fn profile_describe(
         args: &ProfileArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProfileRow, CommandError> {
@@ -539,7 +521,7 @@ pub mod commands {
     #[command(name = "setting.profile.diff", effect = observe, scope = global,
               example(args = r#"{"selector":"render.level","a":"low","b":"high"}"#),
               errors = READ_PROFILE)]
-    pub fn profile_diff(
+    fn profile_diff(
         args: &ProfileDiffArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<DiffResult, CommandError> {
@@ -552,7 +534,7 @@ pub mod commands {
     #[command(name = "setting.profile.check", effect = observe, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = profile_check_prepare, example(args = "{}"))]
-    pub fn profile_check(
+    fn profile_check(
         _args: &t3dd_command::NoArgs,
         result: &mut CheckResult,
         ctx: &mut JobCtx<'_>,
@@ -571,7 +553,7 @@ pub mod commands {
     /// List the platform files in the order of the project, and whether each applies here.
     #[command(name = "setting.platform.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn platform_list(
+    fn platform_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PlatformList, CommandError> {
@@ -581,7 +563,7 @@ pub mod commands {
     /// List the facts of the machine, their provider, and whether a call simulates them.
     #[command(name = "setting.fact.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn fact_list(
+    fn fact_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FactList, CommandError> {
@@ -591,7 +573,7 @@ pub mod commands {
     /// List the files of settings read: their source, path and the hash of their content.
     #[command(name = "setting.file.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn file_list(
+    fn file_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FileList, CommandError> {
@@ -604,7 +586,7 @@ pub mod commands {
     #[command(name = "setting.get_fingerprint", effect = observe, scope = global,
               example(args = "{}"),
               errors = READ_ERRORS)]
-    pub fn get_fingerprint(
+    fn get_fingerprint(
         args: &FingerprintArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<FingerprintResult, CommandError> {
@@ -614,7 +596,7 @@ pub mod commands {
     /// List the user profiles alive, their files, and whether a file waits to be written.
     #[command(name = "setting.user.list", effect = observe, scope = global,
               example(args = "{}"))]
-    pub fn user_list(
+    fn user_list(
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<UserList, CommandError> {
@@ -632,7 +614,7 @@ pub mod commands {
               checked_by = session_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
-    pub fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let outcome = ctx
             .with_module_state::<SettingsService, _>(|service| {
@@ -691,11 +673,7 @@ pub mod commands {
               checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ_ERRORS)]
-    pub fn clear(
-        args: &NamesArgs,
-        result: &mut Cleared,
-        ctx: &mut ControlCtx<'_>,
-    ) -> HandlerResult {
+    fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let said;
         (*result, said) = ctx
@@ -724,7 +702,7 @@ pub mod commands {
               checked_by = fact_simulate_check,
               example(args = r#"{"facts":[{"name":"memory.total_bytes","value":"4294967296"}]}"#),
               errors = FACTS)]
-    pub fn fact_simulate(
+    fn fact_simulate(
         args: &FactSimulateArgs,
         result: &mut FactsResult,
         ctx: &mut ControlCtx<'_>,
@@ -762,7 +740,7 @@ pub mod commands {
     #[command(name = "setting.fact.clear", effect = control, scope = global,
               checked_by = fact_clear_check,
               example(args = "{}"))]
-    pub fn fact_clear(
+    fn fact_clear(
         args: &FactClearArgs,
         result: &mut FactsResult,
         ctx: &mut ControlCtx<'_>,
@@ -803,7 +781,7 @@ pub mod commands {
               prepared_at_boundary = user_set_prepare, checked_by = user_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
-    pub fn user_set(_args: &SetArgs, _ctx: &mut PersistCtx<'_>) -> Result<Written, CommandError> {
+    fn user_set(_args: &SetArgs, _ctx: &mut PersistCtx<'_>) -> Result<Written, CommandError> {
         Err(answered_at_preparation())
     }
 
@@ -826,10 +804,7 @@ pub mod commands {
               prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ_ERRORS)]
-    pub fn user_clear(
-        _args: &NamesArgs,
-        _ctx: &mut PersistCtx<'_>,
-    ) -> Result<Cleared, CommandError> {
+    fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
         Err(answered_at_preparation())
     }
 
@@ -852,7 +827,7 @@ pub mod commands {
               prepared_at_boundary = user_create_prepare,
               example(args = r#"{"profile":"guest"}"#),
               errors = USER_CREATE)]
-    pub fn user_create(
+    fn user_create(
         _args: &UserCreateArgs,
         _ctx: &mut PersistCtx<'_>,
     ) -> Result<UserCreated, CommandError> {
@@ -886,7 +861,7 @@ pub mod commands {
               prepared_at_boundary = user_save_prepare, applied_at_boundary = user_save_apply,
               example(args = "{}"), example(args = r#"{"profile":"guest"}"#),
               errors = USER_SAVE)]
-    pub fn user_save(
+    fn user_save(
         _args: &UserArgs,
         result: &mut UserSaved,
         ctx: &mut JobCtx<'_>,
@@ -926,7 +901,7 @@ pub mod commands {
               applied_at_boundary = user_remove_apply,
               example(args = r#"{"profile":"guest"}"#),
               errors = USER_REMOVE)]
-    pub fn user_remove(
+    fn user_remove(
         _args: &UserArgs,
         result: &mut UserSaved,
         ctx: &mut JobCtx<'_>,
@@ -968,7 +943,7 @@ pub mod commands {
               checked_by = project_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = AUTHOR_PROFILE)]
-    pub fn project_set(
+    fn project_set(
         _args: &ProjectSetArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1012,7 +987,7 @@ pub mod commands {
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = AUTHOR_ERRORS)]
-    pub fn project_clear(
+    fn project_clear(
         _args: &NamesArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1058,7 +1033,7 @@ pub mod commands {
               checked_by = project_set_check,
               example(args = r#"{"name":"editor.growth","value":"100"}"#),
               errors = ALL_PROJECTS_SET)]
-    pub fn all_projects_set(
+    fn all_projects_set(
         _args: &ProjectSetArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1098,7 +1073,7 @@ pub mod commands {
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
               example(args = r#"{"names":["editor.growth"]}"#),
               errors = ALL_PROJECTS_CLEAR)]
-    pub fn all_projects_clear(
+    fn all_projects_clear(
         _args: &NamesArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1137,7 +1112,7 @@ pub mod commands {
               applied_at_boundary = platform_set_apply, checked_by = platform_set_check,
               example(args = r#"{"platform":"small","name":"setting.list_page_size","value":"20"}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn platform_set(
+    fn platform_set(
         _args: &PlatformSetArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1184,7 +1159,7 @@ pub mod commands {
               applied_at_boundary = platform_clear_apply, checked_by = platform_clear_check,
               example(args = r#"{"platform":"small","names":["setting.list_page_size"]}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn platform_clear(
+    fn platform_clear(
         _args: &PlatformClearArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1231,7 +1206,7 @@ pub mod commands {
               applied_at_boundary = platform_create_apply,
               example(args = r#"{"platform":"small","conditions":[{"fact":"memory.total_bytes","max":8589934592.0}]}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn platform_create(
+    fn platform_create(
         _args: &PlatformCreateArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1271,7 +1246,7 @@ pub mod commands {
               applied_at_boundary = platform_remove_apply,
               example(args = r#"{"platform":"small"}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn platform_remove(
+    fn platform_remove(
         _args: &PlatformArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1310,7 +1285,7 @@ pub mod commands {
               prepared_at_boundary = match_set_prepare, applied_at_boundary = match_set_apply,
               example(args = r#"{"platform":"small","conditions":[{"fact":"os","equals":"linux"}]}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn match_set(
+    fn match_set(
         _args: &MatchSetArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1347,7 +1322,7 @@ pub mod commands {
               applied_at_boundary = match_clear_apply,
               example(args = r#"{"platform":"small","all":true}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn match_clear(
+    fn match_clear(
         _args: &MatchClearArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1386,7 +1361,7 @@ pub mod commands {
               prepared_at_boundary = order_set_prepare, applied_at_boundary = order_set_apply,
               example(args = r#"{"order":["small","large"]}"#),
               errors = AUTHOR_PLATFORM)]
-    pub fn order_set(
+    fn order_set(
         _args: &OrderArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1423,7 +1398,7 @@ pub mod commands {
               applied_at_boundary = profile_create_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra","extends":"high"}"#),
               errors = AUTHOR_PROFILE_VALUES)]
-    pub fn profile_create(
+    fn profile_create(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1520,7 +1495,7 @@ pub mod commands {
               applied_at_boundary = profile_set_apply,
               example(args = r#"{"selector":"render.level","profile":"high","values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               errors = AUTHOR_PROFILE_VALUES)]
-    pub fn profile_set(
+    fn profile_set(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1565,7 +1540,7 @@ pub mod commands {
               applied_at_boundary = profile_clear_apply,
               example(args = r#"{"selector":"render.level","profile":"high","all":true}"#),
               errors = AUTHOR_PROFILE)]
-    pub fn profile_clear(
+    fn profile_clear(
         _args: &ProfileClearArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1614,7 +1589,7 @@ pub mod commands {
               applied_at_boundary = profile_remove_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra"}"#),
               errors = AUTHOR_PROFILE)]
-    pub fn profile_remove(
+    fn profile_remove(
         _args: &ProfileArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1667,7 +1642,7 @@ pub mod commands {
               checked_by = save_check,
               example(args = r#"{"all":true,"to":"user"}"#),
               errors = SAVE)]
-    pub fn save(
+    fn save(
         _args: &SaveArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1718,7 +1693,7 @@ pub mod commands {
               example(args = "{}"),
               example(args = r#"{"path":"project:settings/project.toml"}"#),
               errors = AUTHOR_BY_PATH)]
-    pub fn file_reload(
+    fn file_reload(
         _args: &PathArgs,
         result: &mut FileWritten,
         ctx: &mut JobCtx<'_>,
@@ -1763,7 +1738,7 @@ pub mod commands {
               applied_at_boundary = file_migrate_apply,
               example(args = r#"{"path":"project:settings/project.toml"}"#),
               errors = WRITES_FILE_BY_PATH)]
-    pub fn file_migrate(
+    fn file_migrate(
         _args: &PathArgs,
         result: &mut MigrateResult,
         ctx: &mut JobCtx<'_>,
@@ -1809,7 +1784,7 @@ pub mod commands {
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
               example(args = r#"{"path":"project:exports/settings.json"}"#),
               errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
-    pub fn import(
+    fn import(
         _args: &ImportArgs,
         result: &mut ImportResult,
         ctx: &mut JobCtx<'_>,
@@ -1858,7 +1833,7 @@ pub mod commands {
               example(args = "{}"),
               example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#),
               errors = FILE_WRITE_ERRORS)]
-    pub fn export(
+    fn export(
         args: &ExportArgs,
         result: &mut ExportResult,
         ctx: &mut PersistCtx<'_>,
@@ -1899,7 +1874,7 @@ pub mod commands {
               priority = interactive, prepared_at_boundary = diff_prepare,
               example(args = r#"{"a":{"source":"project"},"b":{"source":"effective"}}"#),
               errors = WRITE_FROM_FILE_OR_ALL_PROJECTS)]
-    pub fn diff(
+    fn diff(
         _args: &DiffArgs,
         result: &mut DiffResult,
         ctx: &mut JobCtx<'_>,
@@ -1924,7 +1899,7 @@ pub mod commands {
               example(args = "{}"),
               example(args = r#"{"path":"project:settings/project.toml"}"#),
               errors = READS_FILE_BY_PATH)]
-    pub fn file_check(
+    fn file_check(
         _args: &PathArgs,
         result: &mut CheckResult,
         ctx: &mut JobCtx<'_>,
@@ -1949,7 +1924,7 @@ pub mod commands {
               prepared_at_boundary = file_merge_prepare, checked_by = file_merge_check,
               example(args = r#"{"base":"project:a.base.toml","ours":"project:a.toml","theirs":"project:a.theirs.toml"}"#),
               errors = FILE_WRITE_ERRORS)]
-    pub fn file_merge(
+    fn file_merge(
         _args: &MergeArgs,
         result: &mut MergeResult,
         ctx: &mut JobCtx<'_>,
@@ -1987,7 +1962,7 @@ pub mod commands {
               scope = global, priority = background, prepared_at_boundary = machine_check_prepare,
               example(args = "{}"), example(args = r#"{"prefix":"setting."}"#),
               errors = READS_FILE)]
-    pub fn machine_check(
+    fn machine_check(
         _args: &MachineCheckArgs,
         result: &mut MachineCheck,
         ctx: &mut JobCtx<'_>,
@@ -2002,6 +1977,29 @@ pub mod commands {
     ) -> Result<Prepared, CommandError> {
         files::machine_prepare(args, result, ctx)
     }
+}
+
+/// The commands of the domain `setting`, seen from outside the crate: `commands::SET` is their
+/// set, without the topics (`SETTING_COMMANDS` has both), with their lists of codes and the
+/// marker of each, its name (`NAME`) and its reference (`REF`); their functions stay inside.
+///
+/// A system never sends one: their scope is `global`, and `SystemSendable`, which
+/// `DeferredWriter::send` takes, is not theirs. This does not compile:
+///
+/// ```compile_fail
+/// fn sendable<C: t3dd_command::SystemSendable>() {}
+/// sendable::<t3dd_settings::commands::commands::SetCommand>();
+/// ```
+///
+/// while the same command is a typed command:
+///
+/// ```
+/// fn typed<C: t3dd_command::TypedCommand>() {}
+/// typed::<t3dd_settings::commands::commands::SetCommand>();
+/// ```
+pub mod commands {
+    pub use super::handlers::markers::*;
+    pub use super::handlers::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRORS, SET};
 }
 
 // The name of `setting.get` that `t3dd_command`, below this crate, cites, held once by

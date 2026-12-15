@@ -22,6 +22,12 @@ use t3dd_reflect::Reflect;
 #[cfg(feature = "author-files")]
 use t3dd_reflect::ValueToSerde;
 use t3dd_reflect::value_as;
+#[cfg(feature = "author-files")]
+use t3dd_settings::commands::commands::{AllProjectsClearCommand, SaveCommand, SetCommand};
+use t3dd_settings::commands::commands::{
+    GetCommand, GetSchemaCommand, ListCommand, ProjectClearCommand, ProjectSetCommand,
+    SchemaGenerateCommand, SourceListCommand,
+};
 use t3dd_settings::commands::forms::ListArgs;
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::forms::{FileWritten, NameArgs, NamedValue, NamesArgs, WinningSource};
@@ -377,10 +383,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
         ..Start::default()
     });
     // `setting.list`, in each of its forms; then `setting.source.list`.
-    let first = host.run(
-        t3dd_settings::commands::commands::ListCommand::NAME,
-        r#"{"limit":3}"#,
-    );
+    let first = host.run(ListCommand::NAME, r#"{"limit":3}"#);
     let next = first
         .result_as::<t3dd_settings::commands::forms::ListResult>()
         .and_then(|page| page.next.clone())
@@ -418,7 +421,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
         ),
     ];
     for (text, args) in &lists {
-        let envelope = host.run(t3dd_settings::commands::commands::ListCommand::NAME, text);
+        let envelope = host.run(ListCommand::NAME, text);
         let (_, search) = published_answers(&host);
         let registry = host.lent.0.registry();
         let page = settings_page(
@@ -431,10 +434,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
         assert_eq!(answered(&envelope), json(&page), "setting.list {text}");
     }
     for name in ["calls.count", "duo.low", "gate.folder"] {
-        let envelope = host.run(
-            t3dd_settings::commands::commands::SourceListCommand::NAME,
-            &format!(r#"{{"name":"{name}"}}"#),
-        );
+        let envelope = host.run(SourceListCommand::NAME, &format!(r#"{{"name":"{name}"}}"#));
         let provenance = setting_provenance(
             host.lent.0.registry(),
             &NameArgs {
@@ -446,17 +446,14 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
     }
     // The plans of a write and of a clear, the session masking one value, a setting marked
     // `admin` written.
-    host.run(
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        r#"{"name":"duo.low","value":"3"}"#,
-    );
+    host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"3"}"#);
     let clear_args = NamesArgs {
         names: vec![String::from("calls.count"), String::from("gate.folder")],
         ..NamesArgs::default()
     };
     let plans: [(&str, String, AuthorWrite<'_>); 4] = [
         (
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             String::from(r#"{"name":"calls.count","value":"9"}"#),
             AuthorWrite::Set {
                 name: "calls.count",
@@ -464,7 +461,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             },
         ),
         (
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             String::from(r#"{"name":"duo.low","value":"4"}"#),
             AuthorWrite::Set {
                 name: "duo.low",
@@ -472,7 +469,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             },
         ),
         (
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             String::from(r#"{"name":"gate.folder","value":"trusted"}"#),
             AuthorWrite::Set {
                 name: "gate.folder",
@@ -480,7 +477,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             },
         ),
         (
-            t3dd_settings::commands::commands::ProjectClearCommand::NAME,
+            ProjectClearCommand::NAME,
             String::from(r#"{"names":["calls.count","gate.folder"]}"#),
             AuthorWrite::Clear(&clear_args),
         ),
@@ -508,7 +505,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
     let values = author_values_to_set(host.lent.0.registry_mut(), AuthorTarget::Project, &given)
         .map_err(|error| format!("{error:?}"))?;
     let set = host.run(
-        t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -534,10 +531,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
     };
     let clear = author_values_to_clear(host.lent.0.registry(), AuthorTarget::Project, &cleared)
         .map_err(|error| format!("{error:?}"))?;
-    let envelope = host.run(
-        t3dd_settings::commands::commands::ProjectClearCommand::NAME,
-        r#"{"names":["duo.low"]}"#,
-    );
+    let envelope = host.run(ProjectClearCommand::NAME, r#"{"names":["duo.low"]}"#);
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     assert_eq!(
         tool_text(
@@ -550,21 +544,15 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
     );
     same_states(&host, &envelope, &AuthorWrite::Clear(&cleared), &clear.held)?;
     // After `setting.save {to: project}`: one value the file holds, one new.
-    host.run(
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        r#"{"name":"calls.count","value":"11"}"#,
-    );
-    host.run(
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        r#"{"name":"duo.high","value":"30"}"#,
-    );
+    host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"11"}"#);
+    host.run(SetCommand::NAME, r#"{"name":"duo.high","value":"30"}"#);
     let before = project_text(&host);
     let saved = [named("calls.count", "11"), named("duo.high", "30")];
     let values = author_values_to_set(host.lent.0.registry_mut(), AuthorTarget::Project, &saved)
         .map_err(|error| format!("{error:?}"))?;
     let keys: Vec<SettingKey> = values.iter().map(|value| value.key).collect();
     let envelope = host.run(
-        t3dd_settings::commands::commands::SaveCommand::NAME,
+        SaveCommand::NAME,
         r#"{"to":"project","names":["calls.count","duo.high"]}"#,
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
@@ -595,7 +583,7 @@ fn author_values_to_set_refuses_as_the_host_refuses() -> Outcome {
         ("duo.low", "20"),
     ] {
         let envelope = host.run(
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
         );
         let refused = envelope.error.as_ref().ok_or("the host refuses")?;
@@ -634,10 +622,7 @@ fn a_clear_on_an_absent_file_makes_its_minimal_file_as_today() -> Outcome {
     // The file of the project: the format, the directive of its schema.
     let mut host = Host::new(Start::default());
     assert_eq!(project_text(&host), None);
-    let envelope = host.run(
-        t3dd_settings::commands::commands::ProjectClearCommand::NAME,
-        r#"{"names":["calls.count"]}"#,
-    );
+    let envelope = host.run(ProjectClearCommand::NAME, r#"{"names":["calls.count"]}"#);
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let made = project_text(&host).ok_or("the file of the project is made")?;
     let registry = host.lent.0.registry();
@@ -671,7 +656,7 @@ fn a_clear_on_an_absent_file_makes_its_minimal_file_as_today() -> Outcome {
         ..Start::default()
     });
     let envelope = host.run(
-        t3dd_settings::commands::commands::AllProjectsClearCommand::NAME,
+        AllProjectsClearCommand::NAME,
         r#"{"names":["calls.count"]}"#,
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
@@ -886,12 +871,9 @@ fn name_order_is_made_once_per_freeze() -> Outcome {
                 (targets, result.next.clone())
             })
     };
-    let here = host.run(
-        t3dd_settings::commands::commands::GetCommand::NAME,
-        r#"{"prefix":"calls.","limit":2}"#,
-    );
+    let here = host.run(GetCommand::NAME, r#"{"prefix":"calls.","limit":2}"#);
     let there = host.run(
-        t3dd_settings::commands::commands::GetCommand::NAME,
+        GetCommand::NAME,
         r#"{"prefix":"calls.","limit":2,"facts":[{"name":"cpu.allowed_units","value":"2"}]}"#,
     );
     let here = names(&here).ok_or("a read")?;
@@ -941,10 +923,7 @@ fn the_answers_and_codes_of_the_tool_are_those_of_the_host() -> Outcome {
             },
         ),
     ] {
-        let envelope = host.run(
-            t3dd_settings::commands::commands::GetSchemaCommand::NAME,
-            text,
-        );
+        let envelope = host.run(GetSchemaCommand::NAME, text);
         let answer = envelope
             .result_as::<SchemaResult>()
             .ok_or("the answer of the schema")?;
@@ -952,25 +931,19 @@ fn the_answers_and_codes_of_the_tool_are_those_of_the_host() -> Outcome {
         assert_eq!(*answer, schema_answer(catalog, &args), "{text}");
     }
     // The codes the commands of the host declare are those of the four lists a tool takes.
+    assert_eq!(declared_codes(ListCommand::NAME), listed(LIST_ERRORS));
+    assert_eq!(declared_codes(SourceListCommand::NAME), listed(READ_ERRORS));
     assert_eq!(
-        declared_codes(t3dd_settings::commands::commands::ListCommand::NAME),
-        listed(LIST_ERRORS)
-    );
-    assert_eq!(
-        declared_codes(t3dd_settings::commands::commands::SourceListCommand::NAME),
-        listed(READ_ERRORS)
-    );
-    assert_eq!(
-        declared_codes(t3dd_settings::commands::commands::ProjectClearCommand::NAME),
+        declared_codes(ProjectClearCommand::NAME),
         listed(AUTHOR_ERRORS)
     );
     assert_eq!(
-        declared_codes(t3dd_settings::commands::commands::SchemaGenerateCommand::NAME),
+        declared_codes(SchemaGenerateCommand::NAME),
         listed(FILE_WRITE_ERRORS)
     );
     // `setting.project.set` chooses a profile too: its codes are those of a write of the author,
     // then those of a profile.
-    let project_set = declared_codes(t3dd_settings::commands::commands::ProjectSetCommand::NAME);
+    let project_set = declared_codes(ProjectSetCommand::NAME);
     assert!(project_set.starts_with(&listed(AUTHOR_ERRORS)));
     // The defaults of the schema a new file names, read in the registry, are the two constants.
     let registry = host.lent.0.registry();

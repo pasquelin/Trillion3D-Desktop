@@ -10,9 +10,19 @@ use serde_json::{Value, json};
 use t3dd_base::test_support::Outcome;
 use t3dd_command::test_support::listen;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Effect, Envelope, EventSorter,
-    EventsRead, Grants, InvocationId, Plan, Registry, ScriptReport, Status, StoragePath,
-    StorageRoot, TopicId, codes,
+    AuthorKind, CALL_BY_NAME, COMMAND_LIST, CONFIRMATION_LIST, CallOrigin, CallRequest, CallSource,
+    CallTicket, Effect, Envelope, EventSorter, EventsRead, Grants, InvocationId, JOB_CANCEL, Plan,
+    Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId, codes,
+};
+use t3dd_settings::commands::commands::{
+    ClearCommand, DescribeCommand, FactClearCommand, FactSimulateCommand, GetCommand,
+    ImportCommand, PlatformClearCommand, PlatformSetCommand, ProjectClearCommand,
+    ProjectSetCommand, SaveCommand, SetCommand, SourceListCommand, UserClearCommand,
+    UserSetCommand,
+};
+#[cfg(feature = "author-files")]
+use t3dd_settings::commands::commands::{
+    ProfileCheckCommand, ProfileCreateCommand, ProfileSetCommand,
 };
 use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
@@ -21,7 +31,6 @@ use t3dd_settings::commands::{
 use t3dd_settings::{Lookup, RegistrySettings, SettingValue};
 
 use crate::host::{GATE_MODULE, GateSettings, Host, Start, value};
-use t3dd_command::{CALL_BY_NAME, COMMAND_LIST, CONFIRMATION_LIST, JOB_CANCEL};
 
 /// A setting marked `admin` that the player's file holds.
 const SCOPES: &str = "gate.scopes";
@@ -112,10 +121,7 @@ fn asked(host: &mut Host, source: &mut CallSource, name: &str, args: &str) -> Ou
 /// The value and the position of each of `names`, in their order, as one `setting.get` reads
 /// them back.
 fn states(host: &mut Host, names: &[&str]) -> Outcome<Vec<(String, String)>> {
-    let envelope = host.run(
-        t3dd_settings::commands::commands::GetCommand::NAME,
-        &json!({ "names": names }).to_string(),
-    );
+    let envelope = host.run(GetCommand::NAME, &json!({ "names": names }).to_string());
     let read = envelope.result_as::<GetResult>().ok_or("the states")?;
     names
         .iter()
@@ -189,85 +195,73 @@ impl Changes {
 fn marked_writes() -> Vec<(&'static str, String, &'static str)> {
     let scopes = json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string();
     vec![
+        (SetCommand::NAME, scopes.clone(), SCOPES),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            scopes.clone(),
-            SCOPES,
-        ),
-        (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
+            ClearCommand::NAME,
             json!({"names": [SCOPES]}).to_string(),
             SCOPES,
         ),
         (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
+            ClearCommand::NAME,
             json!({"prefix": "gate."}).to_string(),
             SCOPES,
         ),
+        (ClearCommand::NAME, json!({"all": true}).to_string(), SCOPES),
+        (UserSetCommand::NAME, scopes.clone(), SCOPES),
         (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
-            json!({"all": true}).to_string(),
-            SCOPES,
-        ),
-        (
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
-            scopes.clone(),
-            SCOPES,
-        ),
-        (
-            t3dd_settings::commands::commands::UserClearCommand::NAME,
+            UserClearCommand::NAME,
             json!({"names": [SCOPES]}).to_string(),
             SCOPES,
         ),
         (
-            t3dd_settings::commands::commands::SaveCommand::NAME,
+            SaveCommand::NAME,
             json!({"names": [SCOPES], "to": "user"}).to_string(),
             SCOPES,
         ),
         (
-            t3dd_settings::commands::commands::ImportCommand::NAME,
+            ImportCommand::NAME,
             json!({"values": [{"name": SCOPES, "value": "[\"admin\"]"}]}).to_string(),
             SCOPES,
         ),
         (
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             json!({"name": FOLDER, "value": "\"elsewhere\""}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::ProjectClearCommand::NAME,
+            ProjectClearCommand::NAME,
             json!({"names": [FOLDER]}).to_string(),
             FOLDER,
         ),
         // No setting marked here takes the platform source: a person is asked before the call
         // is refused for it.
         (
-            t3dd_settings::commands::commands::PlatformSetCommand::NAME,
+            PlatformSetCommand::NAME,
             json!({"platform": "small", "name": FOLDER, "value": "\"elsewhere\""}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::PlatformClearCommand::NAME,
+            PlatformClearCommand::NAME,
             json!({"platform": "small", "names": [FOLDER]}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::PlatformClearCommand::NAME,
+            PlatformClearCommand::NAME,
             json!({"platform": "small", "limits": [FOLDER]}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::PlatformClearCommand::NAME,
+            PlatformClearCommand::NAME,
             json!({"platform": "small", "all": true}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::FactSimulateCommand::NAME,
+            FactSimulateCommand::NAME,
             json!({"facts": [{"name": FOLDER_FACT, "value": "/elsewhere"}]}).to_string(),
             FOLDER,
         ),
         (
-            t3dd_settings::commands::commands::FactClearCommand::NAME,
+            FactClearCommand::NAME,
             json!({"names": [FOLDER_FACT]}).to_string(),
             FOLDER,
         ),
@@ -312,15 +306,10 @@ fn a_person_approves_a_marked_write_on_the_moment() -> Outcome {
     let first = asked(
         &mut host,
         &mut caller,
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &set("[\"admin\"]"),
     )?;
-    let second = asked(
-        &mut host,
-        &mut caller,
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        &set("[\"edit\"]"),
-    )?;
+    let second = asked(&mut host, &mut caller, SetCommand::NAME, &set("[\"edit\"]"))?;
     // The person refuses the second: its caller hears `cancelled`, nothing changes.
     let refused = host.run(
         "confirmation.reject",
@@ -360,10 +349,7 @@ fn no_setting_lifts_the_marked_confirmation() -> Outcome {
         assert!(caller.grants().grants(effect) && !caller.grants().confirms(effect));
     }
     let scopes = json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string();
-    for name in [
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        t3dd_settings::commands::commands::UserSetCommand::NAME,
-    ] {
+    for name in [SetCommand::NAME, UserSetCommand::NAME] {
         asked(&mut host, &mut caller, name, &scopes)?;
     }
     Ok(())
@@ -391,7 +377,7 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
     let waiting = asked(
         &mut host,
         &mut caller,
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &set("[\"admin\"]"),
     )?
     .invocation;
@@ -428,17 +414,11 @@ fn without_a_person_a_marked_write_expires_unchanged() -> Outcome {
         asked(
             &mut host,
             &mut caller,
-            t3dd_settings::commands::commands::SetCommand::NAME,
+            SetCommand::NAME,
             &set("[\"admin\"]"),
         )?
         .invocation,
-        asked(
-            &mut host,
-            &mut caller,
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            &set("[\"edit\"]"),
-        )?
-        .invocation,
+        asked(&mut host, &mut caller, SetCommand::NAME, &set("[\"edit\"]"))?.invocation,
     ];
     host.apply_command_settings(|settings| {
         settings.confirmation_max_pending =
@@ -523,46 +503,31 @@ fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
     // session holds a value, which masks them; a clear by a prefix that covers it; the value of
     // the session moved to the player's file, which stays the value.
     let mut calls: Vec<DryRun> = vec![
+        (SetCommand::NAME, set(SCOPES, "[\"admin\"]"), SCOPES, true),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            set(SCOPES, "[\"admin\"]"),
-            SCOPES,
-            true,
-        ),
-        (
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
+            UserSetCommand::NAME,
             set(SCOPES, "[\"edit\"]"),
             SCOPES,
             false,
         ),
         (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
+            ClearCommand::NAME,
             json!({"prefix": "gate."}).to_string(),
             SCOPES,
             true,
         ),
+        (SetCommand::NAME, set(SCOPES, "[\"admin\"]"), SCOPES, true),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            set(SCOPES, "[\"admin\"]"),
-            SCOPES,
-            true,
-        ),
-        (
-            t3dd_settings::commands::commands::SaveCommand::NAME,
+            SaveCommand::NAME,
             json!({"names": [SCOPES], "to": "user"}).to_string(),
             SCOPES,
             false,
         ),
     ];
     if cfg!(feature = "author-files") {
+        calls.push((SetCommand::NAME, set(FOLDER, "\"held\""), FOLDER, true));
         calls.push((
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            set(FOLDER, "\"held\""),
-            FOLDER,
-            true,
-        ));
-        calls.push((
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             set(FOLDER, "\"elsewhere\""),
             FOLDER,
             false,
@@ -575,13 +540,13 @@ fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
     let fact = || json!([{"name": FOLDER_FACT, "value": "/elsewhere"}]);
     let mut calls: Vec<DryRun> = vec![
         (
-            t3dd_settings::commands::commands::FactSimulateCommand::NAME,
+            FactSimulateCommand::NAME,
             json!({"facts": fact()}).to_string(),
             FOLDER,
             true,
         ),
         (
-            t3dd_settings::commands::commands::FactClearCommand::NAME,
+            FactClearCommand::NAME,
             json!({"names": [FOLDER_FACT]}).to_string(),
             FOLDER,
             true,
@@ -589,7 +554,7 @@ fn a_marked_dry_run_names_the_values_before_and_after() -> Outcome {
     ];
     if cfg!(feature = "author-files") {
         calls.push((
-            t3dd_settings::commands::commands::ProjectSetCommand::NAME,
+            ProjectSetCommand::NAME,
             set(FOLDER, "\"elsewhere\""),
             FOLDER,
             true,
@@ -603,28 +568,19 @@ fn an_ordinary_setting_keeps_the_rules_of_its_class() -> Outcome {
     let mut host = host();
     let count = json!({"name": COUNT, "value": "9"}).to_string();
     let calls = [
+        (SetCommand::NAME, count.clone()),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            count.clone(),
-        ),
-        (
-            t3dd_settings::commands::commands::SaveCommand::NAME,
+            SaveCommand::NAME,
             json!({"names": [COUNT], "to": "user"}).to_string(),
         ),
+        (UserSetCommand::NAME, count.clone()),
         (
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
-            count.clone(),
-        ),
-        (
-            t3dd_settings::commands::commands::UserClearCommand::NAME,
+            UserClearCommand::NAME,
             json!({"names": [COUNT]}).to_string(),
         ),
+        (ClearCommand::NAME, json!({"prefix": "calls."}).to_string()),
         (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
-            json!({"prefix": "calls."}).to_string(),
-        ),
-        (
-            t3dd_settings::commands::commands::ImportCommand::NAME,
+            ImportCommand::NAME,
             json!({"values": [{"name": COUNT, "value": "8"}]}).to_string(),
         ),
     ];
@@ -649,21 +605,18 @@ fn an_admin_caller_writes_a_marked_setting() -> Outcome {
     let mut host = host();
     let mut changes = Changes::watch(&host)?;
     let session = host.run(
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     );
     assert_eq!(session.status, Status::Done, "{session:?}");
     assert!(value(&mut host, SCOPES)?.contains("admin"));
     let user = host.run(
-        t3dd_settings::commands::commands::UserSetCommand::NAME,
+        UserSetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"edit\"]"}).to_string(),
     );
     assert_eq!(user.status, Status::Done, "{user:?}");
     // The session masks the player's file: its value cleared, the file's is read back.
-    let cleared = host.run(
-        t3dd_settings::commands::commands::ClearCommand::NAME,
-        &json!({"names": [SCOPES]}).to_string(),
-    );
+    let cleared = host.run(ClearCommand::NAME, &json!({"names": [SCOPES]}).to_string());
     assert_eq!(cleared.error_code(), None, "{cleared:?}");
     host.settle();
     let read = value(&mut host, SCOPES)?;
@@ -698,7 +651,7 @@ fn called(name: &str, args: Value) -> (&'static str, Value) {
 /// `setting.source.list` reads it back for the common value; `None` when it holds none.
 fn held_in(host: &mut Host, name: &str, position: &str) -> Outcome<Option<String>> {
     let envelope = host.run(
-        t3dd_settings::commands::commands::SourceListCommand::NAME,
+        SourceListCommand::NAME,
         &json!({ "name": name }).to_string(),
     );
     let provenance = envelope
@@ -755,24 +708,18 @@ fn confirmed_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome
 fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outcome {
     let mut host = host();
     let before = state(&mut host, COUNT)?;
-    let ordinary = (
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        json!({"name": COUNT, "value": "9"}),
-    );
+    let ordinary = (SetCommand::NAME, json!({"name": COUNT, "value": "9"}));
     let marked = json!({"name": SCOPES, "value": "[\"admin\"]"});
     // The marked write called by name, then within a script that `command.call` names.
     let direct = script(&[
         ordinary.clone(),
-        called(
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
-            marked.clone(),
-        ),
+        called(UserSetCommand::NAME, marked.clone()),
     ]);
     let nested = script(&[
         ordinary.clone(),
         called(
             "script.run",
-            json!({"script": script_text(&[(t3dd_settings::commands::commands::UserSetCommand::NAME, marked)])}),
+            json!({"script": script_text(&[(UserSetCommand::NAME, marked)])}),
         ),
     ]);
     let mut caller = agent();
@@ -786,10 +733,7 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
         );
         let text = json_of(&host, &refused)?.to_string();
         assert!(text.contains("line 3"), "{text}");
-        assert!(
-            text.contains(t3dd_settings::commands::commands::UserSetCommand::NAME),
-            "{text}"
-        );
+        assert!(text.contains(UserSetCommand::NAME), "{text}");
         assert!(
             text.contains("call it alone: a person confirms it"),
             "{text}"
@@ -825,13 +769,10 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
             written.contains("admin"),
             "the marked value written: {written}"
         );
-        let cleared = host.run(
-            t3dd_settings::commands::commands::ClearCommand::NAME,
-            &json!({"names": [COUNT]}).to_string(),
-        );
+        let cleared = host.run(ClearCommand::NAME, &json!({"names": [COUNT]}).to_string());
         assert_eq!(cleared.error_code(), None, "{cleared:?}");
         let cleared = host.run(
-            t3dd_settings::commands::commands::UserClearCommand::NAME,
+            UserClearCommand::NAME,
             &json!({"names": [SCOPES]}).to_string(),
         );
         assert_eq!(cleared.error_code(), None, "{cleared:?}");
@@ -844,14 +785,8 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
     let run = script_at_path(
         &host,
         &[
-            (
-                t3dd_settings::commands::commands::SetCommand::NAME,
-                json!({"name": COUNT, "value": "9"}),
-            ),
-            called(
-                t3dd_settings::commands::commands::UserSetCommand::NAME,
-                json!({"name": COUNT, "value": "5"}),
-            ),
+            (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
+            called(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"})),
         ],
     )?;
     let mut reader = agent_with(
@@ -869,8 +804,7 @@ fn a_marked_write_called_by_name_in_a_script_is_refused_before_it_runs() -> Outc
     );
     let text = json_of(&host, &refused)?.to_string();
     assert!(
-        text.contains("line 3")
-            && text.contains(t3dd_settings::commands::commands::UserSetCommand::NAME),
+        text.contains("line 3") && text.contains(UserSetCommand::NAME),
         "{text}"
     );
     assert_eq!(
@@ -886,14 +820,11 @@ fn a_dry_run_called_by_name_in_a_script_plays() -> Outcome {
     let mut host = host();
     let before = state(&mut host, SCOPES)?;
     let run = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "9"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
         (
             CALL_BY_NAME,
             json!({
-                "name": t3dd_settings::commands::commands::UserSetCommand::NAME,
+                "name": UserSetCommand::NAME,
                 "args": {"name": SCOPES, "value": "[\"admin\"]"},
                 "dry_run": true,
             }),
@@ -925,10 +856,7 @@ fn a_script_calling_command_call_by_itself_is_refused_before_it_runs() -> Outcom
     let mut host = host();
     let before = state(&mut host, COUNT)?;
     let run = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "9"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
         called(CALL_BY_NAME, json!({"name": COMMAND_LIST, "args": {}})),
     ]);
     let mut caller = agent();
@@ -958,7 +886,7 @@ fn a_confirmed_script_grants_the_class_of_a_command_called_by_name() -> Outcome 
     let mut host = host();
     let mut caller = mcp();
     let run = script(&[called(
-        t3dd_settings::commands::commands::UserSetCommand::NAME,
+        UserSetCommand::NAME,
         json!({"name": COUNT, "value": "5"}),
     )]);
     let replayed = confirmed_run(&mut host, &mut caller, &run)?;
@@ -977,14 +905,11 @@ fn a_confirmed_script_grants_the_classes_its_nested_script_asks() -> Outcome {
     let mut host = host();
     let mut caller = mcp();
     let run = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "7"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         (
             "script.run",
             json!({"script": script_text(&[(
-                t3dd_settings::commands::commands::UserSetCommand::NAME,
+                UserSetCommand::NAME,
                 json!({"name": COUNT, "value": "5"}),
             )])}),
         ),
@@ -1069,7 +994,7 @@ fn title_file(host: &Host) -> Outcome<Value> {
     let file = script_at_path(
         host,
         &[(
-            t3dd_settings::commands::commands::SetCommand::NAME,
+            SetCommand::NAME,
             json!({"name": "calls.title", "value": "second"}),
         )],
     )?;
@@ -1080,13 +1005,10 @@ fn title_file(host: &Host) -> Outcome<Value> {
 /// choice `calls.night`.
 fn reading_in_the_middle(file: Value) -> String {
     script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "7"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         ("script.run", file),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
+            SetCommand::NAME,
             json!({"name": "calls.night", "value": "true"}),
         ),
     ])
@@ -1108,16 +1030,10 @@ fn a_confirmed_script_gives_no_unseen_class_to_a_file_it_runs() -> Outcome {
     let before = held_in(&mut host, COUNT, "user")?;
     let file = script_at_path(
         &host,
-        &[(
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
-            json!({"name": COUNT, "value": "5"}),
-        )],
+        &[(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"}))],
     )?;
     let run = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "7"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         ("script.run", serde_json::from_str(&file)?),
     ]);
     let mut caller = mcp();
@@ -1168,16 +1084,10 @@ fn a_paused_replay_says_what_it_waits_for() -> Outcome {
     let mut host = host();
     let file = script_at_path(
         &host,
-        &[(
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
-            json!({"name": COUNT, "value": "5"}),
-        )],
+        &[(UserSetCommand::NAME, json!({"name": COUNT, "value": "5"}))],
     )?;
     let run = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "7"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         ("script.run", serde_json::from_str(&file)?),
     ]);
     let mut caller = mcp();
@@ -1276,7 +1186,7 @@ fn a_refused_line_ends_a_paused_replay() -> Outcome {
     let first = asked(
         &mut host,
         &mut agent,
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     )?;
     let run = reading_in_the_middle(title_file(&host)?);
@@ -1353,7 +1263,7 @@ fn the_end_of_a_replay_frees_its_places() -> Outcome {
     let next = asked(
         &mut host,
         &mut agent,
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     )?;
     let rejected = decided(&mut host, "confirmation.reject", &next.token);
@@ -1374,7 +1284,7 @@ fn the_end_of_a_replay_frees_its_places() -> Outcome {
     asked(
         &mut host,
         &mut agent,
-        t3dd_settings::commands::commands::SetCommand::NAME,
+        SetCommand::NAME,
         &json!({"name": SCOPES, "value": "[\"admin\"]"}).to_string(),
     )?;
     Ok(())
@@ -1420,10 +1330,7 @@ fn an_approval_serves_its_own_replay_only() -> Outcome {
     // The first replay reads the file twice, each reading waiting for a person; the second
     // reads it once, then sets `calls.night`.
     let twice = script(&[
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "7"}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "7"})),
         ("script.run", file.clone()),
         ("script.run", file.clone()),
     ]);
@@ -1461,10 +1368,7 @@ fn an_approval_serves_its_own_replay_only() -> Outcome {
 fn a_confirmed_script_still_sets_an_ordinary_setting() -> Outcome {
     let mut host = host();
     let mut caller = mcp();
-    let run = script(&[(
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        json!({"name": COUNT, "value": "7"}),
-    )]);
+    let run = script(&[(SetCommand::NAME, json!({"name": COUNT, "value": "7"}))]);
     let asked = asked(&mut host, &mut caller, "script.run", &run)?;
     let approved = host.run(
         "confirmation.approve",
@@ -1484,12 +1388,9 @@ fn a_script_holding_a_marked_write_is_refused_before_it_runs() -> Outcome {
     let mut host = host();
     let before = state(&mut host, COUNT)?;
     let run = script(&[
+        (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
         (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "9"}),
-        ),
-        (
-            t3dd_settings::commands::commands::UserSetCommand::NAME,
+            UserSetCommand::NAME,
             json!({"name": SCOPES, "value": "[\"admin\"]"}),
         ),
     ]);
@@ -1537,10 +1438,7 @@ fn a_marked_setting_takes_no_value_from_a_profile() -> Outcome {
     });
     let before = state(&mut host, FOLDER)?;
     // The line is refused at the reading of the profiles, kept as refused.
-    let check = host.run(
-        t3dd_settings::commands::commands::ProfileCheckCommand::NAME,
-        "{}",
-    );
+    let check = host.run(ProfileCheckCommand::NAME, "{}");
     let check = check
         .result_as::<t3dd_settings::commands::forms::CheckResult>()
         .ok_or("the findings")?;
@@ -1552,10 +1450,7 @@ fn a_marked_setting_takes_no_value_from_a_profile() -> Outcome {
         "{check:?}"
     );
     // Chosen, the profile gives its other values, never that of the marked setting.
-    let chosen = host.run(
-        t3dd_settings::commands::commands::SetCommand::NAME,
-        r#"{"name":"calls.night","value":"true"}"#,
-    );
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.night","value":"true"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     assert_eq!(value(&mut host, COUNT)?, "3");
     assert_eq!(state(&mut host, FOLDER)?, before);
@@ -1564,11 +1459,11 @@ fn a_marked_setting_takes_no_value_from_a_profile() -> Outcome {
     let folder = json!([{"name": FOLDER, "value": "\"elsewhere\""}]);
     let writes = [
         (
-            t3dd_settings::commands::commands::ProfileCreateCommand::NAME,
+            ProfileCreateCommand::NAME,
             json!({"selector": "calls.turbo", "profile": "turbo", "values": folder}),
         ),
         (
-            t3dd_settings::commands::commands::ProfileSetCommand::NAME,
+            ProfileSetCommand::NAME,
             json!({"selector": "calls.night", "profile": "night", "values": folder}),
         ),
     ];
@@ -1641,10 +1536,7 @@ fn a_marked_setting_of_the_start_is_applied() -> Outcome {
 fn describe_and_schema_say_the_admin_mark() -> Outcome {
     let mut host = host();
     for (name, marked) in [(SCOPES, true), (COUNT, false)] {
-        let envelope = host.run(
-            t3dd_settings::commands::commands::DescribeCommand::NAME,
-            &json!({"name": name}).to_string(),
-        );
+        let envelope = host.run(DescribeCommand::NAME, &json!({"name": name}).to_string());
         let description = envelope.result_as::<Description>().ok_or("a description")?;
         assert_eq!(description.admin, marked, "{name}");
         let schema: Value = serde_json::from_str(&description.schema)?;
@@ -1677,14 +1569,8 @@ fn the_check_refuses_without_a_catalogue() -> Outcome {
     )?;
     let mut caller = agent();
     for (name, args) in [
-        (
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            json!({"name": COUNT, "value": "9"}),
-        ),
-        (
-            t3dd_settings::commands::commands::ClearCommand::NAME,
-            json!({"all": true}),
-        ),
+        (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
+        (ClearCommand::NAME, json!({"all": true})),
     ] {
         let ticket = commands.call(&mut caller, CallRequest::json(name, &args.to_string()));
         let CallTicket::Ready(refused) = ticket else {
@@ -1705,12 +1591,7 @@ fn a_former_name_of_a_marked_setting_is_marked() -> Outcome {
     let mut caller = agent();
     for name in ["gate.grants", "gate.scopes@0"] {
         let args = json!({"name": name, "value": "[\"admin\"]"}).to_string();
-        let asked = asked(
-            &mut host,
-            &mut caller,
-            t3dd_settings::commands::commands::SetCommand::NAME,
-            &args,
-        )?;
+        let asked = asked(&mut host, &mut caller, SetCommand::NAME, &args)?;
         assert!(asked.plan.contains(name), "{}", asked.plan);
     }
     Ok(())

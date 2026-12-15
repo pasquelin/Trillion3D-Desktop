@@ -19,6 +19,7 @@ use t3dd_command::{
     PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::commands::GetCommand;
 use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
@@ -999,4 +1000,3 @@ pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
 
 /// The invocation of a queued call.
 pub use t3dd_command::test_support::queued;
-use t3dd_settings::commands::commands::GetCommand;
