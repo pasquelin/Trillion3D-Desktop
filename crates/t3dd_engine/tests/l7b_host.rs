@@ -4268,9 +4268,9 @@ impl ModuleDefinition for Holder {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        *LENT.locked() = Some(context.shared_commands());
         let opener = context.opener();
-        *HOLDER_OPENER.lock().unwrap_or_else(PoisonError::into_inner) = Some(opener.clone());
+        *HOLDER_OPENER.locked() = Some(opener.clone());
         Ok(Box::new(Holding {
             hold: opener.loading_hold()?,
             watch: opener.loading_watch(),
@@ -4390,8 +4390,7 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
         }
         HOLDER_RELEASES.store(true, Ordering::Release);
         HOLDER_OPENER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .ok_or("the holder kept its opener")?
             .request_service();
@@ -4419,10 +4418,5 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    drop(
-        HOLDER_OPENER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(),
-    );
+    drop(HOLDER_OPENER.locked().take());
 }
