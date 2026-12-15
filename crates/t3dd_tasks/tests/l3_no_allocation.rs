@@ -3,10 +3,12 @@
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
 //! track that predicts (`burst_rearms_and_never_overlaps`); and the faults that follow the
 //! first one of a new code (amendment 25 point 23). The counting allocator of
-//! t3dd_alloc sees every allocation of the process; one test in this program, which plays its
-//! windows one after the other, so that no other test allocates while a window is open: a test
-//! that ends allocates after it let go of any turn — its end sent to the harness, its line
-//! written, its thread gone —, which a loaded machine may delay into the window of the next one.
+//! t3dd_alloc sees every allocation of the process; the tests of this program run without the
+//! standard harness, one after the other on the main thread (amendment 77), so that nothing else
+//! allocates while a window is open: no other test, whose end allocates after it let go of any turn
+//! — its end sent to the harness, its line written, its thread gone —, which a loaded machine may
+//! delay into the window of the next one; and no warning of the standard harness, which writes one
+//! for a test still running after 60 s.
 
 mod bound;
 mod l3_common;
@@ -14,6 +16,7 @@ mod l3_common;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use core::time::Duration;
+use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -32,16 +35,53 @@ use t3dd_tasks::{
     TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
 };
 
+/// The runner of the test programs without the harness, shared by them, included by path.
+#[path = "../../t3dd_platform/tests/common/main_thread_runner.rs"]
+mod main_thread_runner;
+
+use main_thread_runner::Test;
+
 t3dd_alloc::install_counting_allocator!();
 
-/// The windows of this program, one after the other in its one test.
-#[test]
-fn graphs_allocate_nothing() {
-    a_graph_in_steady_state_allocates_nothing();
-    burst_rearms_and_never_overlaps();
-    the_first_run_of_a_graph_on_each_worker_allocates_nothing();
-    every_queue_full_during_a_run_allocates_nothing();
-    faults_after_the_first_of_a_code_allocate_nothing();
+/// A test of this program, run without the standard harness.
+const fn window(name: &'static str, body: fn()) -> Test<fn()> {
+    Test {
+        name,
+        allocation: false,
+        body,
+    }
+}
+
+/// Runs the tests of the program one after the other on the main thread, as the arguments choose
+/// them; a failure, a panic included, ends the run.
+fn main() -> ExitCode {
+    let (arguments, []) = main_thread_runner::arguments(std::env::args(), []);
+    let tests = [
+        window(
+            "a_graph_in_steady_state_allocates_nothing",
+            a_graph_in_steady_state_allocates_nothing,
+        ),
+        window(
+            "burst_rearms_and_never_overlaps",
+            burst_rearms_and_never_overlaps,
+        ),
+        window(
+            "the_first_run_of_a_graph_on_each_worker_allocates_nothing",
+            the_first_run_of_a_graph_on_each_worker_allocates_nothing,
+        ),
+        window(
+            "every_queue_full_during_a_run_allocates_nothing",
+            every_queue_full_during_a_run_allocates_nothing,
+        ),
+        window(
+            "faults_after_the_first_of_a_code_allocate_nothing",
+            faults_after_the_first_of_a_code_allocate_nothing,
+        ),
+    ];
+    main_thread_runner::run(&arguments, &tests, |body: fn()| {
+        body();
+        Ok(None)
+    })
 }
 
 /// The children run.

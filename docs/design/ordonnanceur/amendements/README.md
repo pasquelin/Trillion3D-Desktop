@@ -92,5 +92,5 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [074.md](074.md) | 10 | Amendement 74, « preparation.rs existe déjà : WindowKind, écrit par core-porte-de-chargement » — validé par l'agent qui conduit le 2026-12-15 … |
 | [075.md](075.md) | 13 | Amendement 75, « Ce qu'un travail en étapes se lit après l'arrêt de l'ordonnanceur » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), après … |
 | [076.md](076.md) | 29 | Amendement 76, « Ce que le code de taches-pret-de-preparation précise de l'amendement 72 » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), … |
-| [077.md](077.md) | 11 | Amendement 77, « Les fenêtres sans allocation, seules dans leur programme » — BROUILLON (2026-12-15 ; écrit par l'implémenteur de lot/essais-sous-charge, … |
+| [077.md](077.md) | 12 | Amendement 77, « Les fenêtres sans allocation, seules dans leur programme » — BROUILLON (2026-12-15 ; écrit par l'implémenteur de lot/essais-sous-charge, … |
 | [078.md](078.md) | 11 | Amendement 78, « Le canal du journal de l'ordonnanceur nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |

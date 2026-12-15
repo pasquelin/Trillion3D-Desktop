@@ -95,6 +95,10 @@ loom = { workspace = true }
 # documentation included, with its form kept from before
 # (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+# The harness of the programs of allocation without the standard one (`l3_no_allocation`,
+# `switch_no_allocation`): the runner written once in `t3dd_platform` reads their arguments with
+# it and runs their tests one after the other on the main thread (ordonnanceur.md amendment 77).
+libtest-mimic = { workspace = true }
 
 [lints]
 workspace = true
@@ -102,3 +106,16 @@ workspace = true
 [[test]]
 name = "l5_probe"
 required-features = ["allocation-probe"]
+
+# The programs whose windows count every allocation of the process, without the standard harness:
+# their tests run one after the other on the main thread, with no other test and no warning of the
+# harness written while a window is open (ordonnanceur.md amendment 77).
+[[test]]
+name = "l3_no_allocation"
+path = "tests/l3_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "switch_no_allocation"
+path = "tests/switch_no_allocation.rs"
+harness = false
