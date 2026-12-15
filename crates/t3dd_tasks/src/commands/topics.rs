@@ -27,7 +27,7 @@ use super::declared::{
 };
 use t3dd_collections::name_head;
 
-use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node, word_pair};
+use crate::diagnostics::{Signal, panic_kind_parts, version_bits, wide, word_node};
 use crate::graph::SuspendedSystem;
 use crate::participant::{Scheduler, ThrottleReading, put_cell};
 use crate::priming::PrimingEnd;
@@ -337,7 +337,7 @@ fn write_panic_stacks(scheduler: &Scheduler) -> bool {
             for line in kept.stack.to_string().lines() {
                 t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     "the stack of the panic caught by the worker {} of the family {}: {}",
                     kept.place,
                     crate::diagnostics::family_name(kept.family),
@@ -366,7 +366,7 @@ fn write_stack(node: &str, stack: &Backtrace) {
     for line in stack.to_string().lines() {
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the stack of the panic of the node `{}`: {}",
             node,
             line
@@ -470,13 +470,13 @@ const WORKER_PANIC_COUNT: usize = 4;
 
 /// The place of the worker the word of a panic names, out of every place when it passes them.
 fn worker_panic_place(word: u64) -> usize {
-    usize::try_from(word_pair(word).0).unwrap_or(usize::MAX)
+    usize::try_from(t3dd_base::high_half(word)).unwrap_or(usize::MAX)
 }
 
 /// The words of `task.worker_panicked` for a panic whose word is `word`, the head of whose
 /// message is `head`, after `count` panics.
 fn worker_panic_words(word: u64, count: u64, head: u64) -> EventPayload {
-    let (place, kind) = word_pair(word);
+    let [place, kind] = t3dd_base::pair_of_word(word);
     let (family, origin) = panic_kind_parts(kind);
     let mut words = [0; EVENT_PAYLOAD_WORDS];
     words[WORKER_PANIC_PLACE] = u64::from(place);
@@ -514,13 +514,13 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
         StateTopic::Signal(Signal::ClassRefused) => {
             // `{thread, class asked, refusals}`: the thread by its `place` in
             // `task.thread.list`.
-            let (place, class) = word_pair(word);
+            let [place, class] = t3dd_base::pair_of_word(word);
             [u64::from(place), u64::from(class), count, 0, 0, 0]
         }
         StateTopic::Signal(Signal::WorkersChanged) => {
             // `{frame, service, blocking allowed, changes, waited}` (the waited workers,
             // `ordonnanceur.md` amendment 42 point 16).
-            let (frame, service) = word_pair(word);
+            let [frame, service] = t3dd_base::pair_of_word(word);
             let counts = scheduler.worker_counts();
             [
                 u64::from(frame),
@@ -578,7 +578,7 @@ mod tests {
         StateTopic, WORKER_PANIC_COUNT, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE,
         state_words,
     };
-    use crate::diagnostics::{HostWake, PanicSource, Signal, pair_word, word_pair};
+    use crate::diagnostics::{HostWake, PanicSource, Signal};
     use crate::participant::{Family, TaskError};
     use crate::test_support::start_without_workers;
     use crate::threads::NativeThreads;
@@ -643,7 +643,7 @@ mod tests {
         // The second, on another place, between what it keeps and the word it raises: its word
         // names its own place, so that a read of the copy of the wrong place is caught too.
         let (_, first) = signals.read(Signal::WorkerPanicked);
-        let second = pair_word(1, word_pair(first).1);
+        let second = t3dd_base::word_of_pair([1, t3dd_base::low_half(first)]);
         signals.keep_stopping_panic(1, second, name_head("the second panic"));
         let Some(words) = scheduler.stopping_worker_panic_since(&mut seen) else {
             panic!("the first panic that stops the engine is read");

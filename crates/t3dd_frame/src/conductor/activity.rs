@@ -120,7 +120,7 @@ const PLACE_LEAVING: u64 = PLACE_HELD << 1;
 /// The generation of the word of a place: its low half.
 #[inline]
 pub(crate) fn place_generation(word: u64) -> u32 {
-    u32::try_from(word & (PLACE_HELD - 1)).unwrap_or(u32::MAX)
+    t3dd_base::low_half(word)
 }
 
 /// Whether the word of a place says the stage of `generation` holds it.
@@ -916,7 +916,7 @@ impl OutputBoard {
                 })
                 .collect();
             views.push(StageActivityView {
-                output: u16::try_from(place).unwrap_or(u16::MAX),
+                output: t3dd_base::saturated_u16(place),
                 total: activity.total.load(Ordering::Acquire),
                 bound: activity.bound(),
                 refused: activity.refused.load(Ordering::Acquire),
@@ -1201,7 +1201,7 @@ impl OutputActivity {
         if !said {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 code = codes::ACTIVITY_HOLDERS_FULL,
                 "every place of activity of the output stage {} is taken ({}); the module {} draws by its requests",
                 self.stage,

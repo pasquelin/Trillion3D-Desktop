@@ -581,13 +581,16 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
 /// owns it: the facade, the frame, the scheduler, the ECS, the settings, the commands, the host
 /// of the modules, and the journal itself.
 pub const FOUNDATION_CHANNELS: [(&str, &str); 8] = [
-    ("engine", super::FACADE_MODULE.0),
-    ("frame", t3dd_frame::step::FRAME_MODULE.0),
-    ("task", t3dd_tasks::TASK_MODULE.0),
+    (crate::CHANNEL, super::FACADE_MODULE.0),
+    (t3dd_frame::CHANNEL, t3dd_frame::step::FRAME_MODULE.0),
+    (t3dd_tasks::CHANNEL, t3dd_tasks::TASK_MODULE.0),
     (t3dd_ecs::CHANNEL, t3dd_ecs::MODULE_NAME.0),
-    ("setting", t3dd_settings::commands::SETTING_MODULE.0),
-    ("command", "command"),
-    ("module", "module"),
+    (
+        t3dd_settings::CHANNEL,
+        t3dd_settings::commands::SETTING_MODULE.0,
+    ),
+    (t3dd_command::codes::CHANNEL, "command"),
+    (t3dd_module::CHANNEL, "module"),
     (t3dd_journal::JOURNAL_CHANNEL, "journal"),
 ];
 
@@ -933,15 +936,15 @@ mod tests {
         );
         let at = t3dd_journal::channels()
             .iter()
-            .position(|channel| channel.name() == "frame");
+            .position(|channel| channel.name() == t3dd_frame::CHANNEL);
         let Some(at) = at else {
-            panic!("the channel frame is frozen");
+            panic!("the channel {} is frozen", t3dd_frame::CHANNEL);
         };
         assert_eq!(*journal.level.get(at), JournalLevel::Warning);
         assert!(
             t3dd_journal::channels()
                 .iter()
-                .any(|channel| channel.name() == "engine"),
+                .any(|channel| channel.name() == crate::CHANNEL),
             "every channel of the foundation is a key"
         );
     }

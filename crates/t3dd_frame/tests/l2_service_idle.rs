@@ -774,7 +774,7 @@ fn lots_of_nothing(bench: &mut Bench, lent: &mut Lent, count: u32) {
 #[test]
 fn an_idle_service_lot_is_counted_and_said_once() {
     within_alone(|| {
-        let said = journal_lines_after(0, "frame", IDLE_LINE);
+        let said = journal_lines_after(0, t3dd_frame::CHANNEL, IDLE_LINE);
         let mut bench = paused();
         let mut lent = Lent::default();
         // A lot that does something first: no series is open. The next lot gives back the
@@ -794,7 +794,10 @@ fn an_idle_service_lot_is_counted_and_said_once() {
         // Two more of nothing: a second series, said once more.
         lots_of_nothing(&mut bench, &mut lent, 2);
         assert_eq!(bench.idle_lots(), idle + 5);
-        assert_eq!(journal_lines_after(0, "frame", IDLE_LINE) - said, 2);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, IDLE_LINE) - said,
+            2
+        );
     });
 }
 
@@ -883,7 +886,7 @@ fn the_service_reasons_allocate_nothing() {
         // any thread: before.
         t3dd_journal::journal!(
             info,
-            "frame",
+            t3dd_frame::CHANNEL,
             "the journal of the conductor of the test opens"
         );
         let idle = bench.idle_lots();
@@ -1130,7 +1133,7 @@ const ASKED_LINE: &str = "the deadline of none, rings or clocks reloaded false, 
 #[test]
 fn an_idle_lot_says_each_of_its_reasons() {
     within_alone(|| {
-        let said = journal_lines_after(0, "frame", ASKED_LINE);
+        let said = journal_lines_after(0, t3dd_frame::CHANNEL, ASKED_LINE);
         let mut bench = paused();
         let mut lent = Lent::default();
         lot_with_an_entry(&mut bench, &mut lent, 5);
@@ -1141,7 +1144,10 @@ fn an_idle_lot_says_each_of_its_reasons() {
         let at = now(&bench);
         bench.rig.settle_with(&mut lent, at);
         assert_eq!(bench.idle_lots(), idle + 1);
-        assert_eq!(journal_lines_after(0, "frame", ASKED_LINE) - said, 1);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, ASKED_LINE) - said,
+            1
+        );
     });
 }
 

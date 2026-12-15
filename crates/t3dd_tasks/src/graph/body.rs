@@ -52,14 +52,14 @@ pub(crate) const MILESTONE_UNITS: u32 = 2;
 const SIGNALLED: u64 = 1 << 31;
 
 /// The bits of the units left in a word of a milestone.
-const UNITS: u64 = SIGNALLED - 1;
+const UNITS: u32 = t3dd_base::exact_u32_of_u64(SIGNALLED - 1);
 
 /// The word of a milestone armed for the step of mark `mark`: its units all left, no signal
 /// taken. The mark, the signal and the units live in one word, so that a signal is taken,
 /// given back and dropped in one exchange that checks the mark (amendment 18 point 1).
 #[inline]
 pub(crate) const fn armed_milestone(mark: u32) -> u64 {
-    ((mark as u64) << HALF_WORD) | MILESTONE_UNITS as u64
+    t3dd_base::word_of_halves(MILESTONE_UNITS, mark)
 }
 
 /// The mark of the step, the units left, and whether a signal was taken, of a word of a
@@ -67,8 +67,8 @@ pub(crate) const fn armed_milestone(mark: u32) -> u64 {
 #[inline]
 pub(crate) const fn milestone_parts(word: u64) -> (u32, u32, bool) {
     (
-        (word >> HALF_WORD) as u32,
-        (word & UNITS) as u32,
+        t3dd_base::high_half(word),
+        t3dd_base::low_half(word) & UNITS,
         word & SIGNALLED != 0,
     )
 }
@@ -467,7 +467,7 @@ fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
 /// The plan of word `word`, and the blocks of its batch.
 fn plan_of_word(word: u64) -> (WorkPlan, u32) {
     let quarter = |shift: u32| u32::try_from((word >> shift) & ((1 << QUARTER) - 1)).unwrap_or(0);
-    let rows = u32::try_from(word & ((1 << HALF_WORD) - 1)).unwrap_or(NO_ROWS);
+    let rows = t3dd_base::low_half(word);
     (
         WorkPlan {
             blocks: quarter(BLOCKS_SHIFT),
@@ -585,14 +585,14 @@ impl NodeState {
     #[inline]
     pub(crate) fn set_unclaimed(&self, blocks: u32) {
         self.unclaimed
-            .store(u16::try_from(blocks).unwrap_or(u16::MAX), Ordering::Relaxed);
+            .store(t3dd_base::saturated_u16_of_u32(blocks), Ordering::Relaxed);
     }
 
     /// `blocks` blocks of this run begun by a batch.
     #[inline]
     pub(crate) fn claim(&self, blocks: u32) {
         self.unclaimed
-            .fetch_sub(u16::try_from(blocks).unwrap_or(u16::MAX), Ordering::Relaxed);
+            .fetch_sub(t3dd_base::saturated_u16_of_u32(blocks), Ordering::Relaxed);
     }
 
     /// Poses `below`, the node under it on the stack of the nodes ended (`NO_NODE`: none).

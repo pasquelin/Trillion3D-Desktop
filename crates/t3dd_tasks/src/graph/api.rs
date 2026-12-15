@@ -662,7 +662,7 @@ mod tests {
     /// participant.
     fn started(frame: u32) -> (Scheduler, AttachedThread) {
         let config = SchedulerConfig::for_tests(frame, u32::from(frame > 0));
-        let cores = u16::try_from(frame + 1).unwrap_or(u16::MAX);
+        let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
         let Ok(topology) = CpuTopology::given_one_level(cores) else {
             panic!("no topology");
         };

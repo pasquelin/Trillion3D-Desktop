@@ -32,9 +32,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](editeur/09-01-9-surface-de-commande.md) | 171 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](editeur/13-01-13-ecarts-risques-questions-ouvertes.md) | 124 | 13. Écarts, risques, questions ouvertes … 13.5 Ce que ce design demande aux autres designs |
 | [14-01-14-decoupage-en-lots.md](editeur/14-01-14-decoupage-en-lots.md) | 133 | 14. Découpage en lots … 14.2 Ensuite, un pas à la fois |
-| [amendements-001-014.md](editeur/amendements-001-014.md) | 624 | amendements 1-14 |
-| [amendements-015-019.md](editeur/amendements-015-019.md) | 613 | amendements 15-19 |
-| [amendements-020-025.md](editeur/amendements-020-025.md) | 157 | amendements 20-22, 25 |
+| [amendements/README.md](editeur/amendements/README.md) | 1453 | amendements 1-14, 15-19, 20-25 : un fichier par amendement, une ligne chacun dans cet index (27 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -547,13 +545,11 @@ règle c'est de mesurer en full screen »).
 [14-01-14-decoupage-en-lots.md](editeur/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-014.md](editeur/amendements-001-014.md) | 1-14 | 624 |
-| [amendements-015-019.md](editeur/amendements-015-019.md) | 15-19 | 613 |
-| [amendements-020-025.md](editeur/amendements-020-025.md) | 20-22, 25 | 157 |
+| [amendements/README.md](editeur/amendements/README.md) | 1-14, 15-19, 20-25 | 1453 |
 
 ## 16. Validation
 

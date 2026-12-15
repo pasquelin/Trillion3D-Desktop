@@ -1204,7 +1204,7 @@ fn a_panicking_command_job_answers_its_caller() {
             let line =
                 format!("the handler of the command demo.trip.run panicked in the job {job}:");
             assert!(
-                until(|| journal_lines(Some("command"), &line) > 0),
+                until(|| journal_lines(Some(t3dd_command::codes::CHANNEL), &line) > 0),
                 "the panic of the {round} job is not in the journal"
             );
             assert_eq!(
@@ -1213,7 +1213,7 @@ fn a_panicking_command_job_answers_its_caller() {
                 "the panic of the {round} job in the journal"
             );
             assert_eq!(
-                journal_lines(Some("task"), "demo.trip.run"),
+                journal_lines(Some(t3dd_tasks::CHANNEL), "demo.trip.run"),
                 0,
                 "the scheduler wrote the panic of the {round} job to the journal too"
             );

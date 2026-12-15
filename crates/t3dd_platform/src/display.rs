@@ -12,7 +12,7 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
-use t3dd_base::{NanoDuration, Rate};
+use t3dd_base::{NanoDuration, Rate, pair_of_word, word_of_pair};
 use t3dd_collections::NameId;
 use t3dd_math::PAIR_PARTS;
 
@@ -268,9 +268,6 @@ impl DisplayCopy {
     }
 }
 
-/// Fixed (math): the bits of a 32-bit half of a word.
-const HALF_BITS: u32 = 32;
-
 /// An optional real number as the bits of a word, `NaN` for none.
 fn bits_of(value: Option<f32>) -> u32 {
     value.unwrap_or(f32::NAN).to_bits()
@@ -379,21 +376,16 @@ impl DisplayBoard {
                 Ordering::Relaxed,
             );
             cell.position.store(
-                pack(
-                    display.position_px[0].cast_unsigned(),
-                    display.position_px[1].cast_unsigned(),
-                ),
+                word_of_pair(display.position_px.map(i32::cast_unsigned)),
                 Ordering::Relaxed,
             );
-            cell.size.store(
-                pack(display.size_px[0], display.size_px[1]),
-                Ordering::Relaxed,
-            );
+            cell.size
+                .store(word_of_pair(display.size_px), Ordering::Relaxed);
             cell.scale.store(display.scale.to_bits(), Ordering::Relaxed);
             cell.nominal.store(
                 display
                     .nominal
-                    .map_or(0, |rate| pack(rate.num(), rate.den())),
+                    .map_or(0, |rate| word_of_pair([rate.num(), rate.den()])),
                 Ordering::Relaxed,
             );
             let (least, most) = display
@@ -429,9 +421,9 @@ impl DisplayBoard {
         out.clear();
         let count = usize::try_from(copy.count.load(Ordering::Relaxed)).unwrap_or(0);
         for cell in copy.cells.iter().take(count) {
-            let (x, y) = split(cell.position.load(Ordering::Relaxed));
-            let (width, height) = split(cell.size.load(Ordering::Relaxed));
-            let (num, den) = split(cell.nominal.load(Ordering::Relaxed));
+            let [x, y] = pair_of_word(cell.position.load(Ordering::Relaxed));
+            let [width, height] = pair_of_word(cell.size.load(Ordering::Relaxed));
+            let [num, den] = pair_of_word(cell.nominal.load(Ordering::Relaxed));
             let least = cell.least.load(Ordering::Relaxed);
             let most = cell.most.load(Ordering::Relaxed);
             out.push(DisplayInfo {
@@ -462,17 +454,6 @@ impl DisplayBoard {
     pub(crate) fn view(&self) -> DisplayListView<'_> {
         DisplayListView { board: self }
     }
-}
-
-/// Two 32-bit numbers in one word, the first high.
-pub(crate) fn pack(high: u32, low: u32) -> u64 {
-    (u64::from(high) << HALF_BITS) | u64::from(low)
-}
-
-/// The two halves of a word.
-pub(crate) fn split(word: u64) -> (u32, u32) {
-    // The casts keep each half, as asked.
-    ((word >> HALF_BITS) as u32, word as u32)
 }
 
 /// The list of the displays, read without a lock.

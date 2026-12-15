@@ -564,9 +564,6 @@ pub(crate) fn journal_lines_after(after: u64, channel: &str, text: &str) -> Outc
     Ok(t3dd_journal::test_support::count_after(after, Some(channel), text).0)
 }
 
-/// Fixed (format): the channel of the journal of the host of the modules.
-const HOST_CHANNEL: &str = "module";
-
 /// What the journal says of the realization without a driver as a preparation skips it.
 const NO_DRIVER_SAID: &str = "the realization metal lists no adapter";
 
@@ -633,7 +630,7 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
     .text()
     .to_string();
     let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
-    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    assert_eq!(journal_lines_after(before, t3dd_module::CHANNEL, &said)?, 1);
     let FloorVerdict::Below { missing, reason } = BELOW else {
         return Err("the adapter of the test is under the floor".into());
     };
@@ -890,7 +887,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
         "the installation of the module gpu failed ({})",
         t3dd_ecs::codes::UNKNOWN_TYPE.as_str()
     );
-    assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
+    assert_eq!(journal_lines_after(before, t3dd_module::CHANNEL, &said)?, 1);
     assert_eq!(
         host.board().state_of(crate::MODULE_NAME.0),
         Some(ModuleState::Off)

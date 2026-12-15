@@ -48,3 +48,9 @@ pub mod state;
 pub mod test_support;
 
 pub use format::scan_types;
+
+/// Fixed (format): the channel of the journal of the scene: another name than the module of its
+/// resources, a channel of the journal, that happens to be the same word; one may change without
+/// the other.
+#[cfg(feature = "engine")]
+pub(crate) const CHANNEL: &str = "scene";

@@ -7,7 +7,10 @@
 //! replayed, it gives the same results and the same identities.
 
 use serde_json::{Map, Value, json};
-use t3dd_base::{BuiltDetail, ErrorMessage, IdSource, PlayerId, SessionSeed, TickIndex, TrackId};
+use t3dd_base::{
+    BuiltDetail, ErrorMessage, IdSource, PlayerId, SessionSeed, TickIndex, TrackId, high_half,
+    low_half, word_of_halves,
+};
 use t3dd_collections::{FixedRecord, ReadAfter, RingReader, SequencedRing};
 
 use crate::codes;
@@ -173,16 +176,6 @@ impl CallRecordEntry {
     }
 }
 
-/// The low half of a word of a fixed record.
-fn low(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0)
-}
-
-/// The high half of a word of a fixed record.
-fn high(word: u64) -> u32 {
-    u32::try_from(word >> 32).unwrap_or(0)
-}
-
 impl FixedRecord for CallRecordEntry {
     const WORDS: usize = CALL_RECORD_WORDS;
     type Words = [u64; Self::WORDS];
@@ -190,15 +183,15 @@ impl FixedRecord for CallRecordEntry {
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.source;
-        out[1] = (u64::from(self.seq) << 32) | u64::from(self.command);
+        out[1] = word_of_halves(self.command, self.seq);
         out[2] = (u64::from(self.track) << 48)
             | (u64::from(self.status) << 40)
             | (u64::from(self.origin) << 32)
             | u64::from(self.rank);
         out[3] = self.tick;
-        out[4] = (u64::from(self.code) << 32) | u64::from(self.args_len);
+        out[4] = word_of_halves(self.args_len, self.code);
         out[5] = self.args_at;
-        out[6] = (u64::from(self.player) << 32) | u64::from(self.stamp_seq);
+        out[6] = word_of_halves(self.stamp_seq, self.player);
         out[7] = self.stamp_source;
         out[8] = ((self.pass & PASS_MAX) << PASS_SHIFT)
             | if self.job_end { JOB_END_BIT } else { 0 }
@@ -208,18 +201,18 @@ impl FixedRecord for CallRecordEntry {
     fn from_words(words: &[u64]) -> Self {
         Self {
             source: words[0],
-            seq: high(words[1]),
-            command: low(words[1]),
+            seq: high_half(words[1]),
+            command: low_half(words[1]),
             track: u16::try_from(words[2] >> 48).unwrap_or(0),
             status: u8::try_from((words[2] >> 40) & 0xff).unwrap_or(0),
             origin: u8::try_from((words[2] >> 32) & 0xff).unwrap_or(0),
-            rank: low(words[2]),
+            rank: low_half(words[2]),
             tick: words[3],
-            code: high(words[4]),
-            args_len: low(words[4]),
+            code: high_half(words[4]),
+            args_len: low_half(words[4]),
             args_at: words[5],
-            player: high(words[6]),
-            stamp_seq: low(words[6]),
+            player: high_half(words[6]),
+            stamp_seq: low_half(words[6]),
             stamp_source: words[7],
             stamped: words[8] & STAMPED_BIT != 0,
             job_end: words[8] & JOB_END_BIT != 0,
@@ -279,13 +272,13 @@ impl FixedRecord for JobStart {
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
-        out[0] = (u64::from(self.seq) << 32) | u64::from(self.command);
+        out[0] = word_of_halves(self.command, self.seq);
         out[1] = (u64::from(self.track) << START_TRACK_SHIFT)
             | (u64::from(self.origin) << START_ORIGIN_SHIFT)
             | u64::from(self.args_len);
         out[2] = self.tick;
         out[3] = self.life;
-        out[4] = (u64::from(self.track_ring) << 32) | u64::from(self.global_ring);
+        out[4] = word_of_halves(self.global_ring, self.track_ring);
         out[5] = self.after_track;
         out[6] = self.after_global;
         out[7] = self.args_at;
@@ -294,15 +287,15 @@ impl FixedRecord for JobStart {
 
     fn from_words(words: &[u64]) -> Self {
         Self {
-            seq: high(words[0]),
-            command: low(words[0]),
+            seq: high_half(words[0]),
+            command: low_half(words[0]),
             track: u16::try_from(words[1] >> START_TRACK_SHIFT).unwrap_or(0),
             origin: u8::try_from((words[1] >> START_ORIGIN_SHIFT) & START_ORIGIN_MASK).unwrap_or(0),
-            args_len: low(words[1]),
+            args_len: low_half(words[1]),
             tick: words[2],
             life: words[3],
-            track_ring: high(words[4]),
-            global_ring: low(words[4]),
+            track_ring: high_half(words[4]),
+            global_ring: low_half(words[4]),
             after_track: words[5],
             after_global: words[6],
             args_at: words[7],
@@ -1115,7 +1108,7 @@ impl Registry {
                 // A cut past the newest record of its own ring: a defect, said.
                 t3dd_journal::journal!(
                     error,
-                    "command",
+                    crate::codes::CHANNEL,
                     "the start of the invocation {} names a record its ring never wrote: a defect of the engine; the export leaves it aside",
                     start.invocation(source.id()).to_string()
                 );

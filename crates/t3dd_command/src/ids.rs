@@ -68,14 +68,14 @@ impl SourceId {
 
     /// The source as one word, for fixed records.
     pub const fn to_word(self) -> u64 {
-        ((self.run as u64) << 32) | self.number as u64
+        t3dd_base::word_of_halves(self.number, self.run)
     }
 
     /// The source from one word.
     pub const fn from_word(word: u64) -> Self {
         Self {
-            run: (word >> 32) as u32,
-            number: (word & 0xFFFF_FFFF) as u32,
+            run: t3dd_base::high_half(word),
+            number: t3dd_base::low_half(word),
         }
     }
 }
@@ -138,7 +138,7 @@ impl InvocationId {
     /// reads the outcome of a call again takes (`module.get_switch_outcome`), and what the help
     /// of its `pending` names.
     pub const fn number(self) -> u64 {
-        ((self.source.number as u64) << u32::BITS) | self.seq as u64
+        t3dd_base::word_of_halves(self.seq, self.source.number)
     }
 }
 

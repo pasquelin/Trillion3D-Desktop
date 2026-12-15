@@ -397,7 +397,8 @@ impl TaskSignals {
             counts[source.rank()].fetch_add(1, Ordering::Relaxed);
         }
         let head = name_head(message);
-        let word = pair_word(t3dd_base::saturated_u32(place), panic_kind(family, source));
+        let word =
+            t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), panic_kind(family, source)]);
         // Kept before the raise, which publishes it with the word.
         keep_at(&self.worker_panic_kept, place, word, head);
         self.entries[Signal::WorkerPanicked.rank()].raise_released(word);
@@ -504,18 +505,6 @@ pub(crate) fn family_name(family: Option<Family>) -> &'static str {
 /// The family and the origin `panic_kind` put in `kind`.
 pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
     (kind >> u16::BITS, kind & u32::from(u16::MAX))
-}
-
-/// Two numbers of 32 bits in one word: `high` above `low`.
-pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
-    (u64::from(high) << u32::BITS) | u64::from(low)
-}
-
-/// The two numbers of `word`, `(high, low)`.
-pub(crate) fn word_pair(word: u64) -> (u32, u32) {
-    let low = t3dd_base::saturated_u32_of(word & u64::from(u32::MAX));
-    let high = t3dd_base::saturated_u32_of(word >> u32::BITS);
-    (high, low)
 }
 
 /// The bits of the slot of a graph in the word of a node: every slot is below `MOST_GRAPHS`.
@@ -768,7 +757,7 @@ pub(crate) fn caught_panic_source(counted: &mut u64) -> PanicSource {
         if !UNCOUNTED_TOLD.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 error,
-                "task",
+                crate::CHANNEL,
                 "a worker caught a panic the hook of panics of the scheduler did not count: the hook was replaced without chaining the one before it, or a panic was relaunched by `resume_unwind` away from where it was caught; no such panic is taken up, and the worker leaves; chain the hook before (`std::panic::take_hook`) in the one you set"
             );
         }
@@ -2379,12 +2368,6 @@ mod tests {
                 .iter()
                 .any(|change| change.starts_with("levels in use"))
         );
-    }
-
-    #[test]
-    fn a_word_holds_two_numbers() {
-        assert_eq!(word_pair(pair_word(7, 9)), (7, 9));
-        assert_eq!(word_pair(pair_word(u32::MAX, 0)), (u32::MAX, 0));
     }
 
     /// Three stacks kept for the same place, no pump between them: one stays, the last, in the

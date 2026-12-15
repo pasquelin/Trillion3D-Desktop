@@ -514,7 +514,7 @@ impl ModuleHost {
         if ring.capacity() > values.switch_outcomes_kept.get() {
             t3dd_journal::journal!(
                 info,
-                "module",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "the ring of the outcomes of the switches holds {} records, above ",
                     crate::ModuleStateSettings::SWITCH_OUTCOMES_KEPT_NAME,

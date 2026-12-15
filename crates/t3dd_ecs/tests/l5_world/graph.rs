@@ -783,7 +783,10 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
                     }
                     let mut sum = end_sum.write().map_err(|_| fault(EcsError::Busy))?;
                     let total = sum.finish().map_err(fault)?.ok_or(fault(EcsError::Full))?;
-                    end_bits.store(u64::from(total.to_bits()) | 1 << 32, Ordering::Release);
+                    end_bits.store(
+                        t3dd_base::word_of_halves(total.to_bits(), 1),
+                        Ordering::Release,
+                    );
                     Ok(ExclusiveOutcome::Continue)
                 }),
             ],
@@ -805,8 +808,12 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
             base = back.report.version_base_end.0;
             input = back.input;
             let bits = ended.load(Ordering::Acquire);
-            assert_eq!(bits >> 32, 1, "{workers} workers: the sum ended");
-            let total = u32::try_from(bits & u64::from(u32::MAX))?;
+            assert_eq!(
+                t3dd_base::high_half(bits),
+                1,
+                "{workers} workers: the sum ended"
+            );
+            let total = t3dd_base::low_half(bits);
             // The same to the bit as the tree written level by level, at any count of workers.
             assert_eq!(total, wanted.to_bits(), "{workers} workers");
             assert_eq!(*expected.get_or_insert(total), total);

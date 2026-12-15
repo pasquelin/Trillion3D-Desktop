@@ -76,7 +76,7 @@ impl CompiledGraph {
                 drop(crate::diagnostics::take_panic_stack());
                 t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     "the binding of the node `{}` panicked: {}",
                     node.name,
                     t3dd_base::panic_text(payload.as_ref())
@@ -95,7 +95,7 @@ impl CompiledGraph {
             Some((node, error)) => {
                 t3dd_journal::journal!(
                     warn,
-                    "task",
+                    crate::CHANNEL,
                     "the node `{}` refused its binding ({}): the graph waits for the next service",
                     node,
                     error.code.as_str()

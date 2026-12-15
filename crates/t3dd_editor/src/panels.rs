@@ -3641,6 +3641,16 @@ pub(crate) fn properties(
         texts.scroll.offset,
         searched(&session.editor, PanelId::Properties),
     );
+    // The calibrator in front, a view chosen: the details of its test scene.
+    let calibrator = &session.editor.kept().calibrator;
+    if paint.inputs.documents.calibrator_shown()
+        && let Some(view) = calibrator.chosen().and_then(|id| calibrator.view(id))
+    {
+        let open = folds.open(PanelId::Properties, TEST_SCENE_SECTION);
+        test_scene_details(paint, &mut lines, view.subject, open);
+        lines.finish(&mut texts.scroll, &mut paint.inputs.scroll_ends);
+        return;
+    }
     let chosen = session
         .editor
         .kept()
@@ -3798,6 +3808,70 @@ const VECTOR_VELOCITY: usize = 3;
 const STILL_PLACE: [f64; 3] = [0.0; 3];
 /// Fixed (format): the scale that leaves an entity at its size.
 const STILL_SCALE: [f64; 3] = [1.0; 3];
+
+/// Fixed (structure): the section of the details of a test scene among those of the properties:
+/// past the sections of the scene, so that its fold is its own.
+const TEST_SCENE_SECTION: u8 = SCENE_SECTIONS.len() as u8;
+
+/// The details of the test scene `subject` of the view chosen in the calibrator
+/// (docs/design/mires.md, amendment 1, A1.3, time 0): its name, its family, what it waits for,
+/// its two sentences and what it measures, then a line per domain of settings it judges and one
+/// for its own settings, each opening the window of settings on its page. Nothing allocated: the
+/// words are the catalogue's and the labels'.
+fn test_scene_details(
+    paint: &mut Paint<'_>,
+    lines: &mut Lines<'_>,
+    subject: crate::calibrator::Subject,
+    open: bool,
+) {
+    if !lines.head(
+        paint,
+        (TEST_SCENE_SECTION, Label::SectionTestScene, ""),
+        open,
+        None,
+    ) || !open
+    {
+        return;
+    }
+    let language = paint.language;
+    let scene = match subject {
+        crate::calibrator::Subject::Scene(place) => crate::sample_data::SCENES
+            .get(place)
+            .map(|scene| (scene, crate::sample_data::scene_words(place, language))),
+        crate::calibrator::Subject::TestImage(_) => None,
+    };
+    lines.text(paint, Label::FieldName, subject.name(), false);
+    if let Some((scene, [shows, right, measures])) = scene {
+        let family = crate::calibrator::family_label(scene.family).text(language);
+        lines.text(paint, Label::ColumnFamily, family, false);
+        lines.text(paint, Label::ColumnWaitsFor, scene.waits_for, false);
+        for (name, words) in [
+            (Label::FieldShows, shows),
+            (Label::FieldRight, right),
+            (Label::FieldMeasures, measures),
+        ] {
+            lines.text(paint, name, "", false);
+            if !lines.sentence(paint, words) {
+                return;
+            }
+        }
+    }
+    let own = std::iter::once(crate::calibrator::OWN_DOMAIN);
+    for domain in subject.concerns().iter().copied().chain(own) {
+        let Some(row) = lines.next(paint, Label::FieldConcerns) else {
+            continue;
+        };
+        let page = crate::config::domain_page(domain);
+        paint.note(row, Hit::Act(Action::SettingsPage(page)));
+        let look = paint.inputs.look;
+        t3dd_controls::widgets::draw_value(
+            paint.canvas,
+            (paint.text, &look),
+            row,
+            (Style::Label, domain),
+        );
+    }
+}
 
 /// The vector of place `place` of [`crate::ui::Inputs::vectors`]: a line of the transform puts
 /// back the transform that leaves the entity as it is and unfolds into a line per axis, each with
@@ -4249,6 +4323,11 @@ impl Lines<'_> {
     /// of the panel, what is left of it is drawn. Whether it ended within the panel.
     fn note(&mut self, paint: &mut Paint<'_>, words: Label) -> bool {
         let words = paint.word(words);
+        self.sentence(paint, words)
+    }
+
+    /// A text of a few lines, wrapped, under the lines: `words`. Whether the next line fits.
+    fn sentence(&mut self, paint: &mut Paint<'_>, words: &str) -> bool {
         let height = t3dd_controls::widgets::about_height(paint.text, self.row_width(), words);
         if !self.fits(height) {
             return false;

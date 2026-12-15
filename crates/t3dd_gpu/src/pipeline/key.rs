@@ -73,7 +73,7 @@ impl KeyWriter {
     }
 
     fn bytes(&mut self, bytes: &[u8]) {
-        self.word(u32::try_from(bytes.len()).unwrap_or(u32::MAX));
+        self.word(t3dd_base::saturated_u32(bytes.len()));
         self.0.update(bytes);
     }
 
@@ -230,7 +230,7 @@ pub(crate) fn key_of(desc: &PipelineDesc<'_>, dynamic: DynamicStates) -> Pipelin
             writer.word(*side);
         }
     }
-    writer.word(u32::try_from(desc.constants.len()).unwrap_or(u32::MAX));
+    writer.word(t3dd_base::saturated_u32(desc.constants.len()));
     for constant in desc.constants {
         writer.constant(constant);
     }

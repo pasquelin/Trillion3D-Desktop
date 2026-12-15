@@ -138,7 +138,7 @@ fn unit_measured(
         counts.overran.fetch_add(1, Ordering::Relaxed);
         t3dd_journal::journal!(
             warn,
-            "module",
+            crate::CHANNEL,
             code = codes::SERVICE_OVERRAN,
             "the {} of {} took {} ns at node S3, past the share of the lot",
             step,
@@ -304,7 +304,7 @@ pub(crate) fn drop_caught<T>(counts: &HostCounts, module: ModuleName, value: T) 
     if panicked_as_dropped(counts, value) {
         t3dd_journal::journal!(
             error,
-            "module",
+            crate::CHANNEL,
             code = codes::DROP_PANICKED,
             "a value the module {} made panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on",
             module.0
@@ -318,7 +318,7 @@ pub(super) fn drop_host_offer<T>(counts: &HostCounts, value: T) {
     if panicked_as_dropped(counts, value) {
         t3dd_journal::journal!(
             error,
-            "module",
+            crate::CHANNEL,
             code = codes::DROP_PANICKED,
             "a value the program of the host offered its modules panicked as the host dropped it (panicked: yes): the panic is caught, the host goes on"
         );
@@ -644,7 +644,7 @@ impl ModuleHost {
             self.failed_said = Some(landed);
             t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 code = codes::GRAPHS_FAILED_WITHOUT_MODULE,
                 "the graphs of the generation {} were refused ({}) with no module to fail; the graphs in force stay, and no recipe is made due for them: the next one built, for another change, tries again",
                 generation,
@@ -1023,7 +1023,7 @@ impl ModuleHost {
                                 Err(error) => {
                                     t3dd_journal::journal!(
                                         warn,
-                                        "module",
+                                        crate::CHANNEL,
                                         "the module {} could not be prepared ({}): it stays off",
                                         self.modules[place].present.name.0,
                                         error.code.as_str()
@@ -1077,7 +1077,7 @@ impl ModuleHost {
                 Err(error) => {
                     t3dd_journal::journal!(
                         warn,
-                        "module",
+                        crate::CHANNEL,
                         "the blocked module {} could not be prepared again ({}): it goes off",
                         self.modules[place].present.name.0,
                         error.code.as_str()
@@ -1315,7 +1315,7 @@ impl ModuleHost {
         module.past_due_said = module.instance;
         t3dd_journal::journal!(
             warn,
-            "module",
+            crate::CHANNEL,
             t3dd_base::joined_text!(
                 "the module {} gave a due of service {} ns before the end of its service: it is served once per gap (",
                 ModuleStateSettings::SERVICE_MIN_GAP_US_NAME,
@@ -1777,7 +1777,7 @@ impl ModuleHost {
         if took > self.values.prepare_warn {
             t3dd_journal::journal!(
                 warn,
-                "module",
+                crate::CHANNEL,
                 "the preparation of the module {} took {} ns",
                 name.0,
                 took.0
@@ -1855,7 +1855,7 @@ impl ModuleHost {
                 let reason = blocked.reason.to_string();
                 t3dd_journal::journal!(
                     warn,
-                    "module",
+                    crate::CHANNEL,
                     code = codes::BLOCKED,
                     "the module {} waits, blocked: it misses {} ({}); asked on by the invocation {}",
                     name.0,
@@ -1886,7 +1886,7 @@ impl ModuleHost {
                 let failed = step_failed("prepare", name, &error);
                 t3dd_journal::journal!(
                     warn,
-                    "module",
+                    crate::CHANNEL,
                     "the preparation of the module {} failed ({}): it stays off",
                     name.0,
                     error.code.as_str()
@@ -2011,7 +2011,7 @@ impl ModuleHost {
         let name = self.modules[place].present.name;
         t3dd_journal::journal!(
             error,
-            "module",
+            crate::CHANNEL,
             code = codes::PANICKED,
             "the {} of the module {} panicked: it goes off, with the modules that require it",
             step,
@@ -2143,7 +2143,7 @@ impl ModuleHost {
                 let failed = step_failed("install", name, &error);
                 t3dd_journal::journal!(
                     warn,
-                    "module",
+                    crate::CHANNEL,
                     "the installation of the module {} failed ({}): it stays off",
                     name.0,
                     error.code.as_str()
@@ -2298,7 +2298,7 @@ impl ModuleHost {
         if panicked {
             t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 code = codes::PANICKED,
                 "the stop of the module {} panicked: it counts as stopped",
                 name.0
@@ -2877,7 +2877,7 @@ impl ModuleHost {
                     // Its trim panicked in the same trim: never stopped on what the panic left.
                     t3dd_journal::journal!(
                         error,
-                        "module",
+                        crate::CHANNEL,
                         code = codes::PANICKED,
                         "the trim of the module {} panicked: it goes off, its requirement failed too",
                         self.modules[place].present.name.0
@@ -2895,7 +2895,7 @@ impl ModuleHost {
                 if code == self.heads.requirement_failed {
                     t3dd_journal::journal!(
                         warn,
-                        "module",
+                        crate::CHANNEL,
                         code = codes::REQUIREMENT_FAILED,
                         "the module {} stops, a module it requires failed",
                         self.modules[place].present.name.0
@@ -3131,7 +3131,7 @@ impl ModuleHost {
             if self.keeps_first_shut(place) {
                 t3dd_journal::journal!(
                     warn,
-                    "module",
+                    crate::CHANNEL,
                     "the first window of loading waits for the module {}, asked on and not running yet ({})",
                     module.present.name.0,
                     crate::codes::loading::LOADING_FIRST_WAITS.as_str()
@@ -3252,7 +3252,7 @@ fn say_left_over(module: ModuleName, left: LeftOver) {
     for (kind, count) in left.kinds() {
         t3dd_journal::journal!(
             warn,
-            "module",
+            crate::CHANNEL,
             t3dd_base::joined_text!(
                 crate::commands::STOP_LEFT_OVER_TOPIC,
                 ": the module {} left {} {} after its stop; the host removed them"

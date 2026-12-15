@@ -640,7 +640,7 @@ impl SettingsBuilder {
         if spent / NS_PER_MS > u64::from(registry.own.freeze_warn_ms) {
             t3dd_journal::journal!(
                 warn,
-                "setting",
+                crate::CHANNEL,
                 "{}",
                 freeze_warning(registry.settings.len(), spent, &mut steps)
             );

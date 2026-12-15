@@ -46,6 +46,9 @@ pub(crate) enum Row {
     /// recent first (`editor.recent_projects_most` of them, kept from one opening to the next); a
     /// click on one opens it again by `editor.project.open`.
     RecentProjects,
+    /// Tools › Debug: a row whose rows hang to its right, the calibrator and every test scene of
+    /// the catalogue (`crate::calibrator::MENU`, docs/design/mires.md, amendment 1, A1.2 A).
+    Debug,
 }
 
 /// A row of a menu: what it does, its words and its keys, as the editor of the style has them.
@@ -335,6 +338,8 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
             RULE,
             inert(Label::MenuMcp, ""),
             inert(Label::MenuListActions, ""),
+            RULE,
+            does(Row::Debug, Label::MenuDebug, ""),
         ],
     ),
     (
@@ -376,7 +381,8 @@ impl Row {
             | Self::Sub(_)
             | Self::Recent
             | Self::OpenProject
-            | Self::RecentProjects => None,
+            | Self::RecentProjects
+            | Self::Debug => None,
         }
     }
 
@@ -1896,6 +1902,7 @@ mod tests {
                             | Row::Heading
                             | Row::Separator
                             | Row::Sub(_)
+                            | Row::Debug
                             | Row::Recent
                             | Row::OpenProject
                             | Row::RecentProjects

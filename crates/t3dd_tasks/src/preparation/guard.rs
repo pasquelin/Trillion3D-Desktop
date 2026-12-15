@@ -361,10 +361,7 @@ impl Guard {
         let word = self.stages[GuardStage::Output.index()].load(Ordering::Acquire);
         let mut status = GuardStatus {
             allows: self.allows(),
-            output_last_us: (
-                t3dd_base::noise::saturated_u32_of(word >> 32),
-                t3dd_base::noise::saturated_u32_of(word & u64::from(u32::MAX)),
-            ),
+            output_last_us: (t3dd_base::high_half(word), t3dd_base::low_half(word)),
             ..GuardStatus::default()
         };
         // A report holds the guard a few comparisons: read again once before saying nothing.
@@ -425,7 +422,7 @@ pub(super) fn report(
 ) {
     let state = &shared.preparation;
     let guard = &state.guard;
-    let word = (u64::from(micros(work)) << 32) | u64::from(micros(period));
+    let word = t3dd_base::word_of_pair([micros(work), micros(period)]);
     guard.stages[stage.index()].store(word, Ordering::Release);
     // The guard plays only under the rule of play, in `guarded_all`; its words feed the bench in
     // every mode.
@@ -970,19 +967,19 @@ mod tests {
         let guard = guard();
         let stages = TREND_PLACES + 1;
         for track in 0..stages {
-            let stage = GuardStage::Track(u8::try_from(track).unwrap_or(u8::MAX));
+            let stage = GuardStage::Track(t3dd_base::saturated_u8(track));
             let _ = judge(&guard, report(stage, 20, 16, 16));
         }
         let inner = guard.inner.borrow();
         for track in 0..TREND_PLACES {
-            let stage = GuardStage::Track(u8::try_from(track).unwrap_or(u8::MAX));
+            let stage = GuardStage::Track(t3dd_base::saturated_u8(track));
             assert_eq!(
                 inner.trend(stage).map(|trend| trend.filled),
                 Some(1),
                 "track {track}"
             );
         }
-        let last = GuardStage::Track(u8::try_from(TREND_PLACES).unwrap_or(u8::MAX));
+        let last = GuardStage::Track(t3dd_base::saturated_u8(TREND_PLACES));
         assert!(inner.trend(last).is_none(), "the last stage took a trend");
         assert_eq!(usize::from(inner.places_taken), TREND_PLACES);
     }

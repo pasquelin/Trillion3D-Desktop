@@ -31,19 +31,21 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md) | 698 | 3. Architecture … 3.7 Le graphe d'une étape |
-| [03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md) | 692 | 3.8 Le monde pendant une étape : une seule forme pour les trois designs … 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136) |
+| [02-ix-2-exigences-reprises-des-specs.md](ordonnanceur/02-ix-2-exigences-reprises-des-specs.md) | 55 | 2. Exigences reprises des specs |
+| [14-ix-14-decoupage-en-lots.md](ordonnanceur/14-ix-14-decoupage-en-lots.md) | 28 | 14. Découpage en lots |
+| [03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md) | 349 | 3. Architecture … 3.6 Bandes de priorité, files, ordre de prise, vol |
+| [03-01-p2-3-7-le-graphe-d-une-etape.md](ordonnanceur/03-01-p2-3-7-le-graphe-d-une-etape.md) | 355 | 3.7 Le graphe d'une étape |
+| [03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md) | 409 | 3.8 Le monde pendant une étape : une seule forme pour les trois designs … 3.14 Voies : séquenceur et limiteur, un seul mécanisme |
+| [03-02-p2-3-15-suivre-le-materiel-en-marche-de.md](ordonnanceur/03-02-p2-3-15-suivre-le-materiel-en-marche-de.md) | 289 | 3.15 Suivre le matériel en marche (DEC-105, point 3) … 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136) |
 | [03-03-3-23-seconde-passe-domaines-curs-inega.md](ordonnanceur/03-03-3-23-seconde-passe-domaines-curs-inega.md) | 370 | 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU … 3.24 Troisième passe : panique attrapée par système, cœur du son, écriture de fond, effets (DEC-185, DEC-202, DEC-204) |
 | [03-04-3-25-ce-que-les-mesures-de-prep-ordonn.md](ordonnanceur/03-04-3-25-ce-que-les-mesures-de-prep-ordonn.md) | 424 | 3.25 Ce que les mesures de `prep-ordonnanceur` imposent (commit mesuré `51bdf39`, résultats versés en `6312072`) |
 | [04-01-4-api-publique.md](ordonnanceur/04-01-4-api-publique.md) | 199 | 4. API publique |
 | [09-01-9-surface-de-commande.md](ordonnanceur/09-01-9-surface-de-commande.md) | 164 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](ordonnanceur/12-01-12-plan-de-tests-et-de-mesures.md) | 134 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md) | 154 | 13. Écarts, risques, questions ouvertes … Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où |
-| [13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md) | 547 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
-| [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 696 | amendements 1-41 |
-| [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 428 | amendements 42-75 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 26 | amendements 76-76 |
-| [amendements-077-077.md](ordonnanceur/amendements-077-077.md) | 11 | amendements 77-77 |
+| [13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md](ordonnanceur/13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md) | 434 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
+| [13-02-p2-suite-seconde-lecture-de-conformite.md](ordonnanceur/13-02-p2-suite-seconde-lecture-de-conformite.md) | 119 | suite : Seconde lecture de conformité (0cd5196). Les neuf écarts majeurs de la première |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1172 | amendements 1-41, 42-75, 76-78 : un fichier par amendement, une ligne chacun dans cet index (88 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -101,103 +103,54 @@ limité à 2,5 processeurs, 2 et 1.
 
 ## 2. Exigences reprises des specs
 
-### `core-taches-threads.md`
-
-| Exigence | Prise en compte |
-|----------|-----------------|
-| `EX-1` un seul ordonnanceur, aucune seconde file aux priorités non comparables | §3.6 : quatre bandes de priorité communes à toutes les files ; les threads attachés (thread principal, conducteur de frame) ont une boîte de réception rangée par les mêmes bandes (§3.11) ; aucun thread n'a de boucle de files à lui |
-| `EX-2` dépendances sans bloquer un worker : prérequis, imbrication, séquenceur, jalon manuel | prérequis : arêtes du graphe et départ d'une exécution après une autre (§3.7) ; imbrication : une tâche ajoute des enfants comptés dans son nœud, qui ne finit qu'après eux (§3.7) ; séquenceur : voie à une place (§3.14) ; jalon : nœud que l'on termine de l'extérieur (§3.7) |
-| `EX-3` attendre fait du travail utile ; toute attente bloquante visible ; nombre de workers maîtrisé | attente coopérative : celui qui attend exécute des tâches (§3.10) ; aucune attente dans une tâche ; aucune compensation par threads de réserve ; les attentes bloquantes (threads extérieurs, tâches déclarées bloquantes) sont comptées et lisibles (`task.status`) |
-| `EX-4` zéro allocation par tâche sur le chemin chaud | §3.5, §6 ; C-2 et sonde par tâche (§12) |
-| `EX-5` nombre de workers suivant le matériel, sans plafond ; classes de cœurs distinguées | §3.3 : une fonction pure des **unités que le processus a le droit d'utiliser** (cœurs permis, quota, masque) : la famille de frame a tous les cœurs rapides libres et au moins la moitié des unités, la famille de service le reste, au moins un ; jouée sur 22 topologies injectées (un cœur, trois niveaux, 128 cœurs, conteneur) ; rejouée quand le matériel disponible change (§3.15) ; §3.4 : les deux familles demandent des classes différentes |
-| `EX-6` classes par rôle et par plateforme ; un thread critique n'est pas relégué sans décision explicite | §3.4 : table rôle → classe, chaque classe est un réglage ; jamais de priorité POSIX. Limite écrite : sans épinglage, le système peut placer un thread critique sur un cœur efficacité sous forte charge ; le moteur demande, vérifie que la demande est prise, mesure le placement (`prep-ordonnanceur` A) ; il ne peut pas l'interdire |
-| `EX-7` boucle parallèle : l'appelant participe, granularité adaptative, pas d'allocation par worker, interruption du travail de fond | un thread attaché de rôle `Participant` exécute des tâches de l'exécution qu'il attend (§3.10) ; le conducteur de `frame.md`, lui, ne participe pas : il dort jusqu'à la fin de l'étape, choix de `frame.md` ; lots calculés à chaque exécution depuis le plan du nœud (§3.7) ; aucune donnée par worker allouée ; un travail de fond découpé en pas cède sa place quand une bande plus haute attend (§3.13) |
-| `EX-8` traçage et statistiques sans coût quand personne n'écoute | zones de profilage compilées seulement dans un build instrumenté ; durée par nœud coupée par défaut dans un jeu livré ; compteurs de base sur des lignes privées, sans opération atomique de lecture-modification-écriture, mesurés et coupables (§3.17) |
-| `EX-9` attente d'une tâche par son propre thread = erreur identifiable | `task.wait_inside_task` et `task.wait_on_worker` (§3.10), rendus tout de suite, jamais une attente |
-| `EX-10` tout réglage lisible et modifiable par commande | §9, réglages `task.*`, par `setting.get` et `setting.set` (`reglages.md`) |
-| `EX-11` test de passage à l'échelle, machine hétérogène comprise | `bench/ecs-scaling` (C-4) et `bench/ordonnanceur` à 1, 2, 4, 8 workers de frame, puis avec les workers de service, sur la machine de mesure ; suite de tests à 1, 2, 3, 64 et 256 participants forcés et règle jouée sur des topologies injectées (§12, §3.21) |
-| `EX-12` aucun plafond propre à une plateforme sans mesure ; valeur et règle lisibles | aucun plafond ; `task.topology.get` rend la règle, ses paramètres et les nombres qu'elle donne ; `task.topology.plan` dit ce qu'elle donnerait sur une autre machine (§9) |
-| `EX-13` priorité effectivement appliquée et vérifiable | §3.4 : classe relue par `NSThread::currentThread().qualityOfService()` après la demande (essai : relecture exacte pour les cinq classes) ; écart → état `refused` du thread, événement `task.thread.class_refused`, journal ; jamais en silence |
-| `EX-14` dormir jusqu'à un signal, sans interrogation ; défaut déclaré = valeur effective | §3.9 ; les réglages sont lus et appliqués au démarrage, puis à chaque changement (§9) ; aucun minuteur n'existe sans tâche à faire |
-| `EX-15` recherche de vol non biaisée, coût indépendant du nombre de workers quand rien n'est à voler | §3.6 : un masque « file peut-être non vide » par bande, départ tiré au hasard parmi ses bits ; une seule lecture jusqu'à 64 participants, puis une de plus par tranche de 64 : le coût ne dépend que du nombre de mots du masque, pas du nombre de files à parcourir (écart à « indépendant », écrit) |
-| `EX-16` séquenceur à ordre documenté et stable, prérequis compris | §3.14 : ordre de dépôt, toujours ; un élément dont le prérequis n'est pas fini bloque la voie au lieu d'être doublé |
-| `EX-17` structure sans verrou bornée, comportement défini à l'épuisement | §3.6, §3.5 : aucune structure à nœuds ; tout est de capacité fixe ; file locale pleine → file globale ; file globale pleine → selon le poseur et la bande (§3.6) : un participant de frame exécute sur place une tâche de frame, toute autre tâche est refusée à l'appelant, jamais exécutée sur place par le conducteur ni sur un worker de frame ; un lot lié à un thread a sa place réservée à l'installation ; réserve de tâches pleine → erreur `task.pool_full` ; chaque cas compté |
-
-| Question | Réponse |
-|----------|---------|
-| `Q-1` threads « spéciaux » sans chemin séparé, tâche liée au thread qui possède la donnée | Un thread qui possède une donnée s'**attache** à l'ordonnanceur (§3.11) : il reçoit une boîte de réception rangée par les mêmes bandes, et un nœud du graphe peut porter « ce thread-là » comme affinité. Il vide sa boîte dans sa propre boucle (`pump`) et, si son rôle le permet, vole du travail quand il n'a rien. Il n'y a pas de seconde file de priorités : la boîte est une file de plus dans le même ordre de prise |
-| `Q-2` éviter l'allocation par tâche ; durée de vie des poignées | Trois formes de tâches (§3.5) : nœud de graphe (référence `u64`, rien d'alloué), tâche à charge fixe (emplacement d'une réserve fixe, 32 octets de charge), tâche en boîte (fermeture allouée : hors de la frame seulement, C-2 le refuse dedans). Une poignée d'exécution (`RunTicket`) est générationnelle : elle survit sans danger à la réutilisation de son emplacement |
-| `Q-3` ce qui remplace la sur-souscription ; plafond d'attente bloquante | L'attente coopérative (un thread attaché de rôle `Participant` exécute des tâches en attendant ; le conducteur de `frame.md` n'attend pas : la fin lui arrive par son port) et l'interdiction d'attendre dans une tâche (on déclare une dépendance à la place). Aucune compensation par threads. Attente bloquante : seulement hors des workers de frame, comptée ; les tâches bloquantes de la famille de service sont plafonnées (`task.service.max_blocking`) |
-| `Q-4` répartir les cœurs performance et efficacité entre familles ; comment le dire au système | La règle de §3.3 range les unités rapides dans la famille de frame (classe `Critical`, interactive pour l'utilisateur) et donne le reste au service (classe `Economy`, utilitaire, sur une machine à plusieurs niveaux ; `Standard` sur un seul) ; là où le système ne donne pas la capacité des niveaux, la famille de frame a au moins la moitié des unités et la classe oriente le placement. Sous macOS, on l'exprime par la classe seule, la seule voie documentée (spec 6.9) ; l'étiquette d'affinité n'est pas utilisée (§10). Sous Linux et Windows, par l'affinité des workers de frame au masque des niveaux rapides (`task.pin_workers`, §3.4), conçue, non mesurée. Ce que le système en fait réellement, mesuré (partie A, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`, sous charge étrangère) : la classe exprime une intention, le système place selon la charge ; l'utilitaire n'envoie que 7,3 % du service sur les cœurs efficacité à 4 threads (§3.25 point 1) |
-| `Q-5` réveil le moins coûteux depuis le thread qui lance, sans laisser un cœur inactif | Réveiller un seul worker, et seulement si personne ne cherche déjà ; celui qui trouve du travail réveille le suivant (§3.9). Le conducteur peut **réveiller d'avance** les workers juste avant le début d'une frame, quand `frame.md` sait quand elle commence. Politique « en chaîne » ou « d'un coup » : mesurée (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé en `6312072`), dans le bruit, donc en chaîne, le repli (§3.25 point 4) |
-| `Q-6` héritage ou élévation de priorité | Aucun mécanisme : l'inversion est évitée par construction. Aucune tâche n'attend une autre (les dépendances sont des arêtes) ; aucun verrou ; un nœud de frame ne peut pas dépendre d'un travail de fond (refusé à la compilation du graphe) ; une tâche urgente est prise au prochain lot fini par n'importe quel participant : son retard est borné par le budget de lot, et chaque dépassement est nommé (§3.20 ; `bench/ordonnanceur`, partie « inversion »). C'est aussi ce que demande Apple : ne pas faire dépendre un travail de haute classe d'un travail de basse classe (§8) |
-| `Q-7` un pool séparé pour l'I/O et le travail bloquant ? | Non en P1 : la famille de service exécute les tâches déclarées bloquantes, plafonnées par `task.service.max_blocking` ; elles sont refusées dans les bandes de frame. Les entrées-sorties sans thread bloqué viennent avec P4 |
-| `Q-8` lier tâches et graphe de systèmes sans recréer des tâches individuelles | Le graphe est compilé une fois quand ses nœuds changent (§3.7) : tableaux plats des prédécesseurs et des suivants, compteurs remis à leur valeur par chaque nœud quand il finit ; chaque frame ne fait que poser les racines |
-| `Q-9` primitives pour les données de jeu | Aucun verrou. `WorkerLocal<T>` (une valeur par participant, réduite par un nœud suivant ; réductions entières exactes seulement), `BlockOutput<T>` (une case par bloc, lue dans l'ordre des blocs : §3.18), le tampon de frame et l'arène de tâche de `core.md`, les emprunts vérifiés à l'exécution de l'ECS (§3.8), des compteurs atomiques alignés (`CacheAligned`) |
-| `Q-10` taille de file locale ; borne mémoire par worker | 256 emplacements de 8 octets par bande (4 bandes) : 8 Kio par participant, **quel que soit le nombre de participants** : un nœud est posé comme une plage coupée en deux à la demande, qui n'occupe que ⌈log₂ k⌉ emplacements (§3.7) ; la file globale et la réserve de tâches suivent le nombre maximal de participants (`auto`) |
-| `Q-11` attente avant sommeil en temps ? coupée sur les cœurs efficacité ? | En temps, oui : la rotation est bornée par une durée lue à l'horloge monotone, réglée par famille ; défaut `auto` : étalonné au démarrage sur le coût d'un réveil **de la machine où l'on tourne** pour la frame (§3.9) ; **aucune** rotation pour le service sur une machine à cœurs lents |
-| `Q-12` attribution des rôles aux niveaux de cœurs | Par niveau seulement (clés documentées `hw.perflevel*`) ; le moteur ne s'appuie sur **aucun** numéro de cœur, ni sur la numérotation du firmware : sans épinglage, un thread peut changer de cœur à tout instant, donc un numéro ne dirait rien d'utile (§3.3) |
-| `Q-13` un séquenceur distinct, ou une propriété des tâches ordinaires ? | Une voie (§3.14) : une file ordonnée et un nombre maximal de tâches simultanées ; séquenceur = voie à une place, limiteur = voie à n places. Ses éléments sont des tâches à charge fixe ordinaires : aucune planification complète par maillon (`TSK-F20`) |
-| `Q-14` une classe ou une priorité POSIX par rôle ; vérifier au démarrage | La classe, toujours, posée par le thread sur lui-même dès sa création, avant toute autre chose ; aucun code du moteur ne pose une priorité POSIX (l'outil qui le ferait, la politique à tourniquet, est un réglage de classe à part, refusé par défaut : §3.4). Vérification : relecture immédiate (§3.4) |
-
-### Ce que le brief de P1 et les deux premiers designs demandent en plus
-
-| Demande | Réponse |
-|---------|---------|
-| Contrat de l'arène de tâche, `core.md` §6.1 | **Honoré au niveau (a)**, tel que l'essai A de `core.md` le prouve : la boucle de chaque participant possède son `WorkerArena` et prête un `TaskScratch<'t>` à chaque tâche, une lecture atomique du numéro d'étape par tâche (§3.16). **Niveau (b) non offert** : ce design n'a pas de portée (§3.8) ; ce qui passe d'une tâche à une autre va dans un `FrameBuffer`, un `BlockOutput` ou un `WorkerLocal`, selon le contrat de §3.18 |
-| Démarrage des modules en deux temps, `core.md` §3.7 (`428e254`) : `prepare`, puis `install` | **`prepare`** (lire, décoder, allouer, sans le monde) : tâches en boîte de bande `Deferred` (travail de fond), les modules d'un même rang en parallèle, hors de tout lot de pas ; au démarrage, avant le premier lot, la famille de frame les prend aussi (aucune étape ne peut encore en souffrir) et la façade attend leur fin de façon coopérative (§3.10) ; à l'allumage en jeu, seule la famille de service les prend, et les pistes continuent pendant ce temps (§3.13). **`install`** (poser dans le monde) : nœud exclusif du **lot de service** de la piste (§3.12), dans l'ordre du tri ; `stop`, `trim` et `settings_changed` passent par le même lot |
-| Tâches de service hors du graphe (journal, pression mémoire, vidage des caches), `core.md` §3.5, §6.4 | journal et pression : bande `Service`, minuteurs et dépôt au point de service (§3.12) ; le **vidage des caches** n'est pas une tâche de la bande `Service` : c'est le nœud S5 du **lot de service** de la piste, qui part en bande `Frame` (§3.12, `frame.md` §3.6 et §3.8 ; amendement du 2026-11-19) |
-| Sonde d'allocation par tâche du mode diagnostic de C-2, `core.md` §12 | option de compilation `allocation-probe` de `t3dd_tasks` : la boucle enveloppe chaque tâche de frame dans une portée de comptage par thread et garde le nom de la tâche fautive (§3.17) |
-| Thread dédié du point d'entrée, sa classe, sa pile ; travaux de fond annulables ; ce qui réveille quoi, `commandes.md` §5 et §13 | `spawn_dedicated` (§3.11, classe `Economy`, pile réglable) ; `JobRunner` implémente `BackgroundRunner` (§3.13) ; réveils : §3.9 et §5 |
-| Un module éteint n'a aucun système ordonnancé et ne coûte rien (DEC-101) | ses nœuds sortent du graphe recompilé à la frontière ; ses minuteurs sont retirés à son étape `stop` (§3.7, §3.12) |
-| Exceptions de l'instrumentation (DEC-093), « Reçu de P0 » | prises comme un fait : dans un build instrumenté, le client du profileur garde ses threads hors de l'ordonnanceur, et ses verrous (marque de frame, zones GPU) restent admis ; chaque participant nomme son thread pour le profileur et ouvre une zone par tâche ; aucun chiffre publié ne vient d'un build instrumenté (§3.17) |
+[02-ix-2-exigences-reprises-des-specs.md](ordonnanceur/02-ix-2-exigences-reprises-des-specs.md)
 
 ## 3. Architecture
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.1 Deux crates
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.3 La topologie, et la règle des nombres de workers
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.4 Les classes de threads, posées et relues
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.5 Trois formes de tâches
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.6 Bandes de priorité, files, ordre de prise, vol
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.7 Le graphe d'une étape
-[03-01-3-architecture.md](ordonnanceur/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](ordonnanceur/03-01-p1-3-architecture.md)
 ### 3.8 Le monde pendant une étape : une seule forme pour les trois designs
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.9 Sommeil, réveil, rotation : un worker qui n'a rien à faire ne coûte rien
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.10 Attendre
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.11 Threads attachés, threads dédiés
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.12 Tâches de service et minuteurs
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.13 Travaux de fond : toute la machine quand aucune étape ne tourne
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.14 Voies : séquenceur et limiteur, un seul mécanisme
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.15 Suivre le matériel en marche (DEC-105, point 3)
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.16 Le contrat de l'arène de tâche (`core.md` §6.1), honoré
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.17 Compteurs, durées, profilage, sonde
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.18 Mêmes résultats à 1, 2 ou 8 workers : le contrat de `WorkerLocal` et des sorties rangées
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.19 Les threads qui occupent un cœur sans exécuter de tâches
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.20 Le budget d'un lot : rendre la borne observable
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.21 Une topologie donnée, pour les tests et les autres machines
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.22 Le multijoueur par défaut : rafales, troisième graphe, pistes des canaux (DEC-136)
-[03-02-3-8-le-monde-pendant-une-etape-une-seu.md](ordonnanceur/03-02-3-8-le-monde-pendant-une-etape-une-seu.md)
+[03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md](ordonnanceur/03-02-p1-3-8-le-monde-pendant-une-etape-une-s.md)
 ### 3.23 Seconde passe : domaines, cœurs inégaux, énergie, conseils au système, fils de périphérique et du son, versions GPU
 [03-03-3-23-seconde-passe-domaines-curs-inega.md](ordonnanceur/03-03-3-23-seconde-passe-domaines-curs-inega.md)
 ### 3.24 Troisième passe : panique attrapée par système, cœur du son, écriture de fond, effets (DEC-185, DEC-202, DEC-204)
@@ -595,43 +548,18 @@ Bibliothèques retenues qui contiennent du `unsafe` :
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
 [13-01-13-ecarts-risques-questions-ouvertes.md](ordonnanceur/13-01-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md)
+[13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md](ordonnanceur/13-02-p1-reponses-du-mainteneur-2026-11-17-ce.md)
 ## 14. Découpage en lots
 
-| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
-|-----|---------|-------------------|-----------|----------------|
-| `ordonnanceur-L0` manifestes | les manifestes des deux crates, avec toutes les dépendances de tous les lots, prises par `workspace = true` : `gdt-cpus` 0.2606.1, `objc2` 0.6.5, `objc2-foundation` 0.3.2, `atomic_refcell` 0.1.14 (qu'`ecs.md` reprend), avec les options de §10, et `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter`. **Aucune écriture dans `[workspace.dependencies]`** : la section « Scheduler » tombe ; les quatre clés de ce design (aux versions et options de §10) sont écrites par la passe `core-L0b` de `core.md`, une seule fois chacune, après les sept validations ; `loom`, `crossbeam-queue`, `sysctl`, `allocation-counter` par `core-L0` (`docs/plan/P1-lots.md`, point 13) ; seconde passe : `rustix` (Linux, option `thread`), clé écrite par `core-L0b` | `crates/t3dd_topology/Cargo.toml` ; `crates/t3dd_tasks/Cargo.toml` | `ordonnanceur.md` validé ; `core-L0` ; `core-L0b` (clés déclarées) ; `core-L4`, `core-L5` (le manifeste de `t3dd_tasks` nomme `t3dd_collections` et `t3dd_journal`, et une crate naît entière dans son lot, manifeste compris, `docs/plan/P1-lots.md` point 26) ; fait par l'agent qui conduit le chantier ou un implémenteur | `tools/check.sh` passe ; `cargo deny` passe |
-| `ordonnanceur-L1` topologie | `read_topology` (unités permises, quota, masque, capacités, maximum), `from_description`, `plan_workers`, `read_energy_state`, `ThreadClass`, `apply_class_to_current_thread`, `current_thread_class` ; macOS mesuré, Linux et Windows compilés ; **seconde passe (§3.23)** : domaines de cache et nœuds mémoire, affectation des workers aux domaines, chaîne de capacité sous Linux, faits absents gardés dans la topologie (`absent_facts_are_recorded`), classe `RealtimeAudio` et son refus (`realtime_audio_class_refused_with_reason`) , Android sans affinité, 30 topologies injectées ; leurs tests par les commandes (`absent_facts_are_reported`, `realtime_audio_refusal_is_visible`) vont à L5 | `crates/t3dd_topology/src/**`, `crates/t3dd_topology/tests/**` | `ordonnanceur-L0` ; `core-L1` (`t3dd_base`) ; les réponses de `prep-ordonnanceur` A et E sont versées (`6312072`) ; leurs remesures ne bloquent pas ce lot (DEC-223 : défauts écrits au §13, TM-1 à TM-4, TM-9) | test de la règle sur la table de §3.3 et sur topologies tirées au hasard ; « classe relue » ; relevé de la machine identique à §3.3 ; seconde passe : `plan_workers_assigns_domains`, `domains_read_from_sample_sysfs`, `capacity_fallback_chain_on_sample_sysfs`, `absent_facts_are_recorded`, `realtime_audio_class_refused_with_reason` ; troisième passe : `audio_core_kept_free_of_frame_workers` ; mesures de `prep-ordonnanceur` : la boucle témoin (`run_probe_loop`, longueur déclarée), son rapport à la meilleure durée vue, le facteur dérivé de `cpu.levels`, le second indice par la classe relue du thread principal, la lecture du fait `clock.resolution_ns` pour se bloquer là où l'horloge est trop grossière (§3.25 point 3) ; la longueur dérivée de `clock.resolution_ns`, l'arrêt de la boucle au seuil ; `throttle_probe_detects_injected_slowdown`, `throttled_from_start_seen_by_main_thread_class`, `probe_length_follows_clock_resolution`, `probe_loop_stops_at_threshold` ; **amendement du 2026-11-19** : la coupure en deux groupes et le rapport des médianes, le fait `cpu.level_ratio` absent faute de séparation au-delà du bruit, la sonde bloquée sans lui (raison `level_ratio_unmeasured`), un rapport posé par le projet qui la débloque ; `level_ratio_measured_with_probe_loop`, `probe_blocked_when_level_ratio_unmeasured` ; **préparation de la validation (DEC-223)** : boucles interrompues retirées avant la coupure, coupure en autant de groupes que de niveaux lus, un participant par cœur physique ; `level_ratio_drops_interrupted_loops`, `level_ratio_absent_without_participant_at_least_durations`, `level_ratio_cut_in_as_many_groups_as_levels`, `level_ratio_one_participant_per_core` |
-| `ordonnanceur-L2` noyau d'exécution | file fixe, files globales, masques, participants, ordre de prise, vol, sommeil et réveil, étalonnage de la rotation, gardien du temps, tâches à charge fixe et en boîte, threads attachés et dédiés (occupation déclarée), arène de tâche, `WorkerLocal`, compteurs, familles qui suivent la topologie (§3.15), budgets de lot et de pas ; `lib.rs` déclare tous les modules de la crate, et crée vides les fichiers des lots `ordonnanceur-L3` à `L5`, qui leur appartiennent ensuite ; **seconde passe (§3.23)** : domaine par participant et vol « domaine d'abord », `PerfHintSink` (vide), règle de fin de nœud, `DedicatedRole::Peripheral`, `AttachedThread::set_timer_slack` (demandé par `frame.md` §3.16) | `crates/t3dd_tasks/src/lib.rs`, `src/queue/**`, `src/participant/**`, `src/sleep.rs`, `src/threads.rs`, `src/fixed.rs`, `src/local.rs`, `src/counters.rs`, `crates/t3dd_tasks/tests/l2_*.rs` | `ordonnanceur-L1` ; `core-L3`, `core-L4`, `core-L5` (`t3dd_alloc`, `t3dd_collections`, `t3dd_journal`) ; les réponses de `prep-ordonnanceur` B et C sont versées (`6312072`) ; leurs remesures ne bloquent pas ce lot (DEC-223 : TM-5 à TM-7, TM-10) | file fixe : chaque tâche exécutée une fois sous 8 voleurs, essais sous vérificateur de modèle ; aucun réveil perdu ; 0 allocation en régime établi ; seconde passe : `domain_first_steals_local_then_remote`, `perf_hint_receives_targets_and_actuals`, `perf_hint_empty_costs_nothing`, `peripheral_thread_declared_and_listed` ; **troisième passe** : `ThreadProvider` (`NativeThreads`, `NoThreads`), zéro fil de travail, appelant qui ne peut pas attendre ; `zero_worker_threads_run_everything_on_caller`, `caller_that_may_not_block_never_waits` ; mesures de `prep-ordonnanceur` : la sonde sur un worker de frame qui va dormir, hors de tout lot, la porte « en vol », le fait absent quand la sonde est trop vieille, l'hystérésis, l'extinction, la valeur atomique que la façade porte au registre (§3.25 point 3) ; `throttle_probe_never_runs_in_flight`, `stale_probe_makes_fact_absent`, `main_thread_class_reread_at_probe_rhythm`, `throttle_probe_off_costs_nothing`, `throttle_hysteresis_needs_consecutive_probes` ; **amendement du 2026-11-19** : la mesure saturée du rapport entre niveaux sur les workers, après l'étalonnage de la rotation et jamais avec lui, remesurée seulement quand rien n'est en vol, coupée par un lot posé et retentée à l'intervalle suivant ; `level_calibration_after_spin_calibration_never_together`, `level_remeasure_waits_for_nothing_in_flight` ; **préparation de la validation (DEC-223)** : le troisième indice de la sonde, coupé par défaut ; `confined_probes_off_by_default`, `confined_probes_flag_when_no_probe_comes_back_fast` |
-| `ordonnanceur-L3` graphe | compilation (barrières, rangs), liaison (`CompiledGraph::bind`, `BoundGraph`, `BindRefused`), `ModulePresence` et le saut des nœuds d'un module absent, arêtes depuis les accès, réduction, tableaux plats, plages coupées à la demande, nœuds exclusifs, entrée possédée, ports inscrits une fois, tâche de départ, plans par le worker qui libère et plage de nœuds à planifier, enchaînement par l'emplacement de suite, réarmement des pas, fin anticipée (`EndRun`), base de versions, `finish` des nœuds parallèles, imbrication, jalons, `run_graph_after`, table qui grandit par segments, installation au point de service, attente coopérative, `BlockOutput`, ordre mélangé ; **seconde passe** : `gpu_variant` et `determinism` des nœuds, refus à la compilation (DEC-173) | `crates/t3dd_tasks/src/graph/**`, `src/wait.rs`, `src/output.rs`, `crates/t3dd_tasks/tests/l3_*.rs` | `ordonnanceur-L2` | tests du graphe, des nœuds exclusifs, du réarmement, de la fin anticipée, de l'enchaînement, de la base de versions, de la table et du port, de la liaison, `absent_node_plans_nothing` et `refused_bind_keeps_absent_nodes_idle` (avec des faux), et « mêmes résultats » de §12 ; `module_change_waits_for_graphs` et `stopped_module_node_plans_nothing` ne sont **pas** ici : ils demandent S3, S6, le conducteur et l'hôte des modules, et vivent dans `t3dd_module`, au lot `core-L6` (point 5 de `docs/plan/P1-lots.md`) ; tests de compilation qui doivent échouer (E0597, E0382) ; suite jouée à 1, 2, 3, 64 et 256 participants ; `burst_rearms_and_never_overlaps` (DEC-136, §3.22) ; seconde passe : `gpu_variant_declared_never_chosen_in_p1`, `gpu_variant_refused_on_deterministic_node` ; troisième passe (DEC-204) : `catch_unwind` par lot de système, suspension du nœud, arrêt dans l'ordre pour le gabarit ; `panicking_system_is_suspended_others_run`, `panic_in_template_node_stops_in_order` |
-| `ordonnanceur-L4` voies, minuteurs, travaux de fond | voies (séquenceur, limiteur, prérequis), minuteurs, tâches de service, `JobRunner` (pas reprenables, `should_yield`, annulation, rangement à la famille de service après dépassements), tâches bloquantes plafonnées, `worker_counts` ; **seconde passe** : tolérance des minuteurs et leur regroupement, marge de minuterie des threads de service sous Linux, pause du fond quand l'énergie ou la chaleur le demandent | `crates/t3dd_tasks/src/lane.rs`, `src/timer.rs`, `src/job.rs`, `crates/t3dd_tasks/tests/l4_*.rs` | `ordonnanceur-L2` ; `commandes-L1` (`BackgroundRunner`) | tests de voies, de minuteurs (0 réveil sans minuteur), de travaux annulés ; seconde passe : `timers_coalesce_within_tolerance`, `background_yields_when_hot` ; troisième passe : `blocking_write_never_runs_on_a_frame_worker` |
-| `ordonnanceur-L5` commandes, diagnostics, sonde | commandes `task.*`, sujets, codes d'erreur, durée par nœud, zones de profilage, feature `allocation-probe` ; **seconde passe** : champs nouveaux de `task.status`, `task.topology.get`, `task.worker.list`, `task.thread.list`, `task.graph.get` et réglages de §9 ; tests `absent_facts_are_reported` et `realtime_audio_refusal_is_visible` (venus de L1 : ils demandent les threads attachés de L2 et les commandes de L5) | `crates/t3dd_tasks/src/commands.rs`, `src/diagnostics.rs`, `src/probe.rs`, `crates/t3dd_tasks/tests/l5_*.rs` | `ordonnanceur-L3`, `ordonnanceur-L4` ; `commandes-L1`, `commandes-L2` ; `reglages-L1`, `reglages-L2` (déclaration des réglages `task.*`) | commandes présentes dans la parité ; sonde : une allocation volontaire dans une tâche est nommée ; troisième passe : `task.system.resume`, sujets `task.system_suspended` et `task.system_resumed`, réglages `task.panic.on_system` et `task.panic.capture_backtrace` ; `suspended_system_listed_and_resumed` ; `task.editor.class_while_playing`, `editor_lowers_its_class_while_child_plays` ; mesures de `prep-ordonnanceur` : le rapport de la sonde et l'âge de la dernière sonde dans `task.topology.get`, les sujets `task.throttled` et `task.unthrottled`, les réglages `task.throttle.*` (dont la combinaison invalide `release_factor` ≥ `slowdown_factor`) et `task.service_class` (règle : `idle` sous macOS, défaut pris en attendant la remesure, TM-1 ; `economy` ailleurs ; la classe par image reste une candidate, pas écrite ici) ; préparation de la validation : `task.throttle.level_interrupt_factor`, `task.throttle.level_least_durations`, `task.throttle.confined_probes`, et les raisons `no_participant_at_least_durations`, `level_ratio_hardware_threads_not_told`, `confined_to_slow_cores_not_told_apart` dans `task.topology.get` ; `topology_get_reports_probe_age`, `release_not_below_slowdown_refused`, `no_main_thread_service_point_reported` |
-| `ordonnanceur-L6` banc annoncé | `bench/ordonnanceur` : fiche, commande, résultats, dans le harnais de `prep-ordonnanceur` D ; avec, depuis DEC-136, la partie « canaux » (§3.22) ; **seconde passe** : parties « queue » (B4), « domaines » (B5, conçue sans être mesurée), « repos », profils à 2, 4 et beaucoup de cœurs ; la barre de D prend `forte` et `bevy_tasks` quand le complément de `prep-ordonnanceur` les a mesurés | `bench/ordonnanceur/**` | `ordonnanceur-L5` ; un agent de mesures ; la barre de D prend `forte` et `bevy_tasks` quand D2nd est mesuré, sans attendre pour le reste (DEC-223, TM-8, TM-10) | budgets de §5 mesurés et publiés ; barre de D comparée ; partie « canaux » publiée ; seconde passe : parties « queue », « repos » et profils publiés ; « domaines » écrite, non mesurée ; mesures de `prep-ordonnanceur` : partie « étalonnage » (un réveil après un court sommeil, §3.25 point 5) |
-
-*[Note d'un amendement brouillon, le texte validé ci-dessus inchangé : `workspace.md` amendement 46 déplace le module de mesure `built` de `probe.rs`, que possède `ordonnanceur-L5`, dans `probe/built.rs`, sans autre changement.]*
-
-Identifiants des lots : ceux de la table du §1 de `docs/plan/P1-lots.md`. `ordonnanceur-L1`
-part dès `ordonnanceur-L0` ; `ordonnanceur-L2` attend `ordonnanceur-L1` et les crates de
-mémoire de `core.md` (`core-L3` à `core-L5`) ; `ordonnanceur-L3` et `ordonnanceur-L4`
-partent en parallèle après `ordonnanceur-L2` (aucun fichier commun) ; `ordonnanceur-L5`
-attend `ordonnanceur-L3` et `L4` ; `ordonnanceur-L6` attend `ordonnanceur-L5`. **Aucun lot
-de ce design n'écrit le `Cargo.toml` racine** : ses quatre clés sont déclarées par
-la passe `core-L0b`, que `ordonnanceur-L0`, et donc tous les lots suivants, attendent ; `Cargo.lock` est raccordé à
-chaque fusion par l'agent qui conduit le chantier (DEC-082). L'intégration dans la façade
-(création du `Scheduler`, attache du conducteur) appartient à `core-L7` ; l'exécution des
-étapes appartient aux lots de `frame.md` ; les deux tests qui demandent l'hôte des modules,
-à `core-L6`.
+[14-ix-14-decoupage-en-lots.md](ordonnanceur/14-ix-14-decoupage-en-lots.md)
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 1-41 | 696 |
-| [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 42-75 | 428 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 76-76 | 26 |
-| [amendements-077-077.md](ordonnanceur/amendements-077-077.md) | 77-77 | 11 |
+| [amendements/README.md](ordonnanceur/amendements/README.md) | 1-41, 42-75, 76-78 | 1172 |
 
 ## 16. Validation
 

@@ -116,7 +116,7 @@ impl LoadingRelay for LoadingTopics {
         }
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the window of loading {} is open past {} ms, held by: {}",
             epoch,
             self.warn_after.0 / NS_PER_MS,
@@ -138,7 +138,7 @@ impl LoadingRelay for LoadingTopics {
         let lasted_ms = lasted.0 / NS_PER_MS;
         t3dd_journal::journal!(
             info,
-            "engine",
+            crate::CHANNEL,
             "the window of loading {} ({}) closed after {} ms",
             epoch,
             kind.name(),

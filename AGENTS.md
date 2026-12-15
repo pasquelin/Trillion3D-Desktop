@@ -92,11 +92,11 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Besoin | Fichier |
 |--------|---------|
 | Le brief d'origine | `docs/00-brief.md` |
-| Où en est le projet | `docs/plan/ETAT.md` |
-| L'histoire close du projet | `docs/plan/ETAT-archive.md` (ne se lit qu'au besoin) |
+| Où en est le projet | `docs/plan/ETAT.md` (court : résumé, ouvertes en une ligne, parties dans `docs/plan/ETAT/`) |
+| L'histoire close du projet | `docs/plan/ETAT-archive.md` et ses parties (ne se lit qu'au besoin) |
 | Le plan et la ligne de conduite | `docs/plan/plan-action.md` |
 | Le brief d'un chantier | `docs/plan/P#-….md` (P0 à P10, plus P3b, P3c, P3d, P6b, P6c, P6d, P6e, P8b, P8c, P9b, P9c et P11) |
-| Les décisions et les questions ouvertes (une ligne chacune) | `docs/plan/decisions.md` |
+| Les décisions et les questions ouvertes (une ligne chacune) | `docs/plan/decisions.md` (index) et `docs/plan/decisions/` (les lignes, par époque) |
 | Le texte intégral des décisions, remplacées comprises | `docs/plan/decisions-archive.md` (ne se lit qu'au besoin) |
 | Les risques | `docs/plan/risques.md` |
 | Les règles | `docs/regles/` |
@@ -105,7 +105,7 @@ ce que la chose fait. Les termes génériques du métier restent permis.
 | Ce que fait Unreal, système par système | `docs/specs/` |
 | Ce que fait Trillion3D : la cible web, et des notions | `docs/references/`, `docs/regles/11-trillion3d.md` |
 | La documentation technique, rangée par langue (anglais d'abord) | `docs/help/` |
-| L'architecture Rust, système par système | `docs/design/` |
+| L'architecture Rust, système par système | `docs/design/<x>.md` (index) ; ses parties dans `docs/design/<x>/`, un amendement par fichier dans `docs/design/<x>/amendements/` (index d'une ligne par amendement : `README.md`) |
 | Les rapports de chantier | `docs/rapports/` |
 | Le découpage en crates | `docs/architecture/crates.md` |
 | La machine de mesure | `docs/regles/08-machine-de-reference.md` |

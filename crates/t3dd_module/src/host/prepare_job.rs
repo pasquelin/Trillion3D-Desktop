@@ -146,7 +146,7 @@ impl Outcomes {
             drop_caught(&self.board.counts, name, lost);
             t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 "the preparation of the module {} found no place for its outcome",
                 name.0
             );
@@ -233,7 +233,7 @@ impl SteppedJob for PrepareJob {
             catch_unwind(AssertUnwindSafe(|| module.prepare(&mut context))).unwrap_or_else(|_| {
                 t3dd_journal::journal!(
                     error,
-                    "module",
+                    crate::CHANNEL,
                     "the preparation of the module {} panicked (panicked: yes): it is interrupted",
                     self.present.name.0
                 );

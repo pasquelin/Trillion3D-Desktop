@@ -90,6 +90,12 @@ pub(crate) enum Hit {
     Tools(crate::view_tools::Bar),
     /// The band of the tabs of the documents.
     Tabs,
+    /// The list of the test scenes in a free pane of the calibrator.
+    CalibratorList,
+    /// The run of the layouts of the calibrator: a click, the arrows, Home and End choose one.
+    CalibratorLayouts,
+    /// A gutter between the panes of the calibrator: a drag moves its boundary.
+    CalibratorSplit,
     /// The head of the recent documents of the welcome, over their tiles: a click folds them.
     RecentFold,
     /// The button of the card of the recent document picked in the welcome: it opens it again.
@@ -489,6 +495,8 @@ pub(crate) struct Inputs {
     pub(crate) collections: Vec<String>,
     /// The documents of the centre: their tabs, the one shown, the welcome.
     pub(crate) documents: crate::documents::Documents,
+    /// What the window shows of the calibrator of the test scenes: its split, its list, its views.
+    pub(crate) calibrator: crate::calibrator::CalibratorShown,
     /// The flyouts of the faces of the status bar, by their places.
     pub(crate) status: [widgets::StatusFlyout; STATUS_FACES],
 }
@@ -644,6 +652,7 @@ impl Inputs {
             files_list: widgets::ScrolledTree::default(),
             collections: Vec::new(),
             documents: crate::documents::Documents::new(),
+            calibrator: crate::calibrator::CalibratorShown::new(),
             status: [widgets::StatusFlyout::default(); STATUS_FACES],
             assets: std::array::from_fn(|_| widgets::AssetField::new()),
             asset_chosen: [None; crate::sample_data::ASSET_FIELDS],
@@ -910,7 +919,29 @@ impl Paint<'_> {
         let look = self.inputs.look;
         // Under its buttons, noted before them: a right click there opens the menu of the panel.
         self.note(head, Hit::Head(panel));
-        let (places, close) = widgets::PanelHead::buttons(&look, head, tools.len());
+        let (lit, tools_x) =
+            self.head_buttons(head, (tools, hits), Hit::Act(Action::Panel(panel, false)));
+        let words = self.word(title);
+        let title = widgets::PanelTitle::plain(words);
+        widgets::PanelHead::draw(self.canvas, (self.text, &look), head, (title, tools), lit);
+        let start = head.x + look.panel_head_inset.0;
+        let title_end = (start + self.width(Style::Title, words)).min(tools_x);
+        (title_end, tools_x)
+    }
+
+    /// Notes the buttons of the head at `head` of a panel or a pane: its tools, each playing the
+    /// piece of the same place in their hits (noted as waiting for the engine when it cannot be
+    /// played, unless its hit says why it is refused), and the button that closes, playing
+    /// `close`. The button under the pointer, as [`widgets::PanelHead::draw`] takes it, and where
+    /// its tools start; the caller draws the head.
+    pub(crate) fn head_buttons(
+        &mut self,
+        head: Rect,
+        (tools, hits): (&[widgets::Tool<'_>], &[Hit]),
+        close: Hit,
+    ) -> (Option<usize>, i64) {
+        let look = self.inputs.look;
+        let (places, shut) = widgets::PanelHead::buttons(&look, head, tools.len());
         let mut lit = None;
         let mut first = None;
         for (index, (place, (tool, hit))) in places.zip(tools.iter().zip(hits)).enumerate() {
@@ -926,15 +957,9 @@ impl Paint<'_> {
                 lit = lit.or((self.ui.hovered == Some(*hit)).then_some(index));
             }
         }
-        let shut = Hit::Act(Action::Panel(panel, false));
-        self.note(close, shut);
-        lit = lit.or((self.ui.hovered == Some(shut)).then_some(tools.len()));
-        let words = self.word(title);
-        widgets::PanelHead::draw(self.canvas, (self.text, &look), head, (words, tools), lit);
-        let start = head.x + look.panel_head_inset.0;
-        let tools_x = first.unwrap_or(close.x);
-        let title_end = (start + self.width(Style::Title, words)).min(tools_x);
-        (title_end, tools_x)
+        self.note(shut, close);
+        lit = lit.or((self.ui.hovered == Some(close)).then_some(tools.len()));
+        (lit, first.unwrap_or(shut.x))
     }
 
     /// The search of the panel of place `index` at `rect` (§4.2, a field that takes the keys):

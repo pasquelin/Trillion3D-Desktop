@@ -746,7 +746,7 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
     if note_under_borrow(case, number, spent.0, place, budget > 0 && spent.0 > budget) {
         t3dd_journal::journal!(
             warn,
-            "task",
+            crate::CHANNEL,
             "the priming task {} of the module {} took {} on participant {}, longer than the budget of a batch",
             kind.name,
             content.module.0,
@@ -793,7 +793,7 @@ fn play_case(shared: &Shared, place: usize, at: usize, number: u64, content: Con
         };
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the priming task {} of the module {} failed on participant {} and is withdrawn: {}{}{}",
             kind.name,
             content.module.0,

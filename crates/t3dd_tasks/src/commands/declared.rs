@@ -146,13 +146,13 @@ mod set {
             .levels
             .iter()
             .map(|level| {
-                let cores = u16::try_from(level.cores).unwrap_or(u16::MAX);
+                let cores = t3dd_base::saturated_u16_of_u32(level.cores);
                 let mut described = LevelDescription::cores(&level.label, cores);
                 if level.cores_max > 0 {
-                    described.cores_max = u16::try_from(level.cores_max).unwrap_or(u16::MAX);
+                    described.cores_max = t3dd_base::saturated_u16_of_u32(level.cores_max);
                 }
                 described.threads_per_core =
-                    u8::try_from(level.threads_per_core.max(1)).unwrap_or(u8::MAX);
+                    t3dd_base::saturated_u8_of_u32(level.threads_per_core.max(1));
                 described.capacity = level.capacity;
                 described
             })

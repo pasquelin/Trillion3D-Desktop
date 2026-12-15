@@ -188,7 +188,7 @@ pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) 
             Err(error) => {
                 t3dd_journal::journal!(
                     warn,
-                    "task",
+                    crate::CHANNEL,
                     "a helper of preparation was not made ({}): the steps of preparation go to the workers of service",
                     error.to_string()
                 );

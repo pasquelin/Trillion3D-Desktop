@@ -20,8 +20,7 @@ impl TestValues {
     pub(crate) fn f32_in(&mut self, low: f32, high: f32) -> f32 {
         let bits = draw::word(self.key, 0, self.index);
         self.index += 1;
-        // The high half of the word: under 2³², nothing is lost.
-        low + (high - low) * draw::unit_f32((bits >> 32) as u32)
+        low + (high - low) * draw::unit_f32(t3dd_base::high_half(bits))
     }
 
     /// A value in `[low, high]`, in `f64`, the rounding able to reach `high` as above.

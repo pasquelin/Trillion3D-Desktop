@@ -408,7 +408,7 @@ impl SteppedJob for LoadJob {
             Err(error) => {
                 t3dd_journal::journal!(
                     warn,
-                    "scene",
+                    crate::CHANNEL,
                     "{}: a loading for the track {} stopped",
                     error.code(),
                     self.request.track

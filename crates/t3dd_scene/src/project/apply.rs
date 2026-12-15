@@ -675,7 +675,7 @@ fn applying(filled: Box<FilledProjection>) -> UnderWay {
     if finished.reveal_downgraded {
         t3dd_journal::journal!(
             warn,
-            "scene",
+            crate::CHANNEL,
             code = codes::REVEAL_DOWNGRADED,
             "at_once asked for a track that plays: the document is shown group by group"
         );
@@ -897,7 +897,7 @@ fn said_once(said: &mut bool, error: &EcsError, what: &str) {
 fn said_fault(error: &t3dd_ecs::EcsError, what: &str) {
     t3dd_journal::journal!(
         error,
-        "scene",
+        crate::CHANNEL,
         t3dd_journal::joined_text!("{}", t3dd_journal::CODE_SEPARATOR, "{}"),
         t3dd_base::HasErrorCode::code(error),
         what
@@ -1189,7 +1189,7 @@ fn said_collisions(finished: &ProjectionFinished) {
     if finished.identities_refused > 0 {
         t3dd_journal::journal!(
             warn,
-            "scene",
+            crate::CHANNEL,
             code = codes::IDENTITY_COLLISION,
             "{} objects of the document {} were not made: the world already holds their identity",
             finished.identities_refused,

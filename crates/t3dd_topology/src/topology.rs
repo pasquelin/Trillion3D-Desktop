@@ -270,7 +270,7 @@ impl CpuTopology {
         }
         let mut levels = Vec::with_capacity(level_count);
         for (rank, (level, capacity)) in description.levels.iter().zip(capacities).enumerate() {
-            let rank = u8::try_from(rank).unwrap_or(u8::MAX);
+            let rank = t3dd_base::saturated_u8(rank);
             let mut cores: Vec<u32> = units
                 .iter()
                 .filter(|unit| unit.level == rank && permitted.contains(unit.os_id))
@@ -283,13 +283,13 @@ impl CpuTopology {
                 rank,
                 label: level.label,
                 capacity,
-                cores_permitted: u16::try_from(cores.len()).unwrap_or(u16::MAX),
+                cores_permitted: t3dd_base::saturated_u16(cores.len()),
                 cores_max: level.cores_max,
                 threads_per_core: level.threads_per_core,
                 cores_per_l2: level.cores_per_l2,
                 l1d_bytes: level.l1d_bytes,
                 l2_bytes: level.l2_bytes,
-                units_permitted: u16::try_from(units_permitted).unwrap_or(u16::MAX),
+                units_permitted: t3dd_base::saturated_u16(units_permitted),
             });
         }
         // The capacities relative to the fastest level in use: a process kept off the fastest
@@ -326,7 +326,7 @@ impl CpuTopology {
             quota: description.quota,
             units_allocated_elsewhere: description.units_allocated_elsewhere.clone(),
             domains,
-            memory_nodes: u16::try_from(nodes.len()).unwrap_or(u16::MAX).max(1),
+            memory_nodes: t3dd_base::saturated_u16(nodes.len()).max(1),
             units_max,
             hardware_threads_told: description.hardware_threads_told,
             capacity_source: description.capacity_source,
@@ -489,7 +489,7 @@ fn units_of(description: &TopologyDescription) -> Result<Vec<UnitDescription>, T
         let mut core: u32 = 0;
         let mut next: u32 = 0;
         for (rank, level) in description.levels.iter().enumerate() {
-            let rank = u8::try_from(rank).unwrap_or(u8::MAX);
+            let rank = t3dd_base::saturated_u8(rank);
             if level.cores == 0 {
                 return invalid("a level has no core");
             }

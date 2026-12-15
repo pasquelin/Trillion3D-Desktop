@@ -971,7 +971,7 @@ pub(super) fn upload_slices(stage: &mut Stage<'_>) -> Result<CaseOutcome, CaseFa
             "each slice holds its own mark, never another's",
         )?;
         seen.push(mark);
-        seen.push(u8::try_from(steps).unwrap_or(u8::MAX));
+        seen.push(t3dd_base::saturated_u8_of(steps));
         rest = after;
     }
     Ok(CaseOutcome::Played {

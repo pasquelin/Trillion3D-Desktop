@@ -17,13 +17,15 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](render-graph/03-01-3-architecture.md) | 684 | 3. Architecture … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
+| [14-ix-14-decoupage-en-lots.md](render-graph/14-ix-14-decoupage-en-lots.md) | 42 | 14. Découpage en lots |
+| [03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md) | 411 | 3. Architecture … 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection) |
+| [03-01-p2-3-10-la-memoire-des-transitoires-pla.md](render-graph/03-01-p2-3-10-la-memoire-des-transitoires-pla.md) | 279 | 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5) … 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12) |
 | [03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](render-graph/03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md) | 191 | 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16) … 3.18 Table des chemins (DEC-142, DEC-148) |
 | [04-01-4-api-publique.md](render-graph/04-01-4-api-publique.md) | 153 | 4. API publique |
 | [09-01-9-surface-de-commande.md](render-graph/09-01-9-surface-de-commande.md) | 115 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](render-graph/12-01-12-plan-de-tests-et-de-mesures.md) | 90 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](render-graph/13-01-13-ecarts-risques-questions-ouvertes.md) | 119 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements-001-003.md](render-graph/amendements-001-003.md) | 609 | amendements 1-3 |
+| [amendements/README.md](render-graph/amendements/README.md) | 609 | amendements 1-3 : un fichier par amendement, une ligne chacun dans cet index (6 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -217,31 +219,31 @@ passes ne partent pas (§3.13) ; un redimensionnement du trou reste dans la marg
 (§3.9).
 
 ## 3. Architecture
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.3 Fils, données et découplage (Q-3, EX-7)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.5 Le graphe de l'image d'une sortie
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.6 Déclarer : une passe, ses usages, ses jetons (EX-1, EX-11, EX-14, Q-6, Q-7, Q-11, Q-12)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.7 Compiler hors de l'image, garder, remplacer en place (EX-2, Q-1, RDG-F1)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.8 Les étapes de la compilation
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.9 Étendue, marge, variantes (EX-2, et la marge de reprojection)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.10 La mémoire des transitoires : placement compilé, partagé par appareil (EX-4, Q-4, Q-10, RDG-F3, RDG-F4, RDG-F5)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.11 Coupures, chaînes fusionnées, GPU à tuiles (EX-12, Q-5, RDG-F6, RDG-F14, T-GPU-8, T-GPU-9)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.12 Le calcul asynchrone (EX-5, EX-13, Q-8, RDG-F12)
-[03-01-3-architecture.md](render-graph/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](render-graph/03-01-p1-3-architecture.md)
 ### 3.13 Ce qu'une image fait vraiment : empreintes, versions, bandes gardées, sorties gardées (EX-2, EX-15, Q-2, RDG-F15, D16)
 [03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md](render-graph/03-02-3-13-ce-qu-une-image-fait-vraiment-emp.md)
 ### 3.14 Validation (EX-6, EX-10, EX-11, RDG-F7, RDG-F8, RDG-F13, RDG-F18)
@@ -537,51 +539,15 @@ déjà inscrites. Aucun `unsafe`, aucune demande.
 [13-01-13-ecarts-risques-questions-ouvertes.md](render-graph/13-01-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 
-Chaque lot vit dans son arbre de travail, sur sa branche (DEC-062). Deux lots ne possèdent jamais le
-même fichier. Les réglages de chaque lot sont nommés au §9 (« Le lot qui déclare chaque réglage ») ;
-ses essais, au §12.
-
-| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
-|-----|---------|-------------------|-----------|----------------|
-| `graphe-L1` | **Le socle, ce que la vue 3D demande** : le module `render_graph` (manifeste avec `kind = "module"` et `requires = ["gpu"]`, installation, point de service, file des contributions) ; la déclaration (§3.6 : jetons et `UseToken`, étages de lecture, historiques sans partage de leurs trous, importations fixes, variables et versionnées, importation perdue, exportations de textures et de tampons, blocs de l'image, pipelines déclarés, ancres, `full_write`) ; la compilation (§3.8 étapes 1 à 6 et 8 à 12 : dépendances par plages, élimination dite, groupes de saut, ordre `memory` et `declared` avec ancres, vies, placement du plus petit trou dans le réservoir par appareil ou par image en vol, règle de première utilisation, coupures par API en `precise` et `coarse`, plan d'enregistrement, graphe de l'ordonnanceur) ; la table de politique (sa structure, `policy.list`, `policy.set`, ses lignes « non mesuré ») ; la clé de forme, la compilation en fond, la capacité d'étendue et la marge de reprojection (§3.9) ; les trois nœuds (§3.5) et l'ordre des nœuds de la carte avec les crochets ; empreintes, versions, deux passages de saut, bandes gardées et leur chute au changement de forme ou de réservoir, sorties gardées, unités d'une passe longue (§3.13) ; jeton retiré rendu neutre ; la validation à la compilation et le rejeu strict (§3.14) ; les mesures par passe et les compteurs (§3.15) ; les commandes `status`, `output.list`, `graph.get`, `graph.check`, `pass.list`, `pass.get`, `pass.enable`, `pass.disable`, `resource.list`, `resource.get`, `memory.get`, `stats.read`, `timing.read`, `memory.trim`, `policy.list`, `policy.set` ; ses réglages (§9) ; ses codes et événements ; *(amendement 1, validé : la compilation en fond va à `graphe-compilation-de-fond`, point 11 ; le banc à `graphe-banc`, point 53)* | `crates/t3dd_render_graph/**` (sauf les fichiers neufs des autres lots, nommés à leur ligne), `docs/help/en/rendering/render-graph.md`, la ligne de `t3dd_render_graph` dans `tools/crates.tsv` et `docs/architecture/crates.md` | `gpu-porte-image`, `frame-etages-en-marche`, `presentation-L1` (fusionnés). Essais « en attente » (§12) tant que ne sont pas fusionnés : le contrôle des accès déclarés de `gpu.md` (sa frontière, `metal-pont-L2`, et `gpu-L5`) ; `metal-L2` (bandes gardées en tampons indirects, dessins, portées de temps sous Metal) ; `gpu-L6` (états des pipelines, compteur de C-3) ; `gpu-L7` (horodatages) | tous ses essais du §12 verts sur le backend de référence ; *(amendement 1, validé, point 51)* sur Metal, ceux qui jouent une image en attente de `metal-pont-dessin` et `metal-dessin`, ceux de la compilation et du plan verts ; `image_graph_allocates_nothing_once_warm` ; `tools/check.sh` |
-| `graphe-compilation-de-fond` *(amendement 1, validé, point 11 ; ligne remplacée par l'amendement 3, brouillon, points 1 (e) et 11)* | la compilation d'une forme en travail de fond (amendement 3) : le travail `CompileWork` posé par `spawn_background` avec la copie des déclarations, `CompileInput` lu au point de service et la source des empreintes en `Arc` figée, aux traits `indivisible`, non bloquant, `preparation: false`, à la priorité `Interactive` ou `Normal` des faits du point 5 ; au plus un en vol par sortie, la dernière demande gardée, l'annulation par ticket d'un travail qui n'a pas commencé (`core.md` amendement 100), un travail commencé mené au bout (non-famine) ; `background_done` qui fait l'étape 12 et les étapes 1 à 4 du §3.7 ; `Cancelled` ou `Interrupted` qui laissent la forme ; les poses refusées (`module.background_busy`, `task.job_table_full`, `task.stopping`) ; la reliaison sans compilation d'une génération neuve du réservoir ; « la compilation en cours » de `render_graph.status` et les compteurs de `stats.read` ; le réglage `render_graph.compile.retry_after_ms` | `crates/t3dd_render_graph/src/compile_work.rs` (neuf), `src/graphs.rs`, `src/graphs_tests.rs`, `src/module.rs`, `src/commands.rs`, `src/commands_tests.rs`, `src/settings.rs`, `src/lib.rs`, `crates/t3dd_render_graph/Cargo.toml` (la dépendance d'essai `t3dd_module` avec `test-support`), `docs/help/en/rendering/render-graph.md` ; par exception dite au départ, les sept fichiers de `t3dd_module` de `core.md` amendement 100 point 7 et une ligne de `crates/t3dd_editor/tests/fixtures/declared-names.txt` | `graphe-L1`, `core-travail-de-fond` (fusionnés) ; la fusion de `taches-pret-de-preparation`, de `lot/doublons-45-verrou` et de `lot/doublons-48-conversions` ; cet amendement et `core.md` amendement 100 validés | les essais de l'amendement 3 point 10, chacun rouge avec sa faute posée puis vert, `compilation_never_stalls_the_image` complet (une compilation en fond pendant que les images tournent, son annulation, la forme gardée) ; ceux de `core.md` amendement 100 point 5 ; les essais d'avant verts ; `tools/check.sh` ; le point 11 de l'amendement 1 fermé |
-| `graphe-banc` *(amendement 1, validé, point 53)* | `bench/graphe-rendu` : les scénarios du §12 (C-5 « immobile demandée », pic et borne basse, ordre `declared` contre `memory`, réservoir par appareil contre par image en vol, résolution qui glisse) ; *(amendement 3, brouillon, point 7 (c))* « recompilation pendant un chargement » (l'âge d'une compilation `Normal` et `Interactive` pendant des créations de pipelines sur l'étagère des pas indivisibles) | `bench/graphe-rendu/**` | `graphe-L1` fusionné ; le « après » de sa mesure de la compilation attend `graphe-compilation-de-fond` | le banc écrit et lancé une fois au calme, son résultat versé ; les seuils du §12 lus |
-| `frame-graphe-remplace` | la demande F1 : `OutputBoard::replace_graph`, son application par le conducteur, son retour arrière, `frame.output_graph_replaced`, le champ de `frame.status` | `crates/t3dd_frame/src/conductor/request.rs`, `src/conductor/output.rs` (la seule fonction d'échange), `crates/t3dd_frame/tests/graph_replaced.rs` (neuf), la section de `docs/help/en/frame/frame.md` sur le remplacement ; nommés exactement au départ, après l'amendement F1 de `frame.md` | l'amendement F1 validé ; `frame-etages-en-marche` fusionné | `a_replaced_graph_takes_over_once_its_image_is_home` (faute : graphe échangé image dehors, `task.graph_busy`) ; `replace_allocates_nothing_on_the_image` |
-| `graphe-sortie` | la demande P1 : `present` construit son graphe par `RenderGraphs` (§3.17) ; sa copie de la mire devient une contribution ; ses crochets ; l'adresse du bloc de la caméra par `ImageBlocks` ; la marge de bord dans `OutputDesc` ; `requires = ["gpu", "render_graph"]` ; `examples/p2-fenetre` passe par le graphe ; **la composition reste sur le chemin `compose`**, inchangée | `crates/t3dd_present/src/stage.rs`, `crates/t3dd_present/src/stage_tests.rs`, `crates/t3dd_present/Cargo.toml`, les lignes de `crates/t3dd_present/src/module.rs` qui déposent et remplacent le graphe, `examples/p2-fenetre/src/main.rs` ; nommés exactement au départ, après l'amendement P1 de `presentation.md` | `graphe-L1`, `frame-graphe-remplace` ; l'amendement P1 validé | les essais de `presentation-L1` toujours verts sur le nouveau chemin ; `module_reload_recompiles_in_place` ; `image_nodes_in_gpu_order` avec les crochets réels de `present` (son nœud de verrou réel, s'il n'existe pas encore, est essayé par `presentation-L4`) ; la mire à l'écran, comparée à la capture d'avant (mêmes pixels) ; *(amendement 1, validé, point 54)* la taille de l'anneau des temps relue de la période de la sortie la plus rapide, dès que `present` la donne (`render_graph.stats.history_images` n'en est plus que le plancher) ; *(point 52)* les réglages `render_graph.*` dans la fenêtre des réglages de l'éditeur (`engine_host.rs`, `MODULES`) |
-| `graphe-tuiles` | chaînes fusionnées, passes à phases, cibles transitoires, `local_read`, budget de tuile (G3), voie `VK_EXT_shader_tile_image`, phase `tile_dispatch` (G4), table de la fusion et `render_graph.fusion.measure`, `fusion.mode` ; scénarios de B-GPU-4 (fusion, longue passe coupée) lus sur une forme compilée | `crates/t3dd_render_graph/src/compile/chains.rs` (neuf), `src/commands/fusion.rs` (neuf), `tests/chains.rs` (neuf) | `graphe-L1` ; G3 et G4 validés ; `metal-L3` (`gpu.md` §14) | `fusion_and_async_coexist` (asynchrone simulé), `chain_respects_the_tile_budget`, `tile_phase_resolves_multisample_in_the_tile`, une chaîne de trois passes à une cible transitoire sur Metal, B-GPU-4 relu sur le graphe |
-| `graphe-politiques` | la file de calcul (bifurcation, jonction, vies serrées), `async.mode`, et les commandes de mesure `async.measure`, `cuts.measure`, `arena.measure` (travaux de fond, écriture de la table) | `crates/t3dd_render_graph/src/compile/queues.rs` (neuf), `src/commands/measure.rs` (neuf), `tests/queues.rs` (neuf) | `graphe-L1` ; l'amendement de `gpu.md` qui branche la table sur `select` (`gpu.md` amendement 10 ligne 7) | `every_form_starts_and_ends_on_the_main_queue`, `aliased_transients_on_two_queues_never_overlap_in_time` ; une paire mesurée puis forcée ; même forme en file repliée ; une mesure de coupures et une de réservoir écrites sur la machine de mesure |
-| `graphe-historiques` | les trous des historiques partagés, placements tournés par rang de couche, bandes gardées par rang | `crates/t3dd_render_graph/src/compile/history_holes.rs` (neuf), `tests/history.rs` (neuf) | `graphe-L1` | `history_holes_hold_other_transients` ; le gain publié par `bench/graphe-rendu` |
-| `graphe-encodeurs` | les groupes d'encodeur marqués dans l'en-tête (G5) | `crates/t3dd_render_graph/src/compile/encoder_groups.rs` (neuf), `tests/encoder_groups.rs` (neuf) | `graphe-L1` ; G5 validé et réalisé par Metal | `encoder_group_gives_one_encoder_under_metal4` ; `bench/gpu-enregistrement` relu : gardé s'il gagne, retiré sinon |
-| `graphe-diagnostic` | `graph.export`, `resource.export` (variante de capture), les réglages `debug.*` (compilation sérielle, filtres, remplissage), `events.per_pass` | `crates/t3dd_render_graph/src/commands/export.rs` (neuf), `src/compile/debug.rs` (neuf), `tests/debug.rs` (neuf) | `graphe-L1` | une ressource exportée en fichier sans attente de l'image, la forme d'avant revenue ; une forme sérielle rejouée juste ; aucun second chemin d'exécution |
-| `graphe-variantes` | variantes gardées par clé, `cache.clear`, `cache.variants` | `crates/t3dd_render_graph/src/variants.rs` (neuf), `tests/variants.rs` (neuf) | `graphe-L1` | `level_switch_back_reuses_the_variant` ; la mesure de `cache.variants` versée |
-| `editeur-graphe-rendu` (file unique de l'éditeur) | les vues de diagnostic du §9 « Dans l'éditeur », la proposition de mesure d'une carte | à nommer par l'amendement d'`editeur.md` | P3b ; `graphe-diagnostic` | les vues n'appellent que des commandes du §9 |
-
-**Le chemin de la vue 3D de l'éditeur** : `graphe-L1` → `frame-graphe-remplace` et `graphe-sortie` →
-le premier lot de `renderer.md` → `editeur-vue-rendu` (`editeur.md`, pas 10). `graphe-L1` donne à lui
-seul tout ce que la vue demande au graphe (exportation gardée à la taille du trou, passes de la vue et
-tout ce qui ne sert qu'à elle sautés quand la vue ne change pas, capacité d'étendue) ; la composition
-reste celle du chemin `compose` de `present`. `graphe-tuiles`, `graphe-politiques`,
-`graphe-historiques`, `graphe-encodeurs`, `graphe-diagnostic` et `graphe-variantes` partent en
-parallèle après `graphe-L1`, sur des fichiers neufs disjoints. Chacun ajoute en plus, **par exception
-dite à son départ**, la ligne `mod` de son module et l'appel de son étape dans `src/lib.rs`,
-`src/compile/mod.rs` ou `src/commands/mod.rs` de la crate, fichiers de `graphe-L1` : une ou deux
-lignes, sans rien d'autre ; le second de deux lots qui fusionnent reprend `develop` et accorde ces
-lignes. `graphe-L1` ne pose aucun point d'accroche vide (aucun code mort) : sans `graphe-tuiles`,
-aucune chaîne n'est formée ; sans `graphe-politiques`, tout est sur la file principale et les tables
-restent « non mesuré » ; ce sont des formes justes, non des manques.
-
-Ce que `graphe-L1` emploie de P1 et de P2 est fusionné (`frame-etages-en-marche`, `gpu-porte-image`,
-`presentation-L1`). Le code attend la validation de ce design ; il ne part, comme tout P2 hors du
-chemin de la première fenêtre, qu'après la porte de P1 (DEC-240, DEC-258), sauf décision du
-mainteneur d'inscrire `graphe-L1` au chemin de la vue 3D.
+[14-ix-14-decoupage-en-lots.md](render-graph/14-ix-14-decoupage-en-lots.md)
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-003.md](render-graph/amendements-001-003.md) | 1-3 | 609 |
+| [amendements/README.md](render-graph/amendements/README.md) | 1-3 | 609 |
 
 ## 16. Validation
 

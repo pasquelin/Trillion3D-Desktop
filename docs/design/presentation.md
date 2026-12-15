@@ -24,24 +24,35 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 |---|---|---|
 | [01-01-1-objectifs-et-non-objectifs.md](presentation/01-01-1-objectifs-et-non-objectifs.md) | 86 | 1. Objectifs et non-objectifs |
 | [02-01-2-exigences-reprises-des-specs.md](presentation/02-01-2-exigences-reprises-des-specs.md) | 97 | 2. Exigences reprises des specs … Ce que le brief et les études verrouillées imposent ici |
-| [03-01-3-architecture.md](presentation/03-01-3-architecture.md) | 492 | 3. Architecture … 3.6 Les fils : qui reçoit, qui présente, qui parle au système de fenêtres |
+| [03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md) | 60 | 3. Architecture … 3.1 Vue d'ensemble |
+| [03-01-p2-3-2-ce-que-la-documentation-etablit.md](presentation/03-01-p2-3-2-ce-que-la-documentation-etablit.md) | 89 | 3.2 Ce que la documentation établit (vérifié le 2026-11-27) |
+| [03-01-p3-3-3-modules-au-choix-ou-socle-dec-10.md](presentation/03-01-p3-3-3-modules-au-choix-ou-socle-dec-10.md) | 105 | 3.3 Modules au choix ou socle (DEC-101) … 3.5 Table des chemins (DEC-142, DEC-148) |
+| [03-01-p4-3-6-les-fils-qui-recoit-qui-presente.md](presentation/03-01-p4-3-6-les-fils-qui-recoit-qui-presente.md) | 250 | 3.6 Les fils : qui reçoit, qui présente, qui parle au système de fenêtres |
 | [03-02-3-7-la-fenetre.md](presentation/03-02-3-7-la-fenetre.md) | 320 | 3.7 La fenêtre … 3.8 Les écrans |
-| [03-03-3-9-les-entrees-appareils-enregistreme.md](presentation/03-03-3-9-les-entrees-appareils-enregistreme.md) | 640 | 3.9 Les entrées : appareils, enregistrements, anneaux, heure … 3.11 La caméra lue au dernier instant (T-LAT-3, T-LAT-14) |
-| [03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md) | 726 | 3.12 Le rythme des images … 3.20 L'interface qu'une console remplit (DEC-148 point 4) |
+| [03-03-p1-3-9-les-entrees-appareils-enregistre.md](presentation/03-03-p1-3-9-les-entrees-appareils-enregistre.md) | 152 | 3.9 Les entrées : appareils, enregistrements, anneaux, heure |
+| [03-03-p2-suite-les-manettes-gilrs-est-le-chem.md](presentation/03-03-p2-suite-les-manettes-gilrs-est-le-chem.md) | 290 | suite : Les manettes. gilrs est le chemin commun de Linux (pile imposée, G1) ; ses valeurs, comme celles |
+| [03-03-p3-3-10-l-echantillonnage-au-plus-tard.md](presentation/03-03-p3-3-10-l-echantillonnage-au-plus-tard.md) | 207 | 3.10 L'échantillonnage au plus tard, et la carte d'entrées … 3.11 La caméra lue au dernier instant (T-LAT-3, T-LAT-14) |
+| [03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md) | 421 | 3.12 Le rythme des images … 3.13 La présentation |
+| [03-04-p2-3-14-la-latence-mesuree-marqueurs-er.md](presentation/03-04-p2-3-14-la-latence-mesuree-marqueurs-er.md) | 311 | 3.14 La latence mesurée : marqueurs, erreur d'animation, sources de saccade … 3.20 L'interface qu'une console remplit (DEC-148 point 4) |
 | [04-01-4-api-publique.md](presentation/04-01-4-api-publique.md) | 174 | 4. API publique |
 | [06-01-6-memoire.md](presentation/06-01-6-memoire.md) | 89 | 6. Mémoire |
-| [09-01-9-surface-de-commande.md](presentation/09-01-9-surface-de-commande.md) | 272 | 9. Surface de commande … Dans l'éditeur |
-| [10-01-frontieres-non-rust.md](presentation/10-01-frontieres-non-rust.md) | 369 | Frontières non Rust … Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif (dossier DEC-086) |
+| [09-01-p1-9-surface-de-commande.md](presentation/09-01-p1-9-surface-de-commande.md) | 130 | 9. Surface de commande |
+| [09-01-p2-reglages.md](presentation/09-01-p2-reglages.md) | 148 | Réglages … Dans l'éditeur |
+| [10-01-p1-frontieres-non-rust.md](presentation/10-01-p1-frontieres-non-rust.md) | 170 | Frontières non Rust |
+| [10-01-p2-annexe-du-10-la-surface-des-crates-f.md](presentation/10-01-p2-annexe-du-10-la-surface-des-crates-f.md) | 94 | Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif (dossier DEC-086) |
+| [10-01-p3-suite-l-audit-une-ligne-par-precondi.md](presentation/10-01-p3-suite-l-audit-une-ligne-par-precondi.md) | 114 | suite : L'audit. Une ligne par précondition de l'appel natif que fait la fonction, et une ligne par |
 | [12-01-12-plan-de-tests-et-de-mesures.md](presentation/12-01-12-plan-de-tests-et-de-mesures.md) | 301 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](presentation/13-01-13-ecarts-risques-questions-ouvertes.md) | 120 | 13. Écarts, risques, questions ouvertes … 13.3 Ce qui n'a pas pu être vérifié dans la documentation |
-| [13-02-13-4-questions-pour-le-mainteneur.md](presentation/13-02-13-4-questions-pour-le-mainteneur.md) | 603 | 13.4 Questions pour le mainteneur … 13.5 Questions pour le lecteur de specs |
+| [13-02-p1-13-4-questions-pour-le-mainteneur.md](presentation/13-02-p1-13-4-questions-pour-le-mainteneur.md) | 438 | 13.4 Questions pour le mainteneur |
+| [13-02-p2-suite-les-choix.md](presentation/13-02-p2-suite-les-choix.md) | 149 | suite : Les choix. |
+| [13-02-p3-suite-les-questions-de-gpu-md-dont-c.md](presentation/13-02-p3-suite-les-questions-de-gpu-md-dont-c.md) | 16 | suite : Les questions de gpu.md dont ce design dépend (posées par son amendement 2 ; tranchées par |
+| [13-02-p4-13-5-questions-pour-le-lecteur-de-sp.md](presentation/13-02-p4-13-5-questions-pour-le-lecteur-de-sp.md) | 12 | 13.5 Questions pour le lecteur de specs |
 | [13-03-13-6-ce-que-ce-design-demande-aux-autr.md](presentation/13-03-13-6-ce-que-ce-design-demande-aux-autr.md) | 161 | 13.6 Ce que ce design demande aux autres designs |
-| [14-01-14-decoupage-en-lots.md](presentation/14-01-14-decoupage-en-lots.md) | 117 | 14. Découpage en lots |
-| [amendements-001-013.md](presentation/amendements-001-013.md) | 403 | amendements 1-13 |
-| [amendements-014-015.md](presentation/amendements-014-015.md) | 540 | amendements 14-15 |
-| [amendements-016-016.md](presentation/amendements-016-016.md) | 510 | amendements 16 |
-| [amendements-017-017.md](presentation/amendements-017-017.md) | 948 | amendements 17 |
-| [amendements-018-039.md](presentation/amendements-018-039.md) | 324 | amendements 18-39 |
+| [14-01-p1-14-decoupage-en-lots.md](presentation/14-01-p1-14-decoupage-en-lots.md) | 23 | 14. Découpage en lots |
+| [14-01-p2-suite-regle-de-partage-des-fichiers.md](presentation/14-01-p2-suite-regle-de-partage-des-fichiers.md) | 42 | suite : Règle de partage des fichiers (la même que gpu.md §14). Deux lots ne possèdent jamais le même |
+| [14-01-p3-suite-lot-contenu-fichiers-possedes.md](presentation/14-01-p3-suite-lot-contenu-fichiers-possedes.md) | 31 | suite : Lot / Contenu / Fichiers possédés / Dépend de / Critère de fin / |
+| [14-01-p4-suite-le-premier-resultat-visible-un.md](presentation/14-01-p4-suite-le-premier-resultat-visible-un.md) | 33 | suite : Le premier résultat visible : une fenêtre qui montre une image. Il faut, dans l'ordre, et rien |
+| [amendements/README.md](presentation/amendements/README.md) | 2725 | amendements 1-13, 14-15, 16, 17, 18-39 : un fichier par amendement, une ligne chacun dans cet index (69 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 [01-01-1-objectifs-et-non-objectifs.md](presentation/01-01-1-objectifs-et-non-objectifs.md)
@@ -62,47 +73,47 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 ### Ce que le brief et les études verrouillées imposent ici
 [02-01-2-exigences-reprises-des-specs.md](presentation/02-01-2-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.2 Ce que la documentation établit (vérifié le 2026-11-27)
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.3 Modules au choix ou socle (DEC-101)
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.5 Table des chemins (DEC-142, DEC-148)
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.6 Les fils : qui reçoit, qui présente, qui parle au système de fenêtres
-[03-01-3-architecture.md](presentation/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](presentation/03-01-p1-3-architecture.md)
 ### 3.7 La fenêtre
 [03-02-3-7-la-fenetre.md](presentation/03-02-3-7-la-fenetre.md)
 ### 3.8 Les écrans
 [03-02-3-7-la-fenetre.md](presentation/03-02-3-7-la-fenetre.md)
 ### 3.9 Les entrées : appareils, enregistrements, anneaux, heure
-[03-03-3-9-les-entrees-appareils-enregistreme.md](presentation/03-03-3-9-les-entrees-appareils-enregistreme.md)
+[03-03-p1-3-9-les-entrees-appareils-enregistre.md](presentation/03-03-p1-3-9-les-entrees-appareils-enregistre.md)
 ### 3.10 L'échantillonnage au plus tard, et la carte d'entrées
-[03-03-3-9-les-entrees-appareils-enregistreme.md](presentation/03-03-3-9-les-entrees-appareils-enregistreme.md)
+[03-03-p1-3-9-les-entrees-appareils-enregistre.md](presentation/03-03-p1-3-9-les-entrees-appareils-enregistre.md)
 ### 3.11 La caméra lue au dernier instant (T-LAT-3, T-LAT-14)
-[03-03-3-9-les-entrees-appareils-enregistreme.md](presentation/03-03-3-9-les-entrees-appareils-enregistreme.md)
+[03-03-p1-3-9-les-entrees-appareils-enregistre.md](presentation/03-03-p1-3-9-les-entrees-appareils-enregistre.md)
 ### 3.12 Le rythme des images
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.13 La présentation
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.14 La latence mesurée : marqueurs, erreur d'animation, sources de saccade
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.15 Une seule interface de « mode basse latence » (T-LAT-13, T-LAT-5, R3)
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.16 Plusieurs fenêtres, l'éditeur, le processus du jeu
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.17 Le module `xr` (T-XR-1, T-XR-2, T-XR-5 à T-XR-7)
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.18 Réglages système d'accessibilité, zones sûres, curseur (T-UI-7, T-UI-9)
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.19 Sans fenêtre
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ### 3.20 L'interface qu'une console remplit (DEC-148 point 4)
-[03-04-3-12-le-rythme-des-images.md](presentation/03-04-3-12-le-rythme-des-images.md)
+[03-04-p1-3-12-le-rythme-des-images.md](presentation/03-04-p1-3-12-le-rythme-des-images.md)
 ## 4. API publique
 [04-01-4-api-publique.md](presentation/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -286,11 +297,11 @@ Ce que ce système devient quand le jeu part vers le navigateur. Le natif n'est 
 | réglages d'accessibilité | réduite | requêtes de média de la page (préférence de mouvement réduit) |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](presentation/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](presentation/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](presentation/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](presentation/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](presentation/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](presentation/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Choix des bibliothèques, sur les trois critères de DEC-102.** Toutes les sources de cette section
@@ -361,14 +372,14 @@ le premier lot qui tire chacune publie son temps (`cargo build --timings`) et sa
 « crate feuille » de C-1.
 
 ### Frontières non Rust
-[10-01-frontieres-non-rust.md](presentation/10-01-frontieres-non-rust.md)
+[10-01-p1-frontieres-non-rust.md](presentation/10-01-p1-frontieres-non-rust.md)
 
 Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le texte intact est dans la partie ci-dessus) :
 
 | `objc2-foundation` 0.3.2, `NSNotificationCenter` (écrans, accessibilité de macOS) | https://docs.rs/objc2-foundation/latest/objc2_foundation/struct.NSNotificationCenter.html | les observateurs de notifications | les deux façons d'ajouter un observateur y sont **non sûres** (`addObserver_selector_name_object`, `addObserverForName_object_queue_usingBlock`) : FA4, dans la frontière d'Apple |
 | `objc2-quartz-core`, lien d'affichage | A4 | création, délégué, pause sûrs | sa pose sur une boucle est non sûre (A4) et il vit avec la couche de la surface : il est dans la frontière Metal de `gpu.md` (§3.20, `display_link`), pas dans une frontière de ce design |
 ### Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif (dossier DEC-086)
-[10-01-frontieres-non-rust.md](presentation/10-01-frontieres-non-rust.md)
+[10-01-p1-frontieres-non-rust.md](presentation/10-01-p1-frontieres-non-rust.md)
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
@@ -436,24 +447,20 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 ### 13.3 Ce qui n'a pas pu être vérifié dans la documentation
 [13-01-13-ecarts-risques-questions-ouvertes.md](presentation/13-01-13-ecarts-risques-questions-ouvertes.md)
 ### 13.4 Questions pour le mainteneur
-[13-02-13-4-questions-pour-le-mainteneur.md](presentation/13-02-13-4-questions-pour-le-mainteneur.md)
+[13-02-p1-13-4-questions-pour-le-mainteneur.md](presentation/13-02-p1-13-4-questions-pour-le-mainteneur.md)
 ### 13.5 Questions pour le lecteur de specs
-[13-02-13-4-questions-pour-le-mainteneur.md](presentation/13-02-13-4-questions-pour-le-mainteneur.md)
+[13-02-p1-13-4-questions-pour-le-mainteneur.md](presentation/13-02-p1-13-4-questions-pour-le-mainteneur.md)
 ### 13.6 Ce que ce design demande aux autres designs
 [13-03-13-6-ce-que-ce-design-demande-aux-autr.md](presentation/13-03-13-6-ce-que-ce-design-demande-aux-autr.md)
 ## 14. Découpage en lots
-[14-01-14-decoupage-en-lots.md](presentation/14-01-14-decoupage-en-lots.md)
+[14-01-p1-14-decoupage-en-lots.md](presentation/14-01-p1-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-013.md](presentation/amendements-001-013.md) | 1-13 | 403 |
-| [amendements-014-015.md](presentation/amendements-014-015.md) | 14-15 | 540 |
-| [amendements-016-016.md](presentation/amendements-016-016.md) | 16 | 510 |
-| [amendements-017-017.md](presentation/amendements-017-017.md) | 17 | 948 |
-| [amendements-018-039.md](presentation/amendements-018-039.md) | 18-39 | 324 |
+| [amendements/README.md](presentation/amendements/README.md) | 1-13, 14-15, 16, 17, 18-39 | 2725 |
 
 ## 16. Validation
 

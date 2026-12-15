@@ -61,16 +61,12 @@ const FREE_UNWRITTEN: u32 = FREE | UNWRITTEN;
 
 /// The link to the case `slot` of the ring `rank`.
 fn link(rank: u32, slot: u32) -> u64 {
-    u64::from(rank) << u32::BITS | u64::from(slot)
+    t3dd_base::word_of_halves(slot, rank)
 }
 
 /// The ring and the case a link names.
 fn unlink(link: u64) -> (u32, u32) {
-    let (high, low) = (link >> u32::BITS, link & u64::from(u32::MAX));
-    (
-        t3dd_base::saturated_u32_of(high),
-        t3dd_base::saturated_u32_of(low),
-    )
+    (t3dd_base::high_half(link), t3dd_base::low_half(link))
 }
 
 /// Takes off the mark of `case`, free and never written, by one compare-exchange: whether this

@@ -552,16 +552,6 @@ pub(crate) const READ_TEXTURE_WORDS: u32 =
 /// header included. The rule of `gpu.tape.chunks` counts the worst image with it.
 pub(crate) const TYPICAL_COMMAND_WORDS: u32 = 1 + INDIRECT_WORDS;
 
-/// The two words of `value`, low first.
-pub(crate) const fn wide(value: u64) -> [u32; PAIR] {
-    [value as u32, (value >> u32::BITS) as u32]
-}
-
-/// The value of the two words `low` and `high`.
-pub(crate) const fn read_wide(low: u32, high: u32) -> u64 {
-    low as u64 | (high as u64) << u32::BITS
-}
-
 /// The kind of a load action, as a word.
 const fn load_kind(load: LoadAction) -> u32 {
     (match load {
@@ -589,9 +579,8 @@ pub(crate) trait WordSink {
 
     /// Writes the words of `value`.
     fn wide(&mut self, value: u64) {
-        let [low, high] = wide(value);
-        self.word(low);
-        self.word(high);
+        self.word(t3dd_base::low_half(value));
+        self.word(t3dd_base::high_half(value));
     }
 
     /// Writes a handle.
@@ -730,7 +719,7 @@ impl<'w> CommandWords<'w> {
     /// The next value of 64 bits.
     pub fn wide(&mut self) -> u64 {
         let low = self.word();
-        read_wide(low, self.word())
+        t3dd_base::word_of_halves(low, self.word())
     }
 
     /// The next handle; `None` for a kind the format does not have.

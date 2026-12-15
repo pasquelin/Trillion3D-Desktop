@@ -138,9 +138,7 @@ impl Word {
             panic!("a word of a case is written by `pack` alone, a rank in each byte: {word:#x}");
         };
         Self {
-            generation: u32::try_from(word & u64::from(u32::MAX))
-                .unwrap_or(0)
-                .wrapping_add(1),
+            generation: t3dd_base::low_half(word).wrapping_add(1),
             state,
             kind,
             memory,
@@ -814,7 +812,7 @@ impl ReferenceObjects {
 
 /// The value a case holds for `slot`.
 fn case_of(slot: NativeSlot) -> u64 {
-    u64::from(slot.generation()) << u32::BITS | u64::from(slot.rank())
+    t3dd_base::word_of_halves(slot.rank(), slot.generation())
 }
 
 /// What a case holds.
@@ -823,8 +821,8 @@ fn content_of(cell: &AtomicU64) -> CaseContent {
         NEUTRAL_TEXTURE_CASE => CaseContent::NeutralTexture,
         NEUTRAL_BUFFER_CASE => CaseContent::NeutralBuffer,
         held => CaseContent::Object {
-            rank: u32::try_from(held & u64::from(u32::MAX)).unwrap_or(0),
-            generation: u32::try_from(held >> u32::BITS).unwrap_or(0),
+            rank: t3dd_base::low_half(held),
+            generation: t3dd_base::high_half(held),
         },
     }
 }

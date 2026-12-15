@@ -92,7 +92,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
             eprintln!("warning: {file}: set aside as {aside}, never read again");
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the file of the player cannot be read: set aside as {}, never read again",
                 aside.to_text()
             );
@@ -101,7 +101,7 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
             eprintln!("warning: {file}: cannot be set aside: {refused}");
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the file of the player cannot be read, nor set aside: {}: {}",
                 file.to_text(),
                 refused.to_string()

@@ -296,6 +296,138 @@ pub struct DocumentArgs {
     pub document: u32,
 }
 
+/// A test scene to open in the calibrator, by its name (`test-image` for the test image, with the
+/// name of its backend, the reference when none), and where: `pane` (the next free pane, the
+/// default) or `window` (a window of its own).
+#[t3dd_command::command_args]
+#[reflect(name = "editor.test_scene_open_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TestSceneOpenArgs {
+    pub name: String,
+    pub backend: Option<String>,
+    pub place: Option<String>,
+}
+
+/// A view of the calibrator, by its number.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.view_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewArgs {
+    pub view: u32,
+}
+
+/// A view of the calibrator, by its number, and where it goes: `window` (a window of its own) or
+/// `pane` (back in the next free pane of its tab).
+#[t3dd_command::command_args]
+#[reflect(name = "editor.view_move_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewMoveArgs {
+    pub view: u32,
+    pub place: String,
+}
+
+/// A view of the calibrator to close, by its number; or, `all`, every view.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.view_close_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewCloseArgs {
+    pub view: Option<u32>,
+    pub all: bool,
+}
+
+/// A view of the calibrator, by its number, and whether the window of settings opens on the
+/// settings of the test scenes themselves (`own`) rather than on those of the systems it judges.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.view_settings_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewSettingsArgs {
+    pub view: u32,
+    pub own: bool,
+}
+
+/// The layout of the tab of the calibrator, by its name: `one`, `two_across`, `two_down`,
+/// `three`, `four`.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.calibrator_layout_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CalibratorLayoutArgs {
+    pub layout: String,
+}
+
+/// A boundary of the tab of the calibrator, by its name (`across`, between its columns; `down`,
+/// between its rows), and the share of its room the first column or row takes.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.calibrator_split_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CalibratorSplitArgs {
+    pub edge: String,
+    #[reflect(range(0.0..=1.0))]
+    pub share: f64,
+}
+
+/// What a command that opens a view answers: its number.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.view_result", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewResult {
+    pub view: u32,
+}
+
+/// A row of Tools › Debug: its words (a row greyed says why after its name), its kind (`row`,
+/// `heading`, `rule`), whether it can be played, and why not.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugRow {
+    #[reflect(trusted)]
+    pub words: String,
+    #[reflect(trusted)]
+    pub kind: String,
+    pub enabled: bool,
+    #[reflect(trusted)]
+    pub why: Option<String>,
+}
+
+/// The rows of Tools › Debug, in their order.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.debug_menu", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DebugMenu {
+    pub rows: Vec<DebugRow>,
+}
+
+/// A view of the calibrator: its number, its test scene, its backend (a test image), where it is
+/// (`pane`, `window`), what its program does (`describing`, `making`, `shown`, `failed`) and why it
+/// plays nothing or failed, how many times its program was asked to start.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.view_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewStatus {
+    pub view: u32,
+    #[reflect(trusted)]
+    pub name: String,
+    #[reflect(trusted)]
+    pub backend: Option<String>,
+    #[reflect(trusted)]
+    pub place: String,
+    #[reflect(trusted)]
+    pub state: String,
+    #[reflect(trusted)]
+    pub why: Option<String>,
+    pub launches: u32,
+}
+
+/// What the calibrator shows: its layout, the view chosen, its views.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.calibrator_status", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CalibratorStatus {
+    #[reflect(trusted)]
+    pub layout: String,
+    pub chosen: Option<u32>,
+    pub views: Vec<ViewStatus>,
+}
+
 /// A tab of the band of the documents, by its rank.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.tab_args", default)]
@@ -614,6 +746,15 @@ pub(crate) mod codes {
         pub FULL = "editor.full"
     );
     t3dd_base::error_code!(
+        /// No view of the calibrator has the number given.
+        pub NO_VIEW = "editor.no_view"
+    );
+    t3dd_base::error_code!(
+        /// The layout of the calibrator asked holds fewer panes than its views in panes, or its
+        /// four panes are taken.
+        pub TOO_FEW_PANES = "editor.too_few_panes"
+    );
+    t3dd_base::error_code!(
         /// A project said read that the window did not read: only the window says a folder it read
         /// is opened (`editor.project.open` with `opened`).
         pub NOT_READ = "editor.not_read"
@@ -646,6 +787,8 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::UNKNOWN_NAME, Label::RefusedUnknownName),
     (&codes::FULL, Label::RefusedFull),
     (&codes::NOT_READ, Label::RefusedNotRead),
+    (&codes::NO_VIEW, Label::RefusedNoView),
+    (&codes::TOO_FEW_PANES, Label::RefusedTooFewPanes),
 ];
 
 /// The commands of the editor.
@@ -664,6 +807,11 @@ pub mod commands {
         PanelArgs, PanelMoveArgs, PartArgs, PlaceArgs, RowArgs, ScrollArgs, SettingArgs,
         SettingNameArgs, ShortcutArgs, ShowArgs, SlideArgs, SpeedArgs, SwitchArgs, TabArgs,
         UnbuiltField, UnbuiltList, WindowArgs, Writ, codes,
+    };
+    use super::{
+        CalibratorLayoutArgs, CalibratorSplitArgs, CalibratorStatus, DebugMenu, DebugRow,
+        TestSceneOpenArgs, ViewArgs, ViewCloseArgs, ViewMoveArgs, ViewResult, ViewSettingsArgs,
+        ViewStatus,
     };
     use super::{
         FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs, RankResult, SettingsOpenArgs,
@@ -900,7 +1048,7 @@ pub mod commands {
             })
             .collect();
         Ok(UnbuiltList {
-            count: t3dd_base::noise::saturated_u32(fields.len()),
+            count: t3dd_base::saturated_u32(fields.len()),
             fields,
         })
     }
@@ -1847,10 +1995,12 @@ pub mod commands {
         args: &DocumentArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        let (_, name) = usize::try_from(args.document)
-            .ok()
-            .and_then(|place| crate::sample_data::DOCUMENTS.get(place))
-            .ok_or_else(|| unknown("document", args.document))?;
+        let place = usize::try_from(args.document).unwrap_or(usize::MAX);
+        let name = match crate::sample_data::DOCUMENTS.get(place) {
+            Some((_, name)) => *name,
+            None if place == crate::calibrator::CALIBRATOR_DOCUMENT => "calibrator",
+            None => return Err(unknown("document", args.document)),
+        };
         Ok(plan_of(format!("the document {name} opens in front")))
     }
 
@@ -1878,7 +2028,8 @@ pub mod commands {
     /// Close the tab of a document open.
     ///
     /// The tab after it comes in front in its place, else the one before; with none left, the
-    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose.
+    /// welcome. Nothing is lost: no document is saved yet, so none has work to lose. The tab of
+    /// the calibrator closes its views with it.
     #[command(name = "editor.document.close", effect = control, errors(codes::UNKNOWN),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_close(
@@ -1886,11 +2037,16 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let kept = session(ctx)?.editor.kept_mut(writ());
-        if !kept
-            .documents
-            .close(usize::try_from(args.tab).unwrap_or(usize::MAX))
-        {
+        let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
+        let calibrator =
+            kept.documents.document(tab) == Some(crate::calibrator::CALIBRATOR_DOCUMENT);
+        if !kept.documents.close(tab) {
             return Err(unknown("tab", args.tab));
+        }
+        // The calibrator closed costs nothing: its views close with it, their programs stopped
+        // and their images let go.
+        if calibrator {
+            kept.calibrator.close_all();
         }
         // The centre empty: the welcome's library back on the scenes.
         if kept.documents.none_open() {
@@ -1906,6 +2062,479 @@ pub mod commands {
             tab_of(&session.editor.kept().documents, args.tab)?;
         }
         Ok(plan_of(format!("the tab {} closes", args.tab)))
+    }
+
+    /// The refusal of a command of the calibrator that names a view or a layout that does not fit.
+    fn calibrator_refused(
+        refusal: crate::calibrator::CalibratorRefusal,
+        view: u32,
+    ) -> CommandError {
+        match refusal {
+            crate::calibrator::CalibratorRefusal::NoView => refuse(
+                &codes::NO_VIEW,
+                t3dd_base::message!(
+                    "no view of the calibrator has the number {view}",
+                    view = view
+                ),
+            ),
+            crate::calibrator::CalibratorRefusal::TooFewPanes => refuse(
+                &codes::TOO_FEW_PANES,
+                t3dd_base::message!(
+                    "the layout holds fewer panes than the views in panes: close one, or put one \
+                     in a window of its own"
+                ),
+            ),
+            crate::calibrator::CalibratorRefusal::PanesTaken => refuse(
+                &codes::TOO_FEW_PANES,
+                t3dd_base::message!(
+                    "the {most} panes of the calibrator are taken: close a view in a pane first",
+                    most = t3dd_controls::widgets::MOST_PANES
+                ),
+            ),
+        }
+    }
+
+    /// The subject `args` names, refused when nothing has that name, or a backend is given to a
+    /// test scene or names none the test image is written for.
+    fn subject_of(args: &TestSceneOpenArgs) -> Result<crate::calibrator::Subject, CommandError> {
+        crate::calibrator::Subject::named(&args.name, args.backend.as_deref())
+            .ok_or_else(|| unknown_name("test scene", &args.name))
+    }
+
+    /// The place `args` names, refused when it names none.
+    fn place_of(
+        args: &TestSceneOpenArgs,
+    ) -> Result<Option<crate::calibrator::Place>, CommandError> {
+        args.place.as_deref().map(place_named).transpose()
+    }
+
+    /// The rows of Tools › Debug.
+    ///
+    /// Each row in its order, its words in English (a row greyed says why after its name), its
+    /// kind, whether it can be played as the calibrator stands, and why not.
+    #[command(name = "editor.calibrator.menu.get", effect = observe, example(args = "{}"))]
+    pub(crate) fn calibrator_menu(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<DebugMenu, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let kept = &session.editor.kept().calibrator;
+        let english = crate::labels::Language::English;
+        let rows = crate::calibrator::MENU
+            .iter()
+            .map(|row| {
+                use crate::calibrator::MenuRow;
+                let kind = match row {
+                    MenuRow::Rule => "rule",
+                    MenuRow::Heading(_) => "heading",
+                    _ => "row",
+                };
+                let why = match row {
+                    MenuRow::Open(subject) => subject.greyed().map(|greyed| greyed.words(english)),
+                    _ => None,
+                };
+                DebugRow {
+                    words: row.words(english),
+                    kind: kind.to_owned(),
+                    enabled: row.enabled(kept),
+                    why,
+                }
+            })
+            .collect();
+        Ok(DebugMenu { rows })
+    }
+
+    /// Open a test scene in the calibrator.
+    ///
+    /// `name` is a test scene of the catalogue, or `test-image` with its `backend` (the reference
+    /// when none). It opens in the next free pane of the tab of the calibrator, which passes to
+    /// the layout that holds it, or past four panes, or with `place` `window`, in a window of its
+    /// own; asked in a `pane` while the four are taken, it is refused. A test scene the engine does
+    /// not play yet, or a backend the program of the test image does not take, opens a pane that describes it and says why, launching nothing. The tab of
+    /// the calibrator comes in front. Answers the number of the view.
+    #[command(name = "editor.calibrator.open", effect = control,
+              errors(codes::UNKNOWN_NAME, codes::TOO_FEW_PANES),
+              example(args = r#"{"name": "test-image", "backend": "reference"}"#))]
+    pub(crate) fn calibrator_open(
+        args: &TestSceneOpenArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ViewResult, CommandError> {
+        let subject = subject_of(args)?;
+        let place = place_of(args)?;
+        let session = session(ctx)?;
+        session
+            .editor
+            .kept()
+            .calibrator
+            .room_for(place)
+            .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        let kept = session.editor.kept_mut(writ());
+        let view = kept.calibrator.open(subject, place);
+        kept.documents
+            .open_document(crate::calibrator::CALIBRATOR_DOCUMENT);
+        Ok(ViewResult { view })
+    }
+    #[plan]
+    fn calibrator_open_plan(
+        args: &TestSceneOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let subject = subject_of(args)?;
+        let place = place_of(args)?;
+        if let Some(session) = observed(ctx) {
+            session
+                .editor
+                .kept()
+                .calibrator
+                .room_for(place)
+                .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        }
+        Ok(plan_of(format!(
+            "the test scene {name} opens in the calibrator",
+            name = subject.name()
+        )))
+    }
+
+    /// Close a view of the calibrator, or every view (`all`).
+    ///
+    /// Its program is stopped, its file of image removed; the views after it in panes move up a
+    /// pane, the tab keeps its layout.
+    #[command(name = "editor.calibrator.close", effect = control, errors(codes::NO_VIEW),
+              example(args = r#"{"all": true}"#))]
+    pub(crate) fn calibrator_close(
+        args: &ViewCloseArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let kept = &mut session(ctx)?.editor.kept_mut(writ()).calibrator;
+        match args.view {
+            _ if args.all => {
+                kept.close_all();
+            }
+            Some(view) if kept.close(view) => {}
+            view => {
+                return Err(calibrator_refused(
+                    crate::calibrator::CalibratorRefusal::NoView,
+                    view.unwrap_or_default(),
+                ));
+            }
+        }
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_close_plan(
+        args: &ViewCloseArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        if !args.all {
+            view_known(ctx, args.view.unwrap_or_default())?;
+        }
+        let views = match args.view {
+            Some(view) if !args.all => view.to_string(),
+            _ => "all".to_owned(),
+        };
+        Ok(plan_of(format!(
+            "the views {views} of the calibrator close"
+        )))
+    }
+
+    /// Launch the program of a view of the calibrator again, with the values of the moment.
+    #[command(name = "editor.calibrator.program.launch", effect = control, errors(codes::NO_VIEW),
+              example(args = r#"{"view": 1}"#))]
+    pub(crate) fn calibrator_restart(
+        args: &ViewArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .editor
+            .kept_mut(writ())
+            .calibrator
+            .restart(args.view)
+            .map_err(|refusal| calibrator_refused(refusal, args.view))?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_restart_plan(
+        args: &ViewArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        view_known(ctx, args.view)?;
+        Ok(plan_of(format!(
+            "the program of the view {} starts again",
+            args.view
+        )))
+    }
+
+    /// Refused when the session `ctx` lends holds no view `view`.
+    fn view_known(ctx: &ObserveCtx<'_>, view: u32) -> Result<(), CommandError> {
+        match observed(ctx) {
+            Some(session) if session.editor.kept().calibrator.view(view).is_none() => Err(
+                calibrator_refused(crate::calibrator::CalibratorRefusal::NoView, view),
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// Move a view of the calibrator to a window of its own, or back to a pane.
+    ///
+    /// `place` `window` puts it in a window of its own; `pane` puts it back in the next free pane
+    /// of its tab, which passes to the layout that holds it: refused while its four panes are
+    /// taken.
+    #[command(name = "editor.calibrator.view.move", effect = control,
+              errors(codes::NO_VIEW, codes::TOO_FEW_PANES, codes::UNKNOWN_NAME),
+              example(args = r#"{"view": 1, "place": "window"}"#))]
+    pub(crate) fn calibrator_view_move(
+        args: &ViewMoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let apart = apart_named(&args.place)?;
+        session(ctx)?
+            .editor
+            .kept_mut(writ())
+            .calibrator
+            .set_apart(args.view, apart)
+            .map_err(|refusal| calibrator_refused(refusal, args.view))?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_view_move_plan(
+        args: &ViewMoveArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let apart = apart_named(&args.place)?;
+        view_known(ctx, args.view)?;
+        // Back to a pane from a window of its own: refused, as the call is, while the four panes
+        // are taken.
+        if let Some(session) = observed(ctx) {
+            let calibrator = &session.editor.kept().calibrator;
+            let in_window = calibrator.view(args.view).is_some_and(|view| view.apart);
+            if !apart && in_window {
+                calibrator
+                    .room_for(Some(crate::calibrator::Place::Pane))
+                    .map_err(|refusal| calibrator_refused(refusal, args.view))?;
+            }
+        }
+        Ok(plan_of(format!(
+            "the view {} goes to the {}",
+            args.view, args.place
+        )))
+    }
+
+    /// The place named `name`.
+    fn place_named(name: &str) -> Result<crate::calibrator::Place, CommandError> {
+        crate::calibrator::named(&crate::calibrator::PLACE_NAMES, name)
+            .ok_or_else(|| unknown_name("place", name))
+    }
+
+    /// Whether the place named `name` is a window of its own.
+    fn apart_named(name: &str) -> Result<bool, CommandError> {
+        Ok(place_named(name)? == crate::calibrator::Place::Window)
+    }
+
+    /// The window of settings `args` asks for a view: the page of the first domain its test scene
+    /// judges, or (`own`) the page of the settings of the test scenes themselves.
+    fn view_settings(
+        session: &Session,
+        args: &ViewSettingsArgs,
+    ) -> Result<SettingsOpenArgs, CommandError> {
+        let view = session
+            .editor
+            .kept()
+            .calibrator
+            .view(args.view)
+            .ok_or_else(|| {
+                calibrator_refused(crate::calibrator::CalibratorRefusal::NoView, args.view)
+            })?;
+        let domain = if args.own {
+            crate::calibrator::OWN_DOMAIN
+        } else {
+            view.subject.concerns().first().copied().unwrap_or_default()
+        };
+        let page = crate::config::domain_page(domain);
+        Ok(SettingsOpenArgs {
+            page: Some(crate::config::page_name(page).to_owned()),
+            ..SettingsOpenArgs::default()
+        })
+    }
+
+    /// Open the window of settings on the settings a view of the calibrator judges.
+    ///
+    /// The page that ranges the first domain of settings its test scene judges; with `own`, the
+    /// page of the settings of the test scenes themselves.
+    #[command(name = "editor.calibrator.settings.open", effect = control, errors(codes::NO_VIEW),
+              example(args = r#"{"view": 1}"#))]
+    pub(crate) fn calibrator_settings(
+        args: &ViewSettingsArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        let open = view_settings(session, args)?;
+        open_settings(session, &open)
+    }
+    #[plan]
+    fn calibrator_settings_plan(
+        args: &ViewSettingsArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        view_known(ctx, args.view)?;
+        Ok(plan_of(format!(
+            "the window of settings opens on what the view {} judges",
+            args.view
+        )))
+    }
+
+    /// The layout of the tab of the calibrator: `one`, `two_across`, `two_down`, `three`, `four`.
+    ///
+    /// Refused for a layout that holds fewer panes than the views in panes.
+    #[command(name = "editor.calibrator.layout.set", effect = control,
+              errors(codes::UNKNOWN_NAME, codes::TOO_FEW_PANES),
+              example(args = r#"{"layout": "two_across"}"#))]
+    pub(crate) fn calibrator_layout_set(
+        args: &CalibratorLayoutArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let layout = layout_named(&args.layout)?;
+        session(ctx)?
+            .editor
+            .kept_mut(writ())
+            .calibrator
+            .set_layout(layout)
+            .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_layout_set_plan(
+        args: &CalibratorLayoutArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let layout = layout_named(&args.layout)?;
+        if let Some(session) = observed(ctx) {
+            session
+                .editor
+                .kept()
+                .calibrator
+                .fits(layout)
+                .map_err(|refusal| calibrator_refused(refusal, 0))?;
+        }
+        Ok(plan_of(format!(
+            "the calibrator takes the layout {}",
+            args.layout
+        )))
+    }
+
+    /// Move a boundary of the tab of the calibrator.
+    ///
+    /// `across` (between its columns) or `down` (between its rows), at the share of its room the
+    /// first column or row takes, from 0 to 1.
+    #[command(name = "editor.calibrator.split.set", effect = control, errors(codes::UNKNOWN_NAME),
+              example(args = r#"{"edge": "across", "share": 0.5}"#))]
+    pub(crate) fn calibrator_split_set(
+        args: &CalibratorSplitArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        let edge = edge_named(&args.edge)?;
+        session(ctx)?
+            .editor
+            .kept_mut(writ())
+            .calibrator
+            .set_share(edge, args.share);
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_split_set_plan(
+        args: &CalibratorSplitArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        edge_named(&args.edge)?;
+        Ok(plan_of(format!(
+            "the boundary {} of the calibrator moves to {}",
+            args.edge, args.share
+        )))
+    }
+
+    /// The layout named `name`.
+    fn layout_named(name: &str) -> Result<t3dd_controls::widgets::PaneLayout, CommandError> {
+        crate::calibrator::named(&crate::calibrator::LAYOUT_NAMES, name)
+            .ok_or_else(|| unknown_name("layout", name))
+    }
+
+    /// The boundary named `name`.
+    fn edge_named(name: &str) -> Result<t3dd_controls::widgets::SplitEdge, CommandError> {
+        crate::calibrator::named(&crate::calibrator::EDGE_NAMES, name)
+            .ok_or_else(|| unknown_name("boundary", name))
+    }
+
+    /// Choose a view of the calibrator: the panel of the details shows its test scene.
+    #[command(name = "editor.calibrator.set_chosen", effect = control, errors(codes::NO_VIEW),
+              example(args = r#"{"view": 1}"#))]
+    pub(crate) fn calibrator_choose(
+        args: &ViewArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<NoResult, CommandError> {
+        session(ctx)?
+            .editor
+            .kept_mut(writ())
+            .calibrator
+            .choose(args.view)
+            .map_err(|refusal| calibrator_refused(refusal, args.view))?;
+        Ok(NoResult::default())
+    }
+    #[plan]
+    fn calibrator_choose_plan(args: &ViewArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        view_known(ctx, args.view)?;
+        Ok(plan_of(format!("the view {} is chosen", args.view)))
+    }
+
+    /// What the calibrator shows.
+    ///
+    /// Its layout, the view chosen, and each view: its test scene, its backend, where it is, what
+    /// its program does and why it plays nothing or failed, how many times its program was asked
+    /// to start.
+    #[command(name = "editor.calibrator.status", effect = observe, example(args = "{}"))]
+    pub(crate) fn calibrator_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<CalibratorStatus, CommandError> {
+        let session = observed(ctx).ok_or_else(session_missing)?;
+        let kept = &session.editor.kept().calibrator;
+        let english = crate::labels::Language::English;
+        let views = kept
+            .views()
+            .iter()
+            .map(|view| {
+                let state = session.editor.calibrator_state(view.id);
+                let why = match state {
+                    Some(crate::calibrator::ViewState::Failed(why)) => Some(why.words(english)),
+                    _ => view.subject.greyed().map(|greyed| greyed.words(english)),
+                };
+                let place =
+                    crate::calibrator::name_of(&crate::calibrator::PLACE_NAMES, view.place());
+                ViewStatus {
+                    view: view.id,
+                    name: view.subject.name().to_owned(),
+                    backend: view.subject.backend().map(|one| one.as_str().to_owned()),
+                    place: place.to_owned(),
+                    // Not yet heard by the window: what it will show at its next boundary.
+                    state: state
+                        .map_or(
+                            if view.plays() {
+                                crate::calibrator::ViewState::Making.name()
+                            } else {
+                                crate::calibrator::ViewState::Describing.name()
+                            },
+                            crate::calibrator::ViewState::name,
+                        )
+                        .to_owned(),
+                    why,
+                    launches: view.launches,
+                }
+            })
+            .collect();
+        Ok(CalibratorStatus {
+            layout: crate::calibrator::name_of(&crate::calibrator::LAYOUT_NAMES, kept.layout())
+                .to_owned(),
+            chosen: kept.chosen(),
+            views,
+        })
     }
 
     /// Open a section of a panel, or fold it.
@@ -2309,7 +2938,7 @@ pub mod commands {
         let collections = &mut session.editor.kept_mut(writ()).collections;
         collections.push(name.to_owned());
         Ok(RankResult {
-            rank: t3dd_base::noise::saturated_u32(collections.len() - 1),
+            rank: t3dd_base::saturated_u32(collections.len() - 1),
         })
     }
     #[plan]
@@ -2689,7 +3318,14 @@ pub mod commands {
         args: &SettingsOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
+        open_settings(session(ctx)?, args)
+    }
+
+    /// Opens the window of settings of `session` as `args` asks.
+    fn open_settings(
+        session: &mut Session,
+        args: &SettingsOpenArgs,
+    ) -> Result<NoResult, CommandError> {
         let view = settings_view(Some(session), args)?;
         let editor = &mut session.editor;
         // Asked again while open, the window comes to the front, unless asked to stay in place
@@ -3219,6 +3855,23 @@ pub(crate) enum Action {
     DocumentOpen(u32),
     DocumentChoose(u32),
     DocumentClose(u32),
+    /// A test scene, or the test image of a backend, opened in the calibrator.
+    CalibratorOpen(crate::calibrator::Subject),
+    /// A view of the calibrator closed, by its number; every view closed.
+    CalibratorClose(u32),
+    CalibratorCloseAll,
+    /// The program of a view of the calibrator started again.
+    CalibratorRestart(u32),
+    /// The window of settings opened on what a view of the calibrator judges.
+    CalibratorSettings(u32),
+    /// A view of the calibrator in a window of its own brought back to a pane.
+    CalibratorToPane(u32),
+    /// The layout of the calibrator.
+    CalibratorLayout(t3dd_controls::widgets::PaneLayout),
+    /// A boundary of the calibrator at a share of its room.
+    CalibratorShare(t3dd_controls::widgets::SplitEdge, f64),
+    /// A view of the calibrator chosen.
+    CalibratorChoose(u32),
     /// Every panel back where it lay at the opening.
     ResetLayout,
     /// Every panel of the main window hidden for the view, or given back.
@@ -3424,7 +4077,7 @@ impl Action {
                 commands::PanelMoveCommand::REF.name,
                 &PanelMoveArgs {
                     panel: number(panel.rank()),
-                    zone: t3dd_base::noise::saturated_u32_of(DETACHED),
+                    zone: t3dd_base::saturated_u32_of(DETACHED),
                     rank: 0,
                     x: frame.left as f32,
                     y: frame.top as f32,
@@ -3467,6 +4120,66 @@ impl Action {
             Self::DocumentClose(tab) => {
                 visit(commands::DocumentCloseCommand::REF.name, &TabArgs { tab })
             }
+            Self::CalibratorOpen(subject) => visit(
+                commands::CalibratorOpenCommand::REF.name,
+                &TestSceneOpenArgs {
+                    name: subject.name().to_owned(),
+                    backend: subject.backend().map(|one| one.as_str().to_owned()),
+                    place: None,
+                },
+            ),
+            Self::CalibratorClose(view) => visit(
+                commands::CalibratorCloseCommand::REF.name,
+                &ViewCloseArgs {
+                    view: Some(view),
+                    all: false,
+                },
+            ),
+            Self::CalibratorCloseAll => visit(
+                commands::CalibratorCloseCommand::REF.name,
+                &ViewCloseArgs {
+                    view: None,
+                    all: true,
+                },
+            ),
+            Self::CalibratorRestart(view) => visit(
+                commands::CalibratorRestartCommand::REF.name,
+                &ViewArgs { view },
+            ),
+            Self::CalibratorSettings(view) => visit(
+                commands::CalibratorSettingsCommand::REF.name,
+                &ViewSettingsArgs { view, own: false },
+            ),
+            Self::CalibratorToPane(view) => visit(
+                commands::CalibratorViewMoveCommand::REF.name,
+                &ViewMoveArgs {
+                    view,
+                    place: crate::calibrator::name_of(
+                        &crate::calibrator::PLACE_NAMES,
+                        crate::calibrator::Place::Pane,
+                    )
+                    .to_owned(),
+                },
+            ),
+            Self::CalibratorLayout(layout) => visit(
+                commands::CalibratorLayoutSetCommand::REF.name,
+                &CalibratorLayoutArgs {
+                    layout: crate::calibrator::name_of(&crate::calibrator::LAYOUT_NAMES, layout)
+                        .to_owned(),
+                },
+            ),
+            Self::CalibratorShare(edge, share) => visit(
+                commands::CalibratorSplitSetCommand::REF.name,
+                &CalibratorSplitArgs {
+                    edge: crate::calibrator::name_of(&crate::calibrator::EDGE_NAMES, edge)
+                        .to_owned(),
+                    share,
+                },
+            ),
+            Self::CalibratorChoose(view) => visit(
+                commands::CalibratorChooseCommand::REF.name,
+                &ViewArgs { view },
+            ),
             Self::LayoutSize(edge, size) => visit(
                 commands::LayoutSizeSetCommand::REF.name,
                 &LayoutSizeArgs {
@@ -3611,6 +4324,15 @@ impl Action {
             Self::DocumentOpen(_) | Self::DocumentChoose(_) | Self::DocumentClose(_) => {
                 Label::TopicDocument
             }
+            Self::CalibratorOpen(_)
+            | Self::CalibratorClose(_)
+            | Self::CalibratorRestart(_)
+            | Self::CalibratorChoose(_) => Label::CalibratorTitle,
+            Self::CalibratorCloseAll => Label::CloseAllScenes,
+            Self::CalibratorSettings(_) => Label::SettingsItJudges,
+            Self::CalibratorToPane(_) => Label::BringBackToPane,
+            Self::CalibratorLayout(layout) => crate::calibrator::layout_label(layout),
+            Self::CalibratorShare(..) => Label::CalibratorTitle,
             Self::Maximize(_) | Self::ToggleMaximize => Label::MenuMaximize,
             Self::Scroll(_) | Self::SceneOpen(_) => Label::PanelOutline,
             Self::ScrollPanel(..) => Label::PanelFiles,
@@ -5679,11 +6401,20 @@ mod tests {
             Action::FilesView(..) => 56,
             Action::ScrollPanel(..) => 57,
             Action::SettingsPage(_) => 58,
+            Action::CalibratorOpen(_) => 59,
+            Action::CalibratorClose(_) => 60,
+            Action::CalibratorCloseAll => 61,
+            Action::CalibratorRestart(_) => 62,
+            Action::CalibratorSettings(_) => 63,
+            Action::CalibratorLayout(_) => 64,
+            Action::CalibratorShare(..) => 65,
+            Action::CalibratorChoose(_) => 66,
+            Action::CalibratorToPane(_) => 67,
         }
     }
 
     /// How many kinds of actions [`kind_rank`] ranks.
-    const ACTION_KINDS: usize = 59;
+    const ACTION_KINDS: usize = 68;
 
     /// One action of each kind [`kind_rank`] ranks, on an entity that is not there.
     fn one_of_each_action() -> Vec<Action> {
@@ -5755,6 +6486,15 @@ mod tests {
             Action::FilesView(true, 96.0),
             Action::ScrollPanel(2, -1.0),
             Action::SettingsPage(crate::sample_data::PageId::Shortcuts),
+            Action::CalibratorOpen(crate::calibrator::Subject::Scene(0)),
+            Action::CalibratorClose(1),
+            Action::CalibratorCloseAll,
+            Action::CalibratorRestart(1),
+            Action::CalibratorSettings(1),
+            Action::CalibratorLayout(t3dd_controls::widgets::PaneLayout::SideBySide),
+            Action::CalibratorShare(t3dd_controls::widgets::SplitEdge::Down, 0.25),
+            Action::CalibratorChoose(1),
+            Action::CalibratorToPane(1),
         ]
     }
 
@@ -6039,7 +6779,7 @@ mod tests {
         for place in 0..crate::session::SEARCH_COUNT {
             session.editor.kept_mut(super::Writ::for_tests()).tree_first = 1;
             let args = FilterArgs {
-                panel: t3dd_base::noise::saturated_u32(place),
+                panel: t3dd_base::saturated_u32(place),
                 words: "a".to_owned(),
             };
             assert!(host.lend("editor.filter.set", &args).is_none());
@@ -6250,7 +6990,8 @@ mod tests {
             (2, Some(2)),
             "the one after it in its place"
         );
-        let missing = crate::sample_data::DOCUMENT_COUNT.to_string();
+        // Past the documents of the project, the calibrator: the place after it is none.
+        let missing = (crate::calibrator::CALIBRATOR_DOCUMENT + 1).to_string();
         let refused = [
             (
                 "editor.document.open",
@@ -7138,6 +7879,12 @@ mod tests {
                         "{name}"
                     );
                 }
+                // A view of the calibrator open, the one the examples name.
+                let view = r#"{"name": "idle-core"}"#;
+                assert_eq!(
+                    code_of((&mut host, &mut session), "editor.calibrator.open", view),
+                    None
+                );
                 let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
                 // Answered at once (a read), or at the boundary.
                 let answered = match host.call_json(decl.name, example.args) {
@@ -7923,7 +8670,7 @@ mod tests {
         );
         for place in 0..crate::session::SEARCH_COUNT {
             let args = FilterArgs {
-                panel: t3dd_base::noise::saturated_u32(place),
+                panel: t3dd_base::saturated_u32(place),
                 words: "light".to_owned(),
             };
             play("editor.filter.set", &args);

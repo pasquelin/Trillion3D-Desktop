@@ -589,7 +589,7 @@ impl InputStateBoard {
 /// The value of an axis from its word: its low 32 bits; an injected axis keeps the number of
 /// its injection above them.
 fn axis_value(word: u64) -> f32 {
-    f32::from_bits(u32::try_from(word & u64::from(u32::MAX)).unwrap_or(0))
+    f32::from_bits(t3dd_base::low_half(word))
 }
 
 /// The word of an injected axis: its value in the low 32 bits, the number of its injection
