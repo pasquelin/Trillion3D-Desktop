@@ -12,6 +12,9 @@ use t3dd_command::{
 };
 use t3dd_command::{command_args, command_result, command_set};
 
+use demo::{SumCommand, WalkCommand};
+use files::{ReadCommand, SaveCommand};
+use quiet::RenameCommand;
 use t3dd_base::test_support::Outcome;
 
 /// The arguments of the walk of a player: two numbers, `Copy`, a game action's.
@@ -157,7 +160,7 @@ mod quiet {
 
     /// Rename the quiet document.
     #[command(name = "quiet.name.set", effect = edit, undo = step, example(args = "{}"))]
-    fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }
 
@@ -185,7 +188,7 @@ mod files {
     /// Save the files of the module.
     #[command(name = "files.state.save", effect = persist, scope = global,
               prepared_at_boundary = save_prepare, example(args = "{}"))]
-    fn save(_args: &NoArgs, ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn save(_args: &NoArgs, ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
         let _copied = ctx.handed();
         Ok(NoResult::default())
     }
@@ -211,7 +214,7 @@ mod files {
     #[command(name = "files.text.read", effect = control, phase = background, scope = global,
               prepared_at_boundary = read_prepare, applied_at_boundary = read_apply,
               example(args = "{}"))]
-    fn read(
+    pub fn read(
         _args: &NoArgs,
         _result: &mut NoResult,
         ctx: &mut JobCtx<'_>,
@@ -267,17 +270,13 @@ static DIRECTORY: &[KnownModule] = &[
 fn prepared_commands_enter_the_registry() -> Outcome {
     let registry = test_registry_after(DIRECTORY, &[&files::SET], None)?;
     let save = registry
-        .decl(
-            registry
-                .find("files.state.save")
-                .ok_or("files.state.save")?,
-        )
+        .decl(registry.find(SaveCommand::NAME).ok_or(SaveCommand::NAME)?)
         .ok_or("decl")?;
     assert!(matches!(save.entry, Entry::Persist(_)));
     assert_eq!(save.scope, Scope::Global);
     assert!(save.prepare.is_some() && save.apply.is_none());
     let read = registry
-        .decl(registry.find("files.text.read").ok_or("files.text.read")?)
+        .decl(registry.find(ReadCommand::NAME).ok_or(ReadCommand::NAME)?)
         .ok_or("decl")?;
     assert!(matches!(
         read.entry,
@@ -294,7 +293,11 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 fn private_set_enters_the_registry() -> Outcome {
     let registry = test_registry_after(DIRECTORY, &[&quiet::SET], None)?;
     let rename = registry
-        .decl(registry.find("quiet.name.set").ok_or("quiet.name.set")?)
+        .decl(
+            registry
+                .find(RenameCommand::NAME)
+                .ok_or(RenameCommand::NAME)?,
+        )
         .ok_or("decl")?;
     assert!(matches!(rename.entry, Entry::Edit(_)));
     assert_eq!(rename.undo, UndoKind::Step);
@@ -316,7 +319,7 @@ fn registry(with_demo: bool, previous: Option<&Registry>) -> Result<Registry, St
 fn declared_set_enters_the_registry() -> Outcome {
     let registry = registry(true, None)?;
     let walk = registry
-        .decl(registry.find("demo.walk.run").ok_or("demo.walk.run")?)
+        .decl(registry.find(WalkCommand::NAME).ok_or(WalkCommand::NAME)?)
         .ok_or("decl")?;
     assert_eq!(walk.play, PlayKind::Input);
     assert_eq!(walk.play_rate, 30);
@@ -325,7 +328,7 @@ fn declared_set_enters_the_registry() -> Outcome {
     assert_eq!(walk.effect(), Effect::Control);
     assert_eq!(walk.summary, "Walk the player of the stamp: a game action.");
     let sum = registry
-        .decl(registry.find("demo.sum.get").ok_or("demo.sum.get")?)
+        .decl(registry.find(SumCommand::NAME).ok_or(SumCommand::NAME)?)
         .ok_or("decl")?;
     assert_eq!(
         (sum.phase, sum.effect()),
@@ -377,6 +380,9 @@ fn typed_commands_follow_their_declaration() {
     assert_eq!(sendable::<demo::WalkCommand>(), "demo.walk.run");
     assert_eq!(sendable::<demo::SetCounterCommand>(), "demo.counter.set");
     assert_eq!(input::<demo::WalkCommand>(), "demo.walk.run");
+    // The expansion pinned against the text of the attribute: its name, and the reference that
+    // takes it.
+    assert_eq!(demo::WalkCommand::NAME, "demo.walk.run");
     assert_eq!(demo::WalkCommand::REF, CommandRef::new("demo.walk.run"));
 }
 
@@ -387,7 +393,7 @@ fn gate_calls_the_typed_handler() -> Outcome {
     let envelope = registry
         .call(
             &mut source,
-            CallRequest::json("demo.sum.get", r#"{"a": 20, "b": 22}"#),
+            CallRequest::json(SumCommand::NAME, r#"{"a": 20, "b": 22}"#),
         )
         .ready()
         .ok_or("immediate")?;
@@ -399,7 +405,7 @@ fn gate_calls_the_typed_handler() -> Outcome {
     let refused = registry
         .call(
             &mut source,
-            CallRequest::json("demo.sum.get", r#"{"a": 2000}"#),
+            CallRequest::json(SumCommand::NAME, r#"{"a": 2000}"#),
         )
         .ready()
         .ok_or("immediate")?;
@@ -450,7 +456,7 @@ fn reload_rereg_commands_same_names() -> Outcome {
         // The step `stop` of the module withdraws its commands and its topics.
         let without = registry(false, Some(&previous))?;
         assert_eq!(without.len(), names.len() - demo_count, "round {round}");
-        assert!(without.find("demo.walk.run").is_none(), "round {round}");
+        assert!(without.find(WalkCommand::NAME).is_none(), "round {round}");
         assert!(
             without.topic("demo.counter.changed").is_none(),
             "round {round}"
@@ -482,7 +488,7 @@ fn reload_rereg_commands_same_names() -> Outcome {
         assert_eq!(back.fingerprint(), fingerprint, "round {round}");
         assert_eq!(back.generation(), 1 + 2 * round, "round {round}");
         let id = back.resolve(&demo::WalkCommand::REF)?;
-        assert_eq!(back.decl(id).map(|decl| decl.name), Some("demo.walk.run"));
+        assert_eq!(back.decl(id).map(|decl| decl.name), Some(WalkCommand::NAME));
         assert!(core::ptr::eq(
             back.decl(id).ok_or("decl")?,
             <demo::WalkCommand as TypedCommand>::DECL
