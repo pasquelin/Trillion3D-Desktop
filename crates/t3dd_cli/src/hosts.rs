@@ -83,7 +83,13 @@ pub(crate) fn announced_hosts_where(
 static NO_HOST: MessageTemplate = MessageTemplate::checked(
     "no host answers in the private folder {dir}",
     &["dir"],
-    Some("launch one with `t3dd launch <program>`, or see the hosts announced with `t3dd hosts`"),
+    Some(t3dd_base::joined_text!(
+        "launch one with `",
+        t3dd_command::grammar::TOOL_NAME,
+        " launch <program>`, or see the hosts announced with `",
+        t3dd_command::grammar::TOOL_NAME,
+        " hosts`"
+    )),
     Some("host.list"),
 );
 
@@ -91,7 +97,11 @@ static NO_HOST: MessageTemplate = MessageTemplate::checked(
 static SEVERAL_HOSTS: MessageTemplate = MessageTemplate::checked(
     "{count} hosts answer: name the one to reach",
     &["count"],
-    Some("give `--attach <pid>` or `--attach <announcement file>`; `t3dd hosts` lists them"),
+    Some(t3dd_base::joined_text!(
+        "give `--attach <pid>` or `--attach <announcement file>`; `",
+        t3dd_command::grammar::TOOL_NAME,
+        " hosts` lists them"
+    )),
     Some("host.list"),
 );
 
@@ -99,7 +109,11 @@ static SEVERAL_HOSTS: MessageTemplate = MessageTemplate::checked(
 static NOT_REACHED: MessageTemplate = MessageTemplate::checked(
     "the host {host} is not reached",
     &["host"],
-    Some("`t3dd hosts` lists the hosts announced and says which answer"),
+    Some(t3dd_base::joined_text!(
+        "`",
+        t3dd_command::grammar::TOOL_NAME,
+        " hosts` lists the hosts announced and says which answer"
+    )),
     Some("host.list"),
 );
 

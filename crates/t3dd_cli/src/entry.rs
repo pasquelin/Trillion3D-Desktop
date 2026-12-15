@@ -165,7 +165,7 @@ pub(crate) const LAUNCH_ID: &str = "t3dd:launch";
 /// Fixed (structure): the words given to the host `mcp` launches, their identifier.
 const LAUNCH_ARGS_ID: &str = "t3dd:host-args";
 /// Fixed (format): the name the tool gives itself when it greets a host.
-const CLIENT_NAME: &str = "t3dd";
+const CLIENT_NAME: &str = t3dd_command::grammar::TOOL_NAME;
 /// Fixed (format): the command that stops a host, called on the host `t3dd mcp` launched when its
 /// client leaves.
 const ENGINE_STOP: &str = "engine.stop";
@@ -2062,7 +2062,10 @@ mod tests {
             Some(NO_ONE_TO_ASK)
         );
         let advice = confirmation_advice(Route::Host, waiting, Some(12)).unwrap_or_default();
-        assert!(advice.contains("t3dd confirm c42 --attach 12"), "{advice}");
+        assert!(
+            advice.contains(&format!("{CLIENT_NAME} confirm c42 --attach 12")),
+            "{advice}"
+        );
         // Without its token, no command is offered.
         let tokenless = serde_json::json!({
             "status": "failed",

@@ -15,7 +15,7 @@ use crate::refusal::refusal;
 
 /// The program the `cli` template runs: the tool, found on the `PATH` of the client; the default
 /// of `utcp.cli.program`, read by its declaration and by [`UtcpEndpoints::new`].
-pub const PROGRAM: &str = "t3dd";
+pub const PROGRAM: &str = t3dd_command::grammar::TOOL_NAME;
 
 /// A way of calling a command that a manual can write; a choice of `utcp.templates`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, SettingChoice, Reflect)]

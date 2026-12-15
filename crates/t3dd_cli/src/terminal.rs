@@ -10,7 +10,7 @@
 use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde_json::{Map, Value};
 use t3dd_base::{ErrorCode, MessageTemplate, exit_status};
-use t3dd_command::grammar::NAME_MIN_SEGMENTS;
+use t3dd_command::grammar::{NAME_MIN_SEGMENTS, TOOL_NAME};
 use t3dd_command::{
     CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
 };
@@ -314,7 +314,7 @@ fn reserved_word(word: &str) -> bool {
 /// of the process.
 pub fn cli_tree(catalog: &'static Value) -> Command {
     let mut tree = global_arguments(
-        Command::new("t3dd")
+        Command::new(TOOL_NAME)
             .version(env!("CARGO_PKG_VERSION"))
             .about(
                 "Drive the engine from a terminal: each subcommand is a command of the catalogue",
@@ -777,7 +777,7 @@ mod tests {
     /// A field is an option; its value is read after the type of its schema.
     #[test]
     fn a_command_of_the_catalogue_is_a_subcommand() -> Result<(), String> {
-        let call = parsed(&["t3dd", "frame", "step", "--steps", "4", "--label", "12"])?;
+        let call = parsed(&[TOOL_NAME, "frame", "step", "--steps", "4", "--label", "12"])?;
         assert_eq!(
             call,
             Some(TerminalCall {
@@ -785,7 +785,7 @@ mod tests {
                 args: r#"{"steps":4,"label":"12"}"#.to_owned()
             })
         );
-        let deep = parsed(&["t3dd", "command", "provider", "enable", "--name", "dev"])?;
+        let deep = parsed(&[TOOL_NAME, "command", "provider", "enable", "--name", "dev"])?;
         assert_eq!(
             deep.map(|call| call.name),
             Some("command.provider.enable".to_owned())
@@ -796,12 +796,12 @@ mod tests {
     /// `call` takes a name and `--args`; an option replaces the field of `--args`.
     #[test]
     fn call_takes_a_name_and_its_arguments() -> Result<(), String> {
-        let call = parsed(&["t3dd", "call", "frame.step", "--args", r#"{"steps":2}"#])?;
+        let call = parsed(&[TOOL_NAME, "call", "frame.step", "--args", r#"{"steps":2}"#])?;
         assert_eq!(
             call.map(|call| call.args),
             Some(r#"{"steps":2}"#.to_owned())
         );
-        let refused = parsed(&["t3dd", "call", "frame.step", "--args", "[1]"]);
+        let refused = parsed(&[TOOL_NAME, "call", "frame.step", "--args", "[1]"]);
         assert!(refused.is_err_and(|error| error.contains("command.invalid_arguments")));
         Ok(())
     }
@@ -809,7 +809,7 @@ mod tests {
     /// A dry run is a `command.call` with `dry_run`.
     #[test]
     fn a_dry_run_goes_through_command_call() -> Result<(), String> {
-        let call = parsed(&["t3dd", "frame", "step", "--steps", "1", "--dry-run"])?;
+        let call = parsed(&[TOOL_NAME, "frame", "step", "--steps", "1", "--dry-run"])?;
         assert_eq!(
             call,
             Some(TerminalCall {
@@ -823,7 +823,7 @@ mod tests {
     /// A shortcut calls its command, its positional argument in its field.
     #[test]
     fn a_shortcut_calls_its_command() -> Result<(), String> {
-        let call = parsed(&["t3dd", "confirm", "abc"])?;
+        let call = parsed(&[TOOL_NAME, "confirm", "abc"])?;
         assert_eq!(
             call,
             Some(TerminalCall {
@@ -832,14 +832,14 @@ mod tests {
             })
         );
         assert_eq!(
-            parsed(&["t3dd", "hosts"])?.map(|call| call.name),
+            parsed(&[TOOL_NAME, "hosts"])?.map(|call| call.name),
             Some("host.list".to_owned())
         );
         // The other words of a command under its domain.
         for (words, command) in [
-            (["t3dd", "utcp", "manual"], "utcp.get_manual"),
-            (["t3dd", "http", "on"], "http.enable"),
-            (["t3dd", "http", "off"], "http.disable"),
+            ([TOOL_NAME, "utcp", "manual"], "utcp.get_manual"),
+            ([TOOL_NAME, "http", "on"], "http.enable"),
+            ([TOOL_NAME, "http", "off"], "http.disable"),
         ] {
             assert_eq!(
                 parsed(&words)?.map(|call| call.name),
@@ -853,7 +853,7 @@ mod tests {
     /// An unknown subcommand is refused by the tree.
     #[test]
     fn an_unknown_subcommand_is_refused() {
-        assert!(parsed(&["t3dd", "frame", "jump"]).is_err());
+        assert!(parsed(&[TOOL_NAME, "frame", "jump"]).is_err());
     }
 
     /// The exit statuses of §3.12.1.
@@ -944,7 +944,7 @@ mod tests {
     #[test]
     fn a_field_named_as_an_argument_of_the_tool_is_read_apart() -> Result<(), String> {
         let call = parsed(&[
-            "t3dd",
+            TOOL_NAME,
             "call",
             "command.provider.enable",
             "--args",
@@ -954,7 +954,15 @@ mod tests {
             call.map(|call| call.args),
             Some(r#"{"name":"dev"}"#.to_owned())
         );
-        let launch = parsed(&["t3dd", "host", "launch", "--program", "p", "--attach", "12"])?;
+        let launch = parsed(&[
+            TOOL_NAME,
+            "host",
+            "launch",
+            "--program",
+            "p",
+            "--attach",
+            "12",
+        ])?;
         assert_eq!(
             launch.map(|call| call.args),
             Some(r#"{"program":"p"}"#.to_owned())
@@ -967,8 +975,9 @@ mod tests {
     #[test]
     fn after_is_read_as_a_number() {
         let catalog = leak_catalog(CATALOG.as_bytes());
-        let refused = cli_tree(catalog)
-            .try_get_matches_from(["t3dd", "events", "follow", "--topics", "a", "--after", "x"]);
+        let refused = cli_tree(catalog).try_get_matches_from([
+            TOOL_NAME, "events", "follow", "--topics", "a", "--after", "x",
+        ]);
         assert!(refused.is_err());
     }
 
