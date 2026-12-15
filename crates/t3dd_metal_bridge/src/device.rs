@@ -5114,6 +5114,9 @@ pub(crate) mod tests {
         let (mut low_times, mut default_times, mut allowance_times) =
             (Vec::new(), Vec::new(), Vec::new());
         let mut margins = Vec::new();
+        // Signed, in nanoseconds: a round whose opening at the defaults costs less than the other
+        // two is a margin below zero.
+        let nanos = |time: Duration| i128::try_from(time.as_nanos()).must();
         for _ in 0..ROUNDS {
             let low_time = timed(&low);
             let default_time = timed(&defaults);
@@ -5121,9 +5124,6 @@ pub(crate) mod tests {
             low_times.push(low_time);
             default_times.push(default_time);
             allowance_times.push(allowance_time);
-            // Signed, in nanoseconds: a round whose opening at the defaults costs less than the
-            // other two is a margin below zero.
-            let nanos = |time: Duration| i128::try_from(time.as_nanos()).must();
             margins.push(nanos(default_time) - nanos(low_time) - nanos(allowance_time));
         }
         // The median and the interquartile range of a series.
@@ -5146,7 +5146,7 @@ pub(crate) mod tests {
              median margin of a round {margin} ns; noise {noise:?}"
         );
         assert!(
-            margin <= i128::try_from(noise.as_nanos()).must(),
+            margin <= nanos(noise),
             "the opening follows the capacity: a margin of {margin} ns a round past the noise \
              {noise:?} ({default_median:?} against {low_median:?} and the allowance \
              {allowance_median:?})"
