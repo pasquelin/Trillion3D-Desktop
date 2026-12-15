@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FloorGrid, Mark, ScreenPoint, Target};
+use crate::space::{Draw, FAR, FloorGrid, Mark, ScreenPoint, Target, clear_depth};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -180,11 +180,13 @@ impl Draw for Sketch {
     }
 }
 
-/// The buffers of a band: the pixels of its rows, and their depths.
+/// The buffers of a band: the pixels of its rows, and their depths; and whether a mark wrote a
+/// depth since they were last cleared (all of them nothing in front, else).
 #[derive(Debug, Default)]
 struct Band {
     pixels: Vec<Pixel>,
     depth: Vec<f32>,
+    depth_written: bool,
 }
 
 impl Band {
@@ -193,25 +195,32 @@ impl Band {
         Self {
             pixels: Vec::with_capacity(pixels),
             depth: Vec::with_capacity(pixels),
+            depth_written: false,
         }
     }
 
     /// Draws the band `band` of `split`: its ground (under the tint of the floor), then each mark
-    /// of `sketch` that reaches it,
-    /// in their order. Its buffers made to hold it first: they allocate only past their storage.
+    /// of `sketch` that reaches it, in their order. Its buffers made to hold it first: they
+    /// allocate only past their storage. Its depths are cleared only when a mark wrote one the
+    /// image before: a band that holds the floor and the sky alone clears none.
     fn draw(&mut self, sketch: &Sketch, split: Split, band: usize) {
         // A zone of the profiler per band, on the thread that draws it (docs/design/editeur.md §5).
         let _zone = t3dd_profiling::cpu_zone!("editor.view.band");
         let pixels = split.pixels();
         if self.pixels.len() < pixels {
             self.pixels.resize(pixels, Pixel::default());
-            self.depth.resize(pixels, 0.0);
+            self.depth.resize(pixels, FAR);
+        }
+        if self.depth_written {
+            clear_depth(&mut self.depth);
+            self.depth_written = false;
         }
         let rows = split.band(band);
         let mut target = Target::band((&mut self.pixels, &mut self.depth), split.view, rows, 0);
         let (marks, floor) = sketch.of_band(band);
         target.ground(floor);
         for mark in marks {
+            self.depth_written |= mark.writes_depth();
             mark.draw(&mut target, floor);
         }
     }

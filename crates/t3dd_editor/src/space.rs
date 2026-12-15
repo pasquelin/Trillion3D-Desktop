@@ -602,7 +602,9 @@ impl FloorGrid {
                 let share = ((column + next) as f32 * HALF - from as f32) * per_length;
                 let opacity = start.opacity + (stop.opacity - start.opacity) * share;
                 let color = std::array::from_fn::<_, RGB_CHANNELS, _>(|k| {
-                    sky[k] * (1.0 - opacity) + start.laid[k] + (stop.laid[k] - start.laid[k]) * share
+                    sky[k] * (1.0 - opacity)
+                        + start.laid[k]
+                        + (stop.laid[k] - start.laid[k]) * share
                 });
                 let range = (column - first) as usize..(next - first) as usize;
                 if let Some(part) = pixels.get_mut(range) {
@@ -746,7 +748,12 @@ const ON_TOP: f32 = f32::MAX;
 const FINGERPRINT_STRIDE: usize = 5;
 
 /// Fixed (math): the depth of the background: as far as can be (the depth is reversed, nearer is larger).
-const FAR: f32 = 0.0;
+pub(crate) const FAR: f32 = 0.0;
+
+/// Sets every depth of `depth` to [`FAR`]: nothing drawn in front.
+pub(crate) fn clear_depth(depth: &mut [f32]) {
+    depth.fill(FAR);
+}
 
 /// Fixed (math): a triangle whose area on the screen is less than this, in square pixels, covers
 /// nothing.
@@ -1526,8 +1533,10 @@ impl<'a> Target<'a> {
         }
     }
 
-    /// Paints the ground of the rows drawn, the sky of the view, with nothing in front of it;
-    /// where `floor` is seen, under the average tint of its faded lines when it leaves it.
+    /// Paints the ground of the rows drawn, the sky of the view; where `floor` is seen, under the
+    /// average tint of its faded lines when it leaves it. Their depths are left as they are: at
+    /// [`FAR`], nothing in front, unless something was drawn there since they were cleared
+    /// ([`clear_depth`]).
     pub(crate) fn ground(&mut self, floor: Option<&FloorGrid>) {
         let sky = Sky::of(self.viewport);
         let (within, width) = (self.within, self.within.w as usize);
@@ -1560,10 +1569,6 @@ impl<'a> Target<'a> {
                 {
                     grid.tint_row(part, (&line, first, end), self.viewport.x, sky_at);
                 }
-            }
-            let at = self.depth_at.at(within.x, row);
-            if let Some(depths) = self.depth.get_mut(at..at + width) {
-                depths.fill(FAR);
             }
         }
     }
@@ -1866,6 +1871,11 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
+    /// Whether it writes depths: all but the floor, which only reads them.
+    pub(crate) fn writes_depth(&self) -> bool {
+        !matches!(self, Self::Floor)
+    }
+
     /// The rows it can reach, the first and the last, in pixels: wide of them, never short; none
     /// for the floor, whose rows are its grid's ([`FloorGrid::rows`]).
     pub(crate) fn rows(&self) -> Option<(f32, f32)> {
@@ -3097,7 +3107,12 @@ mod tests {
         (x - reach..=x + reach)
             .flat_map(|x| (y - reach..=y + reach).map(move |y| (x, y)))
             .filter_map(|(x, y)| image.pixel(x, y))
-            .any(|pixel| (0..3).map(|k| u32::from(pixel[k].abs_diff(ink[k]))).sum::<u32>() <= off)
+            .any(|pixel| {
+                (0..3)
+                    .map(|k| u32::from(pixel[k].abs_diff(ink[k])))
+                    .sum::<u32>()
+                    <= off
+            })
     }
 
     /// How far, its three channels summed, a pixel at the middle of an axis of the floor may be
@@ -4159,16 +4174,19 @@ mod measure {
         ]
     }
 
-    /// The most the floor of the full screen of the maintainer (4112 by 2658 pixels) may take,
-    /// drawn on one thread band after band as the view draws it, in milliseconds: a bound for this
-    /// test run by its name, not measured by a bench (the benches of the editor, step 1, will).
-    const FLOOR_FULL_SCREEN_MOST_MS: f64 = 5.5;
+    /// The most the floor of the full screen of the maintainer (4112 by 2658 pixels) and its
+    /// ground may take, drawn on one thread band after band as the view draws it, in
+    /// milliseconds, built optimised with the debug assertions (the aids of the tests need them):
+    /// a bound for this test run by its name, not measured by a bench (the benches of the editor,
+    /// step 1, will). Measured 6.2 to 6.5 on the machine of measure (docs/design/editeur.md,
+    /// amendment 26).
+    const FLOOR_FULL_SCREEN_MOST_MS: f64 = 7.0;
 
-    /// The cost of the floor at full screen, from the maintainer's camera of image 165 and the
-    /// camera of the start: drawn band after band (32 bands, as the threads of the view draw it),
-    /// the best of many images. A measure: run it built for release, by its name.
+    /// The cost of the floor and its ground at full screen, from the maintainer's camera of image
+    /// 165 and the camera of the start: drawn band after band (32 bands, as the threads of the
+    /// view draw it), the best of many images. A measure: run it built optimised, by its name.
     #[test]
-    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor floor_of_a_full_screen -- --ignored --nocapture"]
+    #[ignore = "a measure, built optimised with the debug assertions: cargo test --config 'profile.measure.inherits=\"release\"' --config profile.measure.debug-assertions=true --profile measure -p t3dd_editor floor_of_a_full_screen -- --ignored --nocapture"]
     fn the_floor_of_a_full_screen_costs_a_few_milliseconds_on_one_thread() {
         let view = Rect {
             x: 0,

@@ -1117,7 +1117,10 @@ pub(crate) struct ChartValues {
     /// Average tint of the faded lines of the floor: the ink a size of lines lays on average,
     /// laid evenly over the floor as its lines fade, so that the floor keeps its light as the
     /// camera comes closer or goes away; off, the floor fades into the sky far away.
-    #[reflect(editor(title = "Average tint of the faded lines of the floor", category = "view"))]
+    #[reflect(editor(
+        title = "Average tint of the faded lines of the floor",
+        category = "view"
+    ))]
     #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/references/editeur-grille-sans-bruit.md §5, step 2), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/design/editeur.md, amendment 26)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_average_tint: bool,

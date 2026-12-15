@@ -44,12 +44,12 @@ const BAND_NAMES: [&str; BANDS] = ["near", "middle", "far"];
 const NEAR_SHARE: f32 = 0.25;
 
 /// The most noise in space of a band, its mean over the cameras that see it: near and middle,
-/// where the box of a pixel measured 8.2 and 2.2 (the kernel, 4.0 and 1.7); far, a ceiling (the
-/// box 0.19, the kernel 0.28: what is left is the gap between the kernel across a line and the
+/// where the box of a pixel measured 8.2 and 2.2 (the kernel, 3.9 and 1.7); far, a ceiling (the
+/// box 0.19, the kernel 0.27: what is left is the gap between the kernel across a line and the
 /// kernel of the reference, square to the pixels, on a few slanted lines).
 const SPACE_MOST: [f64; BANDS] = [5.0, 2.0, 0.4];
 /// The most flicker of a band as the camera walks, its mean over the cameras that see it: the box
-/// of a pixel measured 0.252, 0.213 and 4.11 (the kernel, 0.219, 0.145 and 3.02).
+/// of a pixel measured 0.252, 0.213 and 4.11 (the kernel, 0.216, 0.145 and 3.02).
 const TIME_MOST: [f64; BANDS] = [0.235, 0.17, 3.5];
 
 /// The ink drawn over a pixel, channel by channel (blue, green, red).
@@ -307,4 +307,3 @@ fn the_lines_of_the_floor_flicker_little_as_the_camera_walks() {
         );
     }
 }
-
