@@ -11,6 +11,7 @@ use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, MonotonicClock, TickIndex, TrackId};
+use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
 use t3dd_ecs::test_support::test_world;
@@ -32,10 +33,10 @@ use t3dd_tasks::test_support::test_scheduler;
 
 use super::*;
 use crate::backend::{DeviceBackend, GpuBackend};
+use crate::commands::RereadResult;
 use crate::commands::status::{
     AdapterEntry, AdapterList, CapabilityEntry, CapabilityList, ChoiceFallback, GpuStatus,
 };
-use crate::commands::{READ_THE_JOURNAL, RereadResult};
 use crate::memory::budget::MemoryPressure;
 use crate::model::capability::GpuCapabilities;
 use crate::model::identity::{
@@ -1577,7 +1578,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     );
     // Where the verdict of each adapter is read; no version of the system, no identity holding
     // one.
-    assert_eq!(said.hint_command, READ_THE_JOURNAL);
+    assert_eq!(said.hint_command, JOURNAL_READ);
     assert_eq!(said.os_version, "");
     // Blocked, the commands that read the adapters say where their verdicts are, and how to
     // read them again.
@@ -1596,7 +1597,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
                 String::from(
                     "the module gpu is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel gpu; to read the adapters again, turn the module off and on"
                 ),
-                Some(READ_THE_JOURNAL)
+                Some(JOURNAL_READ)
             )),
             "{name}"
         );
@@ -1609,7 +1610,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         String::from(
             "the module gpu is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
         ),
-        Some(READ_THE_JOURNAL),
+        Some(JOURNAL_READ),
     );
     let every = [(GpuStatusCommand::NAME, "{}")].into_iter().chain(readers);
     for (name, args) in every.clone() {
@@ -3417,10 +3418,7 @@ mod objects_served {
         let (host, registry) = host_with_commands(&P_WAITS, &on, &scheduler, Capabilities::NONE)?;
         assert_eq!(
             refused(host, &registry)?,
-            every(Some((
-                t3dd_command::codes::UNAVAILABLE,
-                Some(READ_THE_JOURNAL)
-            )))
+            every(Some((t3dd_command::codes::UNAVAILABLE, Some(JOURNAL_READ))))
         );
         // A state without a device: the reason gpu.status says.
         let headless = Start::headless_none();

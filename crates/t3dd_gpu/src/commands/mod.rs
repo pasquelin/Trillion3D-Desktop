@@ -14,6 +14,7 @@ pub(crate) mod surface;
 use std::sync::Arc;
 
 use t3dd_base::{EncodeArg, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
+use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::{CommandError, Registry};
 use t3dd_module::{ModuleBoard, ModuleState};
 
@@ -41,15 +42,12 @@ fn status_without_state(
         Some(ModuleState::Blocked { capability }) => Ok(GpuStatus {
             state: STATE_BLOCKED.to_owned(),
             detail: capability.to_owned(),
-            hint_command: READ_THE_JOURNAL.to_owned(),
+            hint_command: JOURNAL_READ.to_owned(),
             ..GpuStatus::default()
         }),
         state => Err(refusal_for(state, missing)),
     }
 }
-
-/// Fixed (format): the command that reads the journal, as the answers without a state advise it.
-pub(crate) const READ_THE_JOURNAL: &str = t3dd_command::grammar::cited_below::JOURNAL_READ;
 
 /// What a command that reads the adapters answers while the module is blocked: where the
 /// verdict of each adapter is, and how to read them again.
@@ -57,7 +55,7 @@ static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
     "the module {module} is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel {channel}; to read the adapters again, turn the module off and on",
     &["module", "channel"],
     None,
-    Some(READ_THE_JOURNAL),
+    Some(JOURNAL_READ),
 );
 
 /// The refusal of a command that reads the state of the module when it has none, by the state
@@ -96,7 +94,7 @@ static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
     ),
     &["module"],
     None,
-    Some(READ_THE_JOURNAL),
+    Some(JOURNAL_READ),
 );
 
 /// A refusal of `code` whose text is `template`, with `values`: encoded in place, never
