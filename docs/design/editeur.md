@@ -32,7 +32,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](editeur/09-01-9-surface-de-commande.md) | 171 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](editeur/13-01-13-ecarts-risques-questions-ouvertes.md) | 124 | 13. Écarts, risques, questions ouvertes … 13.5 Ce que ce design demande aux autres designs |
 | [14-01-14-decoupage-en-lots.md](editeur/14-01-14-decoupage-en-lots.md) | 133 | 14. Découpage en lots … 14.2 Ensuite, un pas à la fois |
-| [amendements/README.md](editeur/amendements/README.md) | 1485 | amendements 1-14, 15-19, 20-25, 26 (brouillon) : un fichier par amendement, une ligne chacun dans cet index (28 fichiers) |
+| [amendements/README.md](editeur/amendements/README.md) | 1485 | amendements 1-14, 15-19, 20-25, 26, 27 (brouillon) : un fichier par amendement, une ligne chacun dans cet index (29 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -550,7 +550,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](editeur/amendements/README.md) | 1-14, 15-19, 20-25, 26 (brouillon) | 1485 |
+| [amendements/README.md](editeur/amendements/README.md) | 1-14, 15-19, 20-25, 26, 27 (brouillon) | 1485 |
 
 ## 16. Validation
 
