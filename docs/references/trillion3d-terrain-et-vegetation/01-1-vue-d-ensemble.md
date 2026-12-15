@@ -1,4 +1,4 @@
-# Terrain et végétation de Trillion3D — partie 1/2
+# Terrain et végétation de Trillion3D — partie 1/3
 Index : [trillion3d-terrain-et-vegetation.md](../trillion3d-terrain-et-vegetation.md)
 
 ## 1. Vue d'ensemble

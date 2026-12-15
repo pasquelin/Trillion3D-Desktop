@@ -1,4 +1,4 @@
-# Terrain et végétation de Trillion3D — partie 2/2
+# Terrain et végétation de Trillion3D — partie 2/3
 Index : [trillion3d-terrain-et-vegetation.md](../trillion3d-terrain-et-vegetation.md)
 
 ## 7. Journal des difficultés

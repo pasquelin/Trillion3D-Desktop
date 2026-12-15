@@ -24,6 +24,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | zones sonores d'ambiance, vent, eau (T-AUD-8, T-MON-13) |
 | `etude-effets-visuels.md` | pluie, neige, éclaboussures et humidité en trois étages, partage du vent et des cartes de hauteur avec les effets (T-EFX-20 ; DEC-202) |
 | `etude-editeur.md` | pinceaux sur le GPU, annulation par différences de tuiles atomique, couches non destructives (T-EDI-4, T-EDI-23 ; DEC-210) |
+| `etude-herbe.md` | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |
 
 ## Pourquoi ce chantier
 
