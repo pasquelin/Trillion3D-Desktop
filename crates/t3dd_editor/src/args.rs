@@ -59,7 +59,8 @@ Usage: t3dd-editor [options]
 
 Options:
   --seconds <n>      close by itself after n seconds (exit code 0)
-  --snapshot <path>  at the end, write the last image composed to <path> (BMP)
+  --snapshot <path>  at the end, write the last image composed to <path> (BMP); the run ends
+                     by --seconds (or the self-test, or a quit): without, it waits
   --width <points>   width of the window at its opening, in points (without it nor --height, the
                      window opens filling the screen, ",
     t3dd_base::decimal_text!(whole(WindowSizeSettings::WIDTH_DEFAULT)),
@@ -459,8 +460,9 @@ impl Options {
         self.given_paths.1.clone()
     }
 
-    /// Whether the run closes by itself (the self-test, a snapshot, a run of seconds): it then
-    /// never takes the hand from the application the person works in.
+    /// Whether the run is unattended (the self-test, a snapshot, a run of seconds): it then never
+    /// takes the hand from the application the person works in. Only `--seconds` and the self-test
+    /// end it by themselves; a snapshot is written at that end.
     pub(crate) fn unattended(&self) -> bool {
         self.self_testing() || self.snapshot.is_some() || self.seconds.is_some()
     }
@@ -821,18 +823,27 @@ mod tests {
         // shipped not (docs/design/editeur.md, amendment 21): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 10_250;
+        const LEN_BEFORE: usize = 10_347;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 14_414_021_435_944_495_196;
+        const HASH_BEFORE: u64 = 9_119_983_120_151_241_975;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_660;
+        const LEN_BEFORE: usize = 10_757;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 1_940_050_234_480_322_474;
+        const HASH_BEFORE: u64 = 1_462_360_642_383_408_457;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
         let share = format!("(default {})", MeasureSettings::LEAST_PRESENTED_DEFAULT);
         assert!(usage().contains(&share), "{share}");
+        // Fault caught: `--snapshot` alone, read as a run that ends by itself, waits forever; its
+        // help says what ends the run.
+        let help = usage();
+        let snapshot = help
+            .split("--snapshot <path>")
+            .nth(1)
+            .and_then(|rest| rest.split("\n  --").next())
+            .unwrap_or_default();
+        assert!(snapshot.contains("--seconds"), "{snapshot}");
     }
 
     #[test]
