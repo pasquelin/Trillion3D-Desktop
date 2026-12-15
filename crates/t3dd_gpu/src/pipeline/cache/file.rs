@@ -34,6 +34,11 @@ const FORM: u32 = 1;
 const EXTENSION: &str = "pipelines";
 /// Fixed (format): the extension of the temporary file a writing replaces the cache with.
 const TEMPORARY: &str = "writing";
+/// Fixed (format): the extension of the small file beside a cache that keeps the size of the last
+/// writing refused, which the next bound reads (gpu.md amendment 69 line 5 (e)).
+const REFUSED: &str = "refused";
+/// Fixed (format): the mark that opens a file of a size refused.
+const REFUSED_MARK: [u8; 8] = *b"T3DDREFU";
 /// Fixed (format): the bytes of a word of the header.
 const WORD: usize = size_of::<u32>();
 /// Fixed (format): the bytes of a long word of the header.
@@ -228,8 +233,64 @@ pub(crate) fn write_cache(
         drop(fs::remove_file(&temporary));
         return Err(error);
     }
+    // Written: the size refused before is no longer what bounds the next writing.
+    drop(fs::remove_file(file.with_extension(REFUSED)));
     remove_past(folder, &file, keep, orphan_age);
     Ok(u64::try_from(HEADER_BYTES + content.len()).unwrap_or(u64::MAX))
+}
+
+/// The bytes of a file of a size refused: its mark, the size, and the BLAKE3 hash of both.
+fn refused_bytes(bytes: u64) -> [u8; REFUSED_MARK.len() + LONG + CONTENT_HASH_BYTES] {
+    let mut written = [0; REFUSED_MARK.len() + LONG + CONTENT_HASH_BYTES];
+    let (said, hash) = written.split_at_mut(REFUSED_MARK.len() + LONG);
+    said[..REFUSED_MARK.len()].copy_from_slice(&REFUSED_MARK);
+    said[REFUSED_MARK.len()..].copy_from_slice(&bytes.to_le_bytes());
+    hash.copy_from_slice(&ContentHash::of(said).0);
+    written
+}
+
+/// Keeps `bytes`, the size of a writing of the cache of `identity` refused, in the small file
+/// beside it: a temporary renamed at once, as the cache. Off the image.
+///
+/// # Errors
+///
+/// What the system refused: the size is then not kept, and the next bound is the rule alone.
+pub(crate) fn write_refused(
+    folder: &Path,
+    identity: &DriverIdentity,
+    bytes: u64,
+) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let file = cache_file(folder, identity).with_extension(REFUSED);
+    let temporary = temporary_of(&file);
+    let written = (|| {
+        let mut out = fs::File::create(&temporary)?;
+        out.write_all(&refused_bytes(bytes))?;
+        out.sync_all()?;
+        fs::rename(&temporary, &file)
+    })();
+    if written.is_err() {
+        drop(fs::remove_file(&temporary));
+    }
+    written
+}
+
+/// The size of the last writing of the cache of `identity` refused, as its small file keeps it;
+/// 0 when there is none, or when it is unreadable or damaged: ignored.
+pub(crate) fn refused_bytes_of(folder: &Path, identity: &DriverIdentity) -> u64 {
+    let file = cache_file(folder, identity).with_extension(REFUSED);
+    let Ok(read) = fs::read(file) else {
+        return 0;
+    };
+    let Some(said) = read.get(REFUSED_MARK.len()..REFUSED_MARK.len() + LONG) else {
+        return 0;
+    };
+    let bytes = <[u8; LONG]>::try_from(said).map_or(0, u64::from_le_bytes);
+    if read[..] == refused_bytes(bytes)[..] {
+        bytes
+    } else {
+        0
+    }
 }
 
 /// The size of the content of the cache of `identity` under `folder`: the size of its file as the
@@ -275,6 +336,16 @@ fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
             if old {
                 drop(fs::remove_file(&path));
             }
+        } else if extension.is_some_and(|extension| extension == REFUSED) {
+            // A size refused goes with its cache (below); one whose cache is gone and older than
+            // the age of an orphan is an orphan.
+            let orphan = !path.with_extension(EXTENSION).exists()
+                && modified()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age >= orphan_age);
+            if orphan {
+                drop(fs::remove_file(&path));
+            }
         } else if extension.is_some_and(|extension| extension == EXTENSION)
             && path != written
             && let Some(modified) = modified()
@@ -285,6 +356,7 @@ fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
     files.sort_by_key(|file| core::cmp::Reverse(file.0));
     let others = usize::try_from(keep.saturating_sub(1)).unwrap_or(usize::MAX);
     for (_, past) in files.into_iter().skip(others) {
+        drop(fs::remove_file(past.with_extension(REFUSED)));
         drop(fs::remove_file(past));
     }
 }
@@ -426,6 +498,30 @@ pub(crate) mod tests {
             read(&announcing),
             Err(CacheLoad::Refused(CacheRefusal::Truncated))
         );
+        drop(fs::remove_dir_all(folder));
+    }
+
+    /// Constat C: the size refused is kept beside its cache, read back, removed by the next writing
+    /// that succeeds; a damaged one is ignored.
+    #[test]
+    fn a_size_refused_is_kept_until_a_writing() {
+        let folder = fresh_folder("size-refused");
+        assert_eq!(refused_bytes_of(&folder, &identity(5)), 0);
+        assert!(write_refused(&folder, &identity(5), 150 << 20).is_ok());
+        assert_eq!(refused_bytes_of(&folder, &identity(5)), 150 << 20);
+        let kept = cache_file(&folder, &identity(5)).with_extension(REFUSED);
+        let mut damaged = fs::read(&kept).unwrap_or_default();
+        damaged[REFUSED_MARK.len()] ^= 1;
+        assert!(fs::write(&kept, &damaged).is_ok());
+        assert_eq!(
+            refused_bytes_of(&folder, &identity(5)),
+            0,
+            "damaged: ignored"
+        );
+        assert!(write_refused(&folder, &identity(5), 7).is_ok());
+        assert!(write_cache(&folder, &identity(5), b"x", 4, ORPHAN_AGE).is_ok());
+        assert!(!kept.exists(), "removed by the writing that succeeded");
+        assert_eq!(refused_bytes_of(&folder, &identity(5)), 0);
         drop(fs::remove_dir_all(folder));
     }
 }

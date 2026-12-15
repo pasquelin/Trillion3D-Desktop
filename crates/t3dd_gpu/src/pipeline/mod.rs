@@ -129,7 +129,13 @@ impl ArtifactBytes {
             return bytes;
         }
         let bytes: Arc<[u8]> = Arc::from(artifact.bytes);
-        if let Some(mut held) = self.try_held() {
+        // Written only over an entry absent or dead: bytes not equal under a live artifact are
+        // copied apart and leave the shared copy in place.
+        if let Some(mut held) = self.try_held()
+            && held
+                .get(&key)
+                .is_none_or(|shared| shared.strong_count() == 0)
+        {
             held.insert(key, Arc::downgrade(&bytes));
         }
         bytes
@@ -299,6 +305,17 @@ impl Drop for CallingGuard<'_> {
     }
 }
 
+/// Forgets, as a step unwinds, the artifacts no creation holds any more.
+struct ForgetOnUnwind<'a>(&'a ArtifactBytes);
+
+impl Drop for ForgetOnUnwind<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.forget_unheld();
+        }
+    }
+}
+
 /// Who posts the works that create.
 enum Poster {
     /// No module: every creation is refused, said by its state.
@@ -308,10 +325,10 @@ enum Poster {
     /// The tests of the crate run each step themselves.
     #[cfg(test)]
     Manual,
-    /// The tests of the crate: every post refused as the module refuses one past
-    /// `module.background_per_module` (`module.background_busy`), the work dropped in the post.
+    /// The tests of the crate: every post refused with this code, as the module refuses one (past
+    /// `module.background_per_module`: `module.background_busy`), the work dropped in the post.
     #[cfg(test)]
-    Busy,
+    Refusing(t3dd_base::ErrorCode),
 }
 
 /// Why the creations still asked are refused: no work may ever make them.
@@ -323,6 +340,22 @@ enum NoWork {
     Stopped,
     /// The device closed.
     Closed,
+    /// The scheduler refused the post for good, by this code (a table of works full, no worker of
+    /// service, …): only `module.background_busy` waits for the end of a work.
+    Refused(t3dd_base::ErrorCode),
+}
+
+/// What a refusal of a post by `code` means for the creations waiting: `Ok` while they may wait
+/// (`module.background_busy`: a work held by the module ends at node S3, which posts again); `Err`
+/// for good, any other code (constat A of the review of the conformity).
+fn refused_post(code: t3dd_base::ErrorCode) -> Result<bool, NoWork> {
+    if code == t3dd_module::codes::BACKGROUND_BUSY {
+        Ok(false)
+    } else if code == t3dd_tasks::codes::OWNER_REVOKED || code == t3dd_tasks::codes::STOPPING {
+        Err(NoWork::Stopped)
+    } else {
+        Err(NoWork::Refused(code))
+    }
 }
 
 impl NoWork {
@@ -338,6 +371,8 @@ impl NoWork {
                     "the module gpu that opened the device stopped: no work of the background may make it"
                 }
                 Self::Closed => "the device closed before its pipeline was made",
+                // The code the scheduler refused the post with.
+                Self::Refused(code) => code.as_str(),
             },
         }
     }
@@ -712,6 +747,9 @@ impl PipelineShared {
         // queue's own operations): a work posted for a creation pushed meanwhile never counts this
         // one as free; given back as it drops, the queue empty, the call ended or a panic in it.
         let calling = self.calling_guard();
+        // Dropped after the creation, a panic of its call included: the bytes of its artifacts
+        // dropped as it unwinds leave no dead entry (constat D).
+        let _forget = ForgetOnUnwind(&self.artifact_bytes);
         let Some(mut creation) = self.queue.pop() else {
             return CreationStep::Empty;
         };
@@ -812,25 +850,20 @@ impl PipelineShared {
                         Ok(true)
                     }
                     Err(error) => {
-                        let definitive = error.code == t3dd_tasks::codes::OWNER_REVOKED
-                            || error.code == t3dd_tasks::codes::STOPPING;
-                        if definitive {
-                            Err(NoWork::Stopped)
-                        } else {
-                            // Said once until a post succeeds or a work ends: past
-                            // `module.background_per_module` works of the module, every post
-                            // until then is refused alike, and the end of a work, at node S3,
-                            // posts them again (`after_work`).
-                            if !self.refusal_said.swap(true, Ordering::AcqRel) {
-                                journal!(
-                                    warn,
-                                    GPU_CHANNEL,
-                                    "a work that creates pipelines was not posted ({}): the creations wait for the end of a work",
-                                    error.code
-                                );
-                            }
-                            Ok(false)
+                        let meant = refused_post(error.code);
+                        // Busy, said once until a post succeeds or a work ends: past
+                        // `module.background_per_module` works of the module, every post until
+                        // then is refused alike, and the end of a work, at node S3, posts them
+                        // again (`after_work`).
+                        if meant.is_ok() && !self.refusal_said.swap(true, Ordering::AcqRel) {
+                            journal!(
+                                warn,
+                                GPU_CHANNEL,
+                                "a work that creates pipelines was not posted ({}): the creations wait for the end of a work",
+                                error.code
+                            );
                         }
+                        meant
                     }
                 },
                 Poster::Unarmed => {
@@ -838,9 +871,9 @@ impl PipelineShared {
                     Err(NoWork::Unarmed)
                 }
                 #[cfg(test)]
-                Poster::Busy => {
+                Poster::Refusing(code) => {
                     posting(|| drop(Box::new(CreationWork::new(self))));
-                    Ok(false)
+                    refused_post(*code)
                 }
                 #[cfg(test)]
                 Poster::Manual => {
@@ -1064,7 +1097,9 @@ impl GpuDevice {
             account: desc.account,
         });
         // One place per slot, and a slot is taken once: never full.
-        if shared.queue.push(creation).is_err() {
+        if let Err(refused) = shared.queue.push(creation) {
+            drop(refused);
+            shared.artifact_bytes.forget_unheld();
             shared.refuse(
                 id,
                 GpuError::TableFull {
@@ -1254,7 +1289,12 @@ impl GpuDevice {
 
     /// For the tests: every post of a work refused as busy, the work dropped in its post.
     pub(crate) fn refuse_posts_as_busy(&self) {
-        *self.pipelines.shared.poster() = Poster::Busy;
+        self.refuse_posts_with(t3dd_module::codes::BACKGROUND_BUSY);
+    }
+
+    /// For the tests: every post of a work refused with `code`, the work dropped in its post.
+    pub(crate) fn refuse_posts_with(&self, code: t3dd_base::ErrorCode) {
+        *self.pipelines.shared.poster() = Poster::Refusing(code);
     }
 
     /// For the tests: nothing posts the works, as a device opened outside the module.

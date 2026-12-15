@@ -720,6 +720,40 @@ fn a_busy_refusal_keeps_the_creations_for_the_next_end_of_a_work() {
     );
 }
 
+/// Constat A of the review of the conformity: a post refused by any other code than
+/// `module.background_busy`, no work running, refuses the creations waiting, naming the code.
+#[test]
+fn another_refusal_of_a_post_refuses_the_creations() {
+    let sealed = package();
+    let device = device();
+    device.refuse_posts_with(t3dd_tasks::codes::JOB_TABLE_FULL);
+    let id = device.create_pipeline(&kernel_desc(&sealed));
+    assert!(matches!(
+        device.pipeline_state(id),
+        PipelineState::Failed {
+            error: GpuError::PathBlocked { reason, .. }
+        } if reason == t3dd_tasks::codes::JOB_TABLE_FULL.as_str()
+    ));
+}
+
+/// Constat D: a panic in the call of a creation leaves no dead entry of its bytes.
+#[test]
+fn a_panic_in_a_creation_forgets_its_bytes() {
+    let sealed = package();
+    let device = device();
+    device.create_pipeline(&kernel_desc(&sealed));
+    let shared = &device.pipelines.shared;
+    assert_eq!(shared.artifact_bytes.kept(), 1);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // As `run_one`: the guard, then the creation taken, then a panic in its call.
+        let _forget = ForgetOnUnwind(&shared.artifact_bytes);
+        let _creation = shared.queue.pop();
+        panic!("a call of the driver that panics");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(shared.artifact_bytes.kept(), 0);
+}
+
 /// An unarmed device says why its creations are refused: opened outside the module.
 #[test]
 fn an_unarmed_device_says_why() {
@@ -765,7 +799,11 @@ fn creations_of_one_artifact_share_its_bytes() {
     device.create_pipeline(&forged);
     let third = kernel_bytes(shared.queue.pop());
     assert!(matches!((&first, &third), (Some(a), Some(c)) if !Arc::ptr_eq(a, c)));
-    drop((first, second, third));
+    // The forged copy never took the place of the shared one: the artifact asked again shares it.
+    device.create_pipeline(&kernel_desc(&sealed));
+    let fourth = kernel_bytes(shared.queue.pop());
+    assert!(matches!((&first, &fourth), (Some(a), Some(d)) if Arc::ptr_eq(a, d)));
+    drop((first, second, third, fourth));
     // Once no creation holds them, the bytes and their entry go.
     device.create_pipeline(&kernel_desc(&sealed));
     assert_eq!(shared.artifact_bytes.kept(), 1);
@@ -931,49 +969,62 @@ fn the_realization_ends_with_its_device() {
     assert_eq!(work.advance(false), BackgroundStep::Done);
 }
 
-/// The rule of `gpu.pipeline_cache.max_bytes` bounds the writing (constat M4 of the conformity,
-/// DEC-264): a cache past twice its last writing, and past the floor of a first cache, is not
-/// written, the former one kept; within its floor, a first cache of more than the least bound is
-/// written and read back.
+/// The rule of `gpu.pipeline_cache.max_bytes` bounds the writing (constats M4 and C, DEC-264): a
+/// cache past twice its last writing and past the floor of a first cache is refused, the former
+/// one kept and the size refused kept beside it, the refusal naming the rule; the next attempt
+/// may reach twice that size, and writes it: a cache at most doubles at each attempt, never stuck.
 #[test]
-fn the_cache_grows_within_twice_its_last_writing() {
+fn a_cache_refused_is_written_at_the_next_attempt() {
     let folder = fresh_folder("grows");
     write_one(&folder, 1);
-    let floor = crate::settings::pipeline::CACHE_BYTES_LOWEST;
-    let options = |first_bytes| DeviceOptions {
+    let settings = crate::settings::pipeline::GpuPipelineCacheSettings {
+        first_bytes: crate::settings::pipeline::CACHE_BYTES_LOWEST,
+        ..Default::default()
+    };
+    let options = DeviceOptions {
         pipelines: PipelineOptions {
-            cache: crate::settings::pipeline::GpuPipelineCacheSettings {
-                first_bytes,
-                ..Default::default()
-            },
+            cache: settings.clone(),
             cache_folder: Some(folder.clone()),
             ..PipelineOptions::default()
         },
         ..DeviceOptions::default()
     };
-    // Keys enough for more than the least bound of the rule, 1 MiB.
+    // Keys enough for more than the floor, 1 MiB, against a last cache of one key.
     let keys: Vec<u8> = (0_u32..40_000)
         .flat_map(|key| ContentHash::of(&key.to_le_bytes()).0)
         .collect();
     let archive = seal(&[(&keys, &[])]);
-    let grown = |first_bytes| {
-        let device = device_with(adapter_of_driver(1), &options(first_bytes));
-        assert_eq!(device.load_archive(&archive.artifact(&keys, 0)), Ok(()));
-        device.create_pipeline(&render_desc(&package(), 1));
-        run_all(&device);
-        device.store_pipeline_cache_now();
-        let written = crate::pipeline::cache::file::written_bytes(&folder, device.identity());
-        drop(device);
-        written
-    };
-    let last = crate::pipeline::cache::file::written_bytes(&folder, &adapter_of_driver(1).driver);
-    // Past twice the last cache and past the floor: kept as it was.
-    assert_eq!(grown(floor), last);
-    // Within the floor of a first cache: written whole, and read back.
-    let written = grown(crate::settings::pipeline::FIRST_BYTES_DEFAULT);
-    assert!(written > floor);
+    let device = device_with(adapter_of_driver(1), &options);
+    assert_eq!(device.load_archive(&archive.artifact(&keys, 0)), Ok(()));
+    device.create_pipeline(&render_desc(&package(), 1));
+    run_all(&device);
+    let identity = *device.identity();
+    let last = crate::pipeline::cache::file::written_bytes(&folder, &identity);
+    let pipelines = &crate::retire::tests::reference(&device).pipelines;
+    let refused = pipelines.store_cache(&identity, &settings);
+    assert!(matches!(
+        refused,
+        Err(GpuError::OutOfBounds { what }) if what.contains(crate::GpuPipelineCacheSettings::FIRST_BYTES_NAME)
+    ));
+    assert_eq!(
+        crate::pipeline::cache::file::written_bytes(&folder, &identity),
+        last
+    );
+    let held = crate::pipeline::cache::file::refused_bytes_of(&folder, &identity);
+    assert!(held > crate::settings::pipeline::CACHE_BYTES_LOWEST);
+    // The next attempt: twice the size refused, written whole, the size refused forgotten.
+    assert!(pipelines.store_cache(&identity, &settings).is_ok());
+    assert_eq!(
+        crate::pipeline::cache::file::written_bytes(&folder, &identity),
+        held
+    );
+    assert_eq!(
+        crate::pipeline::cache::file::refused_bytes_of(&folder, &identity),
+        0
+    );
+    drop(device);
     let again = device_with(adapter_of_driver(1), &cached_in(&folder));
-    assert!(matches!(again.pipeline_cache_load(), CacheLoad::Loaded { bytes } if bytes == written));
+    assert!(matches!(again.pipeline_cache_load(), CacheLoad::Loaded { bytes } if bytes == held));
     drop(again);
     drop(fs::remove_dir_all(folder));
 }

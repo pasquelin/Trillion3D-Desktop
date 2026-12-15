@@ -18,7 +18,9 @@ use crate::backend::objects::NativeSlot;
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::model::identity::DriverIdentity;
-use crate::pipeline::cache::file::{cache_file, read_cache, write_cache, written_bytes};
+use crate::pipeline::cache::file::{
+    cache_file, read_cache, refused_bytes_of, write_cache, write_refused, written_bytes,
+};
 use crate::pipeline::cache::{CacheLoad, CacheRefusal};
 use crate::pipeline::desc::{PipelineDesc, SealedArtifact};
 use crate::pipeline::key::key_of;
@@ -162,7 +164,7 @@ impl ReferencePipelines {
     }
 
     /// Writes its cache of `identity` (F27) with what its "API" gives now: its bytes written.
-    pub(super) fn store_cache(
+    pub(crate) fn store_cache(
         &self,
         identity: &DriverIdentity,
         settings: &GpuPipelineCacheSettings,
@@ -173,7 +175,10 @@ impl ReferencePipelines {
                 reason: "no folder of cache: the cache is off",
             });
         };
-        let max_bytes = settings.write_limit(written_bytes(folder, identity))?;
+        let max_bytes = settings.write_limit(
+            written_bytes(folder, identity),
+            refused_bytes_of(folder, identity),
+        )?;
         let keep = settings.keep()?.get();
         let orphan_age = settings.orphan_age()?;
         // Counted and built under one hold of the lock: refused bytes are never built.
@@ -182,11 +187,11 @@ impl ReferencePipelines {
             let bytes = u64::try_from(kept.keys.len().saturating_mul(CONTENT_HASH_BYTES))
                 .unwrap_or(u64::MAX);
             if bytes > max_bytes {
+                // Kept: the next bound is twice it, so that the cache is never stuck. A size not
+                // kept leaves the rule as it is, said by the refusal alone.
+                drop(write_refused(folder, identity, bytes));
                 return Err(GpuError::OutOfBounds {
-                    what: t3dd_base::joined_text!(
-                        "the cache of pipelines, past ",
-                        GpuPipelineCacheSettings::MAX_BYTES_NAME
-                    ),
+                    what: past_bound(settings),
                 });
             }
             kept.cache_bytes()
@@ -204,4 +209,21 @@ fn keys_of(bytes: &[u8]) -> Option<impl Iterator<Item = ContentHash> + '_> {
     let (keys, rest) = bytes.as_chunks::<CONTENT_HASH_BYTES>();
     rest.is_empty()
         .then(|| keys.iter().map(|key| ContentHash(*key)))
+}
+
+/// What a writing of the cache past its bound names: `gpu.pipeline_cache.max_bytes` when it is
+/// set, else the rule, twice the last cache written or refused, at least
+/// `gpu.pipeline_cache.first_bytes`.
+fn past_bound(settings: &GpuPipelineCacheSettings) -> &'static str {
+    if settings.max_bytes.is_some() {
+        t3dd_base::joined_text!(
+            "the cache of pipelines, past ",
+            GpuPipelineCacheSettings::MAX_BYTES_NAME
+        )
+    } else {
+        t3dd_base::joined_text!(
+            "the cache of pipelines, past twice the last cache written or refused, at least ",
+            GpuPipelineCacheSettings::FIRST_BYTES_NAME
+        )
+    }
 }

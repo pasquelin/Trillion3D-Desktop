@@ -43,10 +43,10 @@ pub(crate) const ORPHAN_AGE_S_HIGHEST: u32 = 604_800;
 /// Setting default (gpu.pipeline_cache.max_bytes): `reasoning:` a cache grows only by what a
 /// loading adds: a cache written is at most twice the size of the last one written, within the
 /// bounds.
-pub(crate) const CACHE_BYTES_GROWTH: u64 = 2;
+pub const CACHE_BYTES_GROWTH: u64 = 2;
 /// Setting default (gpu.pipeline_cache.first_bytes): `reasoning:` 64 MiB, the pipelines of a full
 /// game on one card and driver hold some tens of MiB of binaries in the caches of the drivers.
-pub(crate) const FIRST_BYTES_DEFAULT: u64 = 64 << 20;
+pub const FIRST_BYTES_DEFAULT: u64 = 64 << 20;
 
 /// The settings `gpu.pipeline.*`: how the creations of the pipelines run.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
@@ -192,17 +192,20 @@ impl GpuPipelineCacheSettings {
         Ok(self.set_max_bytes()?.unwrap_or(CACHE_BYTES_HIGHEST))
     }
 
-    /// The largest cache **written** when the last one written held `last` bytes: the value set,
-    /// checked; empty, the rule the design promises, twice the last cache written, at least
-    /// `gpu.pipeline_cache.first_bytes`, within the bounds (gpu.md amendment 69 line 5 (e)).
+    /// The largest cache **written** when the last one written held `last` bytes and the last
+    /// writing refused `refused` bytes: the value set, checked; empty, the rule the design
+    /// promises, twice the larger of the two, at least `gpu.pipeline_cache.first_bytes`, within
+    /// the bounds (gpu.md amendment 69 line 5 (e)): a cache at most doubles at each attempt, never
+    /// stuck and never swollen at once.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a value set outside its range.
-    pub fn write_limit(&self, last: u64) -> Result<u64, GpuError> {
+    pub fn write_limit(&self, last: u64, refused: u64) -> Result<u64, GpuError> {
         let first = self.first_bytes()?;
         Ok(self.set_max_bytes()?.unwrap_or_else(|| {
-            last.saturating_mul(CACHE_BYTES_GROWTH)
+            last.max(refused)
+                .saturating_mul(CACHE_BYTES_GROWTH)
                 .max(first)
                 .clamp(CACHE_BYTES_LOWEST, CACHE_BYTES_HIGHEST)
         }))
@@ -361,22 +364,24 @@ mod tests {
         let rule = GpuPipelineCacheSettings::default();
         assert_eq!(rule.read_limit(), Ok(CACHE_BYTES_HIGHEST));
         // The first cache: the floor; then twice the last one written.
-        assert_eq!(rule.write_limit(0), Ok(FIRST_BYTES_DEFAULT));
+        assert_eq!(rule.write_limit(0, 0), Ok(FIRST_BYTES_DEFAULT));
         assert_eq!(
-            rule.write_limit(FIRST_BYTES_DEFAULT),
+            rule.write_limit(FIRST_BYTES_DEFAULT, 0),
             Ok(2 * FIRST_BYTES_DEFAULT)
         );
-        assert_eq!(rule.write_limit(u64::MAX), Ok(CACHE_BYTES_HIGHEST));
+        assert_eq!(rule.write_limit(u64::MAX, 0), Ok(CACHE_BYTES_HIGHEST));
+        // A size refused raises the next bound: twice the larger, never stuck.
+        assert_eq!(rule.write_limit(5 << 20, 150 << 20), Ok(300 << 20));
         let set = GpuPipelineCacheSettings {
             max_bytes: Some(CACHE_BYTES_LOWEST),
             ..GpuPipelineCacheSettings::default()
         };
-        assert_eq!(set.write_limit(1 << 30), Ok(CACHE_BYTES_LOWEST));
+        assert_eq!(set.write_limit(1 << 30, 1 << 30), Ok(CACHE_BYTES_LOWEST));
         assert_eq!(set.read_limit(), Ok(CACHE_BYTES_LOWEST));
         let outside = GpuPipelineCacheSettings {
             max_bytes: Some(1),
             ..GpuPipelineCacheSettings::default()
         };
-        assert!(outside.write_limit(0).is_err() && outside.read_limit().is_err());
+        assert!(outside.write_limit(0, 0).is_err() && outside.read_limit().is_err());
     }
 }
