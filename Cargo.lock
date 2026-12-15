@@ -3569,6 +3569,7 @@ name = "t3dd_gpu_words"
 version = "0.0.0"
 dependencies = [
  "t3dd_base",
+ "t3dd_collections",
  "t3dd_math",
 ]
 
@@ -5272,6 +5273,7 @@ dependencies = [
  "t3dd_base",
  "t3dd_collections",
  "t3dd_command",
+ "t3dd_gpu_words",
  "t3dd_process_transport",
  "t3dd_project",
  "t3dd_reflect",

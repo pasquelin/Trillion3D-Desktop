@@ -118,6 +118,9 @@ t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
 allocation-counter = { workspace = true }
 # The reference backend of the tests of the crate, compiled without its option: the seal it checks.
 ed25519-compact = { workspace = true }
+# The writer of the signed table, for the packages the tests of the reference verify
+# (docs/design/shaders-et-pipelines.md amendment 2): never in the shipped crate.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
 
 # Its own program, so that no other test allocates while its window is open; on the reference

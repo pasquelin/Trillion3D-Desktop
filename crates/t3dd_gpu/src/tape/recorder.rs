@@ -41,8 +41,8 @@ use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
     DrawArgs, EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch,
     MAX_COMMAND_WORDS, Opcode, RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS,
-    ReadKind, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel, WIDE_WORDS,
-    WordSink, accel_word, header, pipeline_word, read_header,
+    ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
+    WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
 
 /// The kinds of pass a tape records.
@@ -511,12 +511,14 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        let attachments = t3dd_base::saturated_u32(pass.colors.len());
+        let colors = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
-        let words = BEGIN_RENDER_WORDS
-            + (attachments.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
+        // Counted whole: a pass of more attachments than one command holds is refused for its
+        // words, before its counts are packed in their halves.
+        let words =
+            BEGIN_RENDER_WORDS + (colors.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
         self.command(Opcode::BeginRender, words, |sink| {
-            sink.word(attachments | depth << u16::BITS);
+            sink.word(RenderCounts::of(colors, depth).word());
             sink.word(u32::from(pass.resumes) | u32::from(pass.suspends) << 1);
             for color in pass.colors {
                 sink.attachment(&color.target, color.load, color.store);
@@ -922,11 +924,7 @@ impl<'d> PassRecorder<'d> {
         ring: &ReadbackRing,
         from: ReadSource,
     ) -> Result<ReadTicket, GpuError> {
-        if !ring.is_of(self.device) {
-            return Err(GpuError::WrongDevice {
-                object: "readback ring",
-            });
-        }
+        ring.check_device(self.device)?;
         ring.check_live()?;
         let past = GpuError::OutOfBounds {
             what: "a read back past the bytes of a case",

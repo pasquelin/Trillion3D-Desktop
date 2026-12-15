@@ -6,7 +6,8 @@
 //! table is signed by Ed25519 off the process of the game, after the validator of the API passed
 //! each artifact. The boundary checks the signature **once per package**
 //! ([`BridgeDevice::verify_package`]), under the public key fixed when the crate is built (the
-//! build setting `gpu.shader.trust_key`, read by `option_env!`, P94): no function receives a key.
+//! build setting `gpu.shader.trust_key`, read when this crate is built by
+//! `t3dd_gpu_words::build_trust_key!`, P94): no function receives a key.
 //! The verified state **is** the value [`VerifiedPackage`], which only this module makes. Each
 //! artifact is then compared at the making of its library: the capabilities it needs with those
 //! the device carries (P119), then the hash of the very bytes Metal reads with the table (P18):
@@ -14,10 +15,12 @@
 //! given to `newLibraryWithData:error:`.
 //!
 //! **The form of the signed table** (amendment 62 line 13 (b); written by the one writer of the
-//! repository, the tooling of the test shaders, `workspace.md` amendment 50 point 5): a word of
-//! 32 bits little-endian, the version `1`; the count of the artifacts; then, per artifact in the
-//! order of the package, its BLAKE3 hash (32 bytes), the count of the capabilities it needs and
-//! each of them, its length before its bytes of UTF-8. This module is its one reader.
+//! repository, the tooling of the test shaders, `workspace.md` amendment 50 point 5) and the key
+//! of the build are written once, in `t3dd_gpu_words` (amendment 72 line 1), for the writer and
+//! for both readers, this module and the reference backend of the layer: a word of 32 bits
+//! little-endian, the version `1`; the count of the artifacts; then, per artifact in the order of
+//! the package, its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of
+//! them, its length before its bytes of UTF-8.
 //!
 //! **The names of the capabilities** are those of the table of the paths of the engine (§3.5).
 //! The boundary knows a closed list of them, each with how Metal says whether the device carries
@@ -28,35 +31,12 @@
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLGPUFamily, MTLLibrary};
-use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value};
-use t3dd_gpu_words::{PathId, PathSet, SEALED_NEEDS};
+use t3dd_collections::CONTENT_HASH_BYTES;
+pub use t3dd_gpu_words::SIGNATURE_BYTES;
+use t3dd_gpu_words::{PathId, PathSet, SEALED_NEEDS, SealEntry, SealTable};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
-
-/// Fixed (format): the bytes of an Ed25519 signature (RFC 8032).
-pub const SIGNATURE_BYTES: usize = 64;
-
-/// Fixed (format): the version of the signed table this module reads, its first word.
-const TABLE_VERSION: u32 = 1;
-
-/// Fixed (format): the bytes of a BLAKE3 hash.
-const HASH_BYTES: usize = t3dd_collections::CONTENT_HASH_BYTES;
-
-/// Fixed (format): the bytes of a count or of a length of the signed table: a word of 32 bits.
-const WORD_BYTES: usize = size_of::<u32>();
-
-/// Fixed (format): the bytes of an Ed25519 public key, written in lowercase hexadecimal in the
-/// build setting `gpu.shader.trust_key`: two digits a byte.
-const KEY_BYTES: usize = ed25519_compact::PublicKey::BYTES;
-
-/// Fixed (format): the bits of one hexadecimal digit.
-const NIBBLE_BITS: u32 = 4;
-
-/// The public key every package is verified under (`gpu.shader.trust_key`, a setting of build,
-/// P94): read from the variable when the crate is built, never at run time; absent or empty, no
-/// package is ever accepted.
-const TRUST_KEY: Option<&str> = option_env!("T3DD_GPU_SHADER_TRUST_KEY");
 
 /// How Metal says whether a device carries a capability.
 #[derive(Debug, Clone, Copy)]
@@ -129,28 +109,14 @@ pub(crate) fn carried_needs(device: &ProtocolObject<dyn MTLDevice>) -> PathSet {
         .fold(PathSet::EMPTY, |carried, (path, _)| carried.with(*path))
 }
 
-/// The path named `name` in a signed table: refused if it is not one an artifact may need.
-pub(crate) fn need_named(name: &[u8]) -> Result<PathId, BridgeError> {
-    PathId::sealed_need(name).ok_or(BridgeError::ArtifactUnsealed)
-}
-
-/// What the signed table says of one artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ArtifactSeal {
-    /// The BLAKE3 hash of its bytes.
-    hash: [u8; HASH_BYTES],
-    /// The capabilities it needs.
-    needs: PathSet,
-}
-
 /// A package whose signed table the boundary verified (§3.14): the only proof that an artifact may
 /// reach the driver. Made by [`BridgeDevice::verify_package`] alone: no public constructor, no
 /// `Default`, no `Clone`. It keeps the BLAKE3 hash of the bytes of its table, under which it is
 /// known, never under a name the caller gives, and per artifact its hash and what it needs.
 #[derive(Debug, PartialEq, Eq)]
 pub struct VerifiedPackage {
-    table_hash: [u8; HASH_BYTES],
-    artifacts: Box<[ArtifactSeal]>,
+    table_hash: [u8; CONTENT_HASH_BYTES],
+    artifacts: Box<[SealEntry]>,
 }
 
 impl VerifiedPackage {
@@ -160,11 +126,11 @@ impl VerifiedPackage {
     }
 
     /// The BLAKE3 hash of the bytes of its signed table: what the package is known by.
-    pub fn table_hash(&self) -> [u8; HASH_BYTES] {
+    pub fn table_hash(&self) -> [u8; CONTENT_HASH_BYTES] {
         self.table_hash
     }
 
-    fn seal(&self, index: u32) -> Option<&ArtifactSeal> {
+    fn seal(&self, index: u32) -> Option<&SealEntry> {
         self.artifacts.get(usize::try_from(index).ok()?)
     }
 
@@ -173,19 +139,22 @@ impl VerifiedPackage {
     #[cfg(test)]
     pub(crate) fn index_of(&self, bytes: &[u8]) -> Option<u32> {
         let hash = *blake3::hash(bytes).as_bytes();
-        let index = self.artifacts.iter().position(|seal| seal.hash == hash)?;
+        let index = self.artifacts.iter().position(|seal| seal.hash.0 == hash)?;
         u32::try_from(index).ok()
     }
 
     /// A package of `artifacts`, as a verified table would give them, for the tests of the
     /// comparisons made after the verification.
     #[cfg(test)]
-    pub(crate) fn for_tests(artifacts: &[([u8; HASH_BYTES], PathSet)]) -> Self {
+    pub(crate) fn for_tests(artifacts: &[([u8; CONTENT_HASH_BYTES], PathSet)]) -> Self {
         Self {
-            table_hash: [0; HASH_BYTES],
+            table_hash: [0; CONTENT_HASH_BYTES],
             artifacts: artifacts
                 .iter()
-                .map(|&(hash, needs)| ArtifactSeal { hash, needs })
+                .map(|&(hash, needs)| SealEntry {
+                    hash: t3dd_collections::ContentHash(hash),
+                    needs,
+                })
                 .collect(),
         }
     }
@@ -204,80 +173,16 @@ pub struct SealedArtifact<'p> {
     pub index: u32,
 }
 
-/// The bytes of the signed table not yet read.
-struct TableReader<'t>(&'t [u8]);
-
-impl<'t> TableReader<'t> {
-    /// The next `bytes` bytes: refused past the end of the table.
-    fn take(&mut self, bytes: usize) -> Result<&'t [u8], BridgeError> {
-        let (taken, rest) = self
-            .0
-            .split_at_checked(bytes)
-            .ok_or(BridgeError::ArtifactUnsealed)?;
-        self.0 = rest;
-        Ok(taken)
-    }
-
-    /// The next `N` bytes, as an array: refused past the end of the table.
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], BridgeError> {
-        let (taken, rest) = self
-            .0
-            .split_first_chunk::<N>()
-            .ok_or(BridgeError::ArtifactUnsealed)?;
-        self.0 = rest;
-        Ok(*taken)
-    }
-
-    /// The next word of 32 bits, little-endian.
-    fn word(&mut self) -> Result<u32, BridgeError> {
-        self.array::<WORD_BYTES>().map(u32::from_le_bytes)
-    }
-}
-
-/// Reads the signed table: its version, its artifacts, their hashes and their needs. Refused
-/// (`gpu.artifact_unsealed`) for any other version, a table cut short or longer than it says, a
-/// name the boundary does not know (a name of bytes that are not UTF-8 among them). Off the image:
-/// it allocates.
-fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, BridgeError> {
-    let mut reader = TableReader(table);
-    if reader.word()? != TABLE_VERSION {
-        return Err(BridgeError::ArtifactUnsealed);
-    }
-    let count = reader.word()?;
-    // The count comes from the table: the room asked is capped by the artifacts its bytes can hold.
-    let fits = reader.0.len() / (HASH_BYTES + WORD_BYTES);
-    let mut artifacts =
-        Vec::with_capacity(usize::try_from(count).map_or(fits, |count| count.min(fits)));
-    for _ in 0..count {
-        let hash = reader.array::<HASH_BYTES>()?;
-        let mut needs = PathSet::EMPTY;
-        for _ in 0..reader.word()? {
-            let length =
-                usize::try_from(reader.word()?).map_err(|_| BridgeError::ArtifactUnsealed)?;
-            needs = needs.with(need_named(reader.take(length)?)?);
-        }
-        artifacts.push(ArtifactSeal { hash, needs });
-    }
-    if !reader.0.is_empty() {
-        return Err(BridgeError::ArtifactUnsealed);
-    }
+/// Reads the signed table (`t3dd_gpu_words::SealTable`): its version, its artifacts, their hashes
+/// and their needs. Refused (`gpu.artifact_unsealed`) for any other version, a table cut short or
+/// longer than it says, a name the boundary does not know (a name of bytes that are not UTF-8
+/// among them). Off the image: it allocates.
+fn read_table(table: &[u8]) -> Result<Box<[SealEntry]>, BridgeError> {
+    let head = SealTable::open(table).ok_or(BridgeError::ArtifactUnsealed)?;
+    let mut artifacts = Vec::with_capacity(head.room());
+    head.read(&mut |entry| artifacts.push(entry))
+        .ok_or(BridgeError::ArtifactUnsealed)?;
     Ok(artifacts.into_boxed_slice())
-}
-
-/// The public key of the build (`gpu.shader.trust_key`), its 64 lowercase hexadecimal digits read
-/// (the one text of the writer, `t3dd_base::write_hex`); none when the variable was absent, empty
-/// or not a key, so that every package is refused.
-fn trust_key() -> Option<ed25519_compact::PublicKey> {
-    let text = TRUST_KEY?.as_bytes();
-    if text.len() != KEY_BYTES * HEX_DIGITS_PER_BYTE {
-        return None;
-    }
-    let mut key = [0; KEY_BYTES];
-    let (pairs, _) = text.as_chunks::<HEX_DIGITS_PER_BYTE>();
-    for (byte, &[high, low]) in key.iter_mut().zip(pairs) {
-        *byte = (hex_digit_value(high)? << NIBBLE_BITS) | hex_digit_value(low)?;
-    }
-    Some(ed25519_compact::PublicKey::new(key))
 }
 
 impl BridgeDevice {
@@ -293,7 +198,9 @@ impl BridgeDevice {
         table: &[u8],
         signature: &[u8; SIGNATURE_BYTES],
     ) -> Result<VerifiedPackage, BridgeError> {
-        let key = trust_key().ok_or(BridgeError::ArtifactUnsealed)?;
+        let key = t3dd_gpu_words::build_trust_key!()
+            .map(ed25519_compact::PublicKey::new)
+            .ok_or(BridgeError::ArtifactUnsealed)?;
         let signature = ed25519_compact::Signature::new(*signature);
         key.verify(table, &signature)
             .map_err(|_| BridgeError::ArtifactUnsealed)?;
@@ -326,7 +233,7 @@ impl BridgeDevice {
         }
         // The one copy: the bytes Metal reads are those hashed, nothing writes them after.
         let copy: Box<[u8]> = artifact.bytes.into();
-        if blake3::hash(&copy).as_bytes() != &seal.hash {
+        if blake3::hash(&copy).as_bytes() != &seal.hash.0 {
             return Err(BridgeError::ArtifactUnsealed);
         }
         let data = dispatch2::DispatchData::from_boxed(copy);
@@ -342,20 +249,22 @@ impl BridgeDevice {
 mod tests {
     use super::*;
 
-    /// A table of `artifacts`, each its hash and the names it needs, in the form of the writer.
-    fn table_of(artifacts: &[([u8; HASH_BYTES], &[&str])]) -> Vec<u8> {
-        let word = |count: usize| t3dd_base::saturated_u32(count).to_le_bytes();
+    use t3dd_collections::ContentHash;
+    use t3dd_gpu_words::{SealWritten, write_seal_table};
+
+    /// A table of `artifacts`, each its hash and the names it needs, by the one writer of the
+    /// form.
+    fn table_of(artifacts: &[([u8; CONTENT_HASH_BYTES], &[&str])]) -> Vec<u8> {
+        let written: Vec<SealWritten<'_>> = artifacts
+            .iter()
+            .map(|&(hash, needs)| SealWritten {
+                hash: ContentHash(hash),
+                needs,
+            })
+            .collect();
         let mut table = Vec::new();
-        table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
-        table.extend_from_slice(&word(artifacts.len()));
-        for (hash, needs) in artifacts {
-            table.extend_from_slice(hash);
-            table.extend_from_slice(&word(needs.len()));
-            for need in *needs {
-                table.extend_from_slice(&word(need.len()));
-                table.extend_from_slice(need.as_bytes());
-            }
-        }
+        let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
+        assert_eq!(whole, Ok(()), "the tables of the tests fit their words");
         table
     }
 
@@ -365,13 +274,16 @@ mod tests {
     /// calls once the signature holds.
     #[test]
     fn unknown_need_is_refused() {
-        let known = table_of(&[([1; HASH_BYTES], &["mesh_shader", "dxr"]), ([2; 32], &[])]);
+        let known = table_of(&[
+            ([1; CONTENT_HASH_BYTES], &["mesh_shader", "dxr"]),
+            ([2; 32], &[]),
+        ]);
         let read = read_table(&known).ok().unwrap_or_default();
         assert_eq!(read.len(), 2);
         let paths: Vec<_> = read[0].needs.paths().collect();
         assert_eq!(paths, [PathId::MESH_SHADER, PathId::DXR]);
         assert!(read[1].needs.is_empty());
-        let unknown = table_of(&[([1; HASH_BYTES], &["a_name_nobody_wrote"])]);
+        let unknown = table_of(&[([1; CONTENT_HASH_BYTES], &["a_name_nobody_wrote"])]);
         assert_eq!(
             read_table(&unknown).err(),
             Some(BridgeError::ArtifactUnsealed)
@@ -382,13 +294,13 @@ mod tests {
     /// its end, a name that is not a name: each refused, never read in part.
     #[test]
     fn table_of_another_form_is_refused() {
-        let good = table_of(&[([3; HASH_BYTES], &["ray_query"])]);
+        let good = table_of(&[([3; CONTENT_HASH_BYTES], &["ray_query"])]);
         let mut versioned = good.clone();
         versioned[0] = 2;
         let short = &good[..good.len() - 1];
         let mut long = good.clone();
         long.push(0);
-        let mut not_utf8 = table_of(&[([3; HASH_BYTES], &["ray_query"])]);
+        let mut not_utf8 = table_of(&[([3; CONTENT_HASH_BYTES], &["ray_query"])]);
         let last = not_utf8.len() - 1;
         not_utf8[last] = 0xff;
         for table in [&versioned[..], short, &long[..], &not_utf8[..]] {

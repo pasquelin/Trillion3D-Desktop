@@ -14,7 +14,7 @@ use crate::model::handles::{BufferId, HeapId, TextureId};
 use crate::queue::QueueRole;
 use crate::tape::format::{
     CommandWords, CopyKind, EXTENT_AXES, GROUP_AXES, LoadAction, Opcode, READ_BACK_HEAD_WORDS,
-    ReadKind, WordSink,
+    ReadKind, RenderCounts, WordSink,
 };
 use crate::tape::recorder::PassRecorder;
 
@@ -49,10 +49,9 @@ pub(crate) fn command_kinds(opcode: Opcode, mut words: CommandWords<'_>) -> (Pas
             return (PassKinds::NONE, owes);
         }
         Opcode::BeginRender => {
-            let counts = words.word();
+            let counts = RenderCounts::from_word(words.word());
             let _flags = words.word();
-            let attachments = (counts & u32::from(u16::MAX)) + (counts >> u16::BITS);
-            let clears = (0..attachments)
+            let clears = (0..counts.attachments())
                 .any(|_| matches!(words.attachment(), Some((_, LoadAction::Clear(_), _))));
             touches(PassKinds::RENDER, clears)
         }

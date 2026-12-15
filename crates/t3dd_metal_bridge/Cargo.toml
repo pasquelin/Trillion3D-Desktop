@@ -181,6 +181,9 @@ objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-q
 # (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
 [target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
 allocation-counter = { workspace = true }
+# The writer of the signed table, for the tables its tests read (docs/design/shaders-et-pipelines.md
+# amendment 2): never in the shipped crate.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
 # The dates the test binary of the surface runs the main run loop until.
 objc2-foundation = { workspace = true, features = ["NSDate"] }
 

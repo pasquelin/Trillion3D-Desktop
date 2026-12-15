@@ -84,7 +84,8 @@ use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::format::{
     CHANNELS, CommandWords, CopyKind, EXTENT_AXES, HandleKind, HandleWord, LoadAction, Opcode,
-    PLACE_FIELDS, ReadKind, WordSink, header, places_overlap, ranges_overlap, read_header,
+    PLACE_FIELDS, ReadKind, RenderCounts, WordSink, header, places_overlap, ranges_overlap,
+    read_header,
 };
 use crate::tape::recorder::CommandTape;
 use crate::watch::ReserveCount;
@@ -642,12 +643,6 @@ enum TexelCopy {
     BufferToTexture(Rows, Place),
     TextureToBuffer(Place, Rows),
     TextureToTexture(Place, Place),
-}
-
-/// The attachments a render pass names: its colours in the low half of `counts`, its depth in
-/// the high half.
-fn attachment_count(counts: u32) -> u32 {
-    (counts & u32::from(u16::MAX)) + (counts >> u16::BITS)
 }
 
 /// The span `offset..offset + bytes` as indices; `None` past what an index holds.
@@ -1959,7 +1954,7 @@ impl ReferenceDevice {
     ) -> Result<(), SkippedCommand> {
         let counts = words.word();
         let flags = words.word();
-        let attachments = attachment_count(counts);
+        let attachments = RenderCounts::from_word(counts).attachments();
         let start = out.len();
         let mut sink = Recorded(out);
         sink.word(header(Opcode::BeginRender, length));
@@ -2303,7 +2298,7 @@ impl ReferenceDevice {
                 let _flags = words.word();
                 // Every attachment still live before any is cleared: a pass skipped whole,
                 // never half cleared.
-                let attachments = attachment_count(counts);
+                let attachments = RenderCounts::from_word(counts).attachments();
                 let mut checked = words;
                 for _ in 0..attachments {
                     let ((target, _), ..) = checked.attachment()?;

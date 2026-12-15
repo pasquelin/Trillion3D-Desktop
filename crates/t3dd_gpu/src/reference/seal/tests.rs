@@ -4,7 +4,7 @@
 //! road of the verification is played without the private key of the machine.
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
-use t3dd_gpu_words::{PathId, PathSet};
+use t3dd_gpu_words::{PathId, PathSet, SealWritten, write_seal_table};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -21,21 +21,16 @@ fn test_keys() -> ed25519_compact::KeyPair {
     ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(TEST_SEED))
 }
 
-/// The signed table of `artifacts` (their hashes and the names they need), in the form of the
-/// writer.
+/// The signed table of `artifacts` (their hashes and the names they need), by the one writer of
+/// the form.
 fn table_of(artifacts: &[(ContentHash, &[&str])]) -> Vec<u8> {
-    let word = |count: usize| t3dd_base::saturated_u32(count).to_le_bytes();
+    let written: Vec<SealWritten<'_>> = artifacts
+        .iter()
+        .map(|&(hash, needs)| SealWritten { hash, needs })
+        .collect();
     let mut table = Vec::new();
-    table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
-    table.extend_from_slice(&word(artifacts.len()));
-    for (hash, needs) in artifacts {
-        table.extend_from_slice(&hash.0);
-        table.extend_from_slice(&word(needs.len()));
-        for need in *needs {
-            table.extend_from_slice(&word(need.len()));
-            table.extend_from_slice(need.as_bytes());
-        }
-    }
+    let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
+    assert_eq!(whole, Ok(()), "the tables of the tests fit their words");
     table
 }
 
@@ -196,49 +191,28 @@ fn reference_refuses_a_capability_it_lacks() {
     );
 }
 
-/// The table of two artifacts the writer of the repository writes byte for byte
-/// (`shaders-et-pipelines.md` §12, `signed_table_form_is_unchanged`): the version 1, the count 2,
-/// then the hash of 32 bytes `0x11`, one need `mesh_shader`, then the hash of 32 bytes `0x22`,
-/// no need.
-fn writer_table() -> Vec<u8> {
-    [
-        &[1, 0, 0, 0][..],
-        &[2, 0, 0, 0],
-        &[0x11; CONTENT_HASH_BYTES],
-        &[1, 0, 0, 0],
-        &[11, 0, 0, 0],
-        b"mesh_shader",
-        &[0x22; CONTENT_HASH_BYTES],
-        &[0, 0, 0, 0],
-    ]
-    .concat()
-}
-
-/// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d)): the reference reads
-/// the very bytes the writer's own test fixes, a form changed on one side fails one of the two.
+/// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d), amendment 72 line 1):
+/// the reference reads back what the one writer of the form writes, each artifact with its hash
+/// and its needs; the bytes of the form are held once, by the test
+/// `signed_table_form_is_unchanged` of `t3dd_gpu_words`.
 #[test]
 fn reference_reads_the_table_form_of_the_writer() {
-    let writer = writer_table();
+    let first = ContentHash([0x11; CONTENT_HASH_BYTES]);
+    let second = ContentHash([0x22; CONTENT_HASH_BYTES]);
+    let writer = table_of(&[(first, &["mesh_shader"]), (second, &[])]);
     assert_eq!(
         read_table(&writer),
         Ok(vec![
-            ArtifactSeal {
-                hash: ContentHash([0x11; CONTENT_HASH_BYTES]),
+            SealEntry {
+                hash: first,
                 needs: PathSet::EMPTY.with(PathId::MESH_SHADER),
             },
-            ArtifactSeal {
-                hash: ContentHash([0x22; CONTENT_HASH_BYTES]),
+            SealEntry {
+                hash: second,
                 needs: PathSet::EMPTY,
             },
         ]
         .into_boxed_slice())
-    );
-    assert_eq!(
-        table_of(&[
-            (ContentHash([0x11; CONTENT_HASH_BYTES]), &["mesh_shader"]),
-            (ContentHash([0x22; CONTENT_HASH_BYTES]), &[]),
-        ]),
-        writer
     );
     // Cut short, longer, or of another version: refused, never read in part.
     let unsealed = Err(GpuError::ArtifactUnsealed { artifact: None });
@@ -252,7 +226,8 @@ fn reference_reads_the_table_form_of_the_writer() {
 }
 
 /// `reference_without_key_trusts_nothing` (amendment 67 line 9 (c)): without a key of the build no
-/// package is ever verified, and a key that is not one is no key.
+/// package is ever verified; a text that is not a key is no key, held once by the test
+/// `one_text_per_key` of `t3dd_gpu_words` (amendment 72 line 1).
 #[test]
 fn reference_without_key_trusts_nothing() {
     let table = table_of(&[(ContentHash::of(b"kernel"), &[])]);
@@ -260,18 +235,4 @@ fn reference_without_key_trusts_nothing() {
         verify_under(None, &table, &signed(&table)).map(|package| package.artifacts()),
         Err(GpuError::ArtifactUnsealed { artifact: None })
     );
-    assert!(key_of("").is_none());
-    assert!(key_of("not a key").is_none());
-    let mut upper = String::new();
-    for _ in 0..KEY_BYTES {
-        upper.push_str("AB");
-    }
-    assert!(
-        key_of(&upper).is_none(),
-        "one text per key: lowercase alone"
-    );
-    let mut written = [0_u8; KEY_BYTES * t3dd_base::HEX_DIGITS_PER_BYTE];
-    t3dd_base::write_hex(test_keys().pk.as_ref(), &mut written);
-    let text = core::str::from_utf8(&written).unwrap_or_default();
-    assert_eq!(key_of(text), Some(test_keys().pk));
 }

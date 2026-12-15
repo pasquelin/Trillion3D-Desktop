@@ -1,7 +1,8 @@
 //! The words of the fixed state of a pipeline that the layer describes and a boundary makes: how
-//! the vertices of a draw are put together, and how a target blends (`docs/design/gpu.md` §3.14,
-//! amendment 67 line 2). Written once, for the description of the layer (`t3dd_gpu`) and for the
-//! boundaries that turn each into its native value.
+//! the vertices of a draw are put together, how a target blends (`docs/design/gpu.md` §3.14,
+//! amendment 67 line 2), and how the tests of depth and of stencil compare and what a stencil
+//! does to its value (amendment 72 line 4). Written once, for the description of the layer
+//! (`t3dd_gpu`) and for the boundaries that turn each into its native value.
 
 /// How the vertices of a draw are put together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +77,50 @@ pub struct BlendState {
     pub color: BlendTerm,
     /// Of the alpha.
     pub alpha: BlendTerm,
+}
+
+/// How two values are compared: the new one on the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum CompareOp {
+    /// Never passes.
+    Never,
+    /// Less.
+    Less,
+    /// Equal.
+    Equal,
+    /// Less or equal.
+    LessEqual,
+    /// Greater.
+    Greater,
+    /// Not equal.
+    NotEqual,
+    /// Greater or equal.
+    GreaterEqual,
+    /// Always passes.
+    #[default]
+    Always,
+}
+
+/// What a stencil does to its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum StencilOp {
+    /// Keeps it.
+    #[default]
+    Keep,
+    /// Writes zero.
+    Zero,
+    /// Writes the reference.
+    Replace,
+    /// Adds one, up to its highest.
+    IncrementClamp,
+    /// Takes one, down to zero.
+    DecrementClamp,
+    /// Inverts its bits.
+    Invert,
+    /// Adds one, its highest wrapping to zero.
+    IncrementWrap,
+    /// Takes one, zero wrapping to its highest.
+    DecrementWrap,
 }
 
 /// Fixed (format): the bits of the channels a target of color writes: red, green, blue, alpha.
