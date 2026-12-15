@@ -70,7 +70,7 @@ pub fn report_of(names: &[String], refused: &[String]) -> BareGraphReport {
         .collect();
     BareGraphReport {
         passed: found.is_empty(),
-        packages: super::saturated(names.len()),
+        packages: t3dd_base::noise::saturated_u32(names.len()),
         found,
     }
 }

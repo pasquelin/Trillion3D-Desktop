@@ -340,8 +340,8 @@ pub fn run(
                 {
                     let _ = emitter.emit(crate::module::event_words(
                         shared.window(),
-                        resolved.mode.rank() as u64,
-                        resolved.reason.rank() as u64,
+                        u64::from(resolved.mode.byte()),
+                        u64::from(resolved.reason.byte()),
                     ));
                 }
             }
@@ -748,8 +748,8 @@ impl Capabilities {
     /// Writes what it counts for `present.status`.
     fn note(&self, shared: &OutputShared) {
         shared.note_capabilities(
-            u32::try_from(self.formats.len()).unwrap_or(u32::MAX),
-            u32::try_from(self.modes.len()).unwrap_or(u32::MAX),
+            t3dd_base::noise::saturated_u32(self.formats.len()),
+            t3dd_base::noise::saturated_u32(self.modes.len()),
         );
     }
 

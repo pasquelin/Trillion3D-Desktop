@@ -220,7 +220,7 @@ impl PumpCounts {
     pub(crate) fn last_read(&self) -> LastRead {
         let word = self.last_read.load(Ordering::Acquire);
         let field =
-            |shift: u32| u32::try_from((word >> shift) & LAST_READ_MOST).unwrap_or(u32::MAX);
+            |shift: u32| t3dd_base::noise::saturated_u32_of((word >> shift) & LAST_READ_MOST);
         LastRead {
             added: field(LAST_READ_ADDED),
             removed: field(LAST_READ_BITS),

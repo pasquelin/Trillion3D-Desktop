@@ -59,7 +59,7 @@ fn memory_delta(
 /// The cuts a pass placed now asks at its boundary: its uses of a resource whose last user
 /// placed meets it with a write on either side.
 fn cuts_asked(graph: &Graph, pass: u32, last_writes: &[Option<bool>]) -> u32 {
-    graph
+    let asked = graph
         .uses_of(pass)
         .iter()
         .filter(|used| {
@@ -69,9 +69,8 @@ fn cuts_asked(graph: &Graph, pass: u32, last_writes: &[Option<bool>]) -> u32 {
                 None => false,
             }
         })
-        .count()
-        .try_into()
-        .unwrap_or(u32::MAX)
+        .count();
+    t3dd_base::noise::saturated_u32(asked)
 }
 
 /// The order of the passes alive of `graph`, by `mode`.

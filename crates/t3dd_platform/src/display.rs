@@ -201,13 +201,12 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             Some(_) => {}
         }
     }
-    out.removed = u32::try_from(
+    out.removed = t3dd_base::noise::saturated_u32(
         before
             .iter()
             .filter(|kept| !after.iter().any(|display| display.key == kept.key))
             .count(),
-    )
-    .unwrap_or(u32::MAX);
+    );
     out.tells_lines = out.tells_lines || out.added > 0 || out.removed > 0;
     out
 }

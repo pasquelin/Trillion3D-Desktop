@@ -3285,8 +3285,9 @@ mod apple {
     /// The resendings an exit may have, fixed at its first sending: [`EXIT_RESEND_SPAN`] over
     /// [`EXIT_ANSWER_WAIT`], rounded down (four).
     fn resendings_allowed() -> u32 {
-        u32::try_from(EXIT_RESEND_SPAN.as_millis() / EXIT_ANSWER_WAIT.as_millis())
-            .unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32_of_u128(
+            EXIT_RESEND_SPAN.as_millis() / EXIT_ANSWER_WAIT.as_millis(),
+        )
     }
 
     /// What made a sending of the exit ([`Sent::by`]): the request, sent at once.

@@ -766,9 +766,7 @@ impl OutputImage {
                 .get(position)
                 .map_or(0, |words| words.load(Ordering::Relaxed));
             *count = if pass.max_units > 1 && words > 0 {
-                u32::try_from(words.div_ceil(target))
-                    .unwrap_or(u32::MAX)
-                    .clamp(1, pass.max_units)
+                t3dd_base::noise::saturated_u32_of(words.div_ceil(target)).clamp(1, pass.max_units)
             } else {
                 1
             };
@@ -885,7 +883,7 @@ impl OutputImage {
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));
         let share = |unit: u32| {
-            u32::try_from(items * u64::from(unit) / u64::from(units.max(1))).unwrap_or(u32::MAX)
+            t3dd_base::noise::saturated_u32_of(items * u64::from(unit) / u64::from(units.max(1)))
         };
         let recorded = pass.record.record(&mut ctx, share(unit)..share(unit + 1));
         OutputCounts::add(&self.counts.tokens_refused, u64::from(ctx.refused.get()));

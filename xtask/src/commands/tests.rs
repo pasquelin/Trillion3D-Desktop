@@ -1587,14 +1587,6 @@ fn every_right_word_of_the_shipped_synonyms_is_in_the_catalogue() -> Result<()> 
     Ok(())
 }
 
-/// A count past 32 bits is carried as the greatest a `u32` holds, never cut nor zeroed.
-#[test]
-fn a_count_past_32_bits_is_carried_as_the_greatest() {
-    assert_eq!(super::saturated(7_usize), 7);
-    assert_eq!(super::saturated(u64::MAX), u32::MAX);
-    assert_eq!(super::saturated(u128::from(u32::MAX) + 1), u32::MAX);
-}
-
 /// The table of the commands of the manual names every command of the tool once, and no other:
 /// a command added, removed or renamed without the manual fails.
 #[test]

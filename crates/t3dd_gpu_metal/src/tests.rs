@@ -1297,9 +1297,9 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     // Counted on the time the maker really waited: a machine that runs it late makes it turn
     // fewer times, never more.
     let waited = at.saturating_duration_since(started);
-    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
-        .unwrap_or(u32::MAX)
-        .saturating_add(2);
+    let most =
+        t3dd_base::noise::saturated_u32_of_u128(waited.as_micros() / slice.as_micros().max(1))
+            .saturating_add(2);
     assert!(
         turns <= most,
         "the wait turns {turns} times in {waited:?}, at most {most}"

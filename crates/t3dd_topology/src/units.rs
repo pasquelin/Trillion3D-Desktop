@@ -53,7 +53,7 @@ impl UnitSet {
     /// How many units the set holds.
     pub fn len(&self) -> u32 {
         // At most the 65 536 values of a `u16`: always within a `u32`.
-        u32::try_from(self.0.len()).unwrap_or(u32::MAX)
+        t3dd_base::noise::saturated_u32(self.0.len())
     }
 
     /// Whether the set holds no unit.

@@ -1863,7 +1863,7 @@ fn a_reserve_past_the_tracks_limit_is_refused() {
             OutputRedraw::WhileAwake,
             start,
         );
-        let limit = u32::try_from(FrameSettings::default().tracks_limit).unwrap_or(u32::MAX);
+        let limit = t3dd_base::noise::saturated_u32(FrameSettings::default().tracks_limit);
         let mut past = deposit(
             &rig,
             output,

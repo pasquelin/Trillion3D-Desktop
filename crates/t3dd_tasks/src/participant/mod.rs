@@ -1690,7 +1690,7 @@ mod class_tests {
         );
         assert_eq!(
             crate::diagnostics::status_of(&scheduler).threads_class_refused,
-            u32::try_from(refused.len()).unwrap_or(u32::MAX),
+            t3dd_base::noise::saturated_u32(refused.len()),
             "`task.status` counts the threads refused"
         );
         // Another class asked, refused to both workers of frame: told for each.

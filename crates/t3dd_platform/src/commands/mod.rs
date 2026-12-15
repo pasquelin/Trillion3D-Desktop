@@ -283,7 +283,7 @@ mod set {
                 .request_changes(id, &changes)
                 .map_err(refused)?;
             Ok::<WindowSetResult, CommandError>(WindowSetResult {
-                asked: u32::try_from(changes.len()).unwrap_or(u32::MAX),
+                asked: t3dd_base::noise::saturated_u32(changes.len()),
                 applied: SetValues::of(&changes, None),
                 before,
             })

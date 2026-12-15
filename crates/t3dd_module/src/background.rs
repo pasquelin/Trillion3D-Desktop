@@ -461,7 +461,7 @@ impl<K: ShelfKit> Shelf<K> {
     /// A shelf of `capacity` cases, each free.
     pub(crate) fn new(capacity: NonZeroUsize) -> Self {
         let free = K::Queue::with_capacity(capacity);
-        let count = u32::try_from(capacity.get()).unwrap_or(u32::MAX);
+        let count = t3dd_base::noise::saturated_u32(capacity.get());
         for case in 0..count {
             // Made with the room of every case.
             let _ = free.push(case);
