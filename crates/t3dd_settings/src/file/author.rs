@@ -24,8 +24,8 @@ use crate::file::player::{TOO_NEW, source_of, source_refusal};
 use crate::file::text::FLOAT_64_BITS;
 use crate::file::toml_text::{toml_float, toml_value};
 use crate::file::{
-    AUTO, EXACT_FLOAT_INTEGER, FORMAT, FormatCheck, LineIndex, SELECT, SettingsFileError, VALUES,
-    check_format, exact_fact_integer, newer_format_in, unknown_name_message,
+    AUTO, FORMAT, FormatCheck, LineIndex, SELECT, SettingsFileError, VALUES, check_format,
+    exact_fact_integer, newer_format_in, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
@@ -33,6 +33,7 @@ use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
     FileOrigin, InlineWriting, KeptEntry, ParsedSettingsFile, ProfileDef,
 };
+use crate::value::EXACT_FLOAT_INTEGER;
 use crate::value::SettingValue;
 
 /// The key of the identifier of the format.
