@@ -4,6 +4,10 @@
 //! the rows its groups cover checked in a set the world keeps; a batch holding handles reserved
 //! for rows not applied is not emptied.
 
+#[path = "common/rounds.rs"]
+mod rounds;
+
+use rounds::{MEASURED, WARM};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key, types_of};
 use t3dd_ecs::{
@@ -50,13 +54,6 @@ struct Follows;
 /// The types of the tests.
 static REUSED: t3dd_ecs::ComponentSet =
     component_set!(reused: Count, Mark, Tally, Spot, Note, Follows);
-
-/// Fixed (test): the rounds played before a measure, for the lists of the world and of the
-/// batch, and the rings of its structure log, to make their room.
-const WARM: u32 = 32_768;
-
-/// Fixed (test): the rounds measured.
-const MEASURED: u32 = 256;
 
 /// Fixed (test): the rows of each section of the batch of a round: a few shots of a step.
 const SHOTS: u32 = 8;

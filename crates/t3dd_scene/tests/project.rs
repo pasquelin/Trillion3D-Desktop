@@ -506,6 +506,20 @@ fn project(
     settle(world, service, AMPLE)
 }
 
+/// A world with the room projected for editing, its box deferred, and the service that
+/// prepared it.
+fn deferred_room_opened() -> Outcome<(World, Inline)> {
+    let mut world = world()?;
+    let service = Inline::new()?;
+    project(
+        &mut world,
+        &deferred_room(),
+        options(ProjectionMode::Edit),
+        &service,
+    )?;
+    Ok((world, service))
+}
+
 fn crate_key(world: &World) -> Outcome<ComponentKey> {
     Ok(world.types().key_of::<Crate>().ok_or("test.crate")?)
 }
@@ -1036,14 +1050,7 @@ fn every_end_is_said() -> Outcome {
 
 #[test]
 fn add_then_cancel_leaves_nothing() -> Outcome {
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     let before = world.fingerprint(FingerprintForm::Layout)?;
     // Cancelled while the job of the background prepares it, then once its handles are
     // being reserved: nothing made, nothing reserved, and the objects stay deferred.
@@ -1216,14 +1223,7 @@ fn a_fault_of_the_world_while_applying_is_said_and_leaves_nothing() -> Outcome {
 fn a_failed_preparation_frees_the_track() -> Outcome {
     // The preparation of a partial projection stops before its end: the node hears it, says
     // the fault, and the next work of the track starts.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     service.stop_prepare.store(true, Ordering::Release);
     deposit(
         &mut world,
@@ -1251,14 +1251,7 @@ fn a_whole_projection_never_answers_an_addition() -> Outcome {
     // A whole projection of the document arrives while an addition to it waits for its
     // preparation: it waits its turn, and is refused once the addition is done; each end is
     // said once, and no entity is made twice.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     deposit(
         &mut world,
         TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
@@ -1309,14 +1302,7 @@ fn add(world: &mut World, service: &Inline, objects: &[StableId]) -> Outcome {
 fn an_object_projected_before_its_parent_goes_with_it() -> Outcome {
     // The floor taken out, the box asked on its own waits in the map for its parent; the
     // floor asked again adopts it, and the box goes when the floor goes.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     remove(&mut world, &service, &[id(0x10)])?;
     assert!(world.find_stable(id(0x10)).is_none());
     add(&mut world, &service, &[id(0x11)])?;
@@ -1536,14 +1522,7 @@ fn a_mark_asked_again_links_its_children_across_passages() -> Outcome {
 fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
     // An addition and its cancellation deposited together: the cancellation is said, no job
     // of the background is launched, nothing is reserved.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     let number = deposit(
         &mut world,
         TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
@@ -1562,14 +1541,7 @@ fn a_work_cancelled_before_it_begins_launches_nothing() -> Outcome {
 fn an_addition_after_a_rekeying_takes_the_new_types() -> Outcome {
     // The world takes a module more after the document is open: the objects asked then are
     // planned under the types of the day.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     let types = types_of(&[&RENDER_TYPES, &LINK_TYPES])?;
     world.rekey(&types)?;
     add(&mut world, &service, &[id(0x11)])?;
@@ -1583,14 +1555,7 @@ fn an_addition_after_a_rekeying_takes_the_new_types() -> Outcome {
 fn a_cancellation_names_its_work() -> Outcome {
     // An addition waits for its preparation; a whole projection of the same document comes,
     // and its cancellation: the addition is not the work cancelled, and ends.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     deposit(
         &mut world,
         TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
@@ -1619,14 +1584,7 @@ fn a_cancellation_names_its_work() -> Outcome {
 #[test]
 fn a_part_added_goes_with_its_parent() -> Outcome {
     // The box, projected on demand under the floor, goes when the floor goes.
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     deposit(
         &mut world,
         TrackWork::Add(Box::new(add_request(&[id(0x11)]))),
@@ -1651,14 +1609,7 @@ fn a_part_added_goes_with_its_parent() -> Outcome {
 
 #[test]
 fn an_addition_of_nothing_is_refused() -> Outcome {
-    let mut world = world()?;
-    let service = Inline::new()?;
-    project(
-        &mut world,
-        &deferred_room(),
-        options(ProjectionMode::Edit),
-        &service,
-    )?;
+    let (mut world, service) = deferred_room_opened()?;
     deposit(&mut world, TrackWork::Add(Box::new(add_request(&[]))))?;
     settle(&mut world, &service, AMPLE)?;
     let codes: Vec<_> = service

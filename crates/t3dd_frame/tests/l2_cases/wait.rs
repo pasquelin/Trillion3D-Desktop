@@ -14,6 +14,17 @@ use t3dd_tasks::Scheduler;
 
 use crate::l2_common::{MS, config, wait_for, wakes, within};
 
+/// A scheduler of one worker on a machine of two cores.
+fn one_worker() -> Scheduler {
+    match Scheduler::start(
+        &config(1, None),
+        &t3dd_topology::test_support::one_level_machine(2),
+    ) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("{error}"),
+    }
+}
+
 /// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
 fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
     let slice = FrameSettings::default().helper_slice();
@@ -41,13 +52,7 @@ const WAKES: u32 = 200;
 #[test]
 fn helper_sleep_waiter_refuses_no_helper() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let slice = FrameSettings::default().helper_slice();
         let Err(error) = HelperSleepWaiter::new(&scheduler, 0, slice, wakes(16)) else {
             panic!("a wait with no helper is refused");
@@ -63,13 +68,7 @@ fn helper_sleep_waiter_refuses_no_helper() {
 #[test]
 fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let slices = FrameWaitSettings::HELPER_SLICE_MS_RANGE;
         let shortest = NanoDuration(u64::from(*slices.start()) * NS_PER_MS);
         let under = NanoDuration(shortest.0 - 1);
@@ -106,13 +105,7 @@ fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
 #[test]
 fn waiter_precision_is_reported() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         let window = usize::try_from(WAKES).unwrap_or(usize::MAX);
         let mut waiter = ParkWaiter::new(clock, NanoDuration(0), wakes(window));
@@ -144,13 +137,7 @@ fn waiter_precision_is_reported() {
 #[test]
 fn a_deadline_already_past_measures_nothing() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         let park = ParkWaiter::new(clock, NanoDuration(0), wakes(16));
         let helper = helpers(&scheduler, 2, 16);
@@ -176,13 +163,7 @@ fn a_deadline_already_past_measures_nothing() {
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn helper_sleep_waiter_wakes_early_and_on_time() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         let mut waiter = helpers(&scheduler, 2, 64);
         assert_eq!(waiter.precision().method, WaitMethod::HelperSleep);
@@ -226,13 +207,7 @@ fn helper_sleep_waiter_wakes_early_and_on_time() {
 #[test]
 fn wake_before_wait_returns_at_once() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         let helper = helpers(&scheduler, 2, 16);
         let waiters: [Box<dyn ConductorWaiter>; 2] = [
@@ -267,13 +242,7 @@ const WAITS_AFTER_STOP: usize = 20;
 fn a_wait_after_the_stop_keeps_its_deadline() {
     // `within` runs the conductor's thread apart and fails the test if a wait never returns.
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         for _ in 0..WAITS_AFTER_STOP {
             let mut waiter = helpers(&scheduler, 2, 16);
@@ -295,13 +264,7 @@ fn a_wait_after_the_stop_keeps_its_deadline() {
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         // One helper, whose slices are long: once busy, it stays so a while.
         let slice = NanoDuration(1_000 * MS);
@@ -355,13 +318,7 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn sliced_helpers_keep_time_and_end_within_a_slice() {
     within(|| {
-        let scheduler = match Scheduler::start(
-            &config(1, None),
-            &t3dd_topology::test_support::one_level_machine(2),
-        ) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("{error}"),
-        };
+        let scheduler = one_worker();
         let clock = scheduler.clock();
         let slice = NanoDuration(20 * MS);
         let mut waiter = match HelperSleepWaiter::with_sleep(

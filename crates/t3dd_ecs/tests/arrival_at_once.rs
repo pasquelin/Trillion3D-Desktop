@@ -5,6 +5,10 @@
 //! creation, an insertion with a companion) and by a creation batch. Taken again, the same
 //! passage makes no archetype and, once warm, allocates nothing.
 
+#[path = "common/rounds.rs"]
+mod rounds;
+
+use rounds::{MEASURED, WARM};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key};
 use t3dd_ecs::{
@@ -56,13 +60,6 @@ struct Follows;
 /// The types of the tests.
 static ARRIVAL: t3dd_ecs::ComponentSet =
     component_set!(arrival: Count, Mark, Tally, Flag, Spot, Note, Follows);
-
-/// Fixed (test): the rounds played before a measure, for the lists of the world and the rings
-/// of its structure log to make their room.
-const WARM: u32 = 32_768;
-
-/// Fixed (test): the rounds measured.
-const MEASURED: u32 = 256;
 
 /// A world of the types of the tests, its structure log at the floor of `ecs.log.max_bytes`:
 /// its two rings reach their bound within the warm rounds and stop growing (docs/design/ecs.md
