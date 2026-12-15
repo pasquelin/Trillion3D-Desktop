@@ -134,15 +134,27 @@ struct Reading<'a> {
     drained_late: bool,
 }
 
+/// Raises the mark of a reading thread that leaves when it is dropped: at the end of its loop, or
+/// as a panic unwinds it, before its end of the pair, a parameter of the loop, is closed.
+struct LeftOnExit<'a>(&'a AtomicBool);
+
+impl Drop for LeftOnExit<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 /// The loop of the reading thread, until the word `CLOSE`, or the end of the pair (the thread of
-/// the transport gone); `left` raised as it leaves, before its end of the pair is closed and
-/// before anything it tells after.
+/// the transport gone); `left` raised as it leaves, by its end or by a panic, before its end of the
+/// pair is closed and before anything it tells after.
 fn read_until_closed(
     pair: UnixStream,
     stream: &SharedStream,
     stops: &Sender<Stop>,
     left: &AtomicBool,
 ) {
+    // Dropped before `pair`, a parameter, which a panic drops after every local.
+    let leaving = LeftOnExit(left);
     let line_bytes = stream.locked().line_bytes;
     let mut reading = Reading {
         stream,
@@ -160,7 +172,7 @@ fn read_until_closed(
             break;
         }
     }
-    left.store(true, Ordering::Release);
+    drop(leaving);
     drop(pair);
     #[cfg(test)]
     if reading.drained_late {
