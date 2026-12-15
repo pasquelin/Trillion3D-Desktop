@@ -337,7 +337,7 @@ fn write_panic_stacks(scheduler: &Scheduler) -> bool {
             for line in kept.stack.to_string().lines() {
                 t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     "the stack of the panic caught by the worker {} of the family {}: {}",
                     kept.place,
                     crate::diagnostics::family_name(kept.family),
@@ -366,7 +366,7 @@ fn write_stack(node: &str, stack: &Backtrace) {
     for line in stack.to_string().lines() {
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the stack of the panic of the node `{}`: {}",
             node,
             line

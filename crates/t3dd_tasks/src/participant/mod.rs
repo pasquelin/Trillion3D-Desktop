@@ -1395,7 +1395,7 @@ pub(crate) fn take_class_said(
         );
         t3dd_journal::journal!(
             warn,
-            "task",
+            crate::CHANNEL,
             "the class {} asked for a thread of the scheduler was not taken ({}), the thread in place {} of `task.thread.list`: it goes on with what the system took; said once for this class, `task.status` counts the threads refused",
             class.name(),
             refusal.map_or("", ClassRefusal::name),
@@ -1705,7 +1705,9 @@ mod class_tests {
         assert!(
             until(|| {
                 t3dd_journal::test_support::settle();
-                t3dd_journal::test_support::count_after(journal_after, Some("task"), &line).0 > 0
+                t3dd_journal::test_support::count_after(journal_after, Some(crate::CHANNEL), &line)
+                    .0
+                    > 0
             }),
             "the journal said the raise refused, with its reason and its thread"
         );
