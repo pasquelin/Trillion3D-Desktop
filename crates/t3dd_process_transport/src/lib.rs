@@ -14,23 +14,33 @@
 //! - **The settings are read again at each call**, through `LaunchSource`; the crate declares
 //!   none, and publishes their bounds, written once.
 //!
-//! Without the option `provider` (on by default), only the wait without reaping is built, which
-//! the tooling takes under Unix: `wait_for_end_unreaped`.
+//! The option `runs` adds the one-shot launches of a program (`ToolRuns`, amendment 90, point 8):
+//! a compiler of shaders, a program launched in the foreground; over the same tree and wait, each
+//! launch returns at once, its whole tree stopped at its deadline, at its cancel, at the end of its
+//! leader and with its owner, its end seen by one thread for every end.
+//!
+//! Without an option, only the wait without reaping (`wait_for_end_unreaped`, under Unix) and the
+//! search of a program in the path (`programs_on_path`, amendment 90, point 11) are built, which
+//! the tooling takes.
 //!
 //! A crate of the tools (`kind = "tool"`): no game links it.
 
-#[cfg(feature = "provider")]
+#[cfg(any(feature = "provider", all(feature = "runs", any(unix, windows))))]
 mod bounds;
 #[cfg(feature = "provider")]
 mod stream;
 #[cfg(feature = "provider")]
 mod transport;
-#[cfg(feature = "provider")]
+#[cfg(any(feature = "provider", all(unix, feature = "runs")))]
 mod tree;
 #[cfg(any(unix, all(windows, feature = "provider")))]
 mod wait;
 
-#[cfg(all(test, feature = "provider"))]
+mod path_search;
+#[cfg(all(feature = "runs", any(unix, windows)))]
+mod runs;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(feature = "provider")]
@@ -38,6 +48,13 @@ pub use bounds::{
     CALL_WAIT_MS_LEAST, CALL_WAIT_MS_MOST, ERROR_TAIL_BYTES_LEAST, ERROR_TAIL_BYTES_MOST,
     EVENT_LINE_BYTES_LEAST, EVENT_LINE_BYTES_MOST, LONGEST_CALL_WAIT, QUEUE_CAPACITY_LEAST,
     QUEUE_CAPACITY_MOST, STOPPED_LOOK_MS_LEAST, STOPPED_LOOK_MS_MOST,
+};
+#[cfg(all(feature = "runs", any(unix, windows)))]
+pub use bounds::{RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST};
+pub use path_search::programs_on_path;
+#[cfg(all(feature = "runs", any(unix, windows)))]
+pub use runs::{
+    RunDeadline, RunOutputs, StopAsk, ToolLaunch, ToolRunEnd, ToolRunId, ToolRunRefused, ToolRuns,
 };
 #[cfg(feature = "provider")]
 pub use transport::{

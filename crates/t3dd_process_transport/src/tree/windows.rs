@@ -6,9 +6,7 @@ use std::any::Any;
 use std::io;
 use std::process::{Command, ExitStatus};
 
-use process_wrap::std::{
-    ChildWrapper, CommandWrap, JobObject, JobObjectChild, JobObjectHandle, KillOnDrop,
-};
+use process_wrap::std::{CommandWrap, JobObject, JobObjectChild, JobObjectHandle, KillOnDrop};
 
 use super::Launched;
 

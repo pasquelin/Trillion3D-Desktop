@@ -2505,8 +2505,10 @@ version = "11.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a09c5e166b18572c1a5a18ba88b6626bb6c869fb63f1f20da7246b173e9e140"
 dependencies = [
+ "futures",
  "indexmap",
  "nix",
+ "tokio",
  "windows 0.101.0",
 ]
 
@@ -3799,10 +3801,13 @@ version = "0.0.0"
 dependencies = [
  "process-wrap",
  "rustix 1.1.6",
+ "signal-hook",
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_command",
  "t3dd_journal",
+ "t3dd_unix_signal_disposition",
+ "tokio",
 ]
 
 [[package]]
@@ -4140,6 +4145,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
