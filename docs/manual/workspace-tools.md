@@ -782,13 +782,14 @@ the registry only, downloads no package and writes nothing; offline first, then 
 with the network if that fails, since offline Cargo only knows what it already holds. A lock
 that no longer matches its manifests, as when a crate of the engine a bench builds gains a
 dependency, fails its project, with the command that writes it again from the root:
-`cargo update --workspace --offline --manifest-path bench/<project>/Cargo.toml`, which adds
-only what is missing, at the versions your cache holds, those of the lock of the workspace,
-and keeps every other version; if it fails, for a package not yet in the cache, the same
-command without `--offline`, which may take a newer version than the workspace's. When the
-reading with the network fails for another reason, as without a network, while the offline
-reading finds the lock stale, the failure is said first, then the lock as perhaps stale, with
-the command: an incomplete cache can make a fresh lock look stale offline. A project without
+`cargo update --workspace --offline --manifest-path bench/<project>/Cargo.toml`. Offline,
+Cargo takes the highest compatible version your cache holds, and may change an entry already
+locked whose package the cache lacks: check with `git diff` on that lock that only the
+missing entries changed. If another changed, or if the command fails, run it again without
+`--offline`. When the reading with the network fails for another reason, as without a
+network, while the offline reading finds the lock stale, the lock is said perhaps stale, with
+the command, then the errors of the reading with the network: an incomplete cache can make a
+fresh lock look stale offline. A project without
 its link to the maths library of Trillion3D is reported not verified, as in the whole check.
 It needs no `cargo-deny`, and it is the default step `bench-locks` of `tools/check.sh` and of
 the CI.

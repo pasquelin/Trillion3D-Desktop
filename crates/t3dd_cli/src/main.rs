@@ -7,7 +7,7 @@ use std::process::ExitCode;
 // surface gives (`t3dd_command::grammar::TOOL_NAME`): a manifest that renames one without the
 // other does not compile.
 t3dd_base::named_below! {
-    env!("CARGO_BIN_NAME") => t3dd_command::grammar::TOOL_NAME,
+    t3dd_command::grammar::TOOL_NAME => env!("CARGO_BIN_NAME"),
 }
 
 fn main() -> ExitCode {
