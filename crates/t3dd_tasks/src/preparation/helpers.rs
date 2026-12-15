@@ -375,9 +375,9 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
 
 /// A helper of a set renewed while its rule still applies asks the new set as it leaves — by its
 /// ordinary way or before it made anything —: its place free now, the new set born in it
-/// (amendment 76 point 7), by a task of service, never on this thread (amendment 81 point 1).
-/// Not in a stop.
-fn born_again(shared: &Shared, start: &HelperStart) {
+/// (amendment 76 point 7), by a task of service, never on this thread — on it only without a
+/// worker of service (amendment 81 point 1). Not in a stop.
+fn born_again(shared: &Arc<Shared>, start: &HelperStart) {
     if !shared.stopping.load(Ordering::Acquire) && leaves(shared, start) {
         super::ask_birth_after_leave(shared);
     }

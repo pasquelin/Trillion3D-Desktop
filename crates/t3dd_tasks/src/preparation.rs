@@ -336,6 +336,9 @@ pub(crate) struct PreparationState {
     this: std::sync::OnceLock<Weak<Shared>>,
     /// A birth of the set of the rule asked and not posted yet (`ask_birth`).
     birth_due: AtomicBool,
+    /// A `BIRTH` posted and not begun: the helpers of a renewed set that leave meanwhile post no
+    /// other (amendment 81 point 1).
+    birth_posted: AtomicBool,
     /// Tests only: every post of `BIRTH` refused, as by a full reserve.
     #[cfg(test)]
     pub(crate) refuse_births: AtomicBool,
@@ -414,6 +417,7 @@ impl PreparationState {
             sampler: Mutex::new(None),
             this: std::sync::OnceLock::new(),
             birth_due: AtomicBool::new(false),
+            birth_posted: AtomicBool::new(false),
             #[cfg(test)]
             refuse_births: AtomicBool::new(false),
             #[cfg(test)]
@@ -917,7 +921,34 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
         return;
     }
     let woken = helpers::wake_one(shared);
-    if woken.is_none_or(|set| left > 1 || helpers_below_service(shared, set)) {
+    // A helper below the service woken while no run of a frame band is open: a sleeper of service
+    // beside it, since no end of a run would look (amendment 81 point 2). While one is open, the
+    // end of the last run looks (`preparation_at_run_end`): one wake per pass at most, never per
+    // post, and no step of service beside the image.
+    if woken.is_none_or(|set| {
+        left > 1
+            || (shared.runs_open.load(Ordering::SeqCst) == 0 && helpers_below_service(shared, set))
+    }) {
+        wake_service_for_shelf(shared);
+    }
+}
+
+/// The close of the last run of a frame band: a step of preparation left on the shelf while the
+/// helpers allowed run below the service wakes a sleeper of service, so that no step waits for a
+/// helper the system keeps off the cores more than one pass (amendment 81 point 2). Called after
+/// the barrier of the close; one look at the shelves when they are empty.
+#[inline]
+pub(crate) fn preparation_at_run_end(shared: &Shared) {
+    if shared.globals.is_empty(Shelf::Preparation)
+        && shared.globals.is_empty(Shelf::PreparationWaited)
+    {
+        return;
+    }
+    let state = &shared.preparation;
+    if let Some(set) = state.rule()
+        && state.allowed(set) > 0
+        && helpers_below_service(shared, set)
+    {
         wake_service_for_shelf(shared);
     }
 }
@@ -930,10 +961,11 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
 /// bound, while the worker of service sleeps. Two loads.
 fn helpers_below_service(shared: &Shared, set: HelperSet) -> bool {
     let service = shared.tunables.class_of(Family::Service).priority();
-    shared
-        .preparation
-        .class_of(set)
-        .map_or(set == HelperSet::InPlay, |class| class.priority() < service)
+    // The class of play left to its rule is the lowest: below a service above the lowest only.
+    shared.preparation.class_of(set).map_or(
+        set == HelperSet::InPlay && service > ThreadClass::Idle.priority(),
+        |class| class.priority() < service,
+    )
 }
 
 /// Whether a waited worker takes the shelf of preparation now: while the steps a person waits for
@@ -1037,6 +1069,13 @@ static BIRTH: crate::fixed::TaskKind = crate::fixed::TaskKind {
 
 /// The body of `BIRTH`: the set the rule applies to born, on a thread of service.
 fn birth_task(ctx: &crate::participant::TaskContext<'_>, _payload: crate::fixed::TaskPayload) {
+    // Begun: a helper that leaves from now on posts again, its place perhaps passed over below.
+    // A barrier between, as the helper has between its place given back and its look.
+    ctx.shared
+        .preparation
+        .birth_posted
+        .store(false, Ordering::SeqCst);
+    fence(Ordering::SeqCst);
     if let Some(shared) = ctx.shared.preparation.this.get().and_then(Weak::upgrade) {
         born_and_refreshed(&shared);
     }
@@ -1054,7 +1093,9 @@ fn ask_birth(shared: &Shared) {
         state.birth_due.store(false, Ordering::Release);
         return;
     };
-    if state.sets[set.rank()].alive() > 0 || shared.preparation_inputs().born_size(set) == 0 {
+    // A place missing, not a helper alive: a set renewed half born again keeps its ask
+    // (amendment 81 point 1).
+    if state.sets[set.rank()].alive() >= shared.preparation_inputs().born_size(set) {
         state.birth_due.store(false, Ordering::Release);
         return;
     }
@@ -1069,11 +1110,13 @@ fn ask_birth(shared: &Shared) {
 /// not leave for a higher class without a privilege ([sched(7)]) —, and the birth would wait for
 /// the lowest class to be given a core: on a loaded machine, as long as the system keeps it off.
 /// The workers of service run at a class never below that of a set (amendment 72 point 4 (b)).
-/// Asked even while helpers of the old set live — each one that leaves frees its own place —;
-/// refused or without a worker of service, the ask is kept, as `ask_birth`'s.
+/// Asked even while helpers of the old set live — each one that leaves frees its own place —, one
+/// `BIRTH` at a time; refused, the ask is kept, as `ask_birth`'s. Without a worker of service, the
+/// helper makes the set itself, as before: nobody runs above it then, and the set would never be
+/// born again (amendment 76 point 7 kept).
 ///
 /// [sched(7)]: https://man7.org/linux/man-pages/man7/sched.7.html
-pub(super) fn ask_birth_after_leave(shared: &Shared) {
+pub(super) fn ask_birth_after_leave(shared: &Arc<Shared>) {
     let state = &shared.preparation;
     let Some(set) = state.rule() else {
         return;
@@ -1081,6 +1124,12 @@ pub(super) fn ask_birth_after_leave(shared: &Shared) {
     if shared.preparation_inputs().born_size(set) == 0 {
         return;
     }
+    if shared.family_size(Family::Service) == 0 {
+        born_and_refreshed(shared);
+        return;
+    }
+    // Its place given back, a barrier, then the look at the mark of a birth posted.
+    fence(Ordering::SeqCst);
     if !post_birth(shared) {
         state.birth_due.store(true, Ordering::Release);
     }
@@ -1096,18 +1145,29 @@ fn post_birth(shared: &Shared) -> bool {
     if shared.preparation.refuse_births.load(Ordering::Acquire) {
         return false;
     }
+    // One `BIRTH` posted and not begun answers every ask: it makes every place free at its start.
+    if shared.preparation.birth_posted.swap(true, Ordering::SeqCst) {
+        return true;
+    }
     #[cfg(test)]
     shared
         .preparation
         .births_posted
         .fetch_add(1, Ordering::AcqRel);
-    crate::participant::post_fixed_outside(
+    let posted = crate::participant::post_fixed_outside(
         shared,
         &BIRTH,
         crate::fixed::TaskPayload::default(),
         crate::queue::Band::Service,
     )
-    .is_ok()
+    .is_ok();
+    if !posted {
+        shared
+            .preparation
+            .birth_posted
+            .store(false, Ordering::SeqCst);
+    }
+    posted
 }
 
 /// The close of the last run of a frame band: a birth asked and never posted is asked again.
@@ -1714,6 +1774,245 @@ mod tests {
             "the step waited for a helper held off the cores"
         );
         drop(held);
+        window.close();
+    }
+
+    /// How long a test looks that a step deferred to the end of a run did not run meanwhile: a
+    /// worker of service woken at the post takes it well within it.
+    const DEFERRED_LOOK: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// The threads of the helpers of `set` now, read from their places.
+    fn helper_threads(shared: &Shared, set: HelperSet) -> Vec<std::thread::ThreadId> {
+        shared
+            .preparation
+            .places_of(set)
+            .filter_map(|place| {
+                crate::participant::read_cell(&shared.slots[place].thread, |thread| {
+                    thread.as_ref().map(std::thread::Thread::id)
+                })
+            })
+            .collect()
+    }
+
+    /// A step posted while a run of a frame band is open does not wake the service beside a helper
+    /// below it: the end of the last run does, once (amendment 81 point 2). Fault planted: without
+    /// the look at the end of the run, the step waited as long as the helper was held.
+    #[test]
+    fn a_step_posted_during_a_run_is_given_the_service_at_its_end() {
+        let mut config = crate::SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Standard);
+        config.preparation.helper_class = Some(ThreadClass::Economy);
+        let scheduler = started_as(&config);
+        let shared = &scheduler.shared;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until_asleep(
+            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
+        ));
+        let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
+        shared.runs_open.fetch_add(1, Ordering::SeqCst);
+        let ran = post_step(&scheduler, t3dd_command::JobPriority::Background);
+        std::thread::sleep(DEFERRED_LOOK);
+        assert!(
+            !ran.load(Ordering::Acquire),
+            "the post woke the service during a run"
+        );
+        crate::participant::close_frame_run(shared);
+        assert!(
+            crate::participant::until(|| ran.load(Ordering::Acquire)),
+            "the end of the run gave the step no worker of service"
+        );
+        drop(held);
+        window.close();
+    }
+
+    /// The class of play left to its rule is the lowest: never below a service at the lowest
+    /// itself (amendment 81 point 2). Fault planted: every service judged above it.
+    #[test]
+    fn helpers_are_never_below_a_service_at_the_lowest() {
+        for (service, below) in [(ThreadClass::Idle, false), (ThreadClass::Economy, true)] {
+            let mut config = crate::SchedulerConfig::for_tests(1, 1);
+            config.service_class = Some(service);
+            let scheduler = started_as(&config);
+            let shared = &scheduler.shared;
+            assert_eq!(shared.tunables.class_of(Family::Service), service);
+            assert_eq!(
+                helpers_below_service(shared, HelperSet::InPlay),
+                below,
+                "{service:?}"
+            );
+        }
+    }
+
+    /// A birth kept while a place misses is asked again at the end of a run, though new helpers
+    /// live already (amendment 81 point 1). Fault planted before it: a helper alive dropped the
+    /// ask, the set left short of a helper.
+    #[test]
+    fn a_kept_birth_is_asked_while_a_place_misses() {
+        let scheduler = started(InPlayMode::Off);
+        let shared = &scheduler.shared;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        assert!(until_asleep(set));
+        let refused = t3dd_base::test_support::Lift::holding(&shared.preparation.refuse_births);
+        set.renew();
+        helpers::wake_set(shared, HelperSet::LoadingScreen);
+        assert!(crate::participant::until(
+            || set.alive() == 0 && shared.preparation.birth_due.load(Ordering::Acquire)
+        ));
+        // Two of the three born again by births taken; the last ask refused, kept.
+        helpers::spawn_helpers_of(shared, HelperSet::LoadingScreen, 2);
+        assert!(crate::participant::until(|| set.alive() == 2));
+        drop(refused);
+        birth_at_run_end(shared);
+        assert!(
+            crate::participant::until(|| set.alive() == 3),
+            "the kept ask was dropped"
+        );
+        window.close();
+    }
+
+    /// Without a worker of service, a set renewed is still born again: the helper that leaves
+    /// makes it, nobody running above it (amendment 81 point 1, amendment 76 point 7). Fault
+    /// planted: the ask kept for a worker of service that never comes.
+    #[test]
+    fn a_renewed_set_without_service_is_born_again() {
+        let scheduler = started_as(&crate::SchedulerConfig::for_tests(1, 0));
+        let shared = &scheduler.shared;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        let size = shared
+            .preparation_inputs()
+            .born_size(HelperSet::LoadingScreen);
+        assert!(size > 0);
+        assert!(crate::participant::until(|| set.births()
+            == u64::from(size)
+            && set.alive() == size));
+        set.renew();
+        helpers::wake_set(shared, HelperSet::LoadingScreen);
+        assert!(
+            crate::participant::until(|| set.births() >= 2 * u64::from(size) && set.alive() == size),
+            "the set was never born again"
+        );
+        window.close();
+    }
+
+    /// A set of the lowest class renewed to a higher one: its old helpers held off the cores as
+    /// a loaded machine would, then let go, the new helpers take the class asked and are born off
+    /// the old ones (amendment 81 point 1). The classes are answered by the test, not posed on the
+    /// threads. Fault planted: the helper that left made the new set itself.
+    #[test]
+    fn a_lowest_set_renewed_takes_its_class_off_its_old_helpers() {
+        let mut config = crate::SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Economy);
+        config.preparation.helper_class = Some(ThreadClass::Idle);
+        let topology = t3dd_topology::test_support::one_level_machine(4);
+        let scheduler = started_as(&config);
+        let shared = &scheduler.shared;
+        // Every class taken as asked, none posed on a thread.
+        let every = ThreadClass::ALL
+            .into_iter()
+            .map(ThreadClass::priority)
+            .max()
+            .map_or(0, |most| most + 1);
+        shared
+            .class_test
+            .refuse_above
+            .store(every, Ordering::Release);
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        assert!(until_asleep(set));
+        let old = helper_threads(shared, HelperSet::LoadingScreen);
+        assert_eq!(old.len(), 3);
+        let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
+        config.preparation.helper_class = Some(ThreadClass::Economy);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        assert_eq!(set.births(), 3, "a set born again under helpers held");
+        drop(held);
+        let listed = || {
+            scheduler
+                .thread_list()
+                .into_iter()
+                .filter(|record| {
+                    record.kind == crate::ThreadKind::Preparation(HelperSet::LoadingScreen)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            crate::participant::until(|| {
+                let records = listed();
+                set.births() >= 6
+                    && set.alive() == 3
+                    && records.len() == 3
+                    && records
+                        .iter()
+                        .all(|record| record.requested == ThreadClass::Economy)
+            }),
+            "{:?}",
+            listed()
+        );
+        let born_on =
+            t3dd_base::sync::MutexThroughPoison::locked(&shared.preparation.born_on).clone();
+        assert!(
+            born_on.iter().all(|thread| !old.contains(thread)),
+            "a helper of the old set made the new one"
+        );
+        window.close();
+    }
+
+    /// A step that holds the worker of service while `release` is raised, `began` said.
+    struct Holds {
+        began: Arc<AtomicBool>,
+        release: Arc<AtomicBool>,
+    }
+
+    impl crate::SteppedJob for Holds {
+        fn step(&mut self, _ctx: &crate::TaskContext<'_>) -> t3dd_command::JobStep {
+            self.began.store(true, Ordering::Release);
+            t3dd_base::test_support::held_while(&self.release);
+            t3dd_command::JobStep::Done
+        }
+    }
+
+    /// The helpers of a set renewed that leave while a `BIRTH` waits post no other: one task makes
+    /// every place free (amendment 81 point 1). Fault planted: one task per helper that left,
+    /// filling the reserve.
+    #[test]
+    fn a_renewed_set_posts_one_birth_at_a_time() {
+        let scheduler = started(InPlayMode::Off);
+        let shared = &scheduler.shared;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
+        assert!(until_asleep(set));
+        // The worker of service held: the births posted wait.
+        let began = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let held = t3dd_base::test_support::Lift::holding(&release);
+        let traits = crate::JobTraits {
+            priority: t3dd_command::JobPriority::Background,
+            blocking: false,
+            indivisible: true,
+            preparation: false,
+        };
+        let posted = scheduler.job_spawner().spawn_job(
+            Box::new(Holds {
+                began: Arc::clone(&began),
+                release: Arc::clone(&release),
+            }),
+            traits,
+        );
+        assert!(posted.is_ok());
+        assert!(crate::participant::until(|| began.load(Ordering::Acquire)));
+        let before = shared.preparation.births_posted.load(Ordering::Acquire);
+        set.renew();
+        helpers::wake_set(shared, HelperSet::LoadingScreen);
+        assert!(crate::participant::until(|| set.alive() == 0));
+        assert_eq!(
+            shared.preparation.births_posted.load(Ordering::Acquire) - before,
+            1,
+            "a birth posted per helper that left"
+        );
+        drop(held);
+        assert!(crate::participant::until(|| set.alive() == 3));
         window.close();
     }
 

@@ -2435,9 +2435,11 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
-    // The end of the pass: a birth of helpers asked and not posted is posted now.
+    // The end of the pass: a birth of helpers asked and not posted is posted now, and a step of
+    // preparation left to helpers below the service is given a sleeper of service.
     if before == Ok(1) {
         crate::preparation::birth_at_run_end(shared);
+        crate::preparation::preparation_at_run_end(shared);
     }
     // Without a worker of service, the indivisible steps posted during the run are an attached
     // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
