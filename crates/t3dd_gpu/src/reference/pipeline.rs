@@ -10,8 +10,9 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
 use crate::backend::objects::NativeSlot;
@@ -75,7 +76,7 @@ impl ReferencePipelines {
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+        self.kept.locked()
     }
 
     /// Makes the pipeline `desc` describes: each artifact compared with its table first.

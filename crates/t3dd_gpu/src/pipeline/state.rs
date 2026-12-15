@@ -11,9 +11,10 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use t3dd_alloc::{MemoryAccount, ZeroedRefused, zeroed_atomics_u64};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, RawHandle};
 use t3dd_collections::{BoundedQueue, NameId, RankStock};
 use t3dd_frame::conductor::WakeHandle;
@@ -194,7 +195,7 @@ impl PipelineTable {
     }
 
     fn entries(&self) -> MutexGuard<'_, Vec<Option<PipelineEntry>>> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+        self.entries.locked()
     }
 
     /// Takes a free slot for a pipeline asked now, written `Pending` with `entry`: its handle;
@@ -489,7 +490,7 @@ pub(crate) struct EndWatchers {
 
 impl EndWatchers {
     fn watchers(&self) -> MutexGuard<'_, Vec<Weak<EndsInbox>>> {
-        self.watchers.lock().unwrap_or_else(PoisonError::into_inner)
+        self.watchers.locked()
     }
 
     /// A new watcher of `places` ends at once, woken by `wake`; the watchers dropped leave.

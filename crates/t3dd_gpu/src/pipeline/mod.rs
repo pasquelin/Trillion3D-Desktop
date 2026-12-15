@@ -32,10 +32,9 @@ pub(crate) mod state;
 use core::mem;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError, Weak,
-};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockWriteGuard, TryLockError, Weak};
 
+use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, ContentHash, FastMap, NameId};
 use t3dd_frame::conductor::WakeHandle;
@@ -143,21 +142,14 @@ impl ArtifactBytes {
 
     /// The map, unless another thread holds it.
     fn try_held(&self) -> Option<MutexGuard<'_, FastMap<ArtifactKey, Weak<[u8]>>>> {
-        match self.by_artifact.try_lock() {
-            Ok(held) => Some(held),
-            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        self.by_artifact.try_locked()
     }
 
     /// Lets `creation` go, and forgets the artifacts of its stages no creation holds any more.
     fn let_go(&self, creation: Box<Creation>) {
         let keys = creation.kind.artifact_keys();
         drop(creation);
-        let mut held = self
-            .by_artifact
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut held = self.by_artifact.locked();
         for key in keys.iter().flatten() {
             if held.get(key).is_some_and(|bytes| bytes.strong_count() == 0) {
                 held.remove(key);
@@ -168,18 +160,14 @@ impl ArtifactBytes {
     /// Forgets every artifact no creation holds any more, in one pass under the lock.
     fn forget_unheld(&self) {
         self.by_artifact
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .retain(|_, bytes| bytes.strong_count() > 0);
     }
 
     /// The artifacts it keeps bytes of now.
     #[cfg(test)]
     fn kept(&self) -> usize {
-        self.by_artifact
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.by_artifact.locked().len()
     }
 }
 
@@ -708,7 +696,7 @@ impl PipelineShared {
     }
 
     fn poster(&self) -> MutexGuard<'_, Poster> {
-        self.poster.lock().unwrap_or_else(PoisonError::into_inner)
+        self.poster.locked()
     }
 
     /// The traits of the works that create: a person waits for the loading; after it, an
@@ -961,10 +949,7 @@ impl PipelineShared {
     /// taken once the creation running ends.
     fn cache_alone(&self) -> RwLockWriteGuard<'_, ()> {
         self.cache.wanted.store(true, Ordering::Release);
-        self.cache
-            .lock
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+        self.cache.lock.write_locked()
     }
 
     /// Writes the cache, the lock of the cache held by the caller.
@@ -972,12 +957,7 @@ impl PipelineShared {
         let Some(backend) = self.backend.upgrade() else {
             return;
         };
-        let settings = self
-            .cache
-            .settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let settings = self.cache.settings.locked().clone();
         match backend.store_pipeline_cache(&self.identity, &settings) {
             Ok(_) => self.cache.dirty.store(false, Ordering::Release),
             Err(error) => journal!(
@@ -1244,13 +1224,7 @@ impl GpuDevice {
     /// Takes the settings `gpu.pipeline_cache.*` changed while the device runs: the identities
     /// kept, the largest cache and the age of an orphan, read at the next writing.
     pub(crate) fn set_pipeline_cache_settings(&self, settings: &GpuPipelineCacheSettings) {
-        *self
-            .pipelines
-            .shared
-            .cache
-            .settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = settings.clone();
+        *self.pipelines.shared.cache.settings.locked() = settings.clone();
     }
 
     /// Posts again the works that create, once the cache was written: at node S3, after the end

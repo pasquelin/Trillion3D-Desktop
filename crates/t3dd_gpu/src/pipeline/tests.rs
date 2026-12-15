@@ -838,11 +838,7 @@ fn a_held_lock_of_the_bytes_copies_apart_at_once() {
     let (sent, done) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
         // Held inside the scope: a failure unwinds through it and lets the requests go on.
-        let held = shared
-            .artifact_bytes
-            .by_artifact
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = shared.artifact_bytes.by_artifact.locked();
         scope.spawn(move || {
             let package = package();
             asking.create_pipeline(&kernel_desc(&package));
@@ -1346,15 +1342,11 @@ fn the_pipelines_close_first_of_the_device() {
         step.set(Some(Box::new(move |device: &GpuDevice| {
             let state = device.pipeline_state(id);
             let objects_there = device.objects.sizes.max_pipelines > 0;
-            *noted
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((state, objects_there));
+            *noted.locked() = Some((state, objects_there));
         })));
     });
     drop(device);
-    let seen = *seen
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let seen = *seen.locked();
     assert!(matches!(
         seen,
         Some((
