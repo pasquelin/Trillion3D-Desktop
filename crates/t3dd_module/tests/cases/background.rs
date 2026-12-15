@@ -235,6 +235,7 @@ fn indivisible() -> JobTraits {
         priority: JobPriority::Normal,
         blocking: false,
         indivisible: true,
+        preparation: false,
     }
 }
 
@@ -244,6 +245,7 @@ fn giving_way(priority: JobPriority) -> JobTraits {
         priority,
         blocking: false,
         indivisible: false,
+        preparation: false,
     }
 }
 

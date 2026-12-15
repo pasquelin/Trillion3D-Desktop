@@ -120,6 +120,11 @@ pub enum CoreOccupancy {
     DuringFrame,
     /// It sleeps most of the time (the entry point, the conductor).
     Sleeping,
+    /// It runs during the image, at the lowest priority, and yields to every worker: a helper of
+    /// preparation in play (`ordonnanceur.md` amendment 72 point 5 (c)). Not counted among the
+    /// threads that occupy a core (`cpu.occupied_units`): the default `off` of the mode of play
+    /// and the measure that turns a mode on hold it.
+    Yielding,
 }
 
 /// The role of a dedicated thread (§3.11, §3.23 point 6).
@@ -258,6 +263,9 @@ pub enum ThreadKind {
     /// The thread of the timekeeper, which sleeps until the deadline of the keeper of time and
     /// fires what is due then.
     Timekeeper,
+    /// A helper of preparation of a set (`ordonnanceur.md` amendment 72 point 4): no worker, no
+    /// dedicated thread, not counted against `task.max_dedicated_threads`.
+    Preparation(crate::preparation::HelperSet),
 }
 
 /// Whether the class of a thread was taken.

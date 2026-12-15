@@ -67,7 +67,7 @@ pub use settings::{
     ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages, MemoryRuleFacts,
     MemorySettingsValues, Prefault, ReleaseOn, TrimOnPressure, apply_memory_settings,
 };
-pub use status::{FOOTPRINT_UNAVAILABLE, MemoryStatus, memory_status};
+pub use status::{FOOTPRINT_UNAVAILABLE, MemoryStatus, memory_status, resident_bytes};
 pub use trim::{
     AllocatorRelease, NudgeReport, ReleaseUnavailable, TrimReport, TrimScope,
     check_allocator_release, memory_returns_to_system, request_trim, trim_requested_epoch,

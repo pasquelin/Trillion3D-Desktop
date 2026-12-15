@@ -936,6 +936,7 @@ impl AttachedThread {
                 task,
                 band,
                 blocking: false,
+                preparation: None,
             };
             // A panic of the task leaves a bit possibly posed (§3.24 « 1 bis »).
             self.bits_left = true;

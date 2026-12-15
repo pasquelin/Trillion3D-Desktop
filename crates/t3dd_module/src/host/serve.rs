@@ -1721,6 +1721,7 @@ impl ModuleHost {
             priority: JobPriority::Interactive,
             blocking: true,
             indivisible: false,
+            preparation: false,
         };
         let spawned = spawner.spawn_job(Box::new(job), traits);
         if spawned.is_err() && !again {

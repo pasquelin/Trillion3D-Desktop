@@ -612,10 +612,12 @@ pub(crate) fn enlist(shared: &Arc<Shared>, spec: PrimingSpec) -> Result<Priming,
         retire(table, case, number);
         return Err(TaskError::Stopping);
     }
-    // Each worker woken without condition: one asleep plays at its rest and sleeps again; one
+    // Each worker and each helper of preparation woken without condition: one asleep plays at its
+    // rest and sleeps again; one
     // awake keeps a token, and its next park returns at once.
     for place in 0..shared.worker_places {
-        if shared.slots[place].occupant().family().is_some() {
+        let occupant = shared.slots[place].occupant();
+        if occupant.family().is_some() || occupant == Occupant::PreparationHelper {
             unpark_participant(shared, place);
         }
     }

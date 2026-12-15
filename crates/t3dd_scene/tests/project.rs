@@ -2029,6 +2029,7 @@ const TRAITS: JobTraits = JobTraits {
     priority: JobPriority::Normal,
     blocking: false,
     indivisible: false,
+    preparation: false,
 };
 
 impl SceneService for Scheduled {

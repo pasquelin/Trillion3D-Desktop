@@ -45,6 +45,11 @@ pub(crate) enum Shelf {
     /// that does not give way. Taken by the workers of service at any time; without any, by an
     /// attached participant while no run of a frame band is open; never by a frame worker.
     Indivisible,
+    /// The steps of the jobs declared « preparation » (`JobTraits::preparation`: indivisible, not
+    /// blocking — a creation of a pipeline): taken as the indivisible steps are, and, while a
+    /// window of preparation is open, by the helpers of preparation; every taker within the bound
+    /// of memory (`ordonnanceur.md` amendment 72).
+    Preparation,
 }
 
 /// The place of the shelf of steps, after those of the bands.
@@ -59,10 +64,12 @@ const WAITED_AT: usize = DEFERRED_BLOCKING_AT + 1;
 const WAITED_UNCAPPED_AT: usize = WAITED_AT + 1;
 /// The place of the shelf of the indivisible steps.
 const INDIVISIBLE_AT: usize = WAITED_UNCAPPED_AT + 1;
+/// The place of the shelf of the steps of preparation.
+const PREPARATION_AT: usize = INDIVISIBLE_AT + 1;
 
 impl Shelf {
     /// The shelves.
-    const COUNT: usize = INDIVISIBLE_AT + 1;
+    const COUNT: usize = PREPARATION_AT + 1;
 
     /// The shelf of work a person waits for: the one under the cap of the blocking tasks when
     /// it blocks, the other otherwise.
@@ -92,6 +99,7 @@ impl Shelf {
             Self::Waited => WAITED_AT,
             Self::WaitedUncapped => WAITED_UNCAPPED_AT,
             Self::Indivisible => INDIVISIBLE_AT,
+            Self::Preparation => PREPARATION_AT,
         }
     }
 
@@ -100,9 +108,10 @@ impl Shelf {
     pub(crate) fn band(self) -> Band {
         match self {
             Self::Band(band) => band,
-            Self::DeferredForFrame | Self::Blocking(Band::Deferred) | Self::Indivisible => {
-                Band::Deferred
-            }
+            Self::DeferredForFrame
+            | Self::Blocking(Band::Deferred)
+            | Self::Indivisible
+            | Self::Preparation => Band::Deferred,
             Self::Blocking(_) | Self::Waited | Self::WaitedUncapped => Band::Service,
         }
     }
@@ -115,7 +124,8 @@ pub(crate) struct GlobalQueues {
 
 impl GlobalQueues {
     /// Shelves of `slots` slots each, but the two shelves of the waited steps, of `waited_slots`
-    /// each, and the shelf of the indivisible steps, of `indivisible_slots` — the places of the
+    /// each, and the shelves of the indivisible steps and of the steps of preparation, of
+    /// `indivisible_slots` each — the places of the
     /// table of the jobs: one token per place at a time —; all reserved now.
     pub(crate) fn new(
         slots: NonZeroUsize,
@@ -124,7 +134,7 @@ impl GlobalQueues {
     ) -> Self {
         Self {
             shelves: core::array::from_fn(|at| {
-                BoundedQueue::new(if at == INDIVISIBLE_AT {
+                BoundedQueue::new(if at >= INDIVISIBLE_AT {
                     indivisible_slots
                 } else if at >= WAITED_AT {
                     waited_slots
@@ -189,6 +199,7 @@ mod tests {
             Shelf::Waited,
             Shelf::WaitedUncapped,
             Shelf::Indivisible,
+            Shelf::Preparation,
         ];
         for (at, shelf) in shelves.iter().enumerate() {
             let slot = u32::try_from(at).unwrap_or(0);
@@ -215,7 +226,12 @@ mod tests {
     fn the_waited_shelves_have_their_own_capacity() {
         let two = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
         let queues = GlobalQueues::new(NonZeroUsize::MIN, two, two);
-        for shelf in [Shelf::Waited, Shelf::WaitedUncapped, Shelf::Indivisible] {
+        for shelf in [
+            Shelf::Waited,
+            Shelf::WaitedUncapped,
+            Shelf::Indivisible,
+            Shelf::Preparation,
+        ] {
             assert_eq!(queues.push(shelf, TaskRef::pooled(1)), Ok(()));
             assert_eq!(queues.push(shelf, TaskRef::pooled(2)), Ok(()));
             assert!(queues.push(shelf, TaskRef::pooled(3)).is_err());

@@ -23,7 +23,9 @@ use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
 use t3dd_settings::{FactSet, FactValue};
-use t3dd_tasks::{Scheduler, TaskContext, TaskKind, TaskPayload, TimerHandle, TimerSpec};
+use t3dd_tasks::{
+    PreparationWindow, Scheduler, TaskContext, TaskKind, TaskPayload, TimerHandle, TimerSpec,
+};
 
 use crate::settings::FACADE_MODULE;
 use crate::settings::memory::PRESSURE_READING_OFF;
@@ -89,6 +91,11 @@ pub(crate) struct PressureOut {
     allowed_bytes: AtomicU64,
     /// Wakes the conductor when a fact changed.
     wake: WakeHandle,
+    /// The window of preparation of the scheduler while a window of loading is open: given the
+    /// memory at its opening and at each reading (`ordonnanceur.md` amendment 72 point 2). Taken
+    /// by the relay of the window of loading and by the task of the reading, never by a thread of
+    /// the frame.
+    preparation: Mutex<Option<PreparationWindow>>,
 }
 
 impl PressureOut {
@@ -106,6 +113,34 @@ impl PressureOut {
         );
         super::put_last(&self.values, values);
         self.values_new.store(true, Ordering::Release);
+    }
+
+    /// Keeps `window`, opened with a window of loading, and gives it the memory read now.
+    pub(crate) fn open_preparation(&self, window: PreparationWindow) {
+        self.give_memory(&window);
+        *self.preparation.lock().unwrap_or_else(PoisonError::into_inner) = Some(window);
+    }
+
+    /// Closes the window of preparation kept, with its window of loading.
+    pub(crate) fn close_preparation(&self) {
+        let window = self
+            .preparation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(window) = window {
+            window.close();
+        }
+    }
+
+    /// Gives `window` the pressure in force, the allowed memory last read and the resident memory
+    /// read now.
+    fn give_memory(&self, window: &PreparationWindow) {
+        window.set_memory(
+            pressure(),
+            self.allowed_bytes(),
+            t3dd_alloc::resident_bytes().unwrap_or(0),
+        );
     }
 
     /// Whether a fact waits for node S3: one atomic word.
@@ -161,6 +196,7 @@ impl PressureTimer {
             allowed_changed: AtomicBool::new(false),
             allowed_bytes: AtomicU64::new(allowed_bytes),
             wake,
+            preparation: Mutex::new(None),
         });
         *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(PressureReader {
             watcher,
@@ -220,8 +256,10 @@ impl PressureTimer {
         }
     }
 
-    /// The stop: the timer disarmed, then the reader taken from its cell and dropped. Once.
+    /// The stop: the timer disarmed, the window of preparation closed, then the reader taken from
+    /// its cell and dropped. Once.
     pub(crate) fn stop(&mut self) {
+        self.out.close_preparation();
         if let Some(timer) = self.armed.take() {
             let _ = self.scheduler.disarm_timer(timer);
         }
@@ -270,6 +308,16 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     if poll.changed || poll.allowed_changed {
         out.facts_waiting.store(true, Ordering::Release);
         out.wake.wake();
+    }
+    // While a window of loading is open, its window of preparation reads the memory at each
+    // reading: the resident memory moves with the creations, whatever the pressure does.
+    if let Some(window) = out
+        .preparation
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        out.give_memory(window);
     }
     if let (Some(next), Some((timer, period))) = (poll.next_poll_ms, reader.timer.as_mut())
         && next != *period

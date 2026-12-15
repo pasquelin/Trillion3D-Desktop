@@ -79,6 +79,10 @@ pub(crate) use worker::WORKER_THREAD_PREFIX;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use scheduler::SERVICE_HELD_BEFORE_CLASS_AT_BIRTH;
 pub(crate) use worker::{in_task_zone, run_pooled};
+// What a helper of preparation runs and how it leaves, as a worker (`ordonnanceur.md` amendment
+// 72 point 4).
+pub(crate) use take::{Found, indivisible_takeable};
+pub(crate) use worker::{Stage, leave, run_found};
 
 use crate::atomics::{AtomicWord, Atomics, Backoff, Hardware};
 use crate::counters::Counters;
@@ -133,6 +137,9 @@ pub(crate) enum Occupant {
     /// A waited worker (amendment 42): a member of the service family, at
     /// `task.waited_class`, that takes the shelf of the waited steps alone.
     WaitedWorker,
+    /// A helper of preparation (`ordonnanceur.md` amendment 72): no family; it takes the shelf
+    /// of preparation alone, in a place reserved for it after the places of the families.
+    PreparationHelper,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Occupant {
@@ -141,7 +148,8 @@ t3dd_base::define_choice_table!(pub(crate) Occupant {
     ServiceWorker,
     AttachedParticipant,
     AttachedMain,
-    WaitedWorker
+    WaitedWorker,
+    PreparationHelper
 } read byte);
 
 impl Occupant {
@@ -830,11 +838,17 @@ pub(crate) struct Shared {
     pub(crate) clock: MonotonicClock,
     /// Where threads come from.
     pub(crate) provider: Box<dyn ThreadProvider>,
-    /// The places of participants: `worker_places` workers, then the attached threads.
+    /// The places of participants: `worker_places` workers — the families and the waited workers,
+    /// then the helpers of preparation —, then the attached threads.
     pub(crate) slots: Box<[ParticipantSlot]>,
     /// The places of workers: those of `task.max_participants`, then those of the waited
     /// workers asked at start (`waited_places`).
     pub(crate) worker_places: usize,
+    /// The places of the two families and of the waited workers, the first of `worker_places`:
+    /// the places of the helpers of preparation follow them, never taken by a worker.
+    pub(crate) family_places: usize,
+    /// The window of preparation and its helpers (`ordonnanceur.md` amendment 72).
+    pub(crate) preparation: crate::preparation::PreparationState,
     /// The places reserved at start for the waited workers (`task.waited_workers` then,
     /// `ordonnanceur.md` amendment 46 point 1): never more waited workers at once, so that
     /// they never take a place of the two families.

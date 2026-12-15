@@ -107,6 +107,12 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Waited | Shelf::WaitedUncapped => {
             wake_for_waited(shared, start, shelf == Shelf::Waited);
         }
+        Shelf::Preparation => {
+            // A helper of preparation asleep and allowed first, while a window is open; else, as
+            // an indivisible step. The token pushed, a barrier, then the looks.
+            core::sync::atomic::fence(Ordering::SeqCst);
+            crate::preparation::wake_for_shelf(shared);
+        }
         Shelf::Indivisible => {
             // A worker of service takes it at once; without any, an attached participant takes it
             // between two runs only: woken now when no run is open, by the close of the last run

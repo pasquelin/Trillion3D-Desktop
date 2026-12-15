@@ -33,6 +33,7 @@ use super::{
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
+use crate::preparation::{PreparationWindow, WindowKind};
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
@@ -244,8 +245,8 @@ impl SchedulerControl {
         }
         // The ranks the workers that stay hold: a new worker takes the lowest free one, never
         // a rank a kept worker still has. Off the frame: it allocates.
-        let mut taken: Vec<bool> = vec![false; shared.worker_places];
-        for slot in &shared.slots[..shared.worker_places] {
+        let mut taken: Vec<bool> = vec![false; shared.family_places];
+        for slot in &shared.slots[..shared.family_places] {
             if slot.occupant() == occupant && !slot.state.departure_asked() {
                 let held = usize::try_from(slot.state.rank.load(Ordering::Relaxed));
                 if let Some(seat) = held.ok().and_then(|held| taken.get_mut(held)) {
@@ -253,7 +254,7 @@ impl SchedulerControl {
                 }
             }
         }
-        for place in 0..shared.worker_places {
+        for place in 0..shared.family_places {
             if started == count {
                 break;
             }
@@ -360,7 +361,7 @@ impl SchedulerControl {
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
         // Every place a waited worker holds, one leaving included: its place is not free yet.
         let mut held = waited_places_held(shared);
-        for place in 0..shared.worker_places {
+        for place in 0..shared.family_places {
             if started == count {
                 return Ok(());
             }
@@ -673,6 +674,8 @@ impl SchedulerControl {
             set_wanted(&shared.tunables, family, applied, config);
         }
         self.apply_waited(&resolved, application);
+        // The window of preparation, once the families are applied: `s` read anew.
+        crate::preparation::apply(shared, &config.preparation, topology);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
             if now != work_before[family.rank()] && now != SleeperWork::Nothing {
@@ -1425,7 +1428,21 @@ impl Scheduler {
         // The participants judged are taken as they are: nothing raises them. The waited workers
         // asked each hold a place of their own beside them (`ordonnanceur.md` amendment 46), as
         // the places kept below: never one the rule of the numbers gives to the two families.
-        let workers = participants as usize + config.waited_workers as usize;
+        let families = participants as usize + config.waited_workers as usize;
+        // The places of the helpers of preparation, after them: two sets of the most helpers
+        // `task.preparation.max_helpers` asks, `P` at least — none where no thread can be made
+        // (`ordonnanceur.md` amendment 72 point 4).
+        let helpers_per_set = if provider.max_threads() == 0 {
+            0
+        } else {
+            let hardware = crate::preparation::hardware_threads_permitted(topology);
+            match config.preparation.max_helpers {
+                Count::Auto => hardware,
+                Count::Set(most) => most.max(hardware),
+            }
+            .min(crate::commands::PREPARATION_HELPERS_MOST) as usize
+        };
+        let workers = families + 2 * helpers_per_set;
         // The workers, the attached threads, then the places kept for the conductor's player and
         // the timekeeper.
         let places = workers
@@ -1463,7 +1480,14 @@ impl Scheduler {
                 .map(|_| ParticipantSlot::new(config.local_queue_slots))
                 .collect(),
             worker_places: workers,
+            family_places: families,
             waited_places: config.waited_workers as usize,
+            preparation: crate::preparation::PreparationState::new(
+                &config.preparation,
+                topology,
+                families,
+                helpers_per_set,
+            ),
             band_masks: core::array::from_fn(|_| ParticipantMask::new(places)),
             domain_masks: (0..domains).map(|_| ParticipantMask::new(places)).collect(),
             globals: GlobalQueues::new(
@@ -1903,6 +1927,21 @@ impl Scheduler {
         crate::threads::spawn_dedicated(&self.shared, spec, body)
     }
 
+    /// Opens a window of preparation of `kind` (`ordonnanceur.md` amendment 72 point 2): while one
+    /// is open, the steps of preparation are taken by the workers of service and by the helpers
+    /// of preparation, every hardware thread at the screen of loading. A second opening during an
+    /// open window counts one more on the same window, the strictest kind winning; the window
+    /// closes with its last value. Off the frame: the first opening may make threads.
+    pub fn open_preparation_window(&self, kind: WindowKind) -> PreparationWindow {
+        crate::preparation::open_window(&self.shared, kind)
+    }
+
+    /// The creations that may run together now: `min(s + H, M)` (amendment 72 point 3), one
+    /// atomic read per term.
+    pub fn preparation_width(&self) -> u32 {
+        crate::preparation::width(&self.shared)
+    }
+
     /// Posts a task of fixed payload from a thread that does not participate: on the global
     /// shelf of its band, refused when full.
     ///
@@ -2246,6 +2285,7 @@ impl Scheduler {
         // worker sees the same stop.
         if first || waits {
             wake_all(shared);
+            crate::preparation::stop(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
@@ -2350,9 +2390,11 @@ fn workers_in_place(shared: &Shared) -> u32 {
     t3dd_base::noise::saturated_u32(held)
 }
 
-/// Whether `slot` holds a worker.
+/// Whether `slot` holds a worker, or a helper of preparation, which the stop waits for as a
+/// worker (`ordonnanceur.md` amendment 72 point 4 (a)).
 fn holds_worker(slot: &ParticipantSlot) -> bool {
-    slot.occupant().family().is_some()
+    let occupant = slot.occupant();
+    occupant.family().is_some() || occupant == Occupant::PreparationHelper
 }
 
 impl Drop for Scheduler {

@@ -46,7 +46,8 @@ mod wake_model;
 
 pub use commands::{
     AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
-    GraphTableSettings, KEPT_PLACES, OnPanic, PauseAtThermal, SYSTEM_RESUMED, ServiceClass,
+    GraphTableSettings, InPlayClass, KEPT_PLACES, OnPanic, PauseAtThermal, PreparationClass,
+    SYSTEM_RESUMED, ServiceClass,
     ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, TASK_SETS, THROTTLED,
     TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
     TaskEditorSettings, TaskEvents, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings,
@@ -54,7 +55,8 @@ pub use commands::{
     TaskPortsSettings, TaskPrimingSettings, TaskRuleSettings, TaskServiceSettings, TaskSettingSets,
     TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings,
     TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
+    PreparationSetEntry, PreparationStatus, TaskPreparationSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
+    ThrottleEvents, UNTHROTTLED,
     WORKER_PANIC_FAMILY, WORKER_PANIC_HEAD, WORKER_PANIC_ORIGIN, WORKER_PANIC_PLACE, declare_sets,
     service_class_rule, task_codes,
 };
@@ -91,7 +93,9 @@ pub use participant::{
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, calling_thread, codes,
     on_conductor_thread, probe_age_rule_ms,
 };
-pub use preparation::WindowKind;
+pub use preparation::{
+    GuardConfig, GuardStage, HelperSet, InPlayMode, PreparationConfig, PreparationWindow, WindowKind,
+};
 pub use priming::{Priming, PrimingEntry, PrimingKind, PrimingList, PrimingSpec, PrimingState};
 #[cfg(feature = "allocation-probe")]
 pub use probe::install_allocation_probe;

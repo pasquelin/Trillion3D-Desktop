@@ -1636,6 +1636,7 @@ fn kind_name(kind: ThreadKind) -> String {
             "dedicated:peripheral_clock".to_owned()
         }
         ThreadKind::Timekeeper => "timekeeper".to_owned(),
+        ThreadKind::Preparation(set) => format!("preparation:{}", set.name()),
     }
 }
 
@@ -1649,7 +1650,8 @@ pub struct ThreadEntry {
     /// Its name.
     #[reflect(trusted)]
     pub name: String,
-    /// Its role: `worker:frame`, `attached:main`, `dedicated:peripheral_clock`…
+    /// Its role: `worker:frame`, `attached:main`, `dedicated:peripheral_clock`,
+    /// `preparation:loading_screen`…
     #[reflect(trusted)]
     pub role: String,
     /// The class asked.
@@ -1663,7 +1665,9 @@ pub struct ThreadEntry {
     pub state: String,
     /// Its stack, when the scheduler made it.
     pub stack_bytes: Option<u64>,
-    /// `during_frame` when it occupies a core during the frame, `sleeping` otherwise.
+    /// `during_frame` when it occupies a core during the frame, `yielding` when it runs during the
+    /// image at the lowest and yields to every worker (a helper of preparation in play),
+    /// `sleeping` otherwise.
     #[reflect(trusted)]
     pub occupancy: String,
     /// Its place among the participants, when it runs tasks.
@@ -1715,6 +1719,7 @@ impl ThreadEntry {
             occupancy: match record.occupancy {
                 CoreOccupancy::DuringFrame => "during_frame",
                 CoreOccupancy::Sleeping => "sleeping",
+                CoreOccupancy::Yielding => "yielding",
             }
             .to_owned(),
             participant: record.participant.map(|place| wide(place.0)),
@@ -1822,6 +1827,9 @@ pub struct WorkerList {
     pub waited_entered: u32,
 }
 
+/// Fixed (structure): the role of a helper of preparation in `task.worker.list`.
+const PREPARATION_ROLE: &str = "preparation";
+
 /// The role of an occupant.
 fn occupant_name(occupant: Occupant) -> Option<&'static str> {
     match occupant {
@@ -1831,6 +1839,7 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
         Occupant::AttachedParticipant => Some("attached"),
         Occupant::AttachedMain => Some("main"),
         Occupant::WaitedWorker => Some(crate::participant::WAITED_ROLE),
+        Occupant::PreparationHelper => Some(PREPARATION_ROLE),
     }
 }
 

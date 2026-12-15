@@ -287,6 +287,7 @@ fn traits(priority: JobPriority) -> JobTraits {
         priority,
         blocking: false,
         indivisible: false,
+        preparation: false,
     }
 }
 
@@ -523,6 +524,7 @@ fn blocking_write_never_runs_on_a_frame_worker() {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| handles
@@ -781,6 +783,7 @@ fn a_blocking_step_without_workers_of_service_never_runs_on_a_frame_worker() {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| inside.load(Ordering::Acquire)));
@@ -915,6 +918,7 @@ fn a_blocking_step_posted_before_the_service_goes_is_never_left_waiting() {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         config.service_workers = Count::Set(0);
@@ -1241,6 +1245,7 @@ fn a_panicking_command_job_answers_its_caller() {
 fn indivisible(priority: JobPriority) -> JobTraits {
     JobTraits {
         indivisible: true,
+        preparation: false,
         ..traits(priority)
     }
 }

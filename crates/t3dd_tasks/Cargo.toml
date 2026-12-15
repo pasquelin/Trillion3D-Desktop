@@ -73,6 +73,11 @@ atomic_refcell = { workspace = true }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true }
 
+# Linux, Android, iOS and iPadOS (amendment 72 point 4 ter): the lowest priority a helper of
+# preparation poses on itself in play — `SCHED_IDLE`, or the lowest of the normal policy.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
+thread-priority = { workspace = true }
+
 # For the tests only, never in what the crate ships: the allocator that counts every
 # allocation of the process (the hot paths allocate nothing), the allocations of one thread,
 # and the interleavings of the queue of a participant explored by the model checker.

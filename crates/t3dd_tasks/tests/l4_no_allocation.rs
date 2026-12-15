@@ -142,6 +142,7 @@ const WAITED_UNBLOCKING: JobTraits = JobTraits {
     priority: JobPriority::Interactive,
     blocking: false,
     indivisible: false,
+    preparation: false,
 };
 
 /// The third phase: rounds of warm-up then counted, jobs per round of each kind (blocking, not
@@ -381,6 +382,7 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
                     priority,
                     blocking: false,
                     indivisible: at == 1,
+                    preparation: false,
                 },
             )?);
         }

@@ -32,7 +32,9 @@
 //! The shelf of the indivisible steps without a worker of service has a scenario of its own
 //! (`core.md` amendment 88, its first point): the post of a step and the close of the last run
 //! cross, each with its barrier between its write and its look; the attached participant that
-//! sleeps is woken by one of them once no run is open.
+//! sleeps is woken by one of them once no run is open. The shelf of preparation under the bound of
+//! memory has one too (`ordonnanceur.md` amendment 72): the end of a creation and the sleep of a
+//! helper cross, and the step left waiting is taken.
 
 use std::sync::OnceLock;
 
@@ -1445,4 +1447,118 @@ fn wake_protocol_targeted_the_indivisible_shelf_is_taken_once_the_run_closes() {
 #[should_panic(expected = "an indivisible step was left to nobody once the run closed")]
 fn wake_protocol_targeted_a_close_without_its_look_is_found() {
     indivisible_shelf_scenario(false);
+}
+
+/// The shelf of preparation under the bound of memory (`ordonnanceur.md` amendment 72 point 6
+/// (c)): a helper finds a step waiting but no place under the bound, and sleeps — its mark, a
+/// barrier, its last look by the engine's rule (`admits_by`), then `park` —, while the creation in
+/// flight ends — its place given back, a barrier, then the shelf read and a helper asleep woken
+/// (`creation_ended`). The step is taken once the creation ended.
+struct Preparation {
+    shelf: AtomicU32,
+    in_flight: AtomicU32,
+    asleep: AtomicBool,
+    stands: AtomicU32,
+    release: AtomicBool,
+    thread: OnceLock<Thread>,
+    /// The end of a creation reads the shelf (fault planted: off).
+    end_looks: bool,
+}
+
+/// Fixed (model): the creations the bound of memory admits at once in the scenario: one.
+const ADMITTED: u32 = 1;
+
+impl Preparation {
+    fn wake(&self) {
+        if self
+            .asleep
+            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+    }
+
+    /// What the helper takes: a step, and a place under the bound.
+    fn has_work(&self) -> bool {
+        self.shelf.load(Ordering::SeqCst) > 0
+            && crate::preparation::admits_by(self.in_flight.load(Ordering::SeqCst), ADMITTED)
+    }
+
+    /// The creation in flight ends (`creation_ended`).
+    fn end_creation(&self) {
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.end_looks && self.shelf.load(Ordering::SeqCst) > 0 {
+            self.wake();
+        }
+    }
+
+    /// One sleep of the helper, as its loop sleeps; it ends when the main thread lets it.
+    fn sleep_once(&self) {
+        self.asleep.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.has_work() {
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands.store(PARKED, Ordering::SeqCst);
+            thread::park();
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+        while !self.release.load(Ordering::SeqCst) {
+            thread::park();
+        }
+    }
+}
+
+/// A step waits on the shelf of preparation while a creation holds the one place of the bound; the
+/// helper falls asleep as the creation ends. `end_looks` off reconstructs an end of a creation that
+/// never wakes the taker of a step left waiting.
+fn preparation_shelf_scenario(end_looks: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(Preparation {
+            shelf: AtomicU32::new(1),
+            in_flight: AtomicU32::new(ADMITTED),
+            asleep: AtomicBool::new(false),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+            end_looks,
+        });
+        let sleeper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once())
+        };
+        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        world.end_creation();
+        while world.stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        let lost =
+            world.stands.load(Ordering::SeqCst) == PARKED && world.asleep.load(Ordering::SeqCst);
+        world.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = world.thread.get() {
+            thread.unpark();
+        }
+        assert!(sleeper.join().is_ok());
+        assert!(
+            !lost,
+            "a step of preparation was left to nobody once the creation ended"
+        );
+    });
+}
+
+/// The end of a creation and the sleep of a helper cross: the step left on the shelf is taken
+/// (`preparation_wakes_follow_the_model`).
+#[test]
+fn preparation_wakes_follow_the_model() {
+    preparation_shelf_scenario(true);
+}
+
+/// Fault planted: an end of a creation that never looks at the shelf of preparation.
+#[test]
+#[should_panic(expected = "a step of preparation was left to nobody once the creation ended")]
+fn wake_protocol_targeted_an_end_of_creation_without_its_look_is_found() {
+    preparation_shelf_scenario(false);
 }

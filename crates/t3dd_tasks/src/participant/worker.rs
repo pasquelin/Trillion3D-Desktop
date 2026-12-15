@@ -218,6 +218,9 @@ struct BlockingPlace<'a> {
     /// Whether the task holds a blocking place: read where the task found says it, never
     /// copied ahead.
     held: &'a bool,
+    /// A step of preparation, and who took it: its place under the bound of memory, given back
+    /// the same way (`ordonnanceur.md` amendment 72 point 6 (c)).
+    preparation: Option<crate::preparation::Taker>,
     /// Whether the task returned.
     returned: bool,
 }
@@ -226,15 +229,23 @@ struct BlockingPlace<'a> {
 /// guard, so that the guard is never stored for it.
 #[cold]
 #[inline(never)]
-fn blocking_task_unwound(shared: &Shared, place: usize, held: bool) {
+fn blocking_task_unwound(
+    shared: &Shared,
+    place: usize,
+    held: bool,
+    preparation: Option<crate::preparation::Taker>,
+) {
     give_blocking_place_back(shared, place, held);
+    if let Some(taker) = preparation {
+        crate::preparation::creation_ended(shared, taker);
+    }
 }
 
 impl Drop for BlockingPlace<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            blocking_task_unwound(self.shared, self.place, *self.held);
+            blocking_task_unwound(self.shared, self.place, *self.held, self.preparation);
         }
     }
 }
@@ -349,6 +360,7 @@ pub(crate) fn run_found(
         shared,
         place,
         held: &found.blocking,
+        preparation: found.preparation,
         returned: false,
     };
     slot.state.running.store(
@@ -386,6 +398,9 @@ pub(crate) fn run_found(
     drop(running);
     blocking.returned = true;
     give_blocking_place_back(shared, place, found.blocking);
+    if let Some(taker) = found.preparation {
+        crate::preparation::creation_ended(shared, taker);
+    }
     if shared.counting() {
         slot.counters.add(Counter::tasks_of(found.band), 1);
     }
@@ -842,7 +857,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 
 /// The hold of life of a worker (`ParticipantSlot::life`): `None` once it counts as gone for a
 /// stop.
-type Life<'a> = Option<std::sync::MutexGuard<'a, ()>>;
+pub(crate) type Life<'a> = Option<std::sync::MutexGuard<'a, ()>>;
 
 /// What the loop of a worker lends to each task — its arena, its stage, how it searches —, each
 /// a local of its own in the body of the worker, outside its frontier: the loop addresses each
@@ -1727,7 +1742,7 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
 
 /// The worker of place `place` leaves: its queues handed over, its place given back, then its
 /// hold of life `life` let go.
-fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
+pub(crate) fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
     let slot = &shared.slots[place];
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
@@ -3868,6 +3883,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| !roles(log, "test.holder").is_empty()));
@@ -4034,6 +4050,7 @@ mod waited_tests {
                     priority,
                     blocking: true,
                     indivisible: false,
+                    preparation: false,
                 },
             )?);
         }
@@ -4085,6 +4102,7 @@ mod waited_tests {
                 priority: JobPriority::Interactive,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         for blocking in [true, false] {
@@ -4211,6 +4229,7 @@ mod waited_tests {
                     priority: JobPriority::Interactive,
                     blocking: false,
                     indivisible: false,
+                    preparation: false,
                 },
             )?);
         }
@@ -4273,6 +4292,7 @@ mod waited_tests {
                 priority: JobPriority::Interactive,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         let overflowed = scheduler.status().jobs.overflowed - before;
@@ -4649,6 +4669,7 @@ mod waited_tests {
             priority: JobPriority::Normal,
             blocking: true,
             indivisible: false,
+            preparation: false,
         };
         let spawner = scheduler.job_spawner();
         let held = spawner.spawn_job(Box::new(holder), blocking)?;
@@ -5080,6 +5101,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| !roles(&log, "test.holder").is_empty()));
@@ -5486,6 +5508,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         let mut me = scheduler.attach_current_thread(

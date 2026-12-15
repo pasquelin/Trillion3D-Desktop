@@ -182,6 +182,10 @@ atomic_refcell = "0.1.14"
 # `time` (no dependency of its own): the monotonic clock of the system, which the futex wait of
 # the conductor takes its absolute deadline on (docs/design/frame.md, amendment 8, point 11).
 rustix = { version = "1.1.6", default-features = false, features = ["thread", "std", "time"] }
+# The lowest priority a helper of preparation poses on itself in play under Linux, Android, iOS and
+# iPadOS (docs/design/ordonnanceur.md, amendment 72, point 4 ter): `SCHED_IDLE`, or the lowest
+# priority of the normal policy, by its safe `set_thread_priority_and_policy`. MIT.
+thread-priority = "=3.1.1"
 # ECS (P1): the keys of docs/design/ecs.md, §10, with its versions and options, written by
 # the lot L0b of core.md. `atomic_refcell` is declared once, above; `serde` once, under
 # Commands, in the form the design asks. No `hecs` key: it enters only if the measure moves

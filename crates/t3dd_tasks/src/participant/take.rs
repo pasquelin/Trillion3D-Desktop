@@ -38,6 +38,9 @@ pub(crate) struct Found {
     pub(crate) band: Band,
     /// Whether it holds a place of the cap of the blocking tasks, to give back once it ran.
     pub(crate) blocking: bool,
+    /// A step of preparation, and who took it: its place under the bound of memory, given back
+    /// once it ran (`ordonnanceur.md` amendment 72 point 6 (c)).
+    pub(crate) preparation: Option<crate::preparation::Taker>,
 }
 
 /// Fixed (structure): the rule of the tail leaves the last task of a queue to the fast family
@@ -110,14 +113,16 @@ impl Seeker {
                     .or_else(|| waited_for_service(shared, Some(Releaser::of(self.occupant))))
                     .or_else(|| self.band(shared, Band::Deferred, false))
                     .or_else(|| self.shelf_held(shared, Shelf::Indivisible))
+                    .or_else(|| preparation_step(shared))
                     .or_else(|| self.blocking(shared, Band::Deferred, true))
                     .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
             }
             Occupant::AttachedParticipant => self.as_participant(shared, no_service, true),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
             // A waited worker never searches here: it takes the shelf of the waited steps alone,
-            // by `take_as_waited` (amendment 42 point 5 (b)).
-            Occupant::WaitedWorker | Occupant::Free => None,
+            // by `take_as_waited` (amendment 42 point 5 (b)); a helper of preparation the shelf of
+            // preparation alone (amendment 72 point 4 (a)).
+            Occupant::WaitedWorker | Occupant::Free | Occupant::PreparationHelper => None,
         }
     }
 
@@ -154,6 +159,19 @@ impl Seeker {
                                 no_run_open(shared)
                             };
                             open.then(|| self.shelf(shared, Shelf::Indivisible)).flatten()
+                        })
+                        .or_else(|| {
+                            // The steps of preparation, by the same rule, within the bound of
+                            // memory (amendment 72).
+                            if shared.globals.is_empty(Shelf::Preparation) {
+                                return None;
+                            }
+                            let open = if capped {
+                                indivisible_open(shared)
+                            } else {
+                                no_run_open(shared)
+                            };
+                            open.then(|| preparation_step(shared)).flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
@@ -197,6 +215,7 @@ impl Seeker {
             task,
             band,
             blocking: false,
+            preparation: None,
         };
         let mine = &shared.slots[self.place].queues[band.rank()];
         if let Some(task) = mine.pop() {
@@ -230,6 +249,7 @@ impl Seeker {
             task: TaskRef::from_bits(bits),
             band,
             blocking: false,
+            preparation: None,
         })
     }
 
@@ -240,6 +260,7 @@ impl Seeker {
             task,
             band: shelf.band(),
             blocking: false,
+            preparation: None,
         })
     }
 
@@ -272,6 +293,7 @@ impl Seeker {
                 task,
                 band,
                 blocking: capped,
+                preparation: None,
             }),
             None => {
                 if capped {
@@ -496,6 +518,7 @@ fn take_waited_from(shared: &Shared, shelf: Shelf, cap: Option<Releaser>) -> Opt
         task,
         band: Band::Service,
         blocking: held.is_some(),
+        preparation: None,
     })
 }
 
@@ -606,6 +629,19 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
     if waited_has_work(shared) {
         wake_for_waited_token(shared, 0);
     }
+}
+
+/// A step of preparation for a worker of service or an attached thread, within the bound of
+/// memory (amendment 72).
+#[inline]
+fn preparation_step(shared: &Shared) -> Option<Found> {
+    let taker = crate::preparation::Taker::Other;
+    crate::preparation::take(shared, taker).map(|task| Found {
+        task,
+        band: Shelf::Preparation.band(),
+        blocking: false,
+        preparation: Some(taker),
+    })
 }
 
 /// Whether an attached participant takes the shelf of the indivisible steps now: no worker of
@@ -773,6 +809,14 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             if !shared.globals.is_empty(Shelf::Indivisible) && indivisible_takeable(shared) {
                 return only_workers;
             }
+            // The steps of preparation, by the same rule, while the bound of memory admits one:
+            // the end of a creation wakes a sleeper otherwise (amendment 72 point 6 (c)).
+            if !shared.globals.is_empty(Shelf::Preparation)
+                && indivisible_takeable(shared)
+                && crate::preparation::admits(shared)
+            {
+                return only_workers;
+            }
             let running = shared.running_blocking.load(Ordering::SeqCst);
             let most = shared.tunables.max_blocking.load(Ordering::Relaxed);
             // The waited steps, for a sleeper of service only while no waited worker is free:
@@ -829,8 +873,12 @@ pub(crate) fn has_work(shared: &Shared, occupant: Occupant, place: usize) -> boo
                 || (shared.family_size(Family::Service) == 0
                     && sleeper_work(shared, Family::Service) == SleeperWork::Anyone)
         }
-        // A waited worker reads `waited_has_work` in its own sleep, never this.
-        Occupant::AttachedMain | Occupant::Free | Occupant::WaitedWorker => inbox_has(),
+        // A waited worker reads `waited_has_work` in its own sleep, never this; a helper of
+        // preparation its own last look (`preparation/helpers.rs`).
+        Occupant::AttachedMain
+        | Occupant::Free
+        | Occupant::WaitedWorker
+        | Occupant::PreparationHelper => inbox_has(),
     }
 }
 
