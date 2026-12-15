@@ -466,11 +466,23 @@ impl SceneKeeper {
             .and_then(Document::key)
             .map(|known| format!("id = \"{}\"", known.0));
         let head_end = self.text.find("\n[").unwrap_or(self.text.len());
-        if let Some(old) = old
-            && let Some(at) = self.text[..head_end].find(&old)
-        {
-            self.text
-                .replace_range(at..at + old.len(), &format!("id = \"{key}\""));
+        let line = format!("id = \"{key}\"");
+        match old {
+            Some(old) => {
+                if let Some(at) = self.text[..head_end].find(&old) {
+                    self.text.replace_range(at..at + old.len(), &line);
+                }
+            }
+            // A head without an identity (a file another tool wrote): it is given one, after the
+            // line of its format when it has one, else first.
+            None => {
+                let at = self.text[..head_end]
+                    .match_indices("format")
+                    .find(|(at, _)| *at == 0 || self.text.as_bytes()[at - 1] == b'\n')
+                    .and_then(|(at, _)| self.text[at..].find('\n').map(|end| at + end + 1))
+                    .unwrap_or(0);
+                self.text.insert_str(at, &format!("{line}\n"));
+            }
         }
         let (document, _) = parse(&self.types, &self.migrations, &mut self.reader, &self.text)?;
         if document.key() != Some(DocumentKey(key)) {

@@ -294,6 +294,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
 fn head_id(path: &Path) -> String {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     text.lines()
+        .take_while(|line| !line.starts_with('['))
         .find(|line| line.starts_with("id = "))
         .unwrap_or_default()
         .to_owned()
@@ -557,15 +558,18 @@ fn a_saving_under_another_name_that_fails_keeps_the_identity() {
     assert_eq!(head_id(&file), format!("id = \"{}\"", test_id(900)));
 }
 
-/// A copy whose head holds no identity the editor can replace is refused, by its named code,
-/// and nothing is written.
+/// A scene whose head holds no identity (a file another tool wrote) is saved under another name
+/// all the same: the copy is given its identity in its head, after the line of its format, and
+/// keeps every object; the file it came from is left as it was.
+/// Fault caught: such a scene could never be saved under another name.
 #[test]
-fn a_copy_that_cannot_take_its_identity_is_refused() {
+fn a_copy_of_a_scene_without_identity_takes_its_own() {
     let folder = crate::test_kit::HostTestFolder::new(None);
     let first = folder.project().join("NoId.scene.toml");
     let second = folder.project().join("NoIdCopy.scene.toml");
     let mut keeper = keeper();
-    assert_eq!(keeper.apply(&example_objects(), KEY), Ok(()));
+    let objects = example_objects();
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
     let text = match keeper.text() {
         Ok(text) => text.to_owned(),
         Err(why) => panic!("{why}"),
@@ -575,14 +579,15 @@ fn a_copy_that_cannot_take_its_identity_is_refused() {
     assert_ne!(without, text, "the identity in the head");
     assert!(std::fs::write(&first, &without).is_ok());
     let mut keeper = keeper_reading(&first);
-    let refused = keeper.write(&second, true, StableId::from_parts(1, 996));
-    assert!(
-        refused
-            .as_ref()
-            .is_err_and(|why| why.starts_with(IDENTITY_NOT_SET)),
-        "{refused:?}"
-    );
-    assert!(!second.exists(), "nothing written");
+    let copy = StableId::from_parts(1, 996);
+    assert_eq!(keeper.write(&second, true, copy), Ok(()));
+    assert_eq!(head_id(&second), format!("id = \"{copy}\""));
+    let written = std::fs::read_to_string(&second).unwrap_or_default();
+    let format_at = written.find("format = ").unwrap_or(usize::MAX);
+    let id_at = written.find("id = ").unwrap_or(0);
+    assert!(format_at < id_at, "after the line of its format: {written}");
+    assert_eq!(head_id(&first), "", "the file it came from as it was");
+    assert_eq!(as_written(&read_back(&second)), as_written(&objects));
 }
 
 /// A keeper with no document (its thread started again) reads the file the scene was opened from
@@ -648,4 +653,24 @@ fn the_cut_of_the_walk_keeps_the_first_names() {
         .map(|scene| scene.path.as_str())
         .collect();
     assert_eq!(paths, ["a.scene.toml", "b.scene.toml"]);
+}
+
+/// Once the most entries are visited, the walk reads no other folder.
+#[test]
+fn the_walk_reads_no_folder_past_its_most() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let root = folder.project();
+    for name in ["A", "B", "C"] {
+        let path = root.join(name).join("Deep");
+        assert!(std::fs::create_dir_all(&path).is_ok());
+        assert!(std::fs::write(path.join("One.scene.toml"), "").is_ok());
+    }
+    crate::panels::FOLDERS_READ.with(|read| read.set(0));
+    let walk = crate::panels::SceneWalk {
+        most_listed: usize::MAX,
+        most_walked: 3,
+    };
+    assert!(crate::panels::project_found(&root, walk).is_ok());
+    // The root (A, B, C visited), then nothing more.
+    assert_eq!(crate::panels::FOLDERS_READ.with(std::cell::Cell::get), 1);
 }

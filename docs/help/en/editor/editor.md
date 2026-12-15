@@ -279,7 +279,8 @@ measure and are never saved.
   saving and without asking). Don't Save forgets the changes: the file is read again.
 
 The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_walked` (the
-entries the walk of a project visits at most), `.most_bytes` (a larger
+entries the walk of a project visits at most; each folder it reaches is read whole and sorted
+first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of
 settings.
 

@@ -419,6 +419,9 @@ pub(crate) struct SceneFileSettings {
 
     /// The most entries (files and folders) the walk of a project for its scenes visits: a
     /// project of very many files is listed in part, never read whole before its scenes show.
+    /// Each folder the walk reaches is read whole and its names sorted before the cut falls in
+    /// it, so that the cut is the same on every machine; once the most is reached, no other
+    /// folder is read.
     #[reflect(range(1..=100_000_000), unit = "count(entries)", editor(title = "Entries walked at most", category = "general"))]
     #[setting(default = 200_000, machine = none,
               origin = "reasoning: a large project of tens of thousands of files walked whole, a fraction of a second off the images; past it, an index of the project",

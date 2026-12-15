@@ -4678,6 +4678,8 @@ impl Project {
 /// begins with a point (hidden) passed over; the walk stops at the `walk.most_listed`-th scene, or
 /// once it visited `walk.most_walked` entries. Off the images.
 fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
+    // A folder is read whole, its names sorted, before the cut at the most visited falls in it:
+    // the price of a cut at the same place on every machine (`editor.scene_file.most_walked`).
     let mut found = Vec::new();
     let mut visited = 0_usize;
     // Each folder to walk by its path in the project, `/` after each of its folders; the next to
@@ -4687,6 +4689,12 @@ fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
     // counted, so that the cut at the most visited falls at the same place on every machine.
     let mut entries: Vec<(String, bool)> = Vec::new();
     'walk: while let Some(folder) = folders.pop() {
+        // The most visited reached: the folders left are never read.
+        if visited >= walk.most_walked {
+            break;
+        }
+        #[cfg(test)]
+        FOLDERS_READ.with(|read| read.set(read.get() + 1));
         let Ok(listed) = std::fs::read_dir(root.join(&folder)) else {
             continue;
         };
@@ -4725,12 +4733,15 @@ fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
                 .map(|(name, _)| format!("{folder}{name}/")),
         );
         folders[start..].reverse();
-        if visited == walk.most_walked {
-            break;
-        }
     }
     found.sort();
     found
+}
+
+// For the tests: the folders the walk of the scenes read, on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FOLDERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The icon and the tint of a folder, by its name: the sorts of files the style tints.
