@@ -1745,8 +1745,9 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
 /// Gives back place `place` and its thread's record `thread_place`, and counts one worker less:
 /// the record out of the list before the place reads free, so that a stop that sees the place
 /// given back, and says every worker left, finds no record of it either. The one way a worker
-/// that leaves, or whose thread could not be made, gives its place back.
-fn give_back_place(shared: &Shared, place: usize, thread_place: usize) {
+/// or a helper of preparation that leaves, or whose thread could not be made, gives its place
+/// back.
+pub(crate) fn give_back_place(shared: &Shared, place: usize, thread_place: usize) {
     let state = &shared.slots[place].state;
     state.thread_place.store(0, Ordering::Release);
     shared.threads.release(thread_place);
