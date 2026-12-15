@@ -314,6 +314,30 @@ mod set {
         Ok(threads_of(&scheduler))
     }
 
+    /// Window of preparation: its kind, width, helpers, bound of memory and guard of the image.
+    ///
+    /// Answers whether a window of preparation is open, its kind and since when, whether a track
+    /// plays, `min(s + H, M)` and its terms, the estimate of memory of a creation and its source,
+    /// the mode of play and the priority its helpers took — what the system refused —, the state
+    /// of the guard of the image, the helpers born, allowed and busy per set, and the steps of
+    /// preparation taken by the helpers and by the others (`ordonnanceur.md` amendment 72).
+    #[command(
+        name = "task.preparation.status",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(STOPPING),
+        example(args = "{}"),
+    )]
+    fn task_preparation_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<crate::commands::PreparationStatus, CommandError> {
+        let scheduler = scheduler_of(ctx.registry())?;
+        Ok(crate::commands::preparation_of(&scheduler))
+    }
+
     /// Slots of graph that hold one: version, nodes, whether a run is in flight.
     ///
     /// The slot it gives is what `task.graph.get` takes.

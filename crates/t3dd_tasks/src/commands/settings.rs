@@ -13,7 +13,7 @@
 use core::ops::RangeInclusive;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
-use t3dd_base::{HostKind, KIB, MIB, NanoDuration};
+use t3dd_base::{GIB, HostKind, KIB, MIB, NS_PER_US, NanoDuration};
 use t3dd_command::settings::bounds::JOB_WAIT_MAX_MS_MOST;
 use t3dd_reflect::Reflect;
 // The facts the rules read, by the names of the catalogue of the facts.
@@ -37,6 +37,7 @@ use crate::participant::{
     Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
     WakePolicy, probe_age_rule_ms,
 };
+use crate::preparation::{GuardConfig, InPlayMode, PreparationConfig};
 use crate::sleep::{
     SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
 };
@@ -1399,8 +1400,10 @@ pub const JOB_SLOTS_MOST: u32 = 65_536;
 
 /// The most places of participant the settings admit: the most participants, or the workers
 /// past them, the places of the most waited workers (`ordonnanceur.md` amendment 46 point 1),
-/// the attached threads and the two places kept (`KEPT_PLACES`): that of the conductor's player
-/// and that of the timekeeper. What names a place in a word holds it.
+/// the places of the helpers of preparation — two sets of the most of
+/// `task.preparation.max_helpers` (`ordonnanceur.md` amendment 72) —, the attached threads and
+/// the two places kept (`KEPT_PLACES`): that of the conductor's player and that of the
+/// timekeeper. What names a place in a word holds it.
 pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     let (most, frame, service) = (
         *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
@@ -1414,6 +1417,7 @@ pub(crate) const MOST_PARTICIPANT_PLACES: u64 = {
     };
     workers
         + *TaskSettings::WAITED_WORKERS_RANGE.end() as u64
+        + crate::preparation::HELPER_SETS as u64 * PREPARATION_HELPERS_MOST as u64
         + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64
         + KEPT_PLACES as u64
 };
@@ -2062,6 +2066,346 @@ pub struct TaskThreadsSettings {
     pub per_place: u32,
 }
 
+// ----- the window of preparation ---------------------------------------------------------
+
+/// Setting bound (task.preparation.max_helpers): the most helpers of preparation of a set, the
+/// bound of `task.preparation.helpers` too.
+pub const PREPARATION_HELPERS_MOST: u32 = 4096;
+
+/// `P` on the facts (`ordonnanceur.md` amendment 72 point 4 (a)): the hardware threads permitted,
+/// bounded by the quota rounded down; the least machine when the facts tell nothing.
+fn hardware_threads_of_facts(view: &FactView<'_>) -> u32 {
+    topology_of_facts(view)
+        .or_else(least_machine)
+        .map_or(LEAST_MACHINE_UNITS, |topology| {
+            crate::preparation::hardware_threads_permitted(&topology)
+        })
+}
+
+/// `task.preparation.helpers`: the rule of the screen of loading, `P − s`, at least one from two
+/// hardware threads (amendment 72 point 4 (c)).
+fn preparation_helpers_rule(view: &FactView<'_>) -> SettingValue {
+    let hardware = hardware_threads_of_facts(view);
+    let plan = plan_of_facts(view);
+    let service = service_retained(view, || &plan);
+    let least = crate::preparation::least_helpers(hardware);
+    SettingValue::Unsigned(u64::from(
+        hardware
+            .saturating_sub(service)
+            .max(least)
+            .min(PREPARATION_HELPERS_MOST),
+    ))
+}
+
+/// `task.preparation.max_helpers`: `P`.
+fn preparation_max_helpers_rule(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(u64::from(
+        hardware_threads_of_facts(view).min(PREPARATION_HELPERS_MOST),
+    ))
+}
+
+/// The class of the helpers of the screen of loading (`task.preparation.helper_class`): never
+/// above the class of the workers of service.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[reflect(name = "task.preparation_helper_class_choice")]
+pub enum PreparationClass {
+    /// The class of the workers of service (`task.service_class`).
+    #[default]
+    Service,
+    /// Below the default: work that may wait.
+    Economy,
+    /// The lowest class: work nobody waits for.
+    Idle,
+}
+
+impl PreparationClass {
+    /// The class asked; `None`: the class of the workers of service.
+    pub(crate) fn class(self) -> Option<ThreadClass> {
+        match self {
+            Self::Service => None,
+            Self::Economy => Some(ThreadClass::Economy),
+            Self::Idle => Some(ThreadClass::Idle),
+        }
+    }
+}
+
+/// The priority of the helpers of play (`task.preparation.in_play_class`): never above the class
+/// of the helpers of the screen of loading.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_settings::SettingChoice, Reflect)]
+#[reflect(name = "task.preparation_in_play_class_choice")]
+pub enum InPlayClass {
+    /// The lowest priority the system lets pose without `unsafe`: `SCHED_IDLE` under Linux and
+    /// Android, the class `idle` under macOS and Windows, the lowest of the normal policy under
+    /// iOS and iPadOS (amendment 72 point 4 ter).
+    #[default]
+    Lowest,
+    /// The class `idle`.
+    Idle,
+    /// The class `economy`.
+    Economy,
+}
+
+impl InPlayClass {
+    /// The class asked; `None`: the lowest of the system.
+    pub(crate) fn class(self) -> Option<ThreadClass> {
+        match self {
+            Self::Lowest => None,
+            Self::Idle => Some(ThreadClass::Idle),
+            Self::Economy => Some(ThreadClass::Economy),
+        }
+    }
+}
+
+/// Setting default (task.preparation.helper_stack_bytes): 8 MiB, the stack of the main thread by
+/// default under Linux and macOS.
+pub const PREPARATION_STACK_DECLARED: u64 = 8 * MIB;
+/// Setting default (task.preparation.creation_bytes): 2 GiB, what a thread of compilation may use
+/// at most (amendment 72 point 6 (a)).
+pub const CREATION_BYTES_DECLARED: u64 = 2 * GIB;
+/// Setting default (task.preparation.creation_floor_bytes): 256 MiB.
+pub const CREATION_FLOOR_DECLARED: u64 = 256 * MIB;
+/// Setting bound (task.preparation.creation_bytes): 16 MiB at least, the bound of
+/// `task.preparation.creation_floor_bytes` too.
+pub const CREATION_BYTES_LEAST: u64 = 16 * MIB;
+/// Setting bound (task.preparation.creation_bytes): 16 GiB at most, the bound of
+/// `task.preparation.creation_floor_bytes` too.
+pub const CREATION_BYTES_MOST: u64 = 16 * GIB;
+
+/// The settings of the domain `task.preparation`: the window of preparation, its helpers, the
+/// bound of memory and the guard of the image (`ordonnanceur.md` amendment 72 point 7). Each takes
+/// effect at the next window but where it says otherwise.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.preparation_settings", version = 1, default)]
+#[settings(domain = "task.preparation", group = none, check = preparation_valid)]
+pub struct TaskPreparationSettings {
+    /// The helpers of preparation at the screen of loading: `P − s` by the rule — every hardware
+    /// thread permitted the workers of service leave —, at least one from two.
+    #[reflect(range(0..=PREPARATION_HELPERS_MOST), unit = "count(threads)")]
+    #[setting(default = derived(preparation_helpers_rule, reads = [CPU_LEVELS, CPU_ALLOWED_UNITS, CPU_QUOTA, CPU_OCCUPIED_UNITS, "task.rule.*", TaskSettings::SERVICE_WORKERS_NAME]),
+              origin = "fact: cpu.levels", sources = "project, platform, session", writer = author)]
+    pub helpers: u32,
+
+    /// The most helpers of a set: `P`, the hardware threads permitted, by the rule. The places of
+    /// the helpers are reserved at the start, at least `P`: a ceiling raised past them takes
+    /// effect at the next start.
+    #[reflect(range(0..=PREPARATION_HELPERS_MOST), unit = "count(threads)")]
+    #[setting(default = derived(preparation_max_helpers_rule, reads = [CPU_LEVELS, CPU_ALLOWED_UNITS, CPU_QUOTA]),
+              origin = "fact: cpu.levels", sources = "project, platform, session", writer = author)]
+    pub max_helpers: u32,
+
+    /// The class of the helpers of the screen of loading: that of the workers of service by
+    /// default, never above it; taken at the birth of the set, which a change makes again.
+    #[setting(default = PreparationClass::Service, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation, the class of the screen of loading against the utility class under macOS",
+              sources = "project, platform", writer = author)]
+    pub helper_class: PreparationClass,
+
+    /// The stack of a helper; taken at the birth of its set.
+    #[reflect(range(262144..=67108864), unit = "bytes")]
+    #[setting(default = PREPARATION_STACK_DECLARED, machine = none,
+              origin = "reasoning: the stack of the main thread by default under Linux and macOS, for a driver that compiles on the calling thread",
+              sources = "project, platform", writer = author)]
+    pub helper_stack_bytes: u64,
+
+    /// The prudent cost of one creation, until a measure lowers it.
+    #[reflect(range(CREATION_BYTES_LEAST..=CREATION_BYTES_MOST), unit = "bytes")]
+    #[setting(default = CREATION_BYTES_DECLARED, machine = none,
+              origin = "reasoning: a thread that compiles pipelines may hold up to 2 GB (ordonnanceur.md amendment 72 point 6 (a)); no public source gives one per platform",
+              sources = "project, platform", writer = author)]
+    pub creation_bytes: u64,
+
+    /// The least the measure brings the cost of a creation down to.
+    #[reflect(range(CREATION_BYTES_LEAST..=CREATION_BYTES_MOST), unit = "bytes")]
+    #[setting(default = CREATION_FLOOR_DECLARED, machine = none,
+              origin = "to_measure: bench/pipelines-chargement",
+              sources = "project, platform", writer = author)]
+    pub creation_floor_bytes: u64,
+
+    /// The creations the measured peak per creation is a p95 of.
+    #[reflect(range(4..=4096), unit = "count(creations)")]
+    #[setting(default = 32, machine = none,
+              origin = "reasoning: a few seconds of creations at a screen of loading",
+              sources = "project, platform", writer = author)]
+    pub measure_window: u32,
+
+    /// The margin added to the measured p95, in thousandths.
+    #[reflect(range(0..=4000), unit = "count(thousandths)")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: the peak of /proc/self/status is said inaccurate by proc_pid_status(5); half again covers the gap",
+              sources = "project, platform", writer = author)]
+    pub measure_margin_permille: u32,
+
+    /// The period of the samples of the resident memory, only while creations are in flight.
+    #[reflect(range(1..=1000), unit = "ms")]
+    #[setting(default = 10, machine = none,
+              origin = "reasoning: a creation lasts from 1 to more than 100 ms",
+              sources = "project, platform", writer = author)]
+    pub memory_sample_ms: u32,
+
+    /// The share of the memory allowed the creations may hold, in thousandths.
+    #[reflect(range(100..=1000), unit = "count(thousandths)")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: half the memory allowed, the rest to the game",
+              sources = "project, platform", writer = author)]
+    pub memory_share_permille: u32,
+
+    /// The share of the helpers kept under the pressure `warning`, in thousandths.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: half, until the pressure falls",
+              sources = "project, platform", writer = author)]
+    pub warning_share_permille: u32,
+
+    /// How many helpers take steps in play: `off` on every platform the bench did not measure.
+    #[setting(default = InPlayMode::Off, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation: a mode is turned on per platform where C-6 holds and the image is not worse than helpers off",
+              sources = "project, platform", writer = author)]
+    pub in_play_mode: InPlayMode,
+
+    /// The share of the hardware threads `guarded_all` takes at most, in thousandths.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 1000, machine = none,
+              origin = "reasoning: every hardware thread, the guard setting the number",
+              sources = "project, platform", writer = author)]
+    pub in_play_share_permille: u32,
+
+    /// The priority of the helpers of play: the lowest of the system by default, never above
+    /// the class of the helpers of the screen of loading; taken at the birth of the set.
+    #[setting(default = InPlayClass::Lowest, machine = none,
+              origin = "reasoning: in play, the image passes first",
+              sources = "project, platform", writer = author)]
+    pub in_play_class: InPlayClass,
+
+    /// The slack past the period after which the guard says a stage late.
+    #[reflect(range(0..=10000), unit = "us")]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: the margin of C-6 (docs/regles/05-criteres-chiffres.md)",
+              sources = "project, platform", writer = author)]
+    pub guard_slack_us: u32,
+
+    /// The measures the trend « helpers off » of a stage is a p95 of.
+    #[reflect(range(8..=4096), unit = "count(images)")]
+    #[setting(default = 240, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_baseline_images: u32,
+
+    /// How far past its trend a late stage must be to be blamed on the helpers, in thousandths.
+    #[reflect(range(0..=10000), unit = "count(thousandths)")]
+    #[setting(default = 100, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_blame_permille: u32,
+
+    /// How long the guard keeps a level that failed, and the calm it waits for before it tries
+    /// above the last level held.
+    #[reflect(range(1000..=3600000), unit = "ms")]
+    #[setting(default = 60000, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_memory_ms: u32,
+
+    /// The factor a failure repeated at the level that failed lowers it by, in thousandths.
+    #[reflect(range(1..=999), unit = "count(thousandths)")]
+    #[setting(default = 750, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_fail_factor_permille: u32,
+
+    /// The calm measures after which the guard climbs.
+    #[reflect(range(1..=4096), unit = "count(images)")]
+    #[setting(default = 60, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_climb_images: u32,
+
+    /// The share of the ceiling the guard climbs by under the last level held, in thousandths.
+    #[reflect(range(1..=1000), unit = "count(thousandths)")]
+    #[setting(default = 125, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_climb_permille: u32,
+
+    /// How far the mean work of the stage of output must move from the load of the last probe
+    /// or blame, in thousandths, for the guard to read a change of the load — a change of the
+    /// stages that report is one too —: converged, it probes above the last level held only on
+    /// such a change.
+    #[reflect(range(0..=10000), unit = "count(thousandths)")]
+    #[setting(default = 200, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_load_change_permille: u32,
+
+    /// Under Linux, where the group of control is delegated to the process, the helpers of play
+    /// join a threaded sub-group of `cpu.idle = 1`; `off` keeps `SCHED_IDLE` alone.
+    #[setting(default = AutoOff::Auto, machine = none,
+              origin = "reasoning: cpu.idle is the pendant of SCHED_IDLE for a group (Control Group v2)",
+              sources = "project, platform", writer = author)]
+    pub linux_cgroup_idle: AutoOff,
+}
+
+/// The reason a class of play above the class of the screen of loading is refused.
+const IN_PLAY_CLASS_REASON: &str =
+    "the helpers of play never take a class above the helpers of the screen of loading";
+
+/// The class of play never above the class of the screen of loading (amendment 72 point 4 (b)):
+/// the rule of the classes asked written once, for the set and for the scheduler.
+pub(crate) fn in_play_class_valid(
+    loading: Option<ThreadClass>,
+    in_play: Option<ThreadClass>,
+) -> Result<(), CombinationError> {
+    match (loading, in_play) {
+        (Some(loading), Some(in_play)) if in_play.priority() > loading.priority() => {
+            Err(CombinationError {
+                settings: &[
+                    TaskPreparationSettings::HELPER_CLASS_NAME,
+                    TaskPreparationSettings::IN_PLAY_CLASS_NAME,
+                ],
+                reason: IN_PLAY_CLASS_REASON,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The set `task.preparation`: the class of play not above that of the screen of loading.
+fn preparation_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let loading =
+        PreparationClass::from_value(&set.read(TaskPreparationSettings::HELPER_CLASS.field))
+            .unwrap_or_default();
+    let in_play = InPlayClass::from_value(&set.read(TaskPreparationSettings::IN_PLAY_CLASS.field))
+        .unwrap_or_default();
+    in_play_class_valid(loading.class(), in_play.class())?;
+    creation_floor_valid(
+        set.read(TaskPreparationSettings::CREATION_FLOOR_BYTES.field)
+            .as_unsigned(),
+        set.read(TaskPreparationSettings::CREATION_BYTES.field)
+            .as_unsigned(),
+    )
+}
+
+/// The reason a floor of the cost of a creation past that cost is refused.
+const CREATION_FLOOR_REASON: &str =
+    "the floor of the cost of a creation never passes its prudent cost";
+
+/// `task.preparation.creation_floor_bytes` never past `task.preparation.creation_bytes`: the
+/// measure lowers the estimate between the two (amendment 76 point 13). A value absent is not judged.
+pub(crate) fn creation_floor_valid(
+    floor: Option<u64>,
+    cost: Option<u64>,
+) -> Result<(), CombinationError> {
+    match (floor, cost) {
+        (Some(floor), Some(cost)) if floor > cost => Err(CombinationError {
+            settings: &[
+                TaskPreparationSettings::CREATION_FLOOR_BYTES_NAME,
+                TaskPreparationSettings::CREATION_BYTES_NAME,
+            ],
+            reason: CREATION_FLOOR_REASON,
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// The threshold of return stays under the factor, and an interrupted loop lasts more than
 /// the duration expected (§3.25 point 3, REG-6).
 fn throttle_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
@@ -2316,6 +2660,8 @@ pub struct TaskSettingSets {
     pub spin: TaskSpinSettings,
     /// `task.threads.*`.
     pub threads: TaskThreadsSettings,
+    /// `task.preparation.*`.
+    pub preparation: TaskPreparationSettings,
 }
 
 /// Declares every set `task.*` in `builder`: the facade calls it with the sets of the
@@ -2360,6 +2706,7 @@ pub const TASK_SETS: &[&SettingSetDecl] = &[
     TaskNoiseSettings::DECL,
     TaskSpinSettings::DECL,
     TaskThreadsSettings::DECL,
+    TaskPreparationSettings::DECL,
 ];
 
 /// A count the author set, or the scheduler's rule.
@@ -2581,6 +2928,46 @@ impl TaskSettingSets {
                 respect_energy: self.background.respect_energy,
                 pause_at_thermal: self.background.pause_at_thermal.level(),
             },
+            preparation: self.preparation_config(authored),
+        }
+    }
+
+    /// The window of preparation (amendment 72 point 7).
+    fn preparation_config(&self, authored: &dyn Fn(&str) -> bool) -> PreparationConfig {
+        let preparation = &self.preparation;
+        PreparationConfig {
+            helpers: count(
+                authored(TaskPreparationSettings::HELPERS_NAME),
+                preparation.helpers,
+            ),
+            max_helpers: count(
+                authored(TaskPreparationSettings::MAX_HELPERS_NAME),
+                preparation.max_helpers,
+            ),
+            helper_class: preparation.helper_class.class(),
+            helper_stack_bytes: bytes(preparation.helper_stack_bytes),
+            creation_bytes: preparation.creation_bytes,
+            creation_floor_bytes: preparation.creation_floor_bytes,
+            measure_window: preparation.measure_window,
+            measure_margin_permille: preparation.measure_margin_permille,
+            memory_sample: millis(preparation.memory_sample_ms),
+            memory_share_permille: preparation.memory_share_permille,
+            warning_share_permille: preparation.warning_share_permille,
+            in_play_mode: preparation.in_play_mode,
+            in_play_mode_written: authored(TaskPreparationSettings::IN_PLAY_MODE_NAME),
+            in_play_share_permille: preparation.in_play_share_permille,
+            in_play_class: preparation.in_play_class.class(),
+            guard: GuardConfig {
+                slack: NanoDuration(u64::from(preparation.guard_slack_us) * NS_PER_US),
+                baseline_images: preparation.guard_baseline_images,
+                blame_permille: preparation.guard_blame_permille,
+                memory: millis(preparation.guard_memory_ms),
+                fail_factor_permille: preparation.guard_fail_factor_permille,
+                climb_images: preparation.guard_climb_images,
+                climb_permille: preparation.guard_climb_permille,
+                load_change_permille: preparation.guard_load_change_permille,
+            },
+            linux_cgroup_idle: preparation.linux_cgroup_idle == AutoOff::Auto,
         }
     }
 

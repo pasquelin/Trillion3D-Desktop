@@ -271,8 +271,8 @@ pub(crate) struct TaskSignals {
 pub(crate) struct WorkerStack {
     /// The place of the worker.
     pub(crate) place: usize,
-    /// Its family.
-    pub(crate) family: Family,
+    /// Its family; `None` for a helper of preparation, which has none.
+    pub(crate) family: Option<Family>,
     /// The stack, its symbols not resolved.
     pub(crate) stack: Backtrace,
 }
@@ -388,7 +388,7 @@ impl TaskSignals {
     pub(crate) fn worker_panicked(
         &self,
         place: usize,
-        family: Family,
+        family: Option<Family>,
         source: PanicSource,
         message: &str,
         stops: bool,
@@ -484,10 +484,21 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 
 /// The kind of a panic a frontier caught, in the word of `task.worker_panicked`: the family of
 /// the worker above the origin of the panic, each in its half.
-fn panic_kind(family: Family, source: PanicSource) -> u32 {
-    let family = t3dd_base::saturated_u32(family.rank());
+/// The family is the rank of its family, or `PREPARATION_FAMILY_WORD` for a helper of preparation
+/// (`ordonnanceur.md` amendment 72), which has none.
+fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
+    let family = t3dd_base::saturated_u32(family.map_or(PREPARATION_FAMILY_WORD, Family::rank));
     let origin = t3dd_base::saturated_u32(source.rank());
     (family << u16::BITS) | origin
+}
+
+/// Fixed (format): the word of the family of a helper of preparation in `task.worker_panicked`,
+/// past the families.
+const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
+
+/// The name of the family of a thread that panicked: its family's, or `preparation`.
+pub(crate) fn family_name(family: Option<Family>) -> &'static str {
+    family.map_or(crate::preparation::PREPARATION_NAME, Family::name)
 }
 
 /// The family and the origin `panic_kind` put in `kind`.
@@ -967,7 +978,8 @@ pub struct StatusReport {
     /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a step of such a job on a shelf of the waited steps
-    /// and its start, in nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
+    /// — the shelf of the steps of preparation a person waits for included — and its start, in
+    /// nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
     /// are not dated: they are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the workers of service past `task.waited_job_budget_ms`.
@@ -1633,6 +1645,9 @@ fn kind_name(kind: ThreadKind) -> String {
             "dedicated:peripheral_clock".to_owned()
         }
         ThreadKind::Timekeeper => "timekeeper".to_owned(),
+        ThreadKind::Preparation(set) => {
+            format!("{}:{}", crate::preparation::PREPARATION_NAME, set.name())
+        }
     }
 }
 
@@ -1646,7 +1661,8 @@ pub struct ThreadEntry {
     /// Its name.
     #[reflect(trusted)]
     pub name: String,
-    /// Its role: `worker:frame`, `attached:main`, `dedicated:peripheral_clock`…
+    /// Its role: `worker:frame`, `attached:main`, `dedicated:peripheral_clock`,
+    /// `preparation:loading_screen`…
     #[reflect(trusted)]
     pub role: String,
     /// The class asked.
@@ -1660,7 +1676,9 @@ pub struct ThreadEntry {
     pub state: String,
     /// Its stack, when the scheduler made it.
     pub stack_bytes: Option<u64>,
-    /// `during_frame` when it occupies a core during the frame, `sleeping` otherwise.
+    /// `during_frame` when it occupies a core during the frame, `yielding` when it runs during the
+    /// image at the lowest and yields to every worker (a helper of preparation in play),
+    /// `sleeping` otherwise.
     #[reflect(trusted)]
     pub occupancy: String,
     /// Its place among the participants, when it runs tasks.
@@ -1712,6 +1730,7 @@ impl ThreadEntry {
             occupancy: match record.occupancy {
                 CoreOccupancy::DuringFrame => "during_frame",
                 CoreOccupancy::Sleeping => "sleeping",
+                CoreOccupancy::Yielding => "yielding",
             }
             .to_owned(),
             participant: record.participant.map(|place| wide(place.0)),
@@ -1828,6 +1847,7 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
         Occupant::AttachedParticipant => Some("attached"),
         Occupant::AttachedMain => Some("main"),
         Occupant::WaitedWorker => Some(crate::participant::WAITED_ROLE),
+        Occupant::PreparationHelper => Some(crate::preparation::PREPARATION_NAME),
     }
 }
 
@@ -2376,7 +2396,7 @@ mod tests {
         let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
         let kept = |stack| WorkerStack {
             place: 1,
-            family: Family::Frame,
+            family: Some(Family::Frame),
             stack,
         };
         signals.keep_worker_stack(kept(Backtrace::disabled()));

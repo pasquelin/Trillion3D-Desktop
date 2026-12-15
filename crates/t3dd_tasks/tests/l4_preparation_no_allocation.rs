@@ -1,0 +1,109 @@
+//! No allocation per step of preparation (docs/design/ordonnanceur.md amendment 72, the test
+//! `preparation_window_allocates_nothing_per_step`): a window open and its helpers born, the post of
+//! a step of preparation, its admission under the bound of memory, its take by a helper or a worker
+//! of service, its run, the end of the creation and the wake of the next taker allocate nothing on
+//! any thread of the process once warm. The boxes of the jobs are made before the window, as their
+//! owners make them off the frame. One test in this program, so that no other test allocates while
+//! its window is open.
+
+mod bound;
+mod l4_common;
+mod poll;
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use l4_common::{one_level, until, within};
+use t3dd_alloc::MemoryPressure;
+use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::NanoDuration;
+use t3dd_command::{JobPriority, JobStep};
+use t3dd_tasks::{
+    GuardStage, InPlayMode, JobTraits, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
+    TaskError, WindowKind,
+};
+
+t3dd_alloc::install_counting_allocator!();
+
+/// The steps run.
+static STEPS: AtomicU64 = AtomicU64::new(0);
+
+/// A step of preparation that writes in the arena it is lent.
+struct Creation;
+
+impl SteppedJob for Creation {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        let _written = ctx.scratch().alloc_slice_fill_copy(8, 1_u32);
+        STEPS.fetch_add(1, Ordering::AcqRel);
+        JobStep::Done
+    }
+}
+
+/// The traits of a step of preparation.
+const PREPARATION: JobTraits = JobTraits {
+    priority: JobPriority::Normal,
+    blocking: false,
+    indivisible: true,
+    preparation: true,
+};
+
+/// Rounds of warm-up, then counted; jobs per round.
+const WARM_ROUNDS: u64 = 20;
+const COUNTED_ROUNDS: u64 = 100;
+const JOBS: u64 = 16;
+/// The tracks the counted rounds report, each first in its round: within the trends kept.
+const TRACKS_REPORTED: u32 = 24;
+/// A report of the conductor: a stage that works 4 ms of an image of 16 ms.
+const IMAGE_WORK: NanoDuration = NanoDuration(4_000_000);
+const IMAGE_PERIOD: NanoDuration = NanoDuration(16_000_000);
+/// The stage of output late each round, past its period and the slack: the guard never climbs,
+/// `H` stays at 0, and every report — the first of each track included — reaches its trend
+/// « helpers off » (amendment 76, round 5 point 13).
+const LATE_WORK: NanoDuration = NanoDuration(40_000_000);
+
+#[test]
+fn preparation_window_allocates_nothing_per_step() {
+    within(|| {
+        // In play, the guard of the image judging: the reports of the conductor are counted too,
+        // and the first report of a track, which takes its place of trend, allocates nothing
+        // (amendment 76, round 4 G3); `H` held at 0, the steps go to the worker of service.
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.preparation.in_play_mode = InPlayMode::GuardedAll;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let window = scheduler.open_preparation_window(WindowKind::InPlay);
+        // A bound of memory that admits a few creations at once: its admissions counted too.
+        window.set_memory(MemoryPressure::Normal, 16 << 30, 0);
+        let rounds = WARM_ROUNDS + COUNTED_ROUNDS;
+        let mut boxes: Vec<Box<dyn SteppedJob>> = (0..rounds * JOBS)
+            .map(|_| Box::new(Creation) as Box<dyn SteppedJob>)
+            .collect();
+        let mut round = |done: u64| -> Result<(), TaskError> {
+            // The output each round; a track of its own, first reported here, past the warm-up.
+            window.report_stage(GuardStage::Output, LATE_WORK, IMAGE_PERIOD);
+            if done >= WARM_ROUNDS {
+                let track = u8::try_from(done % u64::from(TRACKS_REPORTED)).unwrap_or(0);
+                window.report_stage(GuardStage::Track(track), IMAGE_WORK, IMAGE_PERIOD);
+            }
+            for _ in 0..JOBS {
+                if let Some(job) = boxes.pop() {
+                    spawner.spawn_job(job, PREPARATION)?;
+                }
+            }
+            assert!(until(|| STEPS.load(Ordering::Acquire) == (done + 1) * JOBS));
+            Ok(())
+        };
+        for done in 0..WARM_ROUNDS {
+            round(done)?;
+        }
+        let counting = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        for done in WARM_ROUNDS..rounds {
+            round(done)?;
+        }
+        let allocated = counting.allocated_bytes();
+        assert_eq!(scheduler.preparation_width(), 1, "`H` left 0");
+        drop(window);
+        assert_eq!(allocated, 0, "the steps of preparation allocated");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

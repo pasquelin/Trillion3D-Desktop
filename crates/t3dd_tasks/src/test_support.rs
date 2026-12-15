@@ -59,6 +59,7 @@ impl SchedulerConfig {
             ..SchedulerConfig::default()
         };
         config.throttle.probe = false;
+        config.preparation.helper_stack_bytes = TEST_STACK_BYTES;
         config
     }
 }

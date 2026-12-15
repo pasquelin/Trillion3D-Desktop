@@ -5,6 +5,11 @@
 //! `engine.loading.warn_after_ms`, in the journal and by `engine.loading_opened` again, naming the
 //! modules that hold it. The window never closes on a timer: a loading half done would draw
 //! wrong.
+//!
+//! With each window of loading it opens the window of preparation of the scheduler, of the same
+//! kind, gives it the memory the reading of the pressure last read, and closes it with the window
+//! (`core.md` amendment 90 point 2 (f), `ordonnanceur.md` amendment 72): the whole machine prepares
+//! during a loading, and not after.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -13,9 +18,10 @@ use t3dd_base::{ModuleName, NS_PER_MS, NanoDuration};
 use t3dd_command::Registry;
 use t3dd_module::{LoadingHeld, LoadingRelay};
 use t3dd_settings::SettingsRegistry;
-use t3dd_tasks::WindowKind;
+use t3dd_tasks::{Scheduler, WindowKind};
 
 use super::births::tell;
+use super::pressure::PressureOut;
 use crate::engine_commands::{LOADING_DONE, LOADING_OPENED};
 use crate::settings::foundation::LoadingSettings;
 use crate::settings::resolved;
@@ -37,6 +43,10 @@ pub(super) struct LoadingTopics {
     warn_after: NanoDuration,
     kind: WindowKind,
     holders: String,
+    /// The scheduler whose window of preparation opens with each window of loading, and what the
+    /// reading of the pressure shares, where that window is kept while open.
+    scheduler: Arc<Scheduler>,
+    pressure: Arc<PressureOut>,
 }
 
 impl LoadingTopics {
@@ -46,6 +56,7 @@ impl LoadingTopics {
         commands: Arc<Registry>,
         registry: &SettingsRegistry,
         modules: impl Iterator<Item = ModuleName>,
+        (scheduler, pressure): (Arc<Scheduler>, Arc<PressureOut>),
     ) -> Self {
         let bytes = modules
             .map(|module| module.0.len() + HELD_ENTRY_BYTES)
@@ -55,6 +66,8 @@ impl LoadingTopics {
             warn_after: warn_after(registry),
             kind: WindowKind::LoadingScreen,
             holders: String::with_capacity(bytes),
+            scheduler,
+            pressure,
         }
     }
 }
@@ -76,6 +89,8 @@ impl LoadingRelay for LoadingTopics {
             self.warn_after = warn_after(registry);
         }
         self.kind = kind;
+        // One atomic word and a task of service posted: node S3 waits for nothing.
+        self.pressure.ask_preparation(Some(kind), &self.scheduler);
         tell(
             &self.commands,
             LOADING_OPENED.name,
@@ -119,6 +134,7 @@ impl LoadingRelay for LoadingTopics {
     }
 
     fn closed(&mut self, epoch: u64, kind: WindowKind, lasted: NanoDuration) {
+        self.pressure.ask_preparation(None, &self.scheduler);
         let lasted_ms = lasted.0 / NS_PER_MS;
         t3dd_journal::journal!(
             info,

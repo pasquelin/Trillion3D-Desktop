@@ -148,7 +148,7 @@ impl<F: FnOnce()> Drop for ClosedAsItFalls<F> {
 
 /// Shows the calling worker in the profiler by its role and its place (§3.17), at its
 /// start; nothing made without instrumentation.
-fn name_for_profiler(role: &str, place: usize) {
+pub(crate) fn name_for_profiler(role: &str, place: usize) {
     if t3dd_profiling::INSTRUMENTED {
         t3dd_profiling::name_current_thread(&format!("t3dd {role} worker {place}"));
     }
@@ -195,12 +195,22 @@ impl Drop for RunningMark<'_> {
 
 /// Gives back the blocking place (`task.service.max_blocking`) the task the participant of
 /// `place` ran held, if it held one, by the order of the release (amendment 42 point 5 (h),
-/// (R)): the occupant is read then only, never for a task that held none.
+/// (R)): the occupant is read then only, never for a task that held none. Then the place of a
+/// step of preparation under the bound of memory, if it held one (`ordonnanceur.md` amendment 72
+/// point 6 (c)).
 #[inline]
-fn give_blocking_place_back(shared: &Shared, place: usize, held: bool) {
+fn give_places_back(
+    shared: &Shared,
+    place: usize,
+    held: bool,
+    preparation: Option<crate::preparation::Taker>,
+) {
     if held {
         let by = super::take::Releaser::of(shared.slots[place].occupant());
         super::release_blocking_place(shared, by);
+    }
+    if let Some(taker) = preparation {
+        crate::preparation::creation_ended(shared, taker);
     }
 }
 
@@ -217,6 +227,9 @@ struct BlockingPlace<'a> {
     /// Whether the task holds a blocking place: read where the task found says it, never
     /// copied ahead.
     held: &'a bool,
+    /// A step of preparation, and who took it: its place under the bound of memory, given back
+    /// the same way (`ordonnanceur.md` amendment 72 point 6 (c)).
+    preparation: Option<crate::preparation::Taker>,
     /// Whether the task returned.
     returned: bool,
 }
@@ -225,15 +238,20 @@ struct BlockingPlace<'a> {
 /// guard, so that the guard is never stored for it.
 #[cold]
 #[inline(never)]
-fn blocking_task_unwound(shared: &Shared, place: usize, held: bool) {
-    give_blocking_place_back(shared, place, held);
+fn blocking_task_unwound(
+    shared: &Shared,
+    place: usize,
+    held: bool,
+    preparation: Option<crate::preparation::Taker>,
+) {
+    give_places_back(shared, place, held, preparation);
 }
 
 impl Drop for BlockingPlace<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            blocking_task_unwound(self.shared, self.place, *self.held);
+            blocking_task_unwound(self.shared, self.place, *self.held, self.preparation);
         }
     }
 }
@@ -348,6 +366,7 @@ pub(crate) fn run_found(
         shared,
         place,
         held: &found.blocking,
+        preparation: found.preparation,
         returned: false,
     };
     slot.state.running.store(
@@ -384,7 +403,7 @@ pub(crate) fn run_found(
     }
     drop(running);
     blocking.returned = true;
-    give_blocking_place_back(shared, place, found.blocking);
+    give_places_back(shared, place, found.blocking, found.preparation);
     if shared.counting() {
         slot.counters.add(Counter::tasks_of(found.band), 1);
     }
@@ -527,6 +546,7 @@ pub(crate) fn spawn_worker(
         .provider
         .spawn(&name, stack, Box::new(move || worker_main(&owned, start)));
     if let Err(error) = spawned {
+        slot.state.thread_place.store(0, Ordering::Release);
         slot.state
             .occupant
             .store(Occupant::Free.byte(), Ordering::Release);
@@ -803,7 +823,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, family, start.role(), payload) {
+        if let Err(payload) = frontier.caught(shared, place, Some(family), start.role(), payload) {
             // Not taken up: it leaves by its own way, its count of search, its role of keeper and
             // its place given back — the stop no longer waits for it —, then the panic goes on.
             // Its cache is said clean, and the retirement posted, as on its ordinary way out: the
@@ -841,7 +861,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 
 /// The hold of life of a worker (`ParticipantSlot::life`): `None` once it counts as gone for a
 /// stop.
-type Life<'a> = Option<std::sync::MutexGuard<'a, ()>>;
+pub(crate) type Life<'a> = Option<std::sync::MutexGuard<'a, ()>>;
 
 /// What the loop of a worker lends to each task — its arena, its stage, how it searches —, each
 /// a local of its own in the body of the worker, outside its frontier: the loop addresses each
@@ -1017,7 +1037,7 @@ impl Frontier {
         &mut self,
         shared: &Shared,
         place: usize,
-        family: Family,
+        family: Option<Family>,
         role: &str,
         payload: Box<dyn core::any::Any + Send>,
     ) -> Result<(), Box<dyn core::any::Any + Send>> {
@@ -1419,7 +1439,10 @@ fn run_waited_turns(
         }
         if let Some(found) = found {
             let pooled = found.task.pool_slot().is_some();
-            run_found(shared, place, arena, stage, found);
+            {
+                let _running = WaitedRunning::enter(shared);
+                run_found(shared, place, arena, stage, found);
+            }
             if pooled {
                 shared.jobs.waited_task_ran();
             }
@@ -1726,7 +1749,7 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
 
 /// The worker of place `place` leaves: its queues handed over, its place given back, then its
 /// hold of life `life` let go.
-fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
+pub(crate) fn leave(shared: &Shared, place: usize, thread_place: usize, life: &mut Life<'_>) {
     let slot = &shared.slots[place];
     hand_over_queues(shared, place);
     put_cell(&slot.thread, None);
@@ -3578,6 +3601,27 @@ pub(super) mod tests {
     }
 }
 
+/// A waited worker counted running a step (`Shared::waited_running`) while it lives: the count
+/// is lowered by its drop, so that a panic taken up at the bound of the worker never leaves it
+/// raised — the helpers of preparation would then take the steps a person waits for at the lowest
+/// priority (ordonnanceur amendment 76, round 5 point 1).
+struct WaitedRunning<'a>(&'a core::sync::atomic::AtomicU32);
+
+impl<'a> WaitedRunning<'a> {
+    /// Counts the waited worker running. `SeqCst`: the count a helper reads before the shelf of
+    /// the steps of preparation a person waits for (`preparation::helper_shelves`).
+    fn enter(shared: &'a Shared) -> Self {
+        shared.waited_running.fetch_add(1, Ordering::SeqCst);
+        Self(&shared.waited_running)
+    }
+}
+
+impl Drop for WaitedRunning<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// The waited workers (`ordonnanceur.md` amendment 42 point 13, tests (a) to (j), (m) to (r)):
 /// the steps of the jobs of the commands declared `interactive` run on them, at their class,
 /// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
@@ -3853,6 +3897,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| !roles(log, "test.holder").is_empty()));
@@ -4017,6 +4062,7 @@ mod waited_tests {
                     priority,
                     blocking: true,
                     indivisible: false,
+                    preparation: false,
                 },
             )?);
         }
@@ -4068,6 +4114,7 @@ mod waited_tests {
                 priority: JobPriority::Interactive,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         for blocking in [true, false] {
@@ -4085,6 +4132,38 @@ mod waited_tests {
         assert_eq!(roles(&log, "test.apply"), ["waited"; 2]);
         // A task of the reserve is counted once its body returned: the count itself is awaited.
         assert!(until(|| scheduler.status().jobs.waited_tasks_run == 4));
+        Ok(())
+    }
+
+    /// A waited task that panics, taken up at the bound of the waited worker, leaves no waited
+    /// worker counted running: the helpers of preparation still leave the steps a person waits
+    /// for to it (ordonnanceur amendment 76, round 5 point 1). Fault planted: the count raised
+    /// before the run and lowered after it, the panic skipping the lowering for good.
+    #[test]
+    fn a_waited_task_that_panics_leaves_no_waited_worker_running() -> Result<(), TaskError> {
+        let (scheduler, _, _) = waited_scheduler(1, |_| {})?;
+        let waited = TaskTraits {
+            waited: true,
+            ..TaskTraits::default()
+        };
+        scheduler.spawn_boxed(
+            Band::Service,
+            waited,
+            Box::new(|_| panic!("a waited task of the test panics")),
+        )?;
+        assert!(
+            until(|| scheduler.status().worker_panics_application == 1),
+            "the waited task never panicked"
+        );
+        assert!(
+            waited_free_reaches(&scheduler, 1),
+            "the waited worker was not taken up"
+        );
+        assert_eq!(
+            scheduler.shared.waited_running.load(Ordering::SeqCst),
+            0,
+            "a waited worker left counted running after a panic"
+        );
         Ok(())
     }
 
@@ -4194,6 +4273,7 @@ mod waited_tests {
                     priority: JobPriority::Interactive,
                     blocking: false,
                     indivisible: false,
+                    preparation: false,
                 },
             )?);
         }
@@ -4256,6 +4336,7 @@ mod waited_tests {
                 priority: JobPriority::Interactive,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         let overflowed = scheduler.status().jobs.overflowed - before;
@@ -4632,6 +4713,7 @@ mod waited_tests {
             priority: JobPriority::Normal,
             blocking: true,
             indivisible: false,
+            preparation: false,
         };
         let spawner = scheduler.job_spawner();
         let held = spawner.spawn_job(Box::new(holder), blocking)?;
@@ -5058,6 +5140,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         assert!(until(|| !roles(&log, "test.holder").is_empty()));
@@ -5464,6 +5547,7 @@ mod waited_tests {
                 priority: JobPriority::Normal,
                 blocking: true,
                 indivisible: false,
+                preparation: false,
             },
         )?;
         let mut me = scheduler.attach_current_thread(

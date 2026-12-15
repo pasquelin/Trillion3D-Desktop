@@ -1298,9 +1298,13 @@ fn creation_traits_are_indivisible() {
     let shared = &device.pipelines.shared;
     let before = shared.creation_traits();
     assert!(before.indivisible && !before.blocking);
+    // A step of preparation, before and after the loading (`gpu.md` amendment 69 line 1).
+    assert!(before.preparation, "a creation is no step of preparation");
     assert_eq!(before.priority, JobPriority::Interactive);
     device.mark_loading_done();
-    assert_eq!(shared.creation_traits().priority, JobPriority::Normal);
+    let after = shared.creation_traits();
+    assert_eq!(after.priority, JobPriority::Normal);
+    assert!(after.preparation);
 }
 
 /// Constat 1 of the second round of the review: a creation asked while every work running is in a

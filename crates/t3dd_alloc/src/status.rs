@@ -28,10 +28,15 @@ pub struct MemoryStatus {
     pub footprint_unavailable: &'static str,
 }
 
+/// The resident memory of the process now; `None` when the system does not give it. Off the
+/// frame: a call into the system.
+pub fn resident_bytes() -> Option<u64> {
+    memory_stats::memory_stats().and_then(|stats| u64::try_from(stats.physical_mem).ok())
+}
+
 /// Reads the status. In a command, off the frame.
 pub fn memory_status(facts: &MachineMemoryFacts) -> MemoryStatus {
-    let resident_bytes =
-        memory_stats::memory_stats().and_then(|stats| u64::try_from(stats.physical_mem).ok());
+    let resident_bytes = resident_bytes();
     let tagged = tagged_bytes();
     MemoryStatus {
         resident_bytes,

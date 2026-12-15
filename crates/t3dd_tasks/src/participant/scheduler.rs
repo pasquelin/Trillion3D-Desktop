@@ -38,6 +38,7 @@ use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPoo
 use crate::job::{JobRunner, JobSpawner, JobStatus};
 use crate::lane::{Lane, LaneReading, LaneSpec};
 use crate::opener::TaskOpener;
+use crate::preparation::{PreparationWindow, WindowKind};
 use crate::queue::{Band, GlobalQueues, ParticipantMask, Shelf};
 use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
@@ -245,8 +246,8 @@ impl SchedulerControl {
         }
         // The ranks the workers that stay hold: a new worker takes the lowest free one, never
         // a rank a kept worker still has. Off the frame: it allocates.
-        let mut taken: Vec<bool> = vec![false; shared.worker_places];
-        for slot in &shared.slots[..shared.worker_places] {
+        let mut taken: Vec<bool> = vec![false; shared.family_places];
+        for slot in &shared.slots[..shared.family_places] {
             if slot.occupant() == occupant && !slot.state.departure_asked() {
                 let held = usize::try_from(slot.state.rank.load(Ordering::Relaxed));
                 if let Some(seat) = held.ok().and_then(|held| taken.get_mut(held)) {
@@ -254,7 +255,7 @@ impl SchedulerControl {
                 }
             }
         }
-        for place in 0..shared.worker_places {
+        for place in 0..shared.family_places {
             if started == count {
                 break;
             }
@@ -361,7 +362,7 @@ impl SchedulerControl {
         let mut started = self.keep_leaving(Occupant::WaitedWorker, count);
         // Every place a waited worker holds, one leaving included: its place is not free yet.
         let mut held = waited_places_held(shared);
-        for place in 0..shared.worker_places {
+        for place in 0..shared.family_places {
             if started == count {
                 return Ok(());
             }
@@ -674,6 +675,8 @@ impl SchedulerControl {
             set_wanted(&shared.tunables, family, applied, config);
         }
         self.apply_waited(&resolved, application);
+        // The window of preparation, once the families are applied: `s` read anew.
+        crate::preparation::apply(shared, &config.preparation, topology);
         for family in Family::ALL {
             let now = sleeper_work(shared, family);
             if now != work_before[family.rank()] && now != SleeperWork::Nothing {
@@ -909,6 +912,7 @@ fn resolve_judged(
         topology,
         measured,
     )?;
+    super::check::preparation_classes(config, resolved.service_class)?;
     Ok((resolved, participants))
 }
 
@@ -1426,7 +1430,21 @@ impl Scheduler {
         // The participants judged are taken as they are: nothing raises them. The waited workers
         // asked each hold a place of their own beside them (`ordonnanceur.md` amendment 46), as
         // the places kept below: never one the rule of the numbers gives to the two families.
-        let workers = participants as usize + config.waited_workers as usize;
+        let families = participants as usize + config.waited_workers as usize;
+        // The places of the helpers of preparation, after them: two sets of the most helpers
+        // `task.preparation.max_helpers` asks, `P` at least — none where no thread can be made
+        // (`ordonnanceur.md` amendment 72 point 4).
+        let helpers_per_set = if provider.max_threads() == 0 {
+            0
+        } else {
+            let hardware = crate::preparation::hardware_threads_permitted(topology);
+            match config.preparation.max_helpers {
+                Count::Auto => hardware,
+                Count::Set(most) => most.max(hardware),
+            }
+            .min(crate::commands::PREPARATION_HELPERS_MOST) as usize
+        };
+        let workers = families + crate::preparation::HELPER_SETS * helpers_per_set;
         // The workers, the attached threads, then the places kept for the conductor's player and
         // the timekeeper.
         let places = workers
@@ -1450,7 +1468,14 @@ impl Scheduler {
         let lanes = crate::lane::LaneTable::new(&config.lanes);
         let lane_cases = lanes.cases();
         let perf_hint_slots = perf_hint_queue_slots(config);
-        let jobs = crate::job::JobTable::new(&config.jobs, places, reserved, lane_cases);
+        // A place of a job of a command per participant that may run one: never a helper of
+        // preparation, which takes the steps of preparation alone.
+        let jobs = crate::job::JobTable::new(
+            &config.jobs,
+            places - crate::preparation::HELPER_SETS * helpers_per_set,
+            reserved,
+            lane_cases,
+        );
         let boxed_slots = per_place(
             config.boxed_task_slots,
             reserved,
@@ -1464,7 +1489,14 @@ impl Scheduler {
                 .map(|_| ParticipantSlot::new(config.local_queue_slots))
                 .collect(),
             worker_places: workers,
+            family_places: families,
             waited_places: config.waited_workers as usize,
+            preparation: crate::preparation::PreparationState::new(
+                &config.preparation,
+                topology,
+                families,
+                helpers_per_set,
+            ),
             band_masks: core::array::from_fn(|_| ParticipantMask::new(places)),
             domain_masks: (0..domains).map(|_| ParticipantMask::new(places)).collect(),
             globals: GlobalQueues::new(
@@ -1553,6 +1585,7 @@ impl Scheduler {
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
+            waited_running: CacheAligned(AtomicU32::new(0)),
             waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
@@ -1606,6 +1639,10 @@ impl Scheduler {
         // The start is the first application: numbered before its classes are written.
         let application = shared.begin_application();
         tune(&shared.tunables, config, &resolved, application);
+        // The class of service the set of the screen of loading follows, as resolved at the
+        // start: the first application that changes it renews that set (amendment 76).
+        crate::preparation::note_service_class(&shared);
+        crate::preparation::hold_this(&shared);
         refresh_budgets(&shared);
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {
@@ -1901,6 +1938,21 @@ impl Scheduler {
         body: Box<dyn FnOnce(&DedicatedContext) + Send>,
     ) -> Result<DedicatedThread, TaskError> {
         crate::threads::spawn_dedicated(&self.shared, spec, body)
+    }
+
+    /// Opens a window of preparation of `kind` (`ordonnanceur.md` amendment 72 point 2): while one
+    /// is open, the steps of preparation are taken by the workers of service and by the helpers
+    /// of preparation, every hardware thread at the screen of loading. A second opening during an
+    /// open window counts one more on the same window, the strictest kind winning; the window
+    /// closes with its last value. Off the frame: the first opening may make threads.
+    pub fn open_preparation_window(&self, kind: WindowKind) -> PreparationWindow {
+        crate::preparation::open_window(&self.shared, kind)
+    }
+
+    /// The creations that may run together now: `min(s + H, M)` (amendment 72 point 3), one
+    /// atomic read per term.
+    pub fn preparation_width(&self) -> u32 {
+        crate::preparation::width(&self.shared)
     }
 
     /// Posts a task of fixed payload from a thread that does not participate: on the global
@@ -2246,6 +2298,7 @@ impl Scheduler {
         // worker sees the same stop.
         if first || waits {
             wake_all(shared);
+            crate::preparation::stop(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
@@ -2257,6 +2310,7 @@ impl Scheduler {
             // The thread of the timekeeper too, woken by the stop: until its last act, its place
             // given back and its listing with it (amendment 38).
             wait_for_workers(shared, &mut left);
+            crate::preparation::after_stop();
             // Its wait ended, the stop frees here, on its own thread, the bodies retired the
             // task of retirement had not freed yet (amendment 36 point 1 (a)).
             shared.graphs.free_retired_at_stop(shared);
@@ -2350,9 +2404,9 @@ fn workers_in_place(shared: &Shared) -> u32 {
     t3dd_base::saturated_u32(held)
 }
 
-/// Whether `slot` holds a worker.
+/// Whether `slot` holds a worker, or a helper of preparation (`Occupant::lives_as_worker`).
 fn holds_worker(slot: &ParticipantSlot) -> bool {
-    slot.occupant().family().is_some()
+    slot.occupant().lives_as_worker()
 }
 
 impl Drop for Scheduler {
@@ -2379,12 +2433,18 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
+    // The end of the pass: a birth of helpers asked and not posted is posted now.
+    if before == Ok(1) {
+        crate::preparation::birth_at_run_end(shared);
+    }
     // Without a worker of service, the indivisible steps posted during the run are an attached
     // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the
     // post of such a step (its token pushed, a barrier, the runs read), one of the two wakes it.
+    // So are the steps of preparation, within the bound of memory (amendment 76 point 6 (c)).
     if before == Ok(1)
         && shared.family_size(Family::Service) == 0
-        && !shared.globals.is_empty(Shelf::Indivisible)
+        && (!shared.globals.is_empty(Shelf::Indivisible)
+            || (crate::preparation::holds(shared) && crate::preparation::admits(shared)))
     {
         notify(shared, Family::Service, 0);
     }

@@ -254,6 +254,10 @@ pub(crate) fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
         noise: resolved::<TaskNoiseSettings>(registry, TaskNoiseSettings::DECL),
         spin: resolved::<TaskSpinSettings>(registry, TaskSpinSettings::DECL),
         threads: resolved::<TaskThreadsSettings>(registry, TaskThreadsSettings::DECL),
+        preparation: resolved::<t3dd_tasks::TaskPreparationSettings>(
+            registry,
+            t3dd_tasks::TaskPreparationSettings::DECL,
+        ),
     }
 }
 

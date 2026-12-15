@@ -294,6 +294,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         priority: JobPriority::Normal,
         blocking: true,
         indivisible: false,
+        preparation: false,
     };
     scheduler.job_spawner().spawn_job(
         Box::new(HoldsTheWorker {
