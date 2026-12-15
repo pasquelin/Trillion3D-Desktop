@@ -251,7 +251,7 @@ mod set {
         errors(RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE, KIND_NOT_INJECTABLE, MISSING_ARGUMENT, TEXT_TOO_LONG, TIME_OUT_OF_RANGE, VALUE_OUT_OF_RANGE),
         example(args = "{\"events\":[{\"kind\":\"key\",\"code\":4,\"value\":[1.0,0.0]}]}"),
     )]
-    fn input_event_simulate(
+    pub(crate) fn input_event_simulate(
         args: &SimulateArgs,
         result: &mut SimulateResult,
         ctx: &mut ControlCtx<'_>,
@@ -345,7 +345,7 @@ mod tests {
         let listed: BTreeSet<&str> = super::SET
             .commands
             .iter()
-            .find(|command| command.name == "input.event.simulate")
+            .find(|command| command.name == super::set::InputEventSimulateCommand::NAME)
             .map(|command| command.errors)
             .unwrap_or_default()
             .iter()

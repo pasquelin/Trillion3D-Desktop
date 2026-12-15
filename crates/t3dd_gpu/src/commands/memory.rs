@@ -1213,7 +1213,7 @@ mod set {
         requires(gpu),
         example(args = "{\"handle\":\"buffer:0v1\"}"),
     )]
-    fn gpu_resource_get(
+    pub(crate) fn gpu_resource_get(
         args: &ResourceGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceEntryResult, CommandError> {
@@ -1305,7 +1305,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_memory_trim(
+    pub(crate) fn gpu_memory_trim(
         _args: &NoArgs,
         result: &mut TrimReport,
         ctx: &mut ControlCtx<'_>,
@@ -1362,3 +1362,5 @@ mod set {
 pub(crate) use set::{
     EPOCH_STALLED, GpuQueueListCommand, GpuResourceListCommand, PRESSURE_CHANGED, SET, TRIMMED,
 };
+#[cfg(test)]
+pub(crate) use set::{GpuMemoryStatusCommand, GpuMemoryTrimCommand, GpuResourceGetCommand};

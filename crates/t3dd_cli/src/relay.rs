@@ -757,6 +757,9 @@ mod tests {
     use t3dd_command::Grants;
 
     use super::*;
+    use crate::commands::tool_commands::HostListCommand;
+    use t3dd_command::{CALL_BY_NAME, RUN_BATCH, SESSION_INFO};
+    use t3dd_settings::commands::commands::{GetCommand, ListCommand, SetCommand};
 
     const LOCAL: &str = r#"{"format":"t3dd.catalog.v1","commands":[
         {"name":"session.info","effect":"observe"},
@@ -787,14 +790,14 @@ mod tests {
         assert_eq!(
             names,
             [
-                "session.info",
+                SESSION_INFO,
                 "frame.step",
-                "command.call",
-                "command.run_batch",
+                CALL_BY_NAME,
+                RUN_BATCH,
                 "script.run",
                 "scene.clear",
                 "link.connection.close",
-                "host.list"
+                HostListCommand::NAME
             ]
         );
         assert_eq!(read["fingerprint"], "f");
@@ -847,20 +850,20 @@ mod tests {
     fn every_command_a_call_holds_is_reached() -> Result<(), CommandError> {
         let mut names = Vec::new();
         let args = serde_json::json!({
-            "name": "command.run_batch",
+            "name": RUN_BATCH,
             "args": {"steps": [
                 {"name": "frame.step", "args": {}},
-                {"name": "command.call", "args": {"name": "scene.clear", "args": {}}},
+                {"name": CALL_BY_NAME, "args": {"name": "scene.clear", "args": {}}},
             ]},
         });
         reached_names(CALL_BY_NAME, &args, &mut names)?;
         assert_eq!(
             names,
             [
-                "command.call",
-                "command.run_batch",
+                CALL_BY_NAME,
+                RUN_BATCH,
                 "frame.step",
-                "command.call",
+                CALL_BY_NAME,
                 "scene.clear"
             ]
         );
@@ -933,7 +936,7 @@ mod tests {
             .grant(Effect::Observe)
             .under_confirmation(Effect::Destroy);
         let nested =
-            serde_json::json!({"name": "command.call", "args": {"name": "frame.step", "args": {}}});
+            serde_json::json!({"name": CALL_BY_NAME, "args": {"name": "frame.step", "args": {}}});
         assert_eq!(
             judged_code(read_only, CALL_BY_NAME, &nested)?.as_deref(),
             Some("command.permission_denied")
@@ -948,7 +951,7 @@ mod tests {
             judged_code(read_only, "no.such.command", &Value::Null)?.as_deref(),
             Some("command.permission_denied")
         );
-        assert_eq!(judged_code(read_only, "session.info", &Value::Null)?, None);
+        assert_eq!(judged_code(read_only, SESSION_INFO, &Value::Null)?, None);
         Ok(())
     }
 
@@ -957,12 +960,12 @@ mod tests {
     #[test]
     fn the_settings_of_the_surfaces_stay_with_the_tool() {
         let names = serde_json::json!({"names": ["mcp.grants", "cli.output"]});
-        assert!(tool_setting_call("setting.get", &names));
+        assert!(tool_setting_call(GetCommand::NAME, &names));
         let mixed = serde_json::json!({"names": ["mcp.grants", "frame.rate"]});
-        assert!(!tool_setting_call("setting.get", &mixed));
+        assert!(!tool_setting_call(GetCommand::NAME, &mixed));
         let one = serde_json::json!({"name": "http.port", "value": "0"});
-        assert!(tool_setting_call("setting.set", &one));
-        assert!(!tool_setting_call("setting.list", &Value::Null));
+        assert!(tool_setting_call(SetCommand::NAME, &one));
+        assert!(!tool_setting_call(ListCommand::NAME, &Value::Null));
         let (name, args) = reached(
             CALL_BY_NAME,
             r#"{"name":"setting.set","args":{"name":"utcp.templates","value":"[]"}}"#,

@@ -834,7 +834,7 @@ mod set {
         prepared_at_boundary = queue_wait_prepare,
         example(args = "{\"queue\":\"main\",\"timeout_ms\":1000}"),
     )]
-    fn gpu_queue_wait(
+    pub(crate) fn gpu_queue_wait(
         args: &QueueWaitArgs,
         result: &mut QueueWaitResult,
         ctx: &mut JobCtx<'_>,
@@ -937,7 +937,7 @@ mod set {
         example(args = "{\"handle\":\"buffer:0v1\"}"),
         example(args = "{\"handle\":\"texture:0v1\",\"region\":{\"width\":4,\"height\":4}}"),
     )]
-    fn gpu_resource_read(
+    pub(crate) fn gpu_resource_read(
         args: &ResourceReadArgs,
         result: &mut ResourceReadResult,
         ctx: &mut JobCtx<'_>,
@@ -1044,7 +1044,7 @@ mod set {
         prepared_at_boundary = texture_export_prepare,
         example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\"}"),
     )]
-    fn gpu_texture_export(
+    pub(crate) fn gpu_texture_export(
         args: &TextureExportArgs,
         result: &mut TextureExported,
         ctx: &mut JobCtx<'_>,
@@ -1099,6 +1099,9 @@ mod set {
 }
 
 pub(crate) use set::SET;
+#[cfg(test)]
+pub(crate) use set::{GpuQueueWaitCommand, GpuResourceReadCommand, GpuTextureExportCommand};
+
 #[cfg(test)]
 pub(crate) use set::{QueueWaitResult, ResourceReadResult, TextureExported};
 

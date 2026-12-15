@@ -45,6 +45,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 use t3dd_topology::test_support::one_level_machine;
 
 use crate::commands::PresentState;
+use crate::commands::{PresentOutputRereadCommand, PresentOutputRunCommand};
 use crate::counters::{LostReason, OutputCounters};
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
@@ -2016,7 +2017,7 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
     bench.announce_rgba_only(true);
     assert!(
         bench.ask_of_output(
-            "present.output.reread",
+            PresentOutputRereadCommand::NAME,
             &format!("{{\"output\":\"{window}\"}}")
         ),
         "the read asked of a thread that runs"
@@ -2372,7 +2373,7 @@ fn failed_output_restarts_through_its_command() {
         status
             .restart_with
             .as_deref()
-            .is_some_and(|command| command.starts_with("present.output.run")),
+            .is_some_and(|command| command.starts_with(PresentOutputRunCommand::NAME)),
         "the command that starts it again: {status:?}"
     );
     assert!(t3dd_journal::test_support::settle_within(TEST_WAIT_LIMIT));
@@ -2397,7 +2398,7 @@ fn failed_output_restarts_through_its_command() {
     // all the same.
     assert!(
         bench.ask_of_output(
-            "present.output.run",
+            PresentOutputRunCommand::NAME,
             &format!("{{\"output\":\"{window}\",\"reason\":\"failure\"}}")
         ),
         "the restart asked of the output failed"

@@ -415,7 +415,7 @@ mod tests {
             );
             assert_eq!(
                 error.map(|error| error.0.message.template().hint_command),
-                Some(Some("http.status"))
+                Some(Some(t3dd_command::grammar::cited_below::HTTP_STATUS))
             );
         }
     }

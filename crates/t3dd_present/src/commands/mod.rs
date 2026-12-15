@@ -4,6 +4,8 @@
 
 mod status;
 
+#[cfg(test)]
+pub(crate) use set::PresentOutputRereadCommand;
 pub(crate) use set::{
     HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, PresentOutputListCommand,
     PresentOutputRunCommand, SET,
@@ -104,7 +106,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{\"output\":\"0v1\"}"),
     )]
-    fn present_output_reread(
+    pub(crate) fn present_output_reread(
         args: &OutputArgs,
         result: &mut OutputAsked,
         ctx: &mut ControlCtx<'_>,

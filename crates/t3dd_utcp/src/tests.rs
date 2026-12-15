@@ -300,11 +300,11 @@ fn no_template_for_a_command_is_refused() -> Outcome {
     for (endpoints, hint_command) in [
         (
             UtcpEndpoints::new(TemplateSet::of(&[Template::Http])),
-            Some("http.enable"),
+            Some(t3dd_command::grammar::cited_below::HTTP_ENABLE),
         ),
         (
             UtcpEndpoints::new(TemplateSet::of(&[Template::Sse, Template::Http])),
-            Some("http.enable"),
+            Some(t3dd_command::grammar::cited_below::HTTP_ENABLE),
         ),
         (UtcpEndpoints::new(TemplateSet::of(&[Template::Sse])), None),
         (
@@ -367,7 +367,9 @@ fn inputs_wrap_the_arguments_by_template() -> Outcome {
     assert!(
         inputs["properties"]["args"]["description"]
             .as_str()
-            .is_some_and(|text| text.contains("command.call") && text.contains("dry_run")),
+            .is_some_and(
+                |text| text.contains(t3dd_command::CALL_BY_NAME) && text.contains("dry_run")
+            ),
         "{inputs}"
     );
     // Written as sentences: no run of spaces left by a line cut in the source.

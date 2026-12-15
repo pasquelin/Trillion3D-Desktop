@@ -22,6 +22,12 @@ use crate::module::GPU_CHANNEL;
 
 #[cfg(test)]
 pub(crate) use set::RereadResult;
+#[cfg(test)]
+pub(crate) use set::{
+    GpuAdapterListCommand, GpuAdapterRereadCommand, GpuCapabilityGetCommand,
+    GpuCapabilityListCommand,
+};
+
 pub(crate) use set::{GpuStatusCommand, SET};
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
@@ -180,7 +186,10 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_adapter_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<AdapterList, CommandError> {
+    pub(crate) fn gpu_adapter_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<AdapterList, CommandError> {
         ctx.with_module_state::<GpuState, _>(|state| state.adapters.clone())
             .map_err(|missing| refusal_without_state(ctx.registry(), missing))
     }
@@ -212,7 +221,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_adapter_reread(
+    pub(crate) fn gpu_adapter_reread(
         _args: &NoArgs,
         result: &mut RereadResult,
         ctx: &mut ControlCtx<'_>,
@@ -308,7 +317,7 @@ mod set {
         requires(gpu),
         example(args = "{\"name\":\"binding\"}"),
     )]
-    fn gpu_capability_get(
+    pub(crate) fn gpu_capability_get(
         args: &CapabilityGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CapabilityEntry, CommandError> {

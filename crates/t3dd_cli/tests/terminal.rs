@@ -17,6 +17,8 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_t3dd");
 
 // The exit statuses of the terminal (docs/design/commandes.md §3.12.1).
 use t3dd_base::exit_status;
+use t3dd_command::{CALL_BY_NAME, JOB_WAIT};
+use t3dd_settings::commands::commands::UserSetCommand;
 
 /// Runs `t3dd` in `folder` with `words`, its private folder `folder/run`, `input` on its standard
 /// input.
@@ -593,7 +595,7 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     };
     let by_name = |id: u64, name: &str, args: Value| {
         serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-            "params":{"name":"command.call","arguments":{"name":name,"args":args}}})
+            "params":{"name":CALL_BY_NAME,"arguments":{"name":name,"args":args}}})
         .to_string()
     };
     send(r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#.to_owned())?;
@@ -607,7 +609,7 @@ fn ctrl_c_stops_the_tree_of_a_federated_call() -> Outcome {
     if let Some(job) = enabled["job"].as_str() {
         send(by_name(
             2,
-            "job.wait",
+            JOB_WAIT,
             serde_json::json!({"id": job, "wait_ms": 30_000}),
         ))?;
         let waited = answer_of(2)?;
@@ -760,7 +762,7 @@ fn http_rejects_a_connection_past_its_rate() -> Outcome {
         folder.path(),
         &[
             "call",
-            "setting.user.set",
+            UserSetCommand::NAME,
             "--args",
             r#"{"name":"http.max_requests_per_s","value":"1"}"#,
             "--json",

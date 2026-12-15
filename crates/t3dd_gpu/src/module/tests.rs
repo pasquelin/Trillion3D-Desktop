@@ -154,7 +154,17 @@ fn facts_of(host: &ModuleHost) -> FactSet {
     published
 }
 
+use crate::commands::memory::{
+    GpuMemoryStatusCommand, GpuMemoryTrimCommand, GpuQueueListCommand, GpuResourceGetCommand,
+    GpuResourceListCommand,
+};
+use crate::commands::read::{GpuQueueWaitCommand, GpuResourceReadCommand, GpuTextureExportCommand};
+use crate::commands::{
+    GpuAdapterListCommand, GpuAdapterRereadCommand, GpuCapabilityGetCommand,
+    GpuCapabilityListCommand, GpuStatusCommand,
+};
 use t3dd_command::test_support::test_registry_builder;
+use t3dd_module::commands::ModuleEnableCommand;
 
 /// Fixed (structure): the steps a second of the main track of the tests plays.
 const STEPS_PER_SECOND: u32 = 120;
@@ -1340,14 +1350,14 @@ fn the_commands_of_the_module_enter_the_registry() -> Outcome {
         Capabilities::GPU,
     )?;
     for (name, plan, needs_gpu) in [
-        ("gpu.status", false, false),
-        ("gpu.adapter.list", false, true),
-        ("gpu.adapter.reread", true, true),
-        ("gpu.capability.list", false, true),
-        ("gpu.capability.get", false, true),
-        ("gpu.queue.wait", false, true),
-        ("gpu.resource.read", false, true),
-        ("gpu.texture.export", true, true),
+        (GpuStatusCommand::NAME, false, false),
+        (GpuAdapterListCommand::NAME, false, true),
+        (GpuAdapterRereadCommand::NAME, true, true),
+        (GpuCapabilityListCommand::NAME, false, true),
+        (GpuCapabilityGetCommand::NAME, false, true),
+        (GpuQueueWaitCommand::NAME, false, true),
+        (GpuResourceReadCommand::NAME, false, true),
+        (GpuTextureExportCommand::NAME, true, true),
     ] {
         let decl = registry
             .find(name)
@@ -1377,7 +1387,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = CommandGate::open(&registry)?;
-    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    let said: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
     assert_eq!(
         (
             said.state.as_str(),
@@ -1388,7 +1398,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     );
     assert_eq!(said.adapter, "id:1f");
     // Every adapter, under the floor with what it misses, each as the choice takes it.
-    let listed: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let listed: AdapterList = gate.result(ctx.world, GpuAdapterListCommand::NAME, "{}")?;
     let seen: Vec<(&str, &str, &str, bool)> = listed
         .adapters
         .iter()
@@ -1409,11 +1419,14 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         ]
     );
     // Each capability of the table, and the blocked ones alone when asked.
-    let every: CapabilityList = gate.result(ctx.world, "gpu.capability.list", "{}")?;
+    let every: CapabilityList = gate.result(ctx.world, GpuCapabilityListCommand::NAME, "{}")?;
     assert_eq!(every.capabilities.len(), Technique::COUNT);
     assert_eq!(every.indirect_level, INDIRECT_MAX_LEVEL_RULE_CAP);
-    let blocked: CapabilityList =
-        gate.result(ctx.world, "gpu.capability.list", r#"{"filter":"blocked"}"#)?;
+    let blocked: CapabilityList = gate.result(
+        ctx.world,
+        GpuCapabilityListCommand::NAME,
+        r#"{"filter":"blocked"}"#,
+    )?;
     assert!(!blocked.capabilities.is_empty());
     assert!(
         blocked
@@ -1425,21 +1438,24 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     // A state the table does not have is refused before it is read.
     let unknown = gate.answer(
         ctx.world,
-        CallRequest::json("gpu.capability.list", r#"{"filter":"nothing"}"#),
+        CallRequest::json(GpuCapabilityListCommand::NAME, r#"{"filter":"nothing"}"#),
     )?;
     assert_eq!(
         unknown.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS)
     );
     // One capability, and what may force it.
-    let binding: CapabilityEntry =
-        gate.result(ctx.world, "gpu.capability.get", r#"{"name":"binding"}"#)?;
+    let binding: CapabilityEntry = gate.result(
+        ctx.world,
+        GpuCapabilityGetCommand::NAME,
+        r#"{"name":"binding"}"#,
+    )?;
     assert_eq!(binding.state, "taken");
     assert_eq!(binding.path, "descriptor_heap");
     assert_eq!(binding.forced_by, Technique::Binding.row().forced_by);
     let unknown = gate.answer(
         ctx.world,
-        CallRequest::json("gpu.capability.get", r#"{"name":"nothing"}"#),
+        CallRequest::json(GpuCapabilityGetCommand::NAME, r#"{"name":"nothing"}"#),
     )?;
     assert_eq!(unknown.error_code(), Some(t3dd_command::codes::NOT_FOUND));
     // The longest name of the table is taken; one byte more is refused before it is looked
@@ -1450,11 +1466,15 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         .max_by_key(|name| name.len())
         .ok_or("the table names its capabilities")?;
     let named = |name: &str| format!(r#"{{"name":"{name}"}}"#);
-    let entry: CapabilityEntry = gate.result(ctx.world, "gpu.capability.get", &named(longest))?;
+    let entry: CapabilityEntry =
+        gate.result(ctx.world, GpuCapabilityGetCommand::NAME, &named(longest))?;
     assert_eq!(entry.name, longest);
     let longer = gate.answer(
         ctx.world,
-        CallRequest::json("gpu.capability.get", &named(&format!("{longest}x"))),
+        CallRequest::json(
+            GpuCapabilityGetCommand::NAME,
+            &named(&format!("{longest}x")),
+        ),
     )?;
     assert_eq!(
         longer.error_code(),
@@ -1482,7 +1502,7 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     // Asked twice: each answer at once, pending, with its own number; the reading waits for
     // the service of the module.
     for number in [1, 2] {
-        let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+        let asked: RereadResult = gate.result(ctx.world, GpuAdapterRereadCommand::NAME, "{}")?;
         assert_eq!(
             asked,
             RereadResult {
@@ -1491,13 +1511,13 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
             }
         );
     }
-    let before: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let before: AdapterList = gate.result(ctx.world, GpuAdapterListCommand::NAME, "{}")?;
     assert_eq!(before.adapters.len(), 1);
     assert_eq!(before.last_reread, 0);
     // Served: one reading does both, the change said, the count published again.
     let served = serve_point(&mut host, &mut ctx);
     assert_eq!(served.served, 1);
-    let after: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let after: AdapterList = gate.result(ctx.world, GpuAdapterListCommand::NAME, "{}")?;
     assert_eq!(after.adapters.len(), 2);
     assert_eq!(after.last_reread, 2);
     assert_eq!(after.last_change.added, ["id:3c"]);
@@ -1510,9 +1530,9 @@ fn reread_twice_before_serve_is_done_by_the_second() -> Outcome {
     assert_eq!(GROWING_LISTED.load(Ordering::Relaxed), 2);
     // A reading refused: the list kept, the refusal said, and no change said that did not
     // happen.
-    let asked: RereadResult = gate.result(ctx.world, "gpu.adapter.reread", "{}")?;
+    let asked: RereadResult = gate.result(ctx.world, GpuAdapterRereadCommand::NAME, "{}")?;
     serve_point(&mut host, &mut ctx);
-    let refused: AdapterList = gate.result(ctx.world, "gpu.adapter.list", "{}")?;
+    let refused: AdapterList = gate.result(ctx.world, GpuAdapterListCommand::NAME, "{}")?;
     assert_eq!(refused.last_reread, asked.reread);
     assert_eq!(refused.adapters.len(), 2);
     assert_eq!(refused.last_change.refused, codes::NATIVE_REFUSED.as_str());
@@ -1550,7 +1570,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = CommandGate::open(&registry)?;
-    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    let said: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
     assert_eq!(
         (said.state.as_str(), said.detail.as_str()),
         ("blocked", "gpu.adapter")
@@ -1562,10 +1582,10 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     // Blocked, the commands that read the adapters say where their verdicts are, and how to
     // read them again.
     let readers = [
-        ("gpu.adapter.list", "{}"),
-        ("gpu.adapter.reread", "{}"),
-        ("gpu.capability.list", "{}"),
-        ("gpu.capability.get", r#"{"name":"binding"}"#),
+        (GpuAdapterListCommand::NAME, "{}"),
+        (GpuAdapterRereadCommand::NAME, "{}"),
+        (GpuCapabilityListCommand::NAME, "{}"),
+        (GpuCapabilityGetCommand::NAME, r#"{"name":"binding"}"#),
     ];
     for (name, args) in readers {
         let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
@@ -1591,7 +1611,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
         ),
         Some(READ_THE_JOURNAL),
     );
-    let every = [("gpu.status", "{}")].into_iter().chain(readers);
+    let every = [(GpuStatusCommand::NAME, "{}")].into_iter().chain(readers);
     for (name, args) in every.clone() {
         let refused = gate.answer(ctx.world, CallRequest::json(name, args))?;
         assert_eq!(refusal_of(&refused), Some(off.clone()), "{name}");
@@ -1612,9 +1632,9 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
     let mut ctx = installed(&mut host, &mut world)?;
     let mut gate = CommandGate::open(&registry)?;
     for name in [
-        "gpu.adapter.list",
-        "gpu.adapter.reread",
-        "gpu.capability.list",
+        GpuAdapterListCommand::NAME,
+        GpuAdapterRereadCommand::NAME,
+        GpuCapabilityListCommand::NAME,
     ] {
         let refused = gate.answer(ctx.world, CallRequest::json(name, "{}"))?;
         assert_eq!(
@@ -1623,7 +1643,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
             "{name}"
         );
     }
-    let said: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+    let said: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
     assert_eq!(said.state, "off");
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
@@ -1631,7 +1651,7 @@ fn the_commands_say_why_they_cannot_answer() -> Outcome {
 }
 
 /// Fixed (format): the command whose dry run is tried.
-const REREAD: &str = "gpu.adapter.reread";
+const REREAD: &str = GpuAdapterRereadCommand::NAME;
 
 /// A call of `gpu.adapter.reread`, without arguments.
 fn reread_request() -> CallRequest<'static> {
@@ -3042,7 +3062,7 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let mut gate = CommandGate::open(&registry)?;
         let waiting = |gate: &mut CommandGate, world: &mut World| -> Outcome<u32> {
-            let said: GpuStatus = gate.result(world, "gpu.status", "{}")?;
+            let said: GpuStatus = gate.result(world, GpuStatusCommand::NAME, "{}")?;
             Ok(said.retire.waiting_on_views)
         };
         let device = device_of(ctx.world)?;
@@ -3067,7 +3087,7 @@ mod objects_served {
     }
 
     /// Fixed (format): the command of the trim.
-    const TRIM: &str = "gpu.memory.trim";
+    const TRIM: &str = GpuMemoryTrimCommand::NAME;
 
     /// A block of the device of `running` emptied: its one buffer given back by a lot of
     /// service. What the memory of the device was then.
@@ -3082,7 +3102,7 @@ mod objects_served {
     }
 
     /// Fixed (format): the command that says the memory of the device.
-    const STATUS: &str = "gpu.memory.status";
+    const STATUS: &str = GpuMemoryStatusCommand::NAME;
 
     /// The blocks open and the heaps held, as `gpu.memory.status` says them through `gate`.
     fn blocks_said(gate: &mut CommandGate, world: &mut World) -> Outcome<(u32, u32)> {
@@ -3341,7 +3361,7 @@ mod objects_served {
     const DEVICE_COMMANDS: [(&str, &str); 5] = [
         (TRIM, "{}"),
         (STATUS, "{}"),
-        ("gpu.queue.list", "{}"),
+        (GpuQueueListCommand::NAME, "{}"),
         (LIST, "{}"),
         (GET, r#"{"handle":"buffer:0v1"}"#),
     ];
@@ -3388,7 +3408,7 @@ mod objects_served {
             refused(host, &registry)?,
             every(Some((
                 t3dd_command::codes::MODULE_OFF,
-                Some("module.enable")
+                Some(ModuleEnableCommand::NAME)
             )))
         );
         // Blocked: no state either, and no `gpu` given while the module does not run; the gate
@@ -3409,7 +3429,7 @@ mod objects_served {
         let mut world = new_world(&host)?;
         let mut ctx = installed(&mut host, &mut world)?;
         let mut gate = CommandGate::open(&registry)?;
-        let status: GpuStatus = gate.result(ctx.world, "gpu.status", "{}")?;
+        let status: GpuStatus = gate.result(ctx.world, GpuStatusCommand::NAME, "{}")?;
         // Its detail stays the reason of this host, never the device closed.
         assert_eq!(
             (status.state.as_str(), status.detail.as_str()),
@@ -3421,7 +3441,7 @@ mod objects_served {
         let unsupported = Some((
             t3dd_command::codes::UNSUPPORTED_IN_MODE,
             status.detail,
-            Some("gpu.status"),
+            Some(GpuStatusCommand::NAME),
         ));
         for (name, args) in DEVICE_COMMANDS {
             let without = gate.answer(ctx.world, CallRequest::json(name, args))?;
@@ -3451,13 +3471,13 @@ mod objects_served {
                 Some((
                     t3dd_command::codes::UNAVAILABLE,
                     closed_text.clone(),
-                    Some("gpu.status")
+                    Some(GpuStatusCommand::NAME)
                 )),
                 "{name}"
             );
         }
         // gpu.status, which the refusals advise, says the device closed in the same words.
-        let status: GpuStatus = gate.result(&mut world, "gpu.status", "{}")?;
+        let status: GpuStatus = gate.result(&mut world, GpuStatusCommand::NAME, "{}")?;
         assert_eq!(
             (status.state.as_str(), status.detail.as_str()),
             ("off", closed_text.as_str())
@@ -3480,7 +3500,7 @@ mod objects_served {
         let mut ctx = installed(&mut host, &mut world)?;
         let mut gate = CommandGate::open(&registry)?;
         // The queues first, before the test reaches the device.
-        let queues: QueueListResult = gate.result(ctx.world, "gpu.queue.list", "{}")?;
+        let queues: QueueListResult = gate.result(ctx.world, GpuQueueListCommand::NAME, "{}")?;
         let roles: Vec<&str> = queues
             .queues
             .iter()
@@ -3869,9 +3889,9 @@ mod objects_served {
     }
 
     /// Fixed (format): the command that lists the resources.
-    const LIST: &str = "gpu.resource.list";
+    const LIST: &str = GpuResourceListCommand::NAME;
     /// Fixed (format): the command that says one resource.
-    const GET: &str = "gpu.resource.get";
+    const GET: &str = GpuResourceGetCommand::NAME;
 
     /// The arguments of `gpu.resource.get` for `handle`.
     fn get_args(handle: &str) -> String {
@@ -4019,7 +4039,10 @@ mod objects_served {
         )?;
         assert_eq!(
             refusal_of(&refused).map(|(code, _, hint)| (code, hint)),
-            Some((t3dd_command::codes::NOT_FOUND, Some("gpu.memory.status")))
+            Some((
+                t3dd_command::codes::NOT_FOUND,
+                Some(GpuMemoryStatusCommand::NAME)
+            ))
         );
         // A page above the highest bound of its setting: refused by the gate.
         let above = GpuMemorySettings::LIST_LIMIT_RANGE.end() + 1;
@@ -4215,7 +4238,7 @@ mod objects_served {
         let mut gate = running.gate()?;
         let not_yet: QueueWaitResult = gate.job_result(
             &mut running.world,
-            "gpu.queue.wait",
+            GpuQueueWaitCommand::NAME,
             r#"{"queue":"main","timeout_ms":1}"#,
             TEST_WAIT_LIMIT,
         )?;
@@ -4226,7 +4249,7 @@ mod objects_served {
         reference(&device).simulate_progress(main, sent);
         let reached: QueueWaitResult = gate.job_result(
             &mut running.world,
-            "gpu.queue.wait",
+            GpuQueueWaitCommand::NAME,
             r#"{"queue":"main","timeout_ms":1000}"#,
             TEST_WAIT_LIMIT,
         )?;
@@ -4236,7 +4259,7 @@ mod objects_served {
         let handle = handle_of("texture", texture.raw());
         let read: ResourceReadResult = gate.job_result(
             &mut running.world,
-            "gpu.resource.read",
+            GpuResourceReadCommand::NAME,
             &format!(r#"{{"handle":"{handle}"}}"#),
             TEST_WAIT_LIMIT,
         )?;
@@ -4247,7 +4270,7 @@ mod objects_served {
         // Exported into a file of the storage of the registry.
         let exported: TextureExported = gate.job_result(
             &mut running.world,
-            "gpu.texture.export",
+            GpuTextureExportCommand::NAME,
             &format!(r#"{{"handle":"{handle}","path":"project:captures/read.png"}}"#),
             TEST_WAIT_LIMIT,
         )?;
@@ -4398,7 +4421,7 @@ mod objects_served {
         let waiting = gate.answer(
             &mut running.world,
             CallRequest::json(
-                "gpu.queue.wait",
+                GpuQueueWaitCommand::NAME,
                 &format!(r#"{{"queue":"main","timeout_ms":{HELD_WAIT_MS}}}"#),
             ),
         )?;

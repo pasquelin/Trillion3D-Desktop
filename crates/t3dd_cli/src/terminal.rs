@@ -746,6 +746,7 @@ fn write_table(out: &mut String, rows: &[Value], style: Style) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use t3dd_command::CALL_BY_NAME;
 
     const CATALOG: &str = r#"{"format":"t3dd.catalog.v1","commands":[
         {"name":"frame.step","summary":"Step the world.","effect":"control",
@@ -818,7 +819,7 @@ mod tests {
         assert_eq!(
             call,
             Some(TerminalCall {
-                name: "command.call".to_owned(),
+                name: CALL_BY_NAME.to_owned(),
                 args: r#"{"name":"frame.step","args":{"steps":1},"dry_run":true}"#.to_owned()
             })
         );
@@ -838,13 +839,13 @@ mod tests {
         );
         assert_eq!(
             parsed(&["hosts"])?.map(|call| call.name),
-            Some("host.list".to_owned())
+            Some(HostListCommand::NAME.to_owned())
         );
         // The other words of a command under its domain.
         for (words, command) in [
-            (["utcp", "manual"], "utcp.get_manual"),
-            (["http", "on"], "http.enable"),
-            (["http", "off"], "http.disable"),
+            (["utcp", "manual"], UtcpGetManualCommand::NAME),
+            (["http", "on"], HttpEnableCommand::NAME),
+            (["http", "off"], HttpDisableCommand::NAME),
         ] {
             assert_eq!(
                 parsed(&words)?.map(|call| call.name),

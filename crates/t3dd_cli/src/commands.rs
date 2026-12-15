@@ -878,7 +878,7 @@ pub(crate) mod tool_commands {
         scope = global,
         example(args = r#"{"client": "t3dd"}"#),
     )]
-    fn mcp_get_client_config(
+    pub(crate) fn mcp_get_client_config(
         args: &ClientConfigArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<ClientConfig, CommandError> {
