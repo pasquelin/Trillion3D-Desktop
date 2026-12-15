@@ -902,7 +902,7 @@ pub(crate) fn creation_ended(shared: &Shared, taker: Taker) {
     // A birth refused and kept is asked again here too: a screen of loading without any run of a
     // frame band would otherwise leave a place empty (amendment 81 point 1). One load when none
     // waits; off the image, as every step of preparation.
-    birth_if_due(shared);
+    birth_if_due(shared, state.due.load(Ordering::Acquire));
 }
 
 /// Fixed (structure): the bit of `PreparationState::due` that keeps a birth asked and not posted.
@@ -912,7 +912,8 @@ const BIRTH_DUE: u8 = 1;
 const SERVICE_DUE: u8 = 2;
 
 impl PreparationState {
-    /// Whether a birth asked is kept, not posted yet.
+    /// Tests only: whether a birth asked is kept, not posted yet.
+    #[cfg(test)]
     pub(crate) fn birth_due(&self) -> bool {
         self.due.load(Ordering::Acquire) & BIRTH_DUE != 0
     }
@@ -995,9 +996,7 @@ pub(crate) fn at_run_end(shared: &Shared) {
     if word == 0 {
         return;
     }
-    if word & BIRTH_DUE != 0 {
-        birth_if_due(shared);
-    }
+    birth_if_due(shared, word);
     if word & SERVICE_DUE == 0
         || state.due.fetch_and(!SERVICE_DUE, Ordering::SeqCst) & SERVICE_DUE == 0
     {
@@ -1249,17 +1248,18 @@ fn post_birth(shared: &Shared) -> bool {
     posted
 }
 
-/// The close of a run of a frame band, or the end of a creation: a birth asked and never posted is
-/// asked again, its mark taken first. One load when none waits; while a `BIRTH` posted has not
-/// begun, or without a worker of service — whose ask only an opening or an application answers,
-/// by making the set on their own thread (amendment 76, round 5 point 5) —, the ask stays kept
-/// for a later look, without the rule read nor the mark exchanged at each close.
+/// The close of a run of a frame band, or the end of a creation, `word` the value of `due` it read:
+/// a birth asked and never posted is asked again, its mark taken first. Nothing read when none
+/// is kept; without a worker of service — whose ask only an opening or an application answers, by
+/// making the set on their own thread (amendment 76, round 5 point 5) —, one word more, and while
+/// a `BIRTH` posted has not begun, two: the ask stays kept for a later look, without the rule read
+/// nor the mark exchanged at each close.
 #[inline]
-fn birth_if_due(shared: &Shared) {
+fn birth_if_due(shared: &Shared, word: u8) {
     let state = &shared.preparation;
-    if state.birth_due()
-        && !state.birth_posted.load(Ordering::Acquire)
+    if word & BIRTH_DUE != 0
         && shared.family_size(Family::Service) > 0
+        && !state.birth_posted.load(Ordering::Acquire)
         && state.take_birth()
     {
         ask_birth(shared);
@@ -1887,7 +1887,7 @@ mod tests {
     }
 
     /// A step posted while a run of a frame band is open does not wake the service beside a helper
-    /// below it: the end of the last run does, once (amendment 81 point 2). Fault planted: without
+    /// below it: the end of a run does (amendment 81 point 2). Fault planted: without
     /// the look at the end of the run, the step waited as long as the helper was held.
     #[test]
     fn a_step_posted_during_a_run_is_given_the_service_at_its_end() {
@@ -2028,7 +2028,7 @@ mod tests {
             .preparation
             .birth_posted
             .store(false, Ordering::SeqCst);
-        birth_if_due(shared);
+        birth_if_due(shared, shared.preparation.due.load(Ordering::Acquire));
         assert!(crate::participant::until(|| set.alive() == 3));
         window.close();
     }
@@ -2066,7 +2066,7 @@ mod tests {
         helpers::spawn_helpers_of(shared, HelperSet::LoadingScreen, 2);
         assert!(crate::participant::until(|| set.alive() == 2));
         drop(refused);
-        birth_if_due(shared);
+        birth_if_due(shared, shared.preparation.due.load(Ordering::Acquire));
         assert!(
             crate::participant::until(|| set.alive() == 3),
             "the kept ask was dropped"
