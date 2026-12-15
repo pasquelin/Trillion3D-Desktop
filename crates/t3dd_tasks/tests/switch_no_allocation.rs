@@ -5,6 +5,7 @@
 //! harness, its line written, its thread gone —, which a loaded machine may delay into the window
 //! of the next one.
 
+mod l5_graphs;
 mod switch_common;
 
 use t3dd_alloc::counting::AllocationWindow;

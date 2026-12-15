@@ -16,8 +16,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::test_support::one_level_machine;
 
-#[path = "../l5_graphs/mod.rs"]
-pub mod l5_graphs;
+use crate::l5_graphs;
 
 /// The module of the nodes of the tests.
 pub const MODULE: ModuleName = ModuleName("test");

@@ -18,11 +18,11 @@ use t3dd_tasks::{
     TaskContext, TaskFault, VersionBase, WorkPlan, graph_codes,
 };
 
+mod l5_graphs;
 mod switch_common;
 
 use switch_common::{
-    BLOCKS, MODULE, STEPS, System, always, install, l5_graphs, play, rank, reading, start,
-    system_node,
+    BLOCKS, MODULE, STEPS, System, always, install, play, rank, reading, start, system_node,
 };
 
 /// The systems more of the graph read while its runs end, and its runs.
