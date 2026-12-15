@@ -1045,6 +1045,7 @@ setting task.preparation.guard_blame_permille
 setting task.preparation.guard_climb_images
 setting task.preparation.guard_climb_permille
 setting task.preparation.guard_fail_factor_permille
+setting task.preparation.guard_load_change_permille
 setting task.preparation.guard_memory_ms
 setting task.preparation.guard_slack_us
 setting task.preparation.helper_class

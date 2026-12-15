@@ -76,9 +76,18 @@ pub(crate) enum CgroupState {
     NotDelegated,
     /// A write was refused: `SCHED_IDLE` kept.
     Failed,
+    /// The group of the process hands domain controllers to its children (`memory`, `io`…): a
+    /// threaded sub-group cannot join it (« Control Group v2 », thread mode); `SCHED_IDLE` kept.
+    DomainControllers,
 }
 
-t3dd_base::define_choice_table!(pub(crate) CgroupState { NotAsked, Joined, NotDelegated, Failed } read byte);
+t3dd_base::define_choice_table!(pub(crate) CgroupState {
+    NotAsked,
+    Joined,
+    NotDelegated,
+    Failed,
+    DomainControllers
+} read byte);
 
 impl CgroupState {
     pub(crate) fn of(word: u8) -> Self {
@@ -91,6 +100,7 @@ impl CgroupState {
             Self::Joined => "joined",
             Self::NotDelegated => "not_delegated",
             Self::Failed => "failed",
+            Self::DomainControllers => "domain_controllers",
         }
     }
 }
@@ -231,15 +241,32 @@ mod cgroup {
         Some(format!("{ROOT}{path}"))
     }
 
-    /// Makes the sub-group: threaded, of `cpu.idle = 1`; its file of threads.
+    /// Fixed (format): what turns the controller `cpu` on for the children of a group.
+    const CPU_ON: &str = "+cpu";
+
+    /// Makes the sub-group: threaded, its controller `cpu` turned on by its parent, of
+    /// `cpu.idle = 1`; its file of threads. A parent that hands domain controllers to its
+    /// children cannot host a threaded child — « Control Group v2 », thread mode: « When the
+    /// parent is an unthreaded domain, it must not have any domain controllers enabled » —: said,
+    /// never forced (amendment 76, round 4 M7).
     fn made() -> Result<String, CgroupState> {
         let group = own_group().ok_or(CgroupState::NotDelegated)?;
+        let control = std::fs::read_to_string(format!("{group}/cgroup.subtree_control"))
+            .map_err(|_| CgroupState::NotDelegated)?;
+        if super::domain_controllers_in(&control) {
+            return Err(CgroupState::DomainControllers);
+        }
         let sub = format!("{group}/{SUBGROUP}");
         if std::fs::create_dir(&sub).is_err() && !std::path::Path::new(&sub).is_dir() {
             return Err(CgroupState::NotDelegated);
         }
-        for (file, value) in [("cgroup.type", "threaded"), ("cpu.idle", "1")] {
-            if std::fs::write(format!("{sub}/{file}"), value).is_err() {
+        let steps = [
+            (format!("{sub}/cgroup.type"), "threaded"),
+            (format!("{group}/cgroup.subtree_control"), CPU_ON),
+            (format!("{sub}/cpu.idle"), "1"),
+        ];
+        for (file, value) in steps {
+            if std::fs::write(file, value).is_err() {
                 // A sub-group that cannot serve leaves no folder behind.
                 let _ = std::fs::remove_dir(&sub);
                 return Err(CgroupState::Failed);
@@ -301,7 +328,84 @@ mod cgroup {
     pub(super) fn remove() {}
 }
 
+/// Fixed (format): the controllers of thread mode (« Control Group v2 »: `cpu`, `cpuset`,
+/// `perf_event`, `pids`); every other one is a domain controller.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const THREADED_CONTROLLERS: &[&str] = &["cpu", "cpuset", "perf_event", "pids"];
+
+/// Whether the text of a `cgroup.subtree_control` turns a domain controller on for the children.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn domain_controllers_in(control: &str) -> bool {
+    control
+        .split_whitespace()
+        .any(|controller| !THREADED_CONTROLLERS.contains(&controller))
+}
+
 /// The stop, once the helpers left: the sub-group of `cpu.idle`, if one was made, removed.
 pub(super) fn after_stop() {
     cgroup::remove();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parent that hands a domain controller to its children cannot host the threaded sub-group:
+    /// said (amendment 76, round 4 M7).
+    /// Fault planted: every controller taken for one of thread mode, the sub-group made under `memory`
+    /// and refused by the kernel.
+    #[test]
+    fn domain_controllers_are_told_apart() {
+        assert!(!domain_controllers_in("cpu pids\n"));
+        assert!(!domain_controllers_in(""));
+        assert!(domain_controllers_in("cpu memory\n"));
+        assert!(domain_controllers_in("io"));
+    }
+
+    /// A thread whose niceness was raised before — the reset of the library to 0 after
+    /// `SCHED_IDLE` then fails —: its policy read back says `SCHED_IDLE`, and the failure of the
+    /// niceness is no refusal (`failed_nice_after_idle_policy_is_not_a_refusal`, amendment 72
+    /// point 4 (a), F-2). Fault planted: the error of the library taken for a refusal, the class
+    /// `idle` posed in its place. Linux only, run by the CI.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn failed_nice_after_idle_policy_is_not_a_refusal() {
+        let scheduler = crate::Scheduler::start(
+            &crate::SchedulerConfig::for_tests(1, 1),
+            &t3dd_topology::test_support::one_level_machine(2),
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        let shared = std::sync::Arc::clone(&scheduler.shared);
+        let taken = std::thread::spawn(move || {
+            // The niceness raised to its highest: lowering it back is refused without privilege.
+            let raised =
+                thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Min);
+            assert!(raised.is_ok(), "{raised:?}");
+            lowest(&shared, usize::MAX)
+        })
+        .join()
+        .unwrap_or_else(|_| panic!("the thread of the test panicked"));
+        assert_eq!(taken, InPlayPriority::IdlePolicy);
+    }
+
+    /// Each state of the group of control is said by its own name (`blocked_idle_policy_is_said`,
+    /// amendment 72 point 4 ter).
+    /// Fault planted: two states said by one name.
+    #[test]
+    fn each_state_of_the_group_is_said() {
+        let names: Vec<&str> = CgroupState::ALL.iter().map(|state| state.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "not_asked",
+                "joined",
+                "not_delegated",
+                "failed",
+                "domain_controllers"
+            ]
+        );
+        for state in CgroupState::ALL {
+            assert_eq!(CgroupState::of(state.byte()), state);
+        }
+    }
 }

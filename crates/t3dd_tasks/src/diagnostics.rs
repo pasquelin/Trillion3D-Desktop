@@ -498,11 +498,8 @@ const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
 
 /// The name of the family of a thread that panicked: its family's, or `preparation`.
 pub(crate) fn family_name(family: Option<Family>) -> &'static str {
-    family.map_or(PREPARATION_FAMILY_NAME, Family::name)
+    family.map_or(crate::preparation::PREPARATION_NAME, Family::name)
 }
-
-/// Fixed (format): the name of the family of a helper of preparation, in the journal.
-const PREPARATION_FAMILY_NAME: &str = "preparation";
 
 /// The family and the origin `panic_kind` put in `kind`.
 pub(crate) fn panic_kind_parts(kind: u32) -> (u32, u32) {
@@ -1647,7 +1644,9 @@ fn kind_name(kind: ThreadKind) -> String {
             "dedicated:peripheral_clock".to_owned()
         }
         ThreadKind::Timekeeper => "timekeeper".to_owned(),
-        ThreadKind::Preparation(set) => format!("{PREPARATION_ROLE}:{}", set.name()),
+        ThreadKind::Preparation(set) => {
+            format!("{}:{}", crate::preparation::PREPARATION_NAME, set.name())
+        }
     }
 }
 
@@ -1838,10 +1837,6 @@ pub struct WorkerList {
     pub waited_entered: u32,
 }
 
-/// Fixed (structure): the role of a helper of preparation in `task.worker.list`, and the head of
-/// its role in `task.thread.list`.
-const PREPARATION_ROLE: &str = "preparation";
-
 /// The role of an occupant.
 fn occupant_name(occupant: Occupant) -> Option<&'static str> {
     match occupant {
@@ -1851,7 +1846,7 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
         Occupant::AttachedParticipant => Some("attached"),
         Occupant::AttachedMain => Some("main"),
         Occupant::WaitedWorker => Some(crate::participant::WAITED_ROLE),
-        Occupant::PreparationHelper => Some(PREPARATION_ROLE),
+        Occupant::PreparationHelper => Some(crate::preparation::PREPARATION_NAME),
     }
 }
 

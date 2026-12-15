@@ -1641,6 +1641,7 @@ impl Scheduler {
         // The class of service the set of the screen of loading follows, as resolved at the
         // start: the first application that changes it renews that set (amendment 76).
         crate::preparation::note_service_class(&shared);
+        crate::preparation::hold_this(&shared);
         refresh_budgets(&shared);
         shared.throttle.refresh_factor(&shared);
         let scheduler = Scheduler {
@@ -2438,7 +2439,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     if before == Ok(1)
         && shared.family_size(Family::Service) == 0
         && (!shared.globals.is_empty(Shelf::Indivisible)
-            || (!shared.globals.is_empty(Shelf::Preparation) && crate::preparation::admits(shared)))
+            || (crate::preparation::holds(shared) && crate::preparation::admits(shared)))
     {
         notify(shared, Family::Service, 0);
     }

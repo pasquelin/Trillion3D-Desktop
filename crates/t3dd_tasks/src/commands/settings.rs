@@ -2326,6 +2326,16 @@ pub struct TaskPreparationSettings {
               sources = "project, platform", writer = author)]
     pub guard_climb_permille: u32,
 
+    /// How far the mean work of the stage of output must move from the load of the last probe
+    /// or blame, in thousandths, for the guard to read a change of the load — a change of the
+    /// stages that report is one too —: converged, it probes above the last level held only on
+    /// such a change.
+    #[reflect(range(0..=10000), unit = "count(thousandths)")]
+    #[setting(default = 200, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part preparation",
+              sources = "project, platform", writer = author)]
+    pub guard_load_change_permille: u32,
+
     /// Under Linux, where the group of control is delegated to the process, the helpers of play
     /// join a threaded sub-group of `cpu.idle = 1`; `off` keeps `SCHED_IDLE` alone.
     #[setting(default = AutoOff::Auto, machine = none,
@@ -2944,6 +2954,7 @@ impl TaskSettingSets {
             memory_share_permille: preparation.memory_share_permille,
             warning_share_permille: preparation.warning_share_permille,
             in_play_mode: preparation.in_play_mode,
+            in_play_mode_written: authored(TaskPreparationSettings::IN_PLAY_MODE_NAME),
             in_play_share_permille: preparation.in_play_share_permille,
             in_play_class: preparation.in_play_class.class(),
             guard: GuardConfig {
@@ -2954,6 +2965,7 @@ impl TaskSettingSets {
                 fail_factor_permille: preparation.guard_fail_factor_permille,
                 climb_images: preparation.guard_climb_images,
                 climb_permille: preparation.guard_climb_permille,
+                load_change_permille: preparation.guard_load_change_permille,
             },
             linux_cgroup_idle: preparation.linux_cgroup_idle == AutoOff::Auto,
         }

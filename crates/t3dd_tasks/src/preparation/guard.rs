@@ -46,10 +46,46 @@ impl Trend {
     }
 }
 
+/// Fixed (structure): the stages the guard keeps a trend of — the stage of output and the first
+/// tracks that report —, each made with its room off the image (`configure`): a report never
+/// allocates (amendment 76, round 4 G3). A stage past them has no trend: no reference clears the
+/// helpers for it, and the image passes first.
+const TREND_PLACES: usize = 32;
+
+/// Fixed (structure): a stage that has no place of trend.
+const NO_TREND: u8 = u8::MAX;
+
+// Every place of trend is named by a byte, past which `NO_TREND` says none.
+const _: () = assert!(TREND_PLACES < NO_TREND as usize);
+
+/// Fixed (structure): the words of the stages seen in a period of climb, one bit per stage.
+const STAGE_WORDS: usize = GuardStage::COUNT.div_ceil(u64::BITS as usize);
+
+/// The load the guard saw over a period of climb: what a change of it is read against
+/// (amendment 72 point 4 bis (d), amendment 76 round 4 G2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Load {
+    /// The stages that reported.
+    stages: u32,
+    /// The mean time of work of the stage of output, in microseconds; 0 without its report.
+    output_us: u32,
+}
+
 /// What the guard keeps beside its words.
 struct Inner {
-    trends: Vec<Option<Trend>>,
+    /// The trends, made off the image, `TREND_PLACES` of them; the place of each stage, by its
+    /// index, given at its first report.
+    trends: Box<[Trend]>,
+    place_of: Box<[u8]>,
     scratch: Vec<u32>,
+    /// The stages that reported in the period of climb under way, one bit each.
+    seen: [u64; STAGE_WORDS],
+    /// The time of work of the stage of output summed over that period, and its reports.
+    output_sum_us: u64,
+    output_reports: u32,
+    /// The load at the last probe or the last blame: the guard probes above `H_safe` only on a
+    /// change of it.
+    mark: Option<Load>,
     /// `H_fail`: the level the guard stays under, raised back towards the ceiling by a step per
     /// `guard_memory_ms` of calm, never forgotten at once (amendment 76 point 8).
     fail: Option<u32>,
@@ -64,17 +100,65 @@ struct Inner {
     blames: u64,
 }
 
-/// Fixed (structure): the turns `configure` waits for a report that holds the guard.
-const CONFIGURE_TRIES: u32 = 64;
-
 impl Inner {
-    /// Every trend made again at `length`, empty, and the scratch of their p95 with its room:
-    /// off the image (`Guard::configure`).
+    /// Every trend made again at `length`, empty, the places of the stages given back, and the
+    /// scratch of their p95 with its room: off the image (`Guard::configure`).
     fn remake_trends(&mut self, length: usize) {
-        for trend in self.trends.iter_mut().filter(|trend| trend.is_some()) {
-            *trend = Some(Trend::empty(length));
+        self.trends = (0..TREND_PLACES).map(|_| Trend::empty(length)).collect();
+        self.place_of.fill(NO_TREND);
+        self.scratch = Vec::with_capacity(length);
+    }
+
+    /// The trend of `stage`, given a place at its first report while one is free; none past
+    /// them. Nothing allocated.
+    fn trend_of(&mut self, stage: GuardStage) -> Option<&mut Trend> {
+        let index = stage.index();
+        if self.place_of[index] == NO_TREND {
+            let taken = self
+                .place_of
+                .iter()
+                .filter(|place| **place != NO_TREND)
+                .count();
+            if taken >= self.trends.len() {
+                return None;
+            }
+            self.place_of[index] = u8::try_from(taken).unwrap_or(NO_TREND);
         }
-        self.scratch.reserve(length);
+        self.trends.get_mut(usize::from(self.place_of[index]))
+    }
+
+    /// The trend of `stage`, when it has one.
+    fn trend(&self, stage: GuardStage) -> Option<&Trend> {
+        self.trends.get(usize::from(self.place_of[stage.index()]))
+    }
+
+    /// Notes a report of `stage` of `work_us` in the period of climb under way.
+    fn note(&mut self, stage: GuardStage, work_us: u32) {
+        let index = stage.index();
+        self.seen[index / u64::BITS as usize] |= 1 << (index % u64::BITS as usize);
+        if stage == GuardStage::Output {
+            self.output_sum_us = self.output_sum_us.saturating_add(u64::from(work_us));
+            self.output_reports = self.output_reports.saturating_add(1);
+        }
+    }
+
+    /// The load of the period of climb under way; the period starts again.
+    fn period_load(&mut self) -> Load {
+        let load = self.load_now();
+        self.seen = [0; STAGE_WORDS];
+        self.output_sum_us = 0;
+        self.output_reports = 0;
+        load
+    }
+
+    /// The load of the period of climb under way, the period kept.
+    fn load_now(&self) -> Load {
+        Load {
+            stages: self.seen.iter().map(|word| word.count_ones()).sum(),
+            output_us: t3dd_base::noise::saturated_u32_of(
+                self.output_sum_us / u64::from(self.output_reports.max(1)),
+            ),
+        }
     }
 
     /// Back to what a guard knows before its first report, its trends kept.
@@ -85,7 +169,21 @@ impl Inner {
         self.calm = 0;
         self.last_blame = None;
         self.fail_raised = None;
+        self.mark = None;
+        self.seen = [0; STAGE_WORDS];
+        self.output_sum_us = 0;
+        self.output_reports = 0;
     }
+}
+
+/// Whether the load changed from `mark` to `now`: the stages that report, or the mean work of the
+/// stage of output past `threshold_permille` of the marked one.
+fn load_changed(mark: Load, now: Load, threshold_permille: u32) -> bool {
+    if mark.stages != now.stages {
+        return true;
+    }
+    let gap = u64::from(mark.output_us.abs_diff(now.output_us));
+    gap * PERMILLE > u64::from(mark.output_us) * u64::from(threshold_permille)
 }
 
 /// The guard.
@@ -101,6 +199,8 @@ pub(crate) struct Guard {
     fail_factor: AtomicU32,
     climb_images: AtomicU32,
     climb: AtomicU32,
+    /// `task.preparation.guard_load_change_permille`.
+    load_change: AtomicU32,
     /// A reset asked while a report held the guard: the next report forgets first, and a report
     /// that holds it now writes nothing but zero (amendment 76, round 2 point 3).
     reset_asked: AtomicBool,
@@ -140,14 +240,20 @@ impl Guard {
             fail_factor: AtomicU32::new(0),
             climb_images: AtomicU32::new(1),
             climb: AtomicU32::new(0),
+            load_change: AtomicU32::new(0),
             reset_asked: AtomicBool::new(false),
             window: AtomicU64::new(0),
             #[cfg(test)]
             reset_inside_report: AtomicBool::new(false),
             inner: AtomicRefCell::new(Inner {
-                // One place per stage, empty: a trend is made at the first report of its stage.
-                trends: (0..GuardStage::COUNT).map(|_| None).collect(),
+                // Made with their room by the first `configure`, off the image.
+                trends: Box::new([]),
+                place_of: vec![NO_TREND; GuardStage::COUNT].into_boxed_slice(),
                 scratch: Vec::new(),
+                seen: [0; STAGE_WORDS],
+                output_sum_us: 0,
+                output_reports: 0,
+                mark: None,
                 fail: None,
                 failed_at: None,
                 safe: 0,
@@ -168,17 +274,25 @@ impl Guard {
         self.climb_images
             .store(config.climb_images.max(1), Ordering::Relaxed);
         self.climb.store(config.climb_permille, Ordering::Relaxed);
-        // A new length of trend: the trends are made again here, off the image, at that length
-        // (amendment 76, round 2). A report that holds the guard for a few comparisons is waited
-        // for a few turns; past them, its next report makes them at the length in use (`judge`).
+        self.load_change
+            .store(config.load_change_permille, Ordering::Relaxed);
+        // A new length of trend — the first `configure` included —: the trends are made here, off
+        // the image, at that length (amendment 76, round 4 G3), waiting out a report that holds
+        // the guard for its few comparisons: a report never makes one.
         let baseline = config.baseline_images.max(1);
-        if self.baseline.swap(baseline, Ordering::AcqRel) != baseline {
-            for _ in 0..CONFIGURE_TRIES {
+        if self.baseline.swap(baseline, Ordering::AcqRel) != baseline
+            || self
+                .inner
+                .try_borrow()
+                .is_ok_and(|inner| inner.trends.is_empty())
+        {
+            let length = usize::try_from(baseline).unwrap_or(1);
+            loop {
                 if let Ok(mut inner) = self.inner.try_borrow_mut() {
-                    inner.remake_trends(usize::try_from(baseline).unwrap_or(1));
+                    inner.remake_trends(length);
                     break;
                 }
-                core::hint::spin_loop();
+                std::thread::yield_now();
             }
         }
     }
@@ -236,8 +350,8 @@ impl Guard {
             status.safe = inner.safe;
             status.calm = inner.calm;
             status.blames = inner.blames;
-            status.output_trend_us = inner.trends[GuardStage::Output.index()]
-                .as_ref()
+            status.output_trend_us = inner
+                .trend(GuardStage::Output)
                 .filter(|trend| trend.filled > 0)
                 .map(|trend| {
                     trend.samples[..trend.filled]
@@ -349,21 +463,13 @@ fn judge(guard: &Guard, report: Report) -> bool {
     let slack = NanoDuration(guard.slack_ns.load(Ordering::Relaxed));
     let late = late_stage(report.work, report.period, slack);
     let work_us = micros(report.work);
-    let baseline = usize::try_from(guard.baseline.load(Ordering::Relaxed)).unwrap_or(1);
+    inner.note(report.stage, work_us);
     // The reference « helpers off »: the measures where `H = 0` and no creation of a helper is in
-    // flight — the tail of a drop never enters it.
-    if held == 0 && !report.helpers_in_flight {
-        let scratch = &mut inner.scratch;
-        let place = &mut inner.trends[report.stage.index()];
-        // Made at the first report of its stage, and again at the length in use when it changed.
-        let trend = match place {
-            Some(trend) if trend.samples.len() == baseline => trend,
-            _ => {
-                // The scratch of the p95 takes its room with the trend, never at a late stage.
-                scratch.reserve(baseline);
-                place.insert(Trend::empty(baseline))
-            }
-        };
+    // flight — the tail of a drop never enters it. Its trend, made off the image.
+    if held == 0
+        && !report.helpers_in_flight
+        && let Some(trend) = inner.trend_of(report.stage)
+    {
         super::memory::push_sliding(
             &mut trend.samples,
             &mut trend.next,
@@ -396,6 +502,9 @@ fn judge(guard: &Guard, report: Report) -> bool {
             inner.last_blame = Some(report.now);
             inner.fail_raised = None;
             inner.blames += 1;
+            // The load is marked again at the first period of calm after it: a probe above
+            // `H_safe` waits for a change of that one.
+            inner.mark = None;
             let _ = write_allows(guard, inner, report.window, 0);
             return true;
         }
@@ -427,6 +536,15 @@ fn judge(guard: &Guard, report: Report) -> bool {
     }
     inner.calm = 0;
     inner.safe = inner.safe.max(held);
+    let load = inner.period_load();
+    let changed = match inner.mark {
+        // The first period of calm after a blame marks the load, and probes nothing.
+        None => {
+            inner.mark = Some(load);
+            false
+        }
+        Some(mark) => load_changed(mark, load, guard.load_change.load(Ordering::Relaxed)),
+    };
     let limit = inner
         .fail
         .map_or(report.ceiling, |fail| fail.saturating_sub(1))
@@ -438,12 +556,18 @@ fn judge(guard: &Guard, report: Report) -> bool {
         // Under `H_safe`: by a share, up to it.
         Some(_) if held.saturating_add(step) <= inner.safe => held.saturating_add(step),
         Some(_) if held < inner.safe => inner.safe,
-        // Converged at `H_safe`: above it only after `guard_memory_ms` of calm.
-        Some(_) if converged => held,
+        // Converged at `H_safe`: above it only after `guard_memory_ms` of calm, and only if the
+        // load changed — the stages that report, or the work of the output (amendment 72 point
+        // 4 bis (d)).
+        Some(_) if converged || !changed => held,
         // Between `H_safe` and `H_fail − 1`: by halves, at least one thread.
         Some(_) => held + (limit.saturating_sub(held) / HALVES).max(1),
     };
     let target = target.min(limit);
+    if target > inner.safe && inner.fail.is_some() {
+        // A probe above `H_safe`: the load it probes under.
+        inner.mark = Some(load);
+    }
     if target == held {
         return false;
     }
@@ -453,7 +577,9 @@ fn judge(guard: &Guard, report: Report) -> bool {
 /// The p95 of the trend of `stage`, when it has one: read only for a late stage, in the scratch
 /// made with the first trend.
 fn trend_p95(inner: &mut Inner, stage: GuardStage) -> Option<u32> {
-    let trend = inner.trends[stage.index()].as_ref()?;
+    let trend = inner
+        .trends
+        .get(usize::from(inner.place_of[stage.index()]))?;
     let scratch = &mut inner.scratch;
     scratch.clear();
     scratch.extend_from_slice(&trend.samples[..trend.filled]);
@@ -501,6 +627,7 @@ mod tests {
     }
 
     /// The guard starts at zero and climbs on calm reports (`guarded_all_starts_at_zero_and_climbs_by_the_guard`).
+    /// Fault planted: a guard that never climbed on calm reports would leave `H` at zero.
     #[test]
     fn guarded_all_starts_at_zero_and_climbs_by_the_guard() {
         let guard = guard();
@@ -533,6 +660,8 @@ mod tests {
 
     /// Each stage is read against its own period: a step of 10 ms in a track of 16 ms is calm,
     /// though the image has a period of 4 ms (`guard_reads_each_stage_against_its_own_period`).
+    /// Fault planted: every stage read against the period of the image, the track late every time, the
+    /// guard never climbing.
     #[test]
     fn guard_reads_each_stage_against_its_own_period() {
         let guard = guard();
@@ -546,6 +675,7 @@ mod tests {
     }
 
     /// A late stage drops `H` to zero at once (`late_stage_drops_guarded_helpers_to_zero_at_once`).
+    /// Fault planted: a drop by one step would leave helpers at work after a late stage.
     #[test]
     fn late_stage_drops_guarded_helpers_to_zero_at_once() {
         let guard = guard();
@@ -558,6 +688,8 @@ mod tests {
 
     /// A stage late as much without helpers is not blamed on them: its trend « helpers off »
     /// clears them (`guard_blames_only_its_own_lateness`).
+    /// Fault planted: every late stage blamed on the helpers, the guard dropping to zero on a load it
+    /// did not make.
     #[test]
     fn guard_blames_only_its_own_lateness() {
         let guard = guard();
@@ -578,6 +710,7 @@ mod tests {
 
     /// Once a level failed, the guard climbs back below it, never to it, within its memory
     /// (`guard_stays_below_the_failing_level`).
+    /// Fault planted: `H_fail` forgotten at once, the guard climbing back to the level that failed.
     #[test]
     fn guard_stays_below_the_failing_level() {
         let guard = guard();
@@ -596,11 +729,48 @@ mod tests {
     }
 
     /// Climbs `guard` until it allows `level` or more.
-    fn climb_to(guard: &Guard, level: u32, mut at: u64) -> u64 {
+    fn climb_to(guard: &Guard, level: u32, at: u64) -> u64 {
+        climb_to_with(guard, level, at, 8)
+    }
+
+    /// Climbs `guard` until it allows `level` or more, the output working `work_ms`.
+    fn climb_to_with(guard: &Guard, level: u32, mut at: u64, work_ms: u64) -> u64 {
         while guard.allows() < level {
-            at = calm(guard, u64::from(config().climb_images), 8, at);
+            at = calm(guard, u64::from(config().climb_images), work_ms, at);
         }
         at
+    }
+
+    /// Converged after a blame, the guard probes above `H_safe` only on a change of the load: the
+    /// same stages working as much, it stays there however long the calm lasts (amendment 72
+    /// point 4 bis (d), amendment 76 round 4 G2). Fault planted before it: a probe after every
+    /// period of memory, whatever the load.
+    #[test]
+    fn guard_probes_only_on_a_change_of_the_load() {
+        let guard = guard();
+        let memory_ms = config().memory.0 / MS;
+        let at = climb_to(&guard, 6, 0) + 16;
+        assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
+        let safe = guard.status().safe;
+        // The same load, four periods of memory: never above `H_safe`.
+        let mut at = at;
+        let mut most = 0;
+        while at < 4 * memory_ms {
+            at = calm(&guard, u64::from(config().climb_images), 8, at);
+            most = most.max(guard.allows());
+        }
+        assert!(
+            most <= safe,
+            "{most} above `H_safe` {safe} without a change of the load"
+        );
+        // The load changes: a probe above `H_safe`.
+        let mut most = 0;
+        let until = at + memory_ms;
+        while at < until {
+            at = calm(&guard, u64::from(config().climb_images), 4, at);
+            most = most.max(guard.allows());
+        }
+        assert!(most > safe, "no probe on a change of the load");
     }
 
     /// Past its memory, the guard climbs from `H_safe` towards `H_fail − 1` by halves, never to
@@ -626,12 +796,14 @@ mod tests {
             most < failed,
             "{most} at the level that failed, {failed}, within the memory"
         );
-        // Past it, `H_fail` raised by one step: the climb goes by halves up to `H_fail − 1`, never
-        // past it.
+        // Past it, `H_fail` raised by one step, and the load changing at each period (the output
+        // works by turns 5 and 3 ms): the climb goes by halves up to `H_fail − 1`, never past it.
         let step = super::super::share_up(16, config().climb_permille).max(1);
         let mut most = 0;
+        let mut work = 5;
         while at < blamed_at + memory_ms + memory_ms / 2 {
-            at = calm(&guard, u64::from(config().climb_images), 8, at);
+            at = calm(&guard, u64::from(config().climb_images), work, at);
+            work = if work == 5 { 3 } else { 5 };
             most = most.max(guard.allows());
         }
         assert!(
@@ -644,7 +816,7 @@ mod tests {
             "the halves reach past the old level: {most}"
         );
         // The level raised back past the memory; a failure at the level that failed lowers it.
-        let at = climb_to(&guard, failed, at) + 16;
+        let at = climb_to_with(&guard, failed, at, 3) + 16;
         assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
         let status = guard.status();
         let lowered = u64::from(failed) * u64::from(config().fail_factor_permille) / PERMILLE;
@@ -656,6 +828,8 @@ mod tests {
 
     /// A reset forgets what was learned: nothing allowed, no level that failed (amendment 76 point
     /// 8 (b)).
+    /// Fault planted: a reset that kept `H_fail` would hold the next window under the level of the last
+    /// one.
     #[test]
     fn guard_reset_forgets_its_levels() {
         let guard = guard();
@@ -683,6 +857,7 @@ mod tests {
     }
 
     /// A report of a window closed since writes nothing in the next one.
+    /// Fault planted: a report of a window closed since would climb in the next one.
     #[test]
     fn a_report_of_another_window_writes_nothing() {
         let guard = guard();
@@ -697,6 +872,7 @@ mod tests {
 
     /// A new length of the trends makes them again in `configure`, off the image: the next
     /// report finds them at the new length and allocates nothing (amendment 76, round 2).
+    /// Fault planted: the trends kept at their old length until a report makes them, which allocates.
     #[test]
     fn a_new_baseline_remakes_the_trends_in_configure() {
         let guard = guard();
@@ -705,14 +881,15 @@ mod tests {
         shorter.baseline_images = 8;
         guard.configure(&shorter);
         let inner = guard.inner.borrow();
-        let length = inner.trends[GuardStage::Output.index()]
-            .as_ref()
-            .map(|trend| trend.samples.len());
-        assert_eq!(length, Some(8));
+        assert!(
+            inner.trends.iter().all(|trend| trend.samples.len() == 8),
+            "the trends were not made again at the new length"
+        );
     }
 
     /// A machine whose image misses from five helpers: the guard settles below without a miss
     /// per climb — at most one per period of its memory (`guard_converges_without_repeated_misses`).
+    /// Fault planted: a probe at each period of calm would miss the image again and again.
     #[test]
     fn guard_converges_without_repeated_misses() {
         let guard = guard();

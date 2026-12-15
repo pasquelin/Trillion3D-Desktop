@@ -880,6 +880,11 @@ fn check_preparation(config: &SchedulerConfig) -> Result<(), TaskError> {
         guard.climb_permille,
         P::GUARD_CLIMB_PERMILLE_RANGE,
     )?;
+    within(
+        P::GUARD_LOAD_CHANGE_PERMILLE,
+        guard.load_change_permille,
+        P::GUARD_LOAD_CHANGE_PERMILLE_RANGE,
+    )?;
     combined(crate::commands::creation_floor_valid(
         Some(preparation.creation_floor_bytes),
         Some(preparation.creation_bytes),
@@ -1070,6 +1075,8 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         memory_share_permille: _,
         warning_share_permille: _,
         in_play_mode: _,
+        // Every value admitted: whether a source wrote the mode.
+        in_play_mode_written: _,
         in_play_share_permille: _,
         in_play_class: _,
         guard,
@@ -1083,6 +1090,7 @@ const fn every_field_is_judged(config: &SchedulerConfig) {
         fail_factor_permille: _,
         climb_images: _,
         climb_permille: _,
+        load_change_permille: _,
     } = guard;
     // The structures within, to their last field (amendment 26 point 19 (f)).
     let t3dd_topology::WorkerRules {

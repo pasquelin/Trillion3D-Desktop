@@ -15,9 +15,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use l4_common::{one_level, until, within};
 use t3dd_alloc::MemoryPressure;
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::NanoDuration;
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::{
-    JobTraits, Scheduler, SchedulerConfig, SteppedJob, TaskContext, TaskError, WindowKind,
+    GuardStage, InPlayMode, JobTraits, Scheduler, SchedulerConfig, SteppedJob, TaskContext,
+    TaskError, WindowKind,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -48,13 +50,22 @@ const PREPARATION: JobTraits = JobTraits {
 const WARM_ROUNDS: u64 = 20;
 const COUNTED_ROUNDS: u64 = 100;
 const JOBS: u64 = 16;
+/// The tracks the counted rounds report, each first in its round: within the trends kept.
+const TRACKS_REPORTED: u32 = 24;
+/// A report of the conductor: a stage that works 4 ms of an image of 16 ms.
+const IMAGE_WORK: NanoDuration = NanoDuration(4_000_000);
+const IMAGE_PERIOD: NanoDuration = NanoDuration(16_000_000);
 
 #[test]
 fn preparation_window_allocates_nothing_per_step() {
     within(|| {
-        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 1), &one_level(4))?;
+        // In play, the guard of the image judging: the reports of the conductor are counted too,
+        // and the first report of a track allocates nothing (amendment 76, round 4 G3).
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.preparation.in_play_mode = InPlayMode::GuardedAll;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
-        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        let window = scheduler.open_preparation_window(WindowKind::InPlay);
         // A bound of memory that admits a few creations at once: its admissions counted too.
         window.set_memory(MemoryPressure::Normal, 16 << 30, 0);
         let rounds = WARM_ROUNDS + COUNTED_ROUNDS;
@@ -62,6 +73,12 @@ fn preparation_window_allocates_nothing_per_step() {
             .map(|_| Box::new(Creation) as Box<dyn SteppedJob>)
             .collect();
         let mut round = |done: u64| -> Result<(), TaskError> {
+            // The output each round; a track of its own, first reported here, past the warm-up.
+            window.report_stage(GuardStage::Output, IMAGE_WORK, IMAGE_PERIOD);
+            if done >= WARM_ROUNDS {
+                let track = u8::try_from(done % u64::from(TRACKS_REPORTED)).unwrap_or(0);
+                window.report_stage(GuardStage::Track(track), IMAGE_WORK, IMAGE_PERIOD);
+            }
             for _ in 0..JOBS {
                 if let Some(job) = boxes.pop() {
                     spawner.spawn_job(job, PREPARATION)?;

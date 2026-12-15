@@ -107,7 +107,7 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
         Shelf::Waited | Shelf::WaitedUncapped => {
             wake_for_waited(shared, start, shelf == Shelf::Waited);
         }
-        Shelf::Preparation => {
+        Shelf::Preparation | Shelf::PreparationWaited => {
             // A helper of preparation asleep and allowed first, while a window is open; else, as
             // an indivisible step. The token pushed, a barrier, then the looks.
             core::sync::atomic::fence(Ordering::SeqCst);

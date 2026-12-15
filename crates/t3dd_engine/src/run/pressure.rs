@@ -129,6 +129,11 @@ pub(crate) struct PressureOut {
     /// A synchronisation of the window of preparation is due: set by each ask, lowered when its
     /// task is posted.
     sync_due: AtomicBool,
+    /// The resident memory read last for the window of preparation: what a reading missing gives.
+    last_resident: AtomicU64,
+    /// Tests only: every reading of the resident memory missing.
+    #[cfg(test)]
+    resident_missing: AtomicBool,
     /// Tests only: every post of the synchronisation refused, as by a full reserve.
     #[cfg(test)]
     refuse_posts: AtomicBool,
@@ -183,7 +188,8 @@ impl PressureOut {
     fn post_sync(&self, scheduler: &Scheduler) {
         // Taken by one exchange before the post: an ask of node S3 meanwhile raises it again and
         // posts on its own, never erased by this one (amendment 76, round 3 point 1).
-        if !self.sync_due.swap(false, Ordering::AcqRel) {
+        // A plain read first: nothing due — the usual turn of `follow` — writes nothing.
+        if !self.sync_due.load(Ordering::Acquire) || !self.sync_due.swap(false, Ordering::AcqRel) {
             return;
         }
         #[cfg(test)]
@@ -212,7 +218,7 @@ impl PressureOut {
     fn sync_preparation(&self, scheduler: &Scheduler) {
         // A first look: no window asked, no reading of the system.
         let resident = (self.preparation_wanted.load(Ordering::Acquire) != CLOSED)
-            .then(t3dd_alloc::resident_bytes)
+            .then(|| self.read_resident())
             .flatten();
         #[cfg(test)]
         while self.hold_before_lock.load(Ordering::Acquire) {
@@ -231,10 +237,24 @@ impl PressureOut {
             }
             *held = kind.map(|kind| scheduler.open_preparation_window(kind));
         }
-        // A reading of the resident memory missing leaves the last one given in force.
-        if let (Some(window), Some(resident)) = (held.as_ref(), resident) {
+        // The pressure and the memory allowed always given; a reading of the resident memory
+        // missing gives the last one read, 0 before any (amendment 76, round 4 M3).
+        if let Some(window) = held.as_ref() {
+            if let Some(resident) = resident {
+                self.last_resident.store(resident, Ordering::Release);
+            }
+            let resident = self.last_resident.load(Ordering::Acquire);
             window.set_memory(pressure(), self.allowed_bytes(), resident);
         }
+    }
+
+    /// The resident memory of the process, read now.
+    fn read_resident(&self) -> Option<u64> {
+        #[cfg(test)]
+        if self.resident_missing.load(Ordering::Acquire) {
+            return None;
+        }
+        t3dd_alloc::resident_bytes()
     }
 
     /// The window of preparation closed: the stop of the reading.
@@ -302,6 +322,9 @@ impl PressureTimer {
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(CLOSED),
             sync_due: AtomicBool::new(false),
+            last_resident: AtomicU64::new(0),
+            #[cfg(test)]
+            resident_missing: AtomicBool::new(false),
             #[cfg(test)]
             refuse_posts: AtomicBool::new(false),
             #[cfg(test)]
@@ -489,12 +512,37 @@ mod tests {
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(super::CLOSED),
             sync_due: AtomicBool::new(false),
+            last_resident: AtomicU64::new(0),
+            resident_missing: AtomicBool::new(false),
             refuse_posts: AtomicBool::new(false),
             hold_before_lock: AtomicBool::new(false),
             held_before_lock: AtomicBool::new(false),
             hold_after_post: AtomicBool::new(false),
             held_after_post: AtomicBool::new(false),
         }
+    }
+
+    /// A reading of the resident memory missing leaves the pressure and the memory allowed given
+    /// all the same (amendment 76, round 4 M3). Fault planted before it: nothing given, the bound
+    /// of memory left at the values of before.
+    #[test]
+    fn the_memory_allowed_goes_on_without_a_resident_reading() {
+        let scheduler = scheduler();
+        let out = out();
+        out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
+        out.sync_preparation(&scheduler);
+        assert_eq!(scheduler.preparation_width(), 4);
+        // 1 GiB allowed: one creation at once, whatever the resident memory.
+        out.allowed_bytes.store(1 << 30, Ordering::Release);
+        out.resident_missing.store(true, Ordering::Release);
+        out.sync_preparation(&scheduler);
+        assert_eq!(
+            scheduler.preparation_width(),
+            1,
+            "the memory allowed was not given"
+        );
+        out.ask_preparation(None, &scheduler);
+        out.sync_preparation(&scheduler);
     }
 
     /// An ask of node S3 refused while a post of `follow` holds between its post and what it

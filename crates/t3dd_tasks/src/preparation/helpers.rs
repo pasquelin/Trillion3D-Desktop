@@ -24,7 +24,7 @@ use crate::atomics::Hardware;
 use crate::participant::{
     Frontier, Occupant, ParticipantIndex, Shared, WorkerThread, put_cell, unpark_participant,
 };
-use crate::queue::{Band, Shelf};
+use crate::queue::Band;
 use crate::threads::{CoreOccupancy, PinState, ThreadKind, ThreadRecord, ThreadState};
 
 /// The state of one set of helpers.
@@ -112,9 +112,7 @@ fn allowed_now(shared: &Shared, set: HelperSet, index: usize) -> bool {
 /// Whether the helper `index` of `set` would take a step now: allowed, a step on the shelf and a
 /// place under the bound of memory.
 fn has_work(shared: &Shared, set: HelperSet, index: usize) -> bool {
-    allowed_now(shared, set, index)
-        && !shared.globals.is_empty(Shelf::Preparation)
-        && super::admits(shared)
+    allowed_now(shared, set, index) && super::holds(shared) && super::admits(shared)
 }
 
 /// Wakes one helper asleep of the set whose rule applies, among those allowed: whether one was.
@@ -166,6 +164,10 @@ pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) 
     let held = &state.sets[set.rank()];
     let generation = held.generation.load(Ordering::Acquire);
     let wanted = usize::try_from(size).unwrap_or(usize::MAX);
+    #[cfg(test)]
+    if wanted > 0 {
+        state.born_on.locked().push(std::thread::current().id());
+    }
     for (index, place) in state.places_of(set).enumerate().take(wanted) {
         // The claim of the place, by an exchange: a place held by a helper, or claimed by another
         // birth, is passed over.
@@ -198,9 +200,6 @@ pub(super) fn spawn_helpers_of(shared: &Arc<Shared>, set: HelperSet, size: u32) 
 /// its set and its index (`t3dd-prep-l-0`): within the 15 bytes a name of a thread holds under
 /// Linux.
 const HELPER_THREAD_PREFIX: &str = "t3dd-prep-";
-
-/// Fixed (structure): the role of a helper, as the profiler names its thread.
-const HELPER_ROLE: &str = "preparation";
 
 /// What a helper is told when it starts.
 struct HelperStart {
@@ -348,7 +347,7 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     }
     let _ = t3dd_journal::register_current_thread();
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
-    crate::participant::name_for_profiler(HELPER_ROLE, place);
+    crate::participant::name_for_profiler(super::PREPARATION_NAME, place);
     // What it keeps is made first, at the class it was born with: posed after its priority, the
     // arena would be asked of the heap by a thread the system may keep off the cores
     // (amendment 53, as a worker of service does).
@@ -367,7 +366,8 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
         let Err(payload) = turned else {
             break;
         };
-        if let Err(payload) = frontier.caught(shared, place, None, HELPER_ROLE, payload) {
+        if let Err(payload) = frontier.caught(shared, place, None, super::PREPARATION_NAME, payload)
+        {
             gives_back(shared, &start, &mut stage.graphs, &mut life);
             drop(arena);
             drop(stage);
@@ -460,7 +460,7 @@ fn run_turns(
             // wake passes on, so that the step never waits for nobody (amendment 76 point 6).
             woken = false;
             fence(Ordering::SeqCst);
-            if !shared.globals.is_empty(Shelf::Preparation) {
+            if super::holds(shared) {
                 super::wake_service_for_shelf(shared);
             }
         }

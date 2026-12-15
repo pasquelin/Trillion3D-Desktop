@@ -119,9 +119,10 @@ impl Seeker {
             }
             Occupant::AttachedParticipant => self.as_participant(shared, no_service, true),
             Occupant::AttachedMain => Band::ALL.iter().find_map(|band| self.inbox(shared, *band)),
-            // A waited worker never searches here: it takes the shelf of the waited steps alone,
-            // by `take_as_waited` (amendment 42 point 5 (b)); a helper of preparation the shelf of
-            // preparation alone (amendment 72 point 4 (a)).
+            // A waited worker never searches here: it takes the shelf of the waited steps, and the
+            // steps a person waits for on the shelf of preparation, by `take_as_waited`
+            // (amendment 42 point 5 (b), `ordonnanceur.md` amendment 76 point 2); a helper of
+            // preparation the shelf of preparation alone (amendment 72 point 4 (a)).
             Occupant::WaitedWorker | Occupant::Free | Occupant::PreparationHelper => None,
         }
     }
@@ -153,9 +154,14 @@ impl Seeker {
                         // The steps of preparation, by the same rule, within the bound of memory
                         // (amendment 72).
                         .or_else(|| {
-                            shelf_open_to_participant(shared, Shelf::Preparation, capped)
-                                .then(|| preparation_step(shared))
-                                .flatten()
+                            (crate::preparation::holds(shared)
+                                && if capped {
+                                    indivisible_open(shared)
+                                } else {
+                                    no_run_open(shared)
+                                })
+                            .then(|| preparation_step(shared))
+                            .flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
@@ -436,8 +442,12 @@ pub(crate) fn take_as_waited(shared: &Shared) -> Option<Found> {
         shared.waited_test.hold_in_take_given.as_deref(),
         &shared.stopping,
     );
-    // T3. The place taken for a token another took first is given back by the rule of (R).
-    let Some(found) = take_waited_token(shared, Some(Releaser::Waited)) else {
+    // T3. The place taken for a token another took first is given back by the rule of (R). Then
+    // the steps a person waits for on the shelf of preparation, while they go there
+    // (`ordonnanceur.md` amendment 76 point 2): the helpers add width, never in its place.
+    let Some(found) = take_waited_token(shared, Some(Releaser::Waited))
+        .or_else(|| crate::preparation::take_for_waited(shared))
+    else {
         // `SeqCst`: counted free again before its sleep (S) announces itself.
         shared.waited_free.fetch_add(1, Ordering::SeqCst);
         return None;
@@ -596,6 +606,7 @@ pub(crate) fn wake_for_waited_token(shared: &Shared, start: usize) {
 pub(crate) fn waited_has_work(shared: &Shared) -> bool {
     shared.waited_pending(Shelf::WaitedUncapped, Ordering::SeqCst) > 0
         || (shared.waited_pending(Shelf::Waited, Ordering::SeqCst) > 0 && cap_has_room(shared))
+        || crate::preparation::waited_takes(shared)
 }
 
 /// A waited worker leaves (a reduction, a class refused, a panic of the engine, the stop):
@@ -809,7 +820,7 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             }
             // The steps of preparation, by the same rule, while the bound of memory admits one:
             // the end of a creation wakes a sleeper otherwise (amendment 72 point 6 (c)).
-            if !shared.globals.is_empty(Shelf::Preparation)
+            if crate::preparation::holds(shared)
                 && indivisible_takeable(shared)
                 && crate::preparation::admits(shared)
             {

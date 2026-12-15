@@ -50,6 +50,11 @@ pub(crate) enum Shelf {
     /// window of preparation is open, by the helpers of preparation; every taker within the bound
     /// of memory (`ordonnanceur.md` amendment 72).
     Preparation,
+    /// The steps of preparation a person waits for (`Interactive`) while helpers may take them:
+    /// taken first by the waited workers, then as the shelf of preparation, every taker within
+    /// the bound of memory (`ordonnanceur.md` amendment 76 point 2) — the helpers add width, they
+    /// take nothing from the waited workers.
+    PreparationWaited,
 }
 
 /// The place of the shelf of steps, after those of the bands.
@@ -66,10 +71,12 @@ const WAITED_UNCAPPED_AT: usize = WAITED_AT + 1;
 const INDIVISIBLE_AT: usize = WAITED_UNCAPPED_AT + 1;
 /// The place of the shelf of the steps of preparation.
 const PREPARATION_AT: usize = INDIVISIBLE_AT + 1;
+/// The place of the shelf of the steps of preparation a person waits for.
+const PREPARATION_WAITED_AT: usize = PREPARATION_AT + 1;
 
 impl Shelf {
     /// The shelves.
-    const COUNT: usize = PREPARATION_AT + 1;
+    const COUNT: usize = PREPARATION_WAITED_AT + 1;
 
     /// The shelf of work a person waits for: the one under the cap of the blocking tasks when
     /// it blocks, the other otherwise.
@@ -100,6 +107,7 @@ impl Shelf {
             Self::WaitedUncapped => WAITED_UNCAPPED_AT,
             Self::Indivisible => INDIVISIBLE_AT,
             Self::Preparation => PREPARATION_AT,
+            Self::PreparationWaited => PREPARATION_WAITED_AT,
         }
     }
 
@@ -111,7 +119,8 @@ impl Shelf {
             Self::DeferredForFrame
             | Self::Blocking(Band::Deferred)
             | Self::Indivisible
-            | Self::Preparation => Band::Deferred,
+            | Self::Preparation
+            | Self::PreparationWaited => Band::Deferred,
             Self::Blocking(_) | Self::Waited | Self::WaitedUncapped => Band::Service,
         }
     }
@@ -200,6 +209,7 @@ mod tests {
             Shelf::WaitedUncapped,
             Shelf::Indivisible,
             Shelf::Preparation,
+            Shelf::PreparationWaited,
         ];
         for (at, shelf) in shelves.iter().enumerate() {
             let slot = u32::try_from(at).unwrap_or(0);
@@ -231,6 +241,7 @@ mod tests {
             Shelf::WaitedUncapped,
             Shelf::Indivisible,
             Shelf::Preparation,
+            Shelf::PreparationWaited,
         ] {
             assert_eq!(queues.push(shelf, TaskRef::pooled(1)), Ok(()));
             assert_eq!(queues.push(shelf, TaskRef::pooled(2)), Ok(()));

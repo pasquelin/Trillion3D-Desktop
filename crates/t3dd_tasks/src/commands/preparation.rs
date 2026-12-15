@@ -56,6 +56,10 @@ pub struct PreparationStatus {
     /// The mode of play: `off`, `free_threads` or `guarded_all`.
     #[reflect(trusted)]
     pub in_play_mode: String,
+    /// Where the mode of play comes from: `platform_default`, or `setting` when a source wrote
+    /// it.
+    #[reflect(trusted)]
+    pub in_play_mode_source: String,
     /// The priority the helpers of play took, and what was refused: `sched_idle`,
     /// `sched_idle_refused_nice_19`, `lowest_class`, `normal_policy_lowest`, `class`, `refused`,
     /// or `not_yet`.
@@ -91,6 +95,11 @@ pub struct PreparationStatus {
     pub taken_by_others: u64,
 }
 
+/// Fixed (format): the source of a mode of play no source wrote: the default of the platform.
+const MODE_FROM_PLATFORM: &str = "platform_default";
+/// Fixed (format): the source of a mode of play a source wrote.
+const MODE_FROM_SETTING: &str = "setting";
+
 /// `task.preparation.status`, read off the frame.
 pub(crate) fn preparation_of(scheduler: &Scheduler) -> PreparationStatus {
     let read = reading(&scheduler.shared);
@@ -111,6 +120,12 @@ pub(crate) fn preparation_of(scheduler: &Scheduler) -> PreparationStatus {
         estimate_bytes: read.estimate_bytes,
         estimate_source: read.estimate_source.name().to_owned(),
         in_play_mode: read.in_play_mode.name().to_owned(),
+        in_play_mode_source: if read.in_play_mode_written {
+            MODE_FROM_SETTING
+        } else {
+            MODE_FROM_PLATFORM
+        }
+        .to_owned(),
         in_play_priority: read.in_play_priority.name().to_owned(),
         cgroup_idle: read.cgroup.to_owned(),
         guard_allows: u64::from(read.guard.allows),

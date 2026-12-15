@@ -525,6 +525,7 @@ mod tests {
 
     /// The measured peak only lowers the bound: its p95 with the margin, at least the floor,
     /// never past the default (`measured_peak_only_lowers_the_bound`).
+    /// Fault planted: a bound that took the measure as it is, above the default.
     #[test]
     fn measured_peak_only_lowers_the_bound() {
         let config = crate::participant::SchedulerConfig::default().preparation;
@@ -546,6 +547,8 @@ mod tests {
     }
 
     /// `M` is at least one; one at `critical`; none before the facade gave the memory.
+    /// Fault planted: a bound counted on the memory allowed alone, without the share, would admit
+    /// sixteen creations on 32 GiB.
     #[test]
     fn the_margin_gives_the_creations_admitted() {
         let config = crate::participant::SchedulerConfig::default().preparation;
@@ -564,6 +567,7 @@ mod tests {
 
     /// `/proc/self/status` read: the resident memory and its high water mark in bytes, a line
     /// missing missing (amendment 76 point 9 (e)).
+    /// Fault planted: the peak said in place of the resident memory.
     #[test]
     fn the_status_gives_resident_and_peak() {
         let text = b"Name:\tt3dd\nVmPeak:\t  900 kB\nVmHWM:\t     512 kB\nVmRSS:\t     256 kB\n";
@@ -574,6 +578,8 @@ mod tests {
 
     /// A burst whose high water mark was not reset counts its rise, beside the most the resident
     /// memory rose; a burst with a reading missing gives nothing (amendment 76 point 9 (a), (b)).
+    /// Fault planted: the rise of the resident memory taken in place of that of the peak, 100 MiB
+    /// per creation.
     #[test]
     fn a_burst_counts_the_rise_of_the_peak_and_drops_a_missing_reading() {
         let config = crate::participant::SchedulerConfig::default().preparation;
@@ -610,6 +616,7 @@ mod tests {
         );
     }
 
+    /// The 95th centile of the samples. Fault planted: the median read in place of the high tail.
     #[test]
     fn p95_reads_the_high_tail() {
         let mut values: Vec<u64> = (1..=100).collect();

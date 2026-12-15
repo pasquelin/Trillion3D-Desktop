@@ -42,7 +42,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-02-reponses-du-mainteneur-2026-11-17-ce-q.md](ordonnanceur/13-02-reponses-du-mainteneur-2026-11-17-ce-q.md) | 547 | Réponses du mainteneur (2026-11-17) : ce qui a changé, et où |
 | [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 696 | amendements 1-41 |
 | [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 428 | amendements 42-75 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 25 | amendements 76-76 |
+| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 26 | amendements 76-76 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -628,7 +628,7 @@ Les amendements sont rangés par tranches (texte intact) :
 |---|---|---|
 | [amendements-001-041.md](ordonnanceur/amendements-001-041.md) | 1-41 | 696 |
 | [amendements-042-075.md](ordonnanceur/amendements-042-075.md) | 42-75 | 428 |
-| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 76-76 | 25 |
+| [amendements-076-076.md](ordonnanceur/amendements-076-076.md) | 76-76 | 26 |
 
 ## 16. Validation
 

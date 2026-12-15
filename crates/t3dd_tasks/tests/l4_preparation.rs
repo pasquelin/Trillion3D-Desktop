@@ -124,6 +124,8 @@ fn helpers_of(scheduler: &Scheduler, set: HelperSet) -> Vec<t3dd_tasks::ThreadRe
 
 /// In a window, the helpers take the steps of preparation; an indivisible step not marked, never:
 /// it waits for the worker of service, held by the test (`helpers_take_only_preparation_steps_in_a_window`).
+/// Fault planted: a helper that took the shelf of the indivisible steps would run the step not
+/// marked while the worker of service is held.
 #[test]
 fn helpers_take_only_preparation_steps_in_a_window() {
     within(|| {
@@ -170,6 +172,8 @@ fn helpers_take_only_preparation_steps_in_a_window() {
 
 /// A blocking step marked « preparation » is no step of preparation: the helpers never take it,
 /// nor a task of a frame (`helpers_never_take_a_frame_node_nor_a_blocking_step`).
+/// Fault planted: a helper that searched as a worker of service would take the task of a frame or
+/// the blocking step.
 #[test]
 fn helpers_never_take_a_frame_node_nor_a_blocking_step() {
     within(|| {
@@ -229,6 +233,8 @@ fn helpers_never_take_a_frame_node_nor_a_blocking_step() {
 /// The helpers are listed, of the kind `preparation`, and the bound of the dedicated threads does
 /// not count them: with `task.max_dedicated_threads` at zero, they are born
 /// (`helpers_are_not_counted_as_dedicated_threads`, `helpers_are_listed_in_the_thread_list`).
+/// Fault planted: helpers enlisted as dedicated threads would be refused at
+/// `task.max_dedicated_threads = 0`, none born.
 #[test]
 fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
     within(|| {
@@ -256,6 +262,7 @@ fn helpers_are_listed_and_not_counted_as_dedicated_threads() {
 
 /// The helpers sleep out of a window: a step of preparation posted after the close goes to the
 /// workers of service (`helpers_sleep_outside_windows`).
+/// Fault planted: a helper that took steps out of its rule would run them after the close.
 #[test]
 fn helpers_sleep_outside_windows() {
     within(|| {
@@ -285,6 +292,8 @@ fn helpers_sleep_outside_windows() {
 
 /// The window closes with its last value: a second opening keeps it open, its close closes it
 /// (`last_window_value_closes_the_window`).
+/// Fault planted: a close of any value that closed the window would give the width of the service
+/// with a value still held.
 #[test]
 fn last_window_value_closes_the_window() {
     within(|| {
@@ -309,6 +318,8 @@ fn last_window_value_closes_the_window() {
 /// default on a platform not measured: the set of the screen of loading sleeps
 /// (`playing_track_turns_a_loading_screen_window_to_in_play`,
 /// `loading_set_sleeps_while_a_track_plays`, `in_play_mode_is_off_on_an_unmeasured_platform`).
+/// Fault planted: a set that followed the kind of the window, not its rule, would keep the helpers
+/// of the screen of loading while a track plays.
 #[test]
 fn a_playing_track_turns_the_window_to_play_off_by_default() {
     within(|| {
@@ -342,6 +353,8 @@ fn a_playing_track_turns_the_window_to_play_off_by_default() {
 /// yield, at the lowest class, in a set of their own — a thread never raises its priority
 /// (`free_threads_takes_no_thread_carrying_a_worker`, `in_play_helpers_take_the_lowest_class`,
 /// `a_helper_never_raises_its_priority`).
+/// Fault planted: `free_threads` counting every hardware thread would give six helpers, on the
+/// threads of the workers.
 #[test]
 fn free_threads_takes_only_free_threads_at_the_lowest() {
     within(|| {
@@ -376,6 +389,8 @@ fn free_threads_takes_only_free_threads_at_the_lowest() {
 
 /// In `guarded_all`, without a report of the conductor, no helper takes a step
 /// (`no_image_report_keeps_in_play_at_zero`).
+/// Fault planted: a guard that started at its ceiling would let the helpers take steps before any
+/// report.
 #[test]
 fn no_image_report_keeps_in_play_at_zero() {
     within(|| {
@@ -401,6 +416,8 @@ fn no_image_report_keeps_in_play_at_zero() {
 /// creation starts only within the margin — never two at once here, whoever takes them
 /// (`preparation_width_takes_the_memory_bound_below_service`,
 /// `creation_starts_only_within_the_memory_margin`, `helpers_stop_under_critical_pressure`).
+/// Fault planted: a bound read by the helpers alone would let the worker of service and a helper
+/// run two creations at once.
 #[test]
 fn the_memory_bound_holds_every_taker() {
     within(|| {
@@ -451,6 +468,8 @@ fn the_memory_bound_holds_every_taker() {
 
 /// A frame worker never takes a step of preparation, window open or not
 /// (`frame_workers_never_take_indivisible_steps_in_a_window`).
+/// Fault planted: a frame worker that took the shelf of preparation between two runs would run a
+/// step.
 #[test]
 fn frame_workers_never_take_indivisible_steps_in_a_window() {
     within(|| {
@@ -477,6 +496,7 @@ fn frame_workers_never_take_indivisible_steps_in_a_window() {
 
 /// A class of the screen of loading above that of the workers of service is refused, never
 /// brought back (`helper_class_is_never_above_service`).
+/// Fault planted: a class above the service brought back to it would start the scheduler.
 #[test]
 fn helper_class_is_never_above_service() {
     let mut config = SchedulerConfig::for_tests(1, 1);
@@ -546,9 +566,8 @@ fn a_panic_in_a_helper_is_taken_up_and_the_stop_ends() {
 }
 
 /// A step of preparation a person waits for goes to the waited workers while no helper may take
-/// it under the rule in force — in play at `off` —, to the shelf of preparation otherwise
-/// (amendment 76 point 2). Fault planted before it: any open window sent it to the shelf of
-/// preparation, the waited workers lost.
+/// it under the rule in force — in play at `off` — (amendment 76 point 2). Fault planted before
+/// it: any open window sent it to the shelf of preparation, the waited workers lost.
 #[test]
 fn a_waited_step_keeps_its_waited_workers_while_no_helper_takes_it() {
     within(|| {
@@ -578,21 +597,80 @@ fn a_waited_step_keeps_its_waited_workers_while_no_helper_takes_it() {
             notes.threads()
         );
         window.close();
-        // At the screen of loading, helpers take it.
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A step that holds its thread until it is let go, counting itself running.
+struct Holding {
+    running: Arc<AtomicU64>,
+    release: Arc<AtomicBool>,
+    threads: Arc<Mutex<Vec<String>>>,
+}
+
+impl SteppedJob for Holding {
+    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
+        self.threads
+            .locked()
+            .push(std::thread::current().name().unwrap_or("").to_owned());
+        self.running.fetch_add(1, Ordering::AcqRel);
+        while !self.release.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        JobStep::Done
+    }
+}
+
+/// While helpers may take them (`H > 0`), the steps a person waits for still go to the waited
+/// worker when it is free: the helpers add width, they take nothing from it (amendment 76 point
+/// 2, decision of the conducting agent). The worker of service held, every helper held by steps
+/// of preparation of no person: the waited step runs on the waited worker. Fault planted before
+/// it: the waited worker never took the shelf of preparation, and the step waited for a helper.
+#[test]
+fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Economy);
+        config.waited_workers = 1;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
-        let loading = Notes::new();
-        spawner.spawn_job(loading.job(Duration::ZERO), waited)?;
-        assert!(until(|| loading.ran() == 1));
+        // The three helpers held, each by a step of preparation of no person.
+        let running = Arc::new(AtomicU64::new(0));
+        let holders = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..3 {
+            spawner.spawn_job(
+                Box::new(Holding {
+                    running: Arc::clone(&running),
+                    release: Arc::clone(&release),
+                    threads: Arc::clone(&holders),
+                }),
+                preparation(),
+            )?;
+        }
+        assert!(until(|| running.load(Ordering::Acquire) == 3));
         assert!(
-            loading
-                .threads()
-                .iter()
-                .all(|name| name.starts_with(HELPER) || name.contains("-waited-")),
+            holders.locked().iter().all(|name| name.starts_with(HELPER)),
             "{:?}",
-            loading.threads()
+            holders.locked()
+        );
+        let notes = Notes::new();
+        spawner.spawn_job(
+            notes.job(Duration::ZERO),
+            JobTraits {
+                priority: JobPriority::Interactive,
+                ..preparation()
+            },
+        )?;
+        assert!(until(|| notes.ran() == 1), "the waited step waited");
+        assert!(
+            notes.threads().iter().all(|name| name.contains("-waited-")),
+            "{:?}",
+            notes.threads()
         );
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
@@ -668,6 +746,8 @@ fn a_class_changed_in_a_window_makes_the_set_again() {
 
 /// A class of preparation or of play above the class of the workers of service resolved — none
 /// written: the rule of the host — is refused (amendment 76 point 10).
+/// Fault planted: the classes judged only against a class of service written, none written here,
+/// every class taken.
 #[test]
 fn preparation_classes_are_judged_against_the_service_resolved() {
     for (helper, in_play) in [
@@ -690,6 +770,7 @@ fn preparation_classes_are_judged_against_the_service_resolved() {
 
 /// The last close forgets the tracks that played: the next window takes the rule of the screen
 /// of loading (amendment 76 point 11).
+/// Fault planted: the tracks kept from window to window, the next one starting in the rule of play.
 #[test]
 fn the_last_close_forgets_the_tracks() {
     within(|| {
@@ -751,6 +832,78 @@ fn a_helper_refuses_an_attach_from_its_step() {
         assert_eq!(refused.load(Ordering::Acquire), 1, "the attach was taken");
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// A class of the screen of loading raised is never posed on a living helper: the set is born
+/// again, its new helpers at the new class, the old ones gone (`a_helper_never_raises_its_priority`,
+/// amendment 72 point 4 (a)). Fault planted: a helper that posed the new class on itself would keep
+/// its place and its record, the set never born again.
+#[test]
+fn a_helper_never_raises_its_priority() {
+    within(|| {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.service_class = Some(ThreadClass::Economy);
+        config.preparation.helper_class = Some(ThreadClass::Idle);
+        let topology = one_level(4);
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .len()
+            == 3));
+        assert!(
+            helpers_of(&scheduler, HelperSet::LoadingScreen)
+                .iter()
+                .all(|record| record.requested == ThreadClass::Idle)
+        );
+        config.preparation.helper_class = Some(ThreadClass::Economy);
+        scheduler.apply(&config, &topology)?;
+        assert!(until(|| {
+            let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
+            listed.len() == 3
+                && listed
+                    .iter()
+                    .all(|record| record.requested == ThreadClass::Economy)
+        }));
+        window.close();
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Under the pressure `critical`, the helpers take nothing: every step of preparation goes to the
+/// worker of service, one at a time (`helpers_stop_under_critical_pressure`, amendment 72 point 6
+/// (c)). Fault planted: `H` kept at `critical`, the helpers would take the steps while the worker
+/// of service is held.
+#[test]
+fn helpers_stop_under_critical_pressure() {
+    within(|| {
+        let scheduler = started(1, 1, 4)?;
+        let spawner = scheduler.job_spawner();
+        let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .len()
+            == 3));
+        window.set_memory(MemoryPressure::Critical, 64 << 30, 0);
+        assert_eq!(scheduler.preparation_width(), 1, "`H` at zero, `M` at one");
+        let release = Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let busy = hold(&scheduler, Band::Service, &release)?;
+        let notes = Notes::new();
+        for _ in 0..4 {
+            spawner.spawn_job(notes.job(Duration::ZERO), preparation())?;
+        }
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        assert!(until(|| notes.ran() == 4));
+        assert!(
+            notes.threads().iter().all(|name| !name.starts_with(HELPER)),
+            "a helper took a step under `critical`: {:?}",
+            notes.threads()
+        );
         window.close();
         Ok::<(), TaskError>(())
     })

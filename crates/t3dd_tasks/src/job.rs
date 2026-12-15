@@ -433,12 +433,15 @@ const WAITED_UNCAPPED_RESUMES: usize = 6;
 const INDIVISIBLE_RESUMES: usize = 7;
 /// Fixed (structure): the place of the list of resumes of the shelf of the steps of preparation.
 const PREPARATION_RESUMES: usize = 8;
+/// Fixed (structure): the place of the list of resumes of the shelf of the steps of preparation a
+/// person waits for.
+const PREPARATION_WAITED_RESUMES: usize = 9;
 
 /// Fixed (structure): the places of the lists of resumes, one per background shelf that has
 /// one (amendment 21 point 8, amendment 42 point 6 (k)): the bands `Service` and `Deferred`,
 /// the shelf of steps, the two shelves of blocking tasks, the two shelves of the waited steps,
 /// the shelf of the indivisible steps, the shelf of the steps of preparation.
-const RESUME_PLACES: [usize; 9] = [
+const RESUME_PLACES: [usize; 10] = [
     SERVICE_RESUMES,
     DEFERRED_RESUMES,
     STEP_RESUMES,
@@ -448,6 +451,7 @@ const RESUME_PLACES: [usize; 9] = [
     WAITED_UNCAPPED_RESUMES,
     INDIVISIBLE_RESUMES,
     PREPARATION_RESUMES,
+    PREPARATION_WAITED_RESUMES,
 ];
 
 /// Fixed (structure): the tokens of the retirement of the bodies replaced a list of resumes
@@ -486,6 +490,7 @@ fn resume_index(shelf: Shelf) -> Option<usize> {
         Shelf::WaitedUncapped => Some(WAITED_UNCAPPED_RESUMES),
         Shelf::Indivisible => Some(INDIVISIBLE_RESUMES),
         Shelf::Preparation => Some(PREPARATION_RESUMES),
+        Shelf::PreparationWaited => Some(PREPARATION_WAITED_RESUMES),
     }
 }
 
@@ -1061,17 +1066,22 @@ fn shelf_of_place(shared: &Shared, held: &JobPlace, command: bool) -> Shelf {
     // workers, while one lives, until the job passes its budget on them, or its overruns send it
     // to the service (amendment 42 point 5 (e), (f), amendment 51), by the rule of the tasks posted
     // `TaskTraits::waited`.
-    // A step of preparation goes to the shelf of preparation (amendment 72) — but a step a person
-    // waits for, which goes to the shelf of preparation only while helpers may take it under the
-    // rule in force (`H > 0`): otherwise — no window, play at `off`, the pressure `critical` —
-    // to the waited workers first, as any other (amendment 76 point 2).
+    // A step of preparation goes to the shelf of preparation (amendment 72); a step a person
+    // waits for keeps its waited workers (amendment 76 point 2): while helpers may take it under
+    // the rule in force (`H > 0`), to the shelf of preparation a person waits for, which the
+    // waited workers take first and the helpers besides; otherwise — no window, play at `off`,
+    // the pressure `critical` — to the shelves of the waited steps, as any other.
     if !command && held.preparation.load(Ordering::Relaxed) {
         let waited = priority == JobPriority::Interactive
             && !held.demoted.load(Ordering::Relaxed)
-            && shared.preparation.helpers_allowed_now() == 0
             && shared.family_size(Family::Service) > 0;
-        if waited && let Some(shelf) = waited_shelf(shared, false) {
-            return shelf;
+        if waited {
+            if shared.preparation.helpers_allowed_now() > 0 {
+                return Shelf::PreparationWaited;
+            }
+            if let Some(shelf) = waited_shelf(shared, false) {
+                return shelf;
+            }
         }
         return Shelf::Preparation;
     }
