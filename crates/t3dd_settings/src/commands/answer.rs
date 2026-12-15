@@ -12,6 +12,7 @@ use t3dd_base::{ErrorCode, MessageTemplate};
 use t3dd_command::{CommandError, ObserveCtx, Registry, published};
 use t3dd_reflect::{Admitted, NumericRange};
 
+use crate::address::{Address, TrackName};
 use crate::codes;
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::search::SettingsSearch;
@@ -242,7 +243,7 @@ pub(crate) fn read_value(
         .ok_or_else(|| {
             failure(
                 codes::WRONG_TYPE,
-                format!("{target}: a value it does not hold"),
+                format!("{target}: {}", codes::WRONG_TYPE_TEXT),
             )
         })
 }
@@ -329,14 +330,16 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
 }
 
 /// The world, output stage or user profile a value is for, as an address after a name:
-/// `@<world>`, `@output:<stage>`, `@user:<profile>`; empty for the common value.
+/// `@<world>`, `@output:<stage>`, `@user:<profile>`; empty for the common value. Written by the
+/// address itself, the one writing of its form.
 pub(crate) fn target_text(target: Option<PublishTarget>) -> String {
-    match target {
-        None => String::new(),
-        Some(PublishTarget::Track(track)) => format!("@{track}"),
-        Some(PublishTarget::Output(stage)) => format!("@output:{stage}"),
-        Some(PublishTarget::User(profile)) => format!("@user:{profile}"),
-    }
+    let address = match target {
+        None => Address::Common,
+        Some(PublishTarget::Track(track)) => Address::Track(TrackName::Id(track)),
+        Some(PublishTarget::Output(stage)) => Address::Output(stage),
+        Some(PublishTarget::User(profile)) => Address::User(profile),
+    };
+    address.to_string()
 }
 
 /// The text of what reloads.
@@ -349,22 +352,41 @@ pub(crate) fn reload_text(target: ReloadTarget) -> String {
     }
 }
 
+/// The words of a value that takes effect at the next step, in the answers and the manual.
+pub(crate) const NEXT_STEP_TEXT: &str = "next step";
+
+/// The words of a value that takes effect when the host restarts, in the answers and the
+/// manual.
+pub(crate) const RESTART_TEXT: &str = "restart of the program";
+
+/// The words of a value fixed by the build, in the answers and the manual.
+pub(crate) const BUILD_TEXT: &str = "build";
+
+/// The words of a value that takes effect when `what` reloads, in the answers and the manual:
+/// `what` is the scene, the module, or the name of a resource, its underscores said as spaces.
+pub(crate) fn reload_effect_text(what: &str) -> String {
+    format!("reload of the {}", what.replace('_', " "))
+}
+
 /// When a new value takes effect, in the words of the manual of the settings.
 pub(crate) fn effect_text(effect: TakesEffect) -> String {
     match effect {
-        TakesEffect::NextBoundary => String::from("next step"),
+        TakesEffect::NextBoundary => String::from(NEXT_STEP_TEXT),
         TakesEffect::Reload {
             target: ReloadTarget::Host,
             ..
-        } => String::from("restart of the program"),
+        } => String::from(RESTART_TEXT),
         TakesEffect::Reload {
             target: ReloadTarget::Resource(name),
             ..
-        } => format!("reload of the {}", name.replace('_', " ")),
-        TakesEffect::Reload { target, .. } => format!("reload of the {}", reload_text(target)),
-        TakesEffect::Build { .. } => String::from("build"),
+        } => reload_effect_text(name),
+        TakesEffect::Reload { target, .. } => reload_effect_text(&reload_text(target)),
+        TakesEffect::Build { .. } => String::from(BUILD_TEXT),
     }
 }
+
+/// What a setting of names of the engine holds, for a person, in the answers and the manual.
+pub(crate) const NAME_KEY_TEXT: &str = "name key";
 
 /// What a setting holds, for a person: `u32`, `list of text`, `optional f64`…
 pub(crate) fn kind_text(kind: SettingKind) -> String {
@@ -376,7 +398,7 @@ pub(crate) fn kind_text(kind: SettingKind) -> String {
         ScalarKind::ColorSpace => String::from("color space"),
         ScalarKind::Rate => String::from("rate"),
         ScalarKind::Name => String::from("profile name"),
-        ScalarKind::NameKey => String::from("name key"),
+        ScalarKind::NameKey => String::from(NAME_KEY_TEXT),
         ScalarKind::Vector { lanes } => format!("vector of {lanes}"),
         ScalarKind::Text => String::from("text"),
     };

@@ -20,6 +20,9 @@ use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
 use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, schema_of};
 
+use crate::commands::answer::{
+    BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RESTART_TEXT, reload_effect_text,
+};
 use crate::commands::forms::{SchemaArgs, SchemaFormat, SchemaResult};
 use crate::decl::{
     DefaultOrigin, DefaultRule, GroupName, MachineRule, OnlyIn, ReloadTarget, Selects, SettingDecl,
@@ -746,20 +749,39 @@ fn origin_kind(origin: DefaultOrigin) -> &'static str {
     }
 }
 
+/// Fixed (format): the word of the schema for a value that takes effect at the next step.
+const NEXT_BOUNDARY_WORD: &str = "next_boundary";
+
+/// Fixed (format): the key of the schema that names what reloads for a value to take effect.
+const RELOAD_KEY: &str = "reload";
+
+/// Fixed (format): the key of the schema that says why a value is fixed by the build.
+const BUILD_KEY: &str = "build";
+
+/// Fixed (format): the words of the schema for what reloads: the scene, the module, the host.
+const SCENE_WORD: &str = "scene";
+const MODULE_WORD: &str = "module";
+const HOST_WORD: &str = "host";
+
+/// Fixed (format): what encloses the name of a resource that reloads, in the schema:
+/// `resource(<name>)`.
+const RESOURCE_OPEN: &str = "resource(";
+const RESOURCE_CLOSE: char = ')';
+
 /// The moment a value takes effect, as the schema says it.
 fn takes_effect(effect: TakesEffect) -> Value {
     match effect {
-        TakesEffect::NextBoundary => Value::from("next_boundary"),
+        TakesEffect::NextBoundary => Value::from(NEXT_BOUNDARY_WORD),
         TakesEffect::Reload { target, reason } => {
             let target = match target {
-                ReloadTarget::Resource(name) => format!("resource({name})"),
-                ReloadTarget::Scene => String::from("scene"),
-                ReloadTarget::Module => String::from("module"),
-                ReloadTarget::Host => String::from("host"),
+                ReloadTarget::Resource(name) => format!("{RESOURCE_OPEN}{name}{RESOURCE_CLOSE}"),
+                ReloadTarget::Scene => String::from(SCENE_WORD),
+                ReloadTarget::Module => String::from(MODULE_WORD),
+                ReloadTarget::Host => String::from(HOST_WORD),
             };
-            json!({"reload": target, "reason": reason})
+            json!({RELOAD_KEY: target, "reason": reason})
         }
-        TakesEffect::Build { reason } => json!({"build": reason}),
+        TakesEffect::Build { reason } => json!({BUILD_KEY: reason}),
     }
 }
 
@@ -899,7 +921,7 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
             let text = |key: &str| field(key).and_then(Value::as_str).unwrap_or("—");
             let effect = field("x-t3dd-takes-effect");
             // A setting of the build is in no file: it has no source a person writes.
-            let built = effect.and_then(|effect| effect.get("build")).is_some();
+            let built = effect.and_then(|effect| effect.get(BUILD_KEY)).is_some();
             out.push_str(&format!(
                 "| `{name}` | {} | {} | {} | {} | {} | {} | {} |\n",
                 type_text(plain),
@@ -990,7 +1012,7 @@ fn type_text(schema: &Value) -> String {
                 .and_then(Value::as_str)
                 .is_some_and(|pattern| pattern == name_key_pattern()) =>
         {
-            String::from("name key")
+            String::from(NAME_KEY_TEXT)
         }
         "string" => format!("text{length}"),
         other => format!("{other}{bounds}"),
@@ -1103,21 +1125,20 @@ fn list_text(value: Option<&Value>, mark: &str) -> String {
 /// The moment a value takes effect, for a person.
 fn effect_text(value: Option<&Value>) -> String {
     match value {
-        Some(Value::String(moment)) if moment == "next_boundary" => String::from("next step"),
-        Some(Value::Object(effect)) => match (effect.get("reload"), effect.get("build")) {
+        Some(Value::String(moment)) if moment == NEXT_BOUNDARY_WORD => String::from(NEXT_STEP_TEXT),
+        Some(Value::Object(effect)) => match (effect.get(RELOAD_KEY), effect.get(BUILD_KEY)) {
             (Some(target), _) => match target.as_str().unwrap_or_default() {
-                "host" => String::from("restart of the program"),
-                "scene" => String::from("reload of the scene"),
-                "module" => String::from("reload of the module"),
+                HOST_WORD => String::from(RESTART_TEXT),
+                word @ (SCENE_WORD | MODULE_WORD) => reload_effect_text(word),
                 other => match other
-                    .strip_prefix("resource(")
-                    .and_then(|rest| rest.strip_suffix(')'))
+                    .strip_prefix(RESOURCE_OPEN)
+                    .and_then(|rest| rest.strip_suffix(RESOURCE_CLOSE))
                 {
-                    Some(resource) => format!("reload of the {}", resource.replace('_', " ")),
+                    Some(resource) => reload_effect_text(resource),
                     None => format!("reload of {other}"),
                 },
             },
-            (_, Some(_)) => String::from("build"),
+            (_, Some(_)) => String::from(BUILD_TEXT),
             _ => String::from("—"),
         },
         _ => String::from("—"),

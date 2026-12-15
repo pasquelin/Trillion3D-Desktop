@@ -1249,6 +1249,14 @@ enum ScopeSlot {
 
 t3dd_base::define_choice_table!(pub(crate) ScopeSlot { Track, Output, User });
 
+/// What a debug build asserts when it writes a running value back into the copy of its set: a
+/// running value is of the kind of its setting, so the write cannot miss.
+const RUNNING_VALUE_FITS: &str = "a running value fits its field";
+
+/// What a debug build asserts when it writes a resolved value into the copy of its set: a
+/// resolved value is of the kind of its setting, so the write cannot miss.
+const RESOLVED_VALUE_FITS: &str = "a resolved value fits its field";
+
 /// The scopes with stores of their own: track, output, user.
 pub(crate) const COPIED_SCOPES: usize = ScopeSlot::ALL.len();
 
@@ -1293,7 +1301,7 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
             {
                 // A resolved value is of the kind of its setting: the write cannot miss.
                 let written = write_at(&mut *copy, info.field, info.key_slot, value);
-                debug_assert!(written.is_ok(), "a running value fits its field");
+                debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
             }
         }
         copies.push(rank, copy);

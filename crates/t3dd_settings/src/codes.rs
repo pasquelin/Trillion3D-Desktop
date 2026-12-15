@@ -142,6 +142,15 @@ pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = t3dd_base::joined_text!(
     " = false); the player file is the only settings file"
 );
 
+/// What a refusal [`WRONG_TYPE`] says after the name of its setting, wherever a value of
+/// another kind is refused: a command, an argument of the command line.
+pub(crate) const WRONG_TYPE_TEXT: &str = "a value it does not hold";
+
+/// The hint of [`OUT_OF_RANGE`] when a module refuses settings whose values give it no size:
+/// only a host that gives values the registry did not check reaches it, and each of the
+/// settings the message names is to be brought within its bounds.
+pub const OUT_OF_BOUNDS_HINT: &str = "give each setting a value within its bounds";
+
 /// What a host without the source for all the projects says of it, with
 /// [`ALL_PROJECTS_ABSENT`], wherever a command, a swap or the freeze refuses it: the one reason
 /// that holds, its profile named when it is that (`docs/design/reglages.md`, amendment 26,

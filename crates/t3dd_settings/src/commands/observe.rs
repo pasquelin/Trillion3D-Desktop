@@ -29,6 +29,7 @@ use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::{CompiledProfile, file_path, profile_sources, written_rank};
+use crate::registry::publish::PublishTarget;
 use crate::registry::types::{
     Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
 };
@@ -1487,9 +1488,13 @@ pub(crate) fn fingerprint(
         .track
         .and_then(|track| u16::try_from(track).ok())
         .map_or(TrackId::MAIN, TrackId::from_raw);
-    let fingerprint = registry
-        .simulation_fingerprint(track)
-        .ok_or_else(|| refusal_error(registry, &format!("@{track}"), &Refusal::UnknownTrack))?;
+    let fingerprint = registry.simulation_fingerprint(track).ok_or_else(|| {
+        refusal_error(
+            registry,
+            &target_text(Some(PublishTarget::Track(track))),
+            &Refusal::UnknownTrack,
+        )
+    })?;
     let mut names: Vec<String> = (0..registry.len())
         .filter_map(crate::registry::key_at)
         .filter(|key| registry.info(*key).is_some_and(|info| info.decl.simulation))

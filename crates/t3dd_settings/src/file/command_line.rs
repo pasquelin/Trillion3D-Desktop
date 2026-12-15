@@ -300,7 +300,7 @@ fn read_set(
                 Some(error) => refused(error.code, format!("{target}: {}", error.message)),
                 None => refused(
                     codes::WRONG_TYPE,
-                    format!("{target}: a value it does not hold"),
+                    format!("{target}: {}", codes::WRONG_TYPE_TEXT),
                 ),
             })
         }
