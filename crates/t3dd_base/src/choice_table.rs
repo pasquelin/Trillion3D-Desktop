@@ -15,9 +15,13 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// an atomic or a packed word holds, and back. With the word `word` (`read word`, `read byte
 /// word`, or `word` alone), it writes `word`, the rank as a number of 32 bits, and with `read`
 /// `from_word`, the variant of such a number: the same passage for a choice held in a word of 32
-/// bits (an atomic, a word of a tape of commands). What is stored of a choice is its rank,
-/// written by `rank` (or `byte`, `word`) and read back by `from_rank` (or `from_byte`,
-/// `from_word`): one numbering, never the number of a variant on one side and its place in a
+/// bits (an atomic, a word of a tape of commands). With the word `wide`, it writes `wide_word`,
+/// the rank as a number of 64 bits, and with `read` `from_wide_word`, the variant of such a
+/// number: the same passage for a choice held in a word of 64 bits (a record of a ring, the
+/// words of an event, a board). The widths come after `read`, in any order (`read byte word
+/// wide`). What is stored of a choice is its rank,
+/// written by `rank` (or `byte`, `word`, `wide_word`) and read back by `from_rank` (or
+/// `from_byte`, `from_word`, `from_wide_word`): one numbering, never the number of a variant on one side and its place in a
 /// table on the other. `pub(crate)` before the type keeps the table inside its crate, for a type
 /// nothing outside it reads by its rank; with `read word pub` after its variants, all but
 /// `from_word`, public, for a choice another crate reads from a word without ever naming it by
@@ -86,6 +90,24 @@ pub const CHOICE_RANKS: usize = u8::MAX as usize + 1;
 /// assert_eq!(Side::from_word(Side::Left.word()), Some(Side::Left));
 /// assert_eq!(Side::from_word(2), None);
 /// assert_eq!(Side::from_word(u32::MAX), None);
+/// ```
+///
+/// With its word of 64 bits:
+///
+/// ```
+/// #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// pub enum Side {
+///     /// Left.
+///     Left,
+///     /// Right.
+///     Right,
+/// }
+/// t3dd_base::define_choice_table!(Side { Left, Right } read byte wide);
+/// assert_eq!(Side::Right.wide_word(), 1);
+/// assert_eq!(Side::from_wide_word(Side::Left.wide_word()), Some(Side::Left));
+/// assert_eq!(Side::from_byte(Side::Right.byte()), Some(Side::Right));
+/// assert_eq!(Side::from_wide_word(2), None);
+/// assert_eq!(Side::from_wide_word(u64::MAX), None);
 /// ```
 ///
 /// A variant left out stops the compilation:
@@ -286,8 +308,10 @@ macro_rules! define_choice_table {
             }
         };
     };
-    (@words [$($vis:tt)+] $ty:ident []) => {};
-    (@words [$($vis:tt)+] $ty:ident [read]) => {
+    // The words after the variants: `read` first, if asked, then the widths (`byte`, `word`,
+    // `wide`), each writing its rank in that width and, with `read`, its way back.
+    (@words $vis:tt $ty:ident []) => {};
+    (@words [$($vis:tt)+] $ty:ident [read $($width:ident)*]) => {
         impl $ty {
             /// The choice of rank `rank` in `ALL`, as `rank` gives it; `None` past the last.
             $($vis)+ const fn from_rank(rank: usize) -> ::core::option::Option<Self> {
@@ -298,8 +322,13 @@ macro_rules! define_choice_table {
                 }
             }
         }
+        $crate::define_choice_table!(@widths [$($vis)+] $ty [read] [$($width)*]);
     };
-    (@words [$($vis:tt)+] $ty:ident [byte]) => {
+    (@words $vis:tt $ty:ident [$($width:ident)+]) => {
+        $crate::define_choice_table!(@widths $vis $ty [] [$($width)+]);
+    };
+    (@widths $vis:tt $ty:ident $read:tt []) => {};
+    (@widths [$($vis:tt)+] $ty:ident $read:tt [byte $($rest:ident)*]) => {
         impl $ty {
             /// Its rank as a byte, what an atomic or a packed word holds it as: never a lost
             /// bit, a table holding at most `CHOICE_RANKS` variants.
@@ -307,13 +336,10 @@ macro_rules! define_choice_table {
                 self.rank() as u8
             }
         }
+        $crate::define_choice_table!(@back byte [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
-    (@words [$($vis:tt)+] $ty:ident [read byte]) => {
-        $crate::define_choice_table!(@words [$($vis)+] $ty [read]);
-        $crate::define_choice_table!(@words [$($vis)+] $ty [byte]);
-        $crate::define_choice_table!(@from_byte [$($vis)+] $ty);
-    };
-    (@words [$($vis:tt)+] $ty:ident [word]) => {
+    (@widths [$($vis:tt)+] $ty:ident $read:tt [word $($rest:ident)*]) => {
         impl $ty {
             /// Its rank as a number of 32 bits, what an atomic or a word of 32 bits holds it as:
             /// never a lost bit, a table holding at most `CHOICE_RANKS` variants.
@@ -321,16 +347,39 @@ macro_rules! define_choice_table {
                 self.rank() as u32
             }
         }
+        $crate::define_choice_table!(@back word [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
-    (@words [$($vis:tt)+] $ty:ident [read word]) => {
-        $crate::define_choice_table!(@words [$($vis)+] $ty [read]);
-        $crate::define_choice_table!(@words [$($vis)+] $ty [word]);
-        $crate::define_choice_table!(@from_word [$($vis)+] $ty);
+    (@widths [$($vis:tt)+] $ty:ident $read:tt [wide $($rest:ident)*]) => {
+        impl $ty {
+            /// Its rank as a number of 64 bits, what a word of a record, of an event or of a
+            /// board holds it as: never a lost bit.
+            $($vis)+ const fn wide_word(self) -> u64 {
+                self.rank() as u64
+            }
+        }
+        $crate::define_choice_table!(@back wide [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
-    (@words [$($vis:tt)+] $ty:ident [read byte word]) => {
-        $crate::define_choice_table!(@words [$($vis)+] $ty [read byte]);
-        $crate::define_choice_table!(@words [$($vis)+] $ty [word]);
-        $crate::define_choice_table!(@from_word [$($vis)+] $ty);
+    (@back $width:ident $vis:tt $ty:ident []) => {};
+    (@back byte $vis:tt $ty:ident [read]) => {
+        $crate::define_choice_table!(@from_byte $vis $ty);
+    };
+    (@back word $vis:tt $ty:ident [read]) => {
+        $crate::define_choice_table!(@from_word $vis $ty);
+    };
+    (@back wide [$($vis:tt)+] $ty:ident [read]) => {
+        impl $ty {
+            /// The choice of the number `word`, as `wide_word` gives it; `None` past the last.
+            $($vis)+ const fn from_wide_word(word: u64) -> ::core::option::Option<Self> {
+                // Compared as 64 bits first: a `usize` narrower than a word would cut it.
+                if word < Self::ALL.len() as u64 {
+                    Self::from_rank(word as usize)
+                } else {
+                    ::core::option::Option::None
+                }
+            }
+        }
     };
     (@from_word [$($vis:tt)+] $ty:ident) => {
         impl $ty {

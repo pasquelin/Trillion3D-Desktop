@@ -184,7 +184,7 @@ t3dd_base::define_choice_table!(pub(crate) ReleaseCause {
     ModuleStopped,
     Command,
     StageRemoved
-});
+} wide);
 
 /// One place of activity of a stage.
 #[derive(Debug)]
@@ -461,7 +461,7 @@ impl Board {
                 u64::from(holder),
                 u64::from(module),
                 holds,
-                crate::commands::word_of(cause.rank()),
+                cause.wide_word(),
                 0,
             ],
         );

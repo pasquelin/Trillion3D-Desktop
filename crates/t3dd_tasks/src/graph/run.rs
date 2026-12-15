@@ -329,7 +329,7 @@ pub(crate) fn start_after(
     };
     // The base of the run armed: its slot's own, carried from its last run.
     let base = VersionBase(target.run.version_base.load(Ordering::Relaxed));
-    let mark = (u64::from(slot.index) + 1) << HALF_WORD | band.rank() as u64;
+    let mark = (u64::from(slot.index) + 1) << HALF_WORD | u64::from(band.byte());
     let armed = |poster| RunStart {
         slot,
         band,

@@ -109,7 +109,7 @@ enum Sort {
     Texture,
 }
 
-t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture } read);
+t3dd_base::define_choice_table!(pub(crate) Sort { None, Buffer, Texture } read word);
 
 /// The shape of the native object of one rank, in atomic words.
 #[derive(Debug, Default)]
@@ -996,7 +996,7 @@ impl ReferenceExecution {
                 (Sort::None, 0, 0)
             }
         };
-        cell.sort.store(sort.rank() as u32, Ordering::Relaxed);
+        cell.sort.store(sort.word(), Ordering::Relaxed);
         cell.bytes.store(bytes, Ordering::Relaxed);
         cell.usage.store(usage, Ordering::Relaxed);
         cell.retiring.store(0, Ordering::Relaxed);
@@ -1374,7 +1374,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
     if generation == 0 || cell.generation.load(Ordering::Acquire) != generation {
         return None;
     }
-    let sort = Sort::from_rank(widen(cell.sort.load(Ordering::Relaxed))).unwrap_or(Sort::None);
+    let sort = Sort::from_word(cell.sort.load(Ordering::Relaxed)).unwrap_or(Sort::None);
     let format = cell.format.load(Ordering::Relaxed);
     let shape = Shape {
         sort,

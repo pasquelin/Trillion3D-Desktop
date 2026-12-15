@@ -25,7 +25,7 @@ use super::{
     TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
-use crate::commands::{Words, WordsIn, WordsOut, word_of};
+use crate::commands::{Words, WordsIn, WordsOut};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -675,7 +675,7 @@ fn a_part_that_names_no_value_reads_absent() {
     assert_eq!(read(&words), (Some(source), 118));
     // The rank past the last kind of source: no kind.
     let mut unknown = words;
-    unknown[0] = word_of(ClockSourceKind::ALL.len());
+    unknown[0] = u64::try_from(ClockSourceKind::ALL.len()).unwrap_or(u64::MAX);
     assert_eq!(read(&unknown), (None, 118));
     // A rate whose denominator is zero: no rate.
     let mut no_rate = words;

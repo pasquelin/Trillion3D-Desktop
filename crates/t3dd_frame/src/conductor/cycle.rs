@@ -496,7 +496,7 @@ enum StageEnd {
 t3dd_base::define_choice_table!(pub(crate) StageEnd {
     LeaseDropped,
     ConductorClosed
-});
+} wide);
 
 /// The word of the name `name` in an event: its number of name, interned off the frame; the
 /// largest word when it cannot be kept.
@@ -542,7 +542,7 @@ t3dd_base::define_choice_table!(pub(crate) ViewRunState {
     Owing,
     Awaiting,
     Closed
-} read);
+} read wide);
 
 impl ViewRunState {
     /// The text form.
@@ -1043,7 +1043,7 @@ fn take_out_consumer(
             u64::from(input.output().0),
             u64::from(entry.place),
             u64::from(entry.generation),
-            crate::commands::word_of(end.rank()),
+            end.wide_word(),
             0,
             0,
         ],
@@ -3029,7 +3029,7 @@ impl FrameConductor {
             [
                 u64::try_from(place).unwrap_or(u64::MAX),
                 u64::from(generation),
-                crate::commands::word_of(end.rank()),
+                end.wide_word(),
                 0,
                 0,
                 0,

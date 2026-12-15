@@ -118,7 +118,7 @@ crate::define_choice_table!(pub(crate) ArgKind {
     Continuation,
     StableId,
     Float32
-} read);
+} read wide);
 
 /// The bit of the word of the kinds, past the kinds of the slots, that says values were
 /// dropped for want of room.
@@ -197,7 +197,7 @@ impl EncodedArgs {
     /// dropped stays. Used to read a record of the journal without its subject.
     pub fn without_leading(&self, count: usize) -> Self {
         let kind_of = |slot: usize| (self.kinds >> (KIND_BITS * slot)) & KIND_MASK;
-        let continuation = ArgKind::Continuation.rank() as u64;
+        let continuation = ArgKind::Continuation.wide_word();
         // The slots the first `count` values take: one each, and the continuations after
         // them.
         let mut skip = 0;
@@ -356,7 +356,7 @@ impl<'a> ArgWriter<'a> {
         if kind != ArgKind::Continuation {
             self.values += 1;
         }
-        self.mark((kind.rank() as u64) << (KIND_BITS * slot));
+        self.mark(kind.wide_word() << (KIND_BITS * slot));
     }
 
     /// Says that a value was dropped, counts it, and writes nothing more.
@@ -580,9 +580,7 @@ impl<'a> ArgValues<'a> {
         if slot >= self.capacity() {
             return None;
         }
-        usize::try_from((self.kinds >> (KIND_BITS * slot)) & KIND_MASK)
-            .ok()
-            .and_then(ArgKind::from_rank)
+        ArgKind::from_wide_word((self.kinds >> (KIND_BITS * slot)) & KIND_MASK)
     }
 
     /// The word of `slot`.

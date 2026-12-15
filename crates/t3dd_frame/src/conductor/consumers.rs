@@ -1107,15 +1107,11 @@ pub(crate) enum ConsumerEnd {
     StageRemoved,
 }
 
-impl ConsumerEnd {
-    /// Its rank in the words of the event.
-    pub(crate) const fn rank(self) -> usize {
-        match self {
-            Self::LeaseDropped => 0,
-            Self::StageRemoved => 1,
-        }
-    }
-}
+// Each end at its rank, the word of the event.
+t3dd_base::define_choice_table!(pub(crate) ConsumerEnd {
+    LeaseDropped,
+    StageRemoved
+} wide);
 
 #[cfg(test)]
 mod tests {
