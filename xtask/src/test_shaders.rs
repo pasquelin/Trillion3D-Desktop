@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
 use t3dd_base::HEX_DIGITS_PER_BYTE;
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+use t3dd_gpu_words::{SealWritten, write_seal_table};
 
 use crate::error::{Error, Result};
 use crate::process;
@@ -51,9 +52,10 @@ const KEY_FOLDER: &str =
 /// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
 const SEED_FILE: &str = "seed";
 
-/// Fixed (format): the variable of the build setting `gpu.shader.trust_key`, which the boundary
-/// reads at compile time: the public key it trusts, in lowercase hexadecimal.
-pub const TRUST_KEY_VARIABLE: &str = "T3DD_GPU_SHADER_TRUST_KEY";
+/// The variable of the build setting `gpu.shader.trust_key`, which the readers of the seal read
+/// at compile time: the public key they trust, in lowercase hexadecimal (written once, in
+/// `t3dd_gpu_words`, docs/design/gpu.md amendment 72 line 1).
+pub use t3dd_gpu_words::TRUST_KEY_VARIABLE;
 
 /// Fixed (format): the variable that gives the tests the folder of the sealed package.
 const PACKAGE_VARIABLE: &str = "T3DD_TEST_SHADERS";
@@ -93,12 +95,6 @@ const RECORD_FILE: &str = "made-from";
 
 /// Fixed (format): the first line of the record of a package, which names its form.
 const RECORD_FORMAT: &str = "format t3dd.test-shaders.v1";
-
-/// Fixed (format): the version of the signed table this tool writes, its first word: then the
-/// count of the artifacts and, for each, its BLAKE3 hash, the count of the capabilities it needs
-/// and each of their names, its length before it; every count and length a little-endian word of
-/// 32 bits (docs/design/gpu.md, amendment 62, line 13 (b)).
-const TABLE_VERSION: u32 = 1;
 
 /// Fixed (structure): what is added to the name of a file or a folder made beside its place,
 /// before it is put there.
@@ -686,25 +682,25 @@ fn sources_of(root: &Path, entries: &[String]) -> Result<Vec<Source>> {
         .collect()
 }
 
-/// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)): the one writing
-/// of its form, [`TABLE_VERSION`].
+/// The signed table of `entries` (docs/design/gpu.md, amendment 62, line 13 (b)), by the one
+/// writing of its form, `t3dd_gpu_words::write_seal_table` (amendment 72 line 1).
 fn table_bytes(entries: &[TableEntry]) -> Result<Vec<u8>> {
-    let word = |count: usize| {
-        u32::try_from(count)
-            .map(u32::to_le_bytes)
-            .map_err(|_| failed(format!("{count} does not fit a word of the signed table")))
-    };
+    let names: Vec<Vec<&str>> = entries
+        .iter()
+        .map(|entry| entry.needs.iter().map(String::as_str).collect())
+        .collect();
+    let written: Vec<SealWritten<'_>> = entries
+        .iter()
+        .zip(&names)
+        .map(|(entry, needs)| SealWritten {
+            hash: ContentHash(entry.hash),
+            needs,
+        })
+        .collect();
     let mut table = Vec::new();
-    table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
-    table.extend_from_slice(&word(entries.len())?);
-    for entry in entries {
-        table.extend_from_slice(&entry.hash);
-        table.extend_from_slice(&word(entry.needs.len())?);
-        for need in &entry.needs {
-            table.extend_from_slice(&word(need.len())?);
-            table.extend_from_slice(need.as_bytes());
-        }
-    }
+    write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes)).ok_or_else(|| {
+        failed("a count or a length does not fit a word of 32 bits of the signed table".to_owned())
+    })?;
     Ok(table)
 }
 

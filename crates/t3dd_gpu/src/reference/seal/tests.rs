@@ -4,7 +4,9 @@
 //! road of the verification is played without the private key of the machine.
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
-use t3dd_gpu_words::{PathId, PathSet};
+use t3dd_gpu_words::{
+    PathId, PathSet, SealWritten, TRUST_KEY_BYTES, trust_key_of, write_seal_table,
+};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -21,21 +23,16 @@ fn test_keys() -> ed25519_compact::KeyPair {
     ed25519_compact::KeyPair::from_seed(ed25519_compact::Seed::new(TEST_SEED))
 }
 
-/// The signed table of `artifacts` (their hashes and the names they need), in the form of the
-/// writer.
+/// The signed table of `artifacts` (their hashes and the names they need), by the one writer of
+/// the form.
 fn table_of(artifacts: &[(ContentHash, &[&str])]) -> Vec<u8> {
-    let word = |count: usize| t3dd_base::saturated_u32(count).to_le_bytes();
+    let written: Vec<SealWritten<'_>> = artifacts
+        .iter()
+        .map(|&(hash, needs)| SealWritten { hash, needs })
+        .collect();
     let mut table = Vec::new();
-    table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
-    table.extend_from_slice(&word(artifacts.len()));
-    for (hash, needs) in artifacts {
-        table.extend_from_slice(&hash.0);
-        table.extend_from_slice(&word(needs.len()));
-        for need in *needs {
-            table.extend_from_slice(&word(need.len()));
-            table.extend_from_slice(need.as_bytes());
-        }
-    }
+    let whole = write_seal_table(&written, &mut |bytes| table.extend_from_slice(bytes));
+    assert_eq!(whole, Some(()), "the tables of the tests fit their words");
     table
 }
 
@@ -222,11 +219,11 @@ fn reference_reads_the_table_form_of_the_writer() {
     assert_eq!(
         read_table(&writer),
         Ok(vec![
-            ArtifactSeal {
+            SealEntry {
                 hash: ContentHash([0x11; CONTENT_HASH_BYTES]),
                 needs: PathSet::EMPTY.with(PathId::MESH_SHADER),
             },
-            ArtifactSeal {
+            SealEntry {
                 hash: ContentHash([0x22; CONTENT_HASH_BYTES]),
                 needs: PathSet::EMPTY,
             },
@@ -260,18 +257,14 @@ fn reference_without_key_trusts_nothing() {
         verify_under(None, &table, &signed(&table)).map(|package| package.artifacts()),
         Err(GpuError::ArtifactUnsealed { artifact: None })
     );
-    assert!(key_of("").is_none());
-    assert!(key_of("not a key").is_none());
-    let mut upper = String::new();
-    for _ in 0..KEY_BYTES {
-        upper.push_str("AB");
-    }
-    assert!(
-        key_of(&upper).is_none(),
-        "one text per key: lowercase alone"
-    );
-    let mut written = [0_u8; KEY_BYTES * t3dd_base::HEX_DIGITS_PER_BYTE];
+    // The text of a key is read as the key the writer of the tooling wrote: one text per key,
+    // lowercase alone (`t3dd_gpu_words`, test `one_text_per_key`).
+    let mut written = [0_u8; TRUST_KEY_BYTES * t3dd_base::HEX_DIGITS_PER_BYTE];
     t3dd_base::write_hex(test_keys().pk.as_ref(), &mut written);
     let text = core::str::from_utf8(&written).unwrap_or_default();
-    assert_eq!(key_of(text), Some(test_keys().pk));
+    assert_eq!(
+        trust_key_of(text).map(ed25519_compact::PublicKey::new),
+        Some(test_keys().pk)
+    );
+    assert_eq!(trust_key_of(&text.to_uppercase()), None);
 }

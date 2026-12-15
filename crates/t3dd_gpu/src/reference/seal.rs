@@ -13,107 +13,37 @@
 //! **The form of the signed table** (amendment 62 line 13 (b)): a word of 32 bits little-endian,
 //! the version `1`; the count of the artifacts; then, per artifact in the order of the package,
 //! its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of them, its length
-//! before its bytes of UTF-8. A second reading of the form the boundary of Metal reads too
-//! (amendment 67 line 9 (d)); the test `reference_reads_the_table_form_of_the_writer` holds it
-//! against the same bytes as the writer's, and one crate of the form is followed by line 13 bis.
+//! before its bytes of UTF-8. Written once with the key of the build, in `t3dd_gpu_words`
+//! (amendment 72 line 1), which the boundary of Metal and the writer of the tooling take too; the
+//! test `reference_reads_the_table_form_of_the_writer` holds this reading against the very bytes
+//! of the writer.
 
-use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
-use t3dd_gpu_words::{PathId, PathSet};
+use t3dd_collections::ContentHash;
+use t3dd_gpu_words::{SealEntry, SealTable, build_trust_key};
 
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
 use crate::pipeline::desc::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 
-/// Fixed (format): the version of the signed table this module reads, its first word.
-const TABLE_VERSION: u32 = 1;
-
-/// Fixed (format): the bytes of a count or of a length of the signed table: a word of 32 bits.
-const WORD_BYTES: usize = size_of::<u32>();
-
-/// Fixed (format): the bytes of an Ed25519 public key, written in lowercase hexadecimal in the
-/// build setting `gpu.shader.trust_key`: two digits a byte.
-const KEY_BYTES: usize = ed25519_compact::PublicKey::BYTES;
-
-// The key is written as a hash is: the same 32 bytes in 64 lowercase digits.
-const _: () = assert!(KEY_BYTES == CONTENT_HASH_BYTES);
-
-/// The public key every package is verified under (`gpu.shader.trust_key`, a setting of build):
-/// read from the variable when the crate is built, never at run time; absent or empty, no package
-/// is ever accepted.
-const TRUST_KEY: Option<&str> = option_env!("T3DD_GPU_SHADER_TRUST_KEY");
-
-/// What the signed table says of one artifact.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct ArtifactSeal {
-    /// The BLAKE3 hash of its bytes.
-    hash: ContentHash,
-    /// The paths it needs.
-    needs: PathSet,
-}
-
 /// The proof the reference gives a verified package: the table it read once its signature held.
 /// No constructor outside this module: a package of another realization, or forged, holds none.
 #[derive(Debug)]
 pub(crate) struct ReferenceSeal {
-    artifacts: Box<[ArtifactSeal]>,
+    artifacts: Box<[SealEntry]>,
 }
-
-/// The bytes of the signed table not yet read.
-struct TableReader<'t>(&'t [u8]);
 
 /// The refusal of a table outside its seal.
 const UNSEALED_TABLE: GpuError = GpuError::ArtifactUnsealed { artifact: None };
 
-impl<'t> TableReader<'t> {
-    fn take(&mut self, bytes: usize) -> Result<&'t [u8], GpuError> {
-        let (taken, rest) = self.0.split_at_checked(bytes).ok_or(UNSEALED_TABLE)?;
-        self.0 = rest;
-        Ok(taken)
-    }
-
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], GpuError> {
-        let (taken, rest) = self.0.split_first_chunk::<N>().ok_or(UNSEALED_TABLE)?;
-        self.0 = rest;
-        Ok(*taken)
-    }
-
-    fn word(&mut self) -> Result<u32, GpuError> {
-        self.array::<WORD_BYTES>().map(u32::from_le_bytes)
-    }
-}
-
-/// Reads the signed table: refused (`gpu.artifact_unsealed`) for another version, a table cut
-/// short or longer than it says, a name no path has. Off the image: it allocates.
-fn read_table(table: &[u8]) -> Result<Box<[ArtifactSeal]>, GpuError> {
-    let mut reader = TableReader(table);
-    if reader.word()? != TABLE_VERSION {
-        return Err(UNSEALED_TABLE);
-    }
-    let count = reader.word()?;
-    // The count comes from the table: the room asked is capped by what its bytes can hold.
-    let fits = reader.0.len() / (CONTENT_HASH_BYTES + WORD_BYTES);
-    let mut artifacts =
-        Vec::with_capacity(usize::try_from(count).map_or(fits, |count| count.min(fits)));
-    for _ in 0..count {
-        let hash = ContentHash(reader.array::<CONTENT_HASH_BYTES>()?);
-        let mut needs = PathSet::EMPTY;
-        for _ in 0..reader.word()? {
-            let length = usize::try_from(reader.word()?).map_err(|_| UNSEALED_TABLE)?;
-            needs = needs.with(PathId::sealed_need(reader.take(length)?).ok_or(UNSEALED_TABLE)?);
-        }
-        artifacts.push(ArtifactSeal { hash, needs });
-    }
-    if !reader.0.is_empty() {
-        return Err(UNSEALED_TABLE);
-    }
+/// Reads the signed table (`t3dd_gpu_words::SealTable`): refused (`gpu.artifact_unsealed`) for
+/// another version, a table cut short or longer than it says, a name no path has. Off the image:
+/// it allocates.
+fn read_table(table: &[u8]) -> Result<Box<[SealEntry]>, GpuError> {
+    let head = SealTable::open(table).ok_or(UNSEALED_TABLE)?;
+    let mut artifacts = Vec::with_capacity(head.room());
+    head.read(&mut |entry| artifacts.push(entry))
+        .ok_or(UNSEALED_TABLE)?;
     Ok(artifacts.into_boxed_slice())
-}
-
-/// The public key written in `text`, 64 lowercase hexadecimal digits; none for any other text.
-fn key_of(text: &str) -> Option<ed25519_compact::PublicKey> {
-    ContentHash::parse(text)
-        .ok()
-        .map(|key| ed25519_compact::PublicKey::new(key.0))
 }
 
 /// Verifies `table` under the key of the build.
@@ -121,7 +51,13 @@ pub(super) fn verify_package(
     table: &[u8],
     signature: &[u8; SIGNATURE_BYTES],
 ) -> Result<VerifiedPackage, GpuError> {
-    verify_under(TRUST_KEY.and_then(key_of).as_ref(), table, signature)
+    verify_under(
+        build_trust_key()
+            .map(ed25519_compact::PublicKey::new)
+            .as_ref(),
+        table,
+        signature,
+    )
 }
 
 /// Verifies `table` under `key`: its signature, then its form. `None`: no key trusted, every
