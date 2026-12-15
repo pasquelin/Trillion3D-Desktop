@@ -76,4 +76,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [063.md](063.md) | 13 | Amendement 63, « La table d'un choix dérivé écrite par la macro du socle ; le mot wide » — Validé par la session des doublons le 2026-12-15, pendant … |
 | [064.md](064.md) | 15 | Amendement 64, « Une option absente du programme : son nom reconnu, et command.module_absent qui la nomme » — validé par l'agent qui conduit le … |
 | [065.md](065.md) | 11 | Amendement 65, « Le canal du journal des réglages nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
-| [066.md](066.md) | 13 | Amendement 66, « Les libérations comptées par une mesure des essais, écrites une fois » — à valider par le mainteneur … |
+| [067.md](067.md) | 13 | Amendement 67, « Les libérations comptées par une mesure des essais, écrites une fois » — à valider par le mainteneur … |
