@@ -32,6 +32,9 @@ Une entrée neuve s'écrit **ici, sous « Maintenant »** (en tête, une ligne p
 
 (entrées neuves ici ; les entrées ouvertes plus anciennes sont dans `ETAT/01-maintenant-ouvert.md`)
 
+- 2026-12-15, `editeur-grille-sans-bruit` **FUSIONNÉ** (`3c947c272`) : la grille du sol de la vue provisoire filtrée par un noyau doux (triangle de Quilez ; le cubique mesuré et écarté, +47 % de coût), le seuil ôté sans marche, la teinte moyenne écrite et éteinte par défaut ; bruit dans le temps −15/−31/−25 % (proche/moyen/loin), dans l'espace −51 % proche ; `editeur.md` amendement 26 validé (DEC-233). Reste : **la mesure du coût du sol au calme** (commande dans l'amendement 26 point 6), à faire par le conducteur ; un surcoût réel se corrige.
+- 2026-12-15 : l'index des specs régénéré sur develop (`e2af13cc5`), périmé depuis la spec de l'herbe.
+
 ## Les ouvertes, en une ligne chacune (le texte entier est dans la partie dite)
 
 
