@@ -5005,12 +5005,14 @@ pub(crate) mod tests {
     /// turn with the openings: the making and closing of a table of as many places as it holds
     /// more at the defaults, and, for each set of declared resources the opening made, the memory
     /// such a set of that size asks (its words at zero, the room of its indexes), asked and given
-    /// back: what the sets promise, not the sets themselves, so that a set that writes what it
-    /// was given at zero still fails. The series take their turns one round at a time, after one round
-    /// uncounted that pays what a first opening of the process pays alone, and the test compares
-    /// the median of the margin of each round (its opening at the defaults less its opening at
-    /// the low bound and its allowance), so that a load of the machine that comes and goes weighs
-    /// on the three terms of a round alike. Anything else that follows the capacity, out of the
+    /// back all together, as the opening holds them: what the sets promise, not the sets
+    /// themselves, so that a set that writes what it was given at zero still fails. The series
+    /// take their turns one round at a time, in an order that turns from one round to the next
+    /// (each term first, second and third alike), after one round uncounted that pays what a
+    /// first opening of the process pays alone, and the test compares the median of the margin of
+    /// each round (its opening at the defaults less its opening at the low bound and its
+    /// allowance), so that a load of the machine that comes and goes weighs on the three terms of
+    /// a round alike, and none always follows the same one. Anything else that follows the capacity, out of the
     /// table and the memory of the sets, still fails: the capacity is a reserve of names, never
     /// made. A cost added inside the table is excused here with it: openings made one after
     /// another in one process pay for the arrays at zero too (measured in `docs/design/gpu.md`
@@ -5021,7 +5023,10 @@ pub(crate) mod tests {
     /// game shipped. Faults seen failing: at the chunks of the table before it was flat, every
     /// chunk of the table made at the opening; flat, an array more that follows the capacity,
     /// written at the opening out of the table; the words of the sets of declared resources
-    /// written at zero by the bridge rather than asked at zero (amendment 70).
+    /// written at zero by the bridge rather than asked at zero (amendment 70), a margin of 100 to
+    /// 185 µs a round, seen failing while the noise stays under it (a calm machine), not under a
+    /// heavy load, whose noise reaches 450 µs: the test sees a cost that follows the capacity past
+    /// the noise of the moment, no less.
     #[test]
     #[ignore = "run by the step bridge-alloc of tools/check.sh, without debug assertions"]
     fn opening_cost_follows_the_objects_made() {
@@ -5088,10 +5093,19 @@ pub(crate) mod tests {
         };
         assert!(parts_made > 0, "the reservoirs make parts at the opening");
         let places = |options: &OpenOptions| ObjectCounts::new(options).capacity().must();
+        // The places the defaults make more than the low bound, not all of theirs: the opening at
+        // the low bound makes its own table and sets, inside its own time, so that the margin of a
+        // round already takes them out; what a making pays whatever its size (a call to the
+        // allocator) is paid by both openings, and by the allowance once more, on the side of
+        // leniency only, a few microseconds.
         let more_places = places(&defaults) - places(&low);
         let set_words = more_places.div_ceil(crate::draw::RANKS_PER_WORD);
+        let sets = parts_made * SETS_PER_PARTS;
         let table_epochs = crate::epoch::tests::epochs(1, SNAPSHOTS_OF_A_TABLE);
-        let allowance = || {
+        // The sets of the allowance, held together until they are all made, as the opening holds
+        // its own: room reserved once, out of the time.
+        let mut held: Vec<(Box<[u64]>, Vec<u32>)> = Vec::with_capacity(sets);
+        let mut allowance = || {
             let began = std::time::Instant::now();
             let table: NativeTable<NativeObject> =
                 NativeTable::new(Arc::clone(&table_epochs), more_places).must();
@@ -5099,12 +5113,13 @@ pub(crate) mod tests {
             // What the sets promise, not the sets themselves: their memory asked of the
             // allocator, the words at zero and the room of the indexes reserved, so that a set
             // that writes what it was given at zero is not excused.
-            for _ in 0..parts_made * SETS_PER_PARTS {
-                let words = t3dd_alloc::zeroed_atomics_u64(set_words).must();
+            for _ in 0..sets {
+                let words = t3dd_alloc::zeroed_u64(set_words).must();
                 let mut indexes = Vec::<u32>::new();
                 indexes.try_reserve_exact(set_words).must();
-                drop(core::hint::black_box((words, indexes)));
+                held.push(core::hint::black_box((words, indexes)));
             }
+            held.clear();
             began.elapsed()
         };
         // One round uncounted: what the first opening of a process pays, once, is no capacity's.
@@ -5117,10 +5132,19 @@ pub(crate) mod tests {
         // Signed, in nanoseconds: a round whose opening at the defaults costs less than the other
         // two is a margin below zero.
         let nanos = |time: Duration| i128::try_from(time.as_nanos()).must();
-        for _ in 0..ROUNDS {
-            let low_time = timed(&low);
-            let default_time = timed(&defaults);
-            let allowance_time = allowance();
+        /// The terms of a round, whose order turns from one round to the next.
+        const TERMS: usize = 3;
+        for round in 0..ROUNDS {
+            let mut times = [Duration::ZERO; TERMS];
+            for turn in 0..TERMS {
+                let term = (round + turn) % TERMS;
+                times[term] = match term {
+                    0 => timed(&low),
+                    1 => timed(&defaults),
+                    _ => allowance(),
+                };
+            }
+            let [low_time, default_time, allowance_time] = times;
             low_times.push(low_time);
             default_times.push(default_time);
             allowance_times.push(allowance_time);
@@ -5141,8 +5165,8 @@ pub(crate) mod tests {
         eprintln!(
             "an opening and a closing: {default_median:?} at the defaults (range \
              {default_range:?}), {low_median:?} at the low bound (range {low_range:?}); the \
-             allowance, a table of {more_places} places and {parts_made} sets of parts' declared \
-             resources made and closed, {allowance_median:?} (range {allowance_range:?}); the \
+             allowance, a table of {more_places} places made and closed and the memory of {sets} \
+             sets of declared resources ({parts_made} sets of batch parts) asked and given back, {allowance_median:?} (range {allowance_range:?}); the \
              median margin of a round {margin} ns; noise {noise:?}"
         );
         assert!(

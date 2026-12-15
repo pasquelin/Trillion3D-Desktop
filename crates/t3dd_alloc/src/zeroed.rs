@@ -1,9 +1,12 @@
-//! Arrays of atomics made at zero by the allocator (`docs/design/core.md` amendment 33 point 1):
-//! the memory is asked of the installed allocator already zeroed (`alloc_zeroed`), never written by
-//! the engine, so that a large table whose cases start at zero costs nothing that follows its
-//! capacity at its making, when the allocator serves fresh memory from the system without writing
-//! it. Whether it writes it depends on the allocator: mimalloc version 3 does not for a page fresh
-//! from the system, and does for one it takes back before its purge; the others are not promised.
+//! Arrays of atomics, and of plain words, made at zero by the allocator (`docs/design/core.md`
+//! amendment 33 point 1; `docs/design/gpu.md` amendment 70): the memory is asked of the installed
+//! allocator already zeroed (`alloc_zeroed`), never written by the engine, so that a large table
+//! whose cases start at zero costs nothing that follows its capacity at its making, when the
+//! allocator serves fresh memory from the system without writing it. Whether it writes it depends
+//! on the allocator: mimalloc version 3 does not for a page fresh from the system, and does for one
+//! it takes back before its purge; the others are not promised (the allocator of macOS, for a
+//! block it takes back from those freed, costs about what a write of it would: measured in
+//! `docs/design/gpu.md` amendment 70).
 
 use core::mem::size_of;
 use core::sync::atomic::{AtomicU32, AtomicU64};
@@ -35,7 +38,7 @@ impl ZeroedRefused {
 /// [`ZeroedRefused`] when the allocator refuses the memory, or when its size does not fit a layout
 /// (beyond `isize::MAX` bytes); never a panic.
 pub fn zeroed_atomics_u64(len: usize) -> Result<Box<[AtomicU64]>, ZeroedRefused> {
-    bytemuck::try_zeroed_slice_box(len).map_err(|()| ZeroedRefused::of(len, size_of::<AtomicU64>()))
+    zeroed_slice(len)
 }
 
 /// `len` atomics of 32 bits, each at zero, the memory asked zeroed of the allocator; an empty
@@ -46,14 +49,32 @@ pub fn zeroed_atomics_u64(len: usize) -> Result<Box<[AtomicU64]>, ZeroedRefused>
 /// [`ZeroedRefused`] when the allocator refuses the memory, or when its size does not fit a layout
 /// (beyond `isize::MAX` bytes); never a panic.
 pub fn zeroed_atomics_u32(len: usize) -> Result<Box<[AtomicU32]>, ZeroedRefused> {
-    bytemuck::try_zeroed_slice_box(len).map_err(|()| ZeroedRefused::of(len, size_of::<AtomicU32>()))
+    zeroed_slice(len)
+}
+
+/// `len` words of 64 bits, each at zero, the memory asked zeroed of the allocator; an empty
+/// slice, without an allocation, for a `len` of 0. For an array its owner alone writes, through
+/// `&mut`: no atomic is needed to share it.
+///
+/// # Errors
+///
+/// [`ZeroedRefused`] when the allocator refuses the memory, or when its size does not fit a layout
+/// (beyond `isize::MAX` bytes); never a panic.
+pub fn zeroed_u64(len: usize) -> Result<Box<[u64]>, ZeroedRefused> {
+    zeroed_slice(len)
+}
+
+/// The one making of the arrays at zero: `len` cases of `T`, the memory asked zeroed of the
+/// allocator (`alloc_zeroed`), never written here.
+fn zeroed_slice<T: bytemuck::Zeroable>(len: usize) -> Result<Box<[T]>, ZeroedRefused> {
+    bytemuck::try_zeroed_slice_box(len).map_err(|()| ZeroedRefused::of(len, size_of::<T>()))
 }
 
 #[cfg(test)]
 mod tests {
     use core::sync::atomic::Ordering;
 
-    use super::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64};
+    use super::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64, zeroed_u64};
 
     /// Fixed (test): the cases of each array read.
     const CASES: usize = 1_048_576;
@@ -66,12 +87,20 @@ mod tests {
         let narrow = zeroed_atomics_u32(CASES).unwrap_or_else(|refused| panic!("{refused:?}"));
         assert_eq!(narrow.len(), CASES);
         assert!(narrow.iter().all(|case| case.load(Ordering::Relaxed) == 0));
+        let plain = zeroed_u64(CASES).unwrap_or_else(|refused| panic!("{refused:?}"));
+        assert_eq!(plain.len(), CASES);
+        assert!(plain.iter().all(|case| *case == 0));
         assert_eq!(zeroed_atomics_u64(0).map(|empty| empty.len()), Ok(0));
+        assert_eq!(zeroed_u64(0).map(|empty| empty.len()), Ok(0));
         assert_eq!(zeroed_atomics_u32(0).map(|empty| empty.len()), Ok(0));
         // Beyond `isize::MAX` bytes: no layout, a refusal, never a panic.
         let beyond = usize::MAX / 4;
         assert_eq!(
             zeroed_atomics_u64(beyond).err(),
+            Some(ZeroedRefused { bytes: u64::MAX })
+        );
+        assert_eq!(
+            zeroed_u64(beyond).err(),
             Some(ZeroedRefused { bytes: u64::MAX })
         );
         assert_eq!(
