@@ -313,11 +313,14 @@ fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
     let mut files: Vec<(SystemTime, PathBuf)> = Vec::new();
     for path in listed.filter_map(Result::ok).map(|entry| entry.path()) {
         let extension = path.extension();
-        let modified = fs::metadata(&path)
-            .ok()
-            .and_then(|data| data.modified().ok());
+        // Read only for a temporary or another file of cache: the file written needs none.
+        let modified = || {
+            fs::metadata(&path)
+                .ok()
+                .and_then(|data| data.modified().ok())
+        };
         if extension.is_some_and(|extension| extension == TEMPORARY) {
-            let old = modified
+            let old = modified()
                 .and_then(|modified| now.duration_since(modified).ok())
                 .is_some_and(|age| age >= orphan_age);
             if old {
@@ -325,7 +328,7 @@ fn remove_past(folder: &Path, written: &Path, keep: u32, orphan_age: Duration) {
             }
         } else if extension.is_some_and(|extension| extension == EXTENSION)
             && path != written
-            && let Some(modified) = modified
+            && let Some(modified) = modified()
         {
             files.push((modified, path));
         }
@@ -398,7 +401,7 @@ pub(crate) mod tests {
         for version in 0..2 {
             assert!(write_cache(&folder, &identity(version), b"x", 2, ORPHAN_AGE).is_ok());
             // Dated by the test, no wait: the older the lower the version.
-            let age = Duration::from_secs(u64::from(2 - u32::try_from(version).unwrap_or(0)));
+            let age = Duration::from_secs(2 - version);
             dated(&cache_file(&folder, &identity(version)), now - age);
         }
         assert!(write_cache(&folder, &identity(2), b"x", 2, ORPHAN_AGE).is_ok());

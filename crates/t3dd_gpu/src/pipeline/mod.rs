@@ -355,7 +355,6 @@ impl Pipelines {
         let shared = &self.shared;
         let guard = shared.cache_alone();
         if shared.closed.swap(true, Ordering::AcqRel) {
-            drop(guard);
             return;
         }
         if shared.cache_to_write() {
@@ -643,7 +642,7 @@ impl PipelineShared {
     /// the cache written in the background once the creations asked before the end of the loading
     /// are made.
     pub(crate) fn after_work(self: &Arc<Self>) {
-        // A work ended: a refusal of a post is a new one, said again.
+        // A work or a loading ended: a refusal of a post is a new one, said again.
         self.refusal_said.store(false, Ordering::Release);
         self.post_works();
         if self.queue.is_empty()
@@ -954,8 +953,6 @@ impl GpuDevice {
         if shared.table.loading_done.swap(true, Ordering::AcqRel) {
             return;
         }
-        // A new loading may say a refused post again.
-        shared.refusal_said.store(false, Ordering::Release);
         // Written once the creations asked before are made: now if none waits, else at the end
         // of the last work that makes them (`after_work`, node S3).
         shared.cache.after_loading.store(true, Ordering::Release);
@@ -986,7 +983,7 @@ impl GpuDevice {
     }
 
     /// Takes the settings `gpu.pipeline_cache.*` changed while the device runs: the identities
-    /// kept and the largest cache, read at the next writing.
+    /// kept, the largest cache and the age of an orphan, read at the next writing.
     pub(crate) fn set_pipeline_cache_settings(&self, settings: &GpuPipelineCacheSettings) {
         *self
             .pipelines
