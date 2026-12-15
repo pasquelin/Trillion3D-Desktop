@@ -40,9 +40,7 @@ mod work;
 
 pub(crate) use answer::refusal_text;
 pub use answer::settings_file_error;
-pub use catalog::{
-    MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, schema_words, settings_manual,
-};
+pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 // The answer of the schema, the defaults of the schema a new file names and the lists of the
 // codes the commands of the files declare, which a tool that serves the settings of its own
 // registry takes as the host's (`docs/design/reglages.md`, amendment 54).

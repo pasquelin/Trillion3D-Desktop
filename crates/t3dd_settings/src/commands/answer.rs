@@ -367,8 +367,12 @@ pub(crate) fn reload_effect_text(what: &str) -> String {
     text
 }
 
-/// What starts the words of a reload.
-const RELOAD_OF_THE: &str = "reload of the ";
+/// What starts the words of a reload, before what reloads; the manual writes it before a target
+/// the schema does not name.
+pub(crate) const RELOAD_OF: &str = "reload of ";
+
+/// What starts the words of a reload of a target the schema names.
+const RELOAD_OF_THE: &str = t3dd_base::joined_text!(RELOAD_OF, "the ");
 
 /// Writes the words of [`reload_effect_text`] at the end of `text`, which holds room for them.
 fn push_reload_effect(text: &mut String, what: &str) {

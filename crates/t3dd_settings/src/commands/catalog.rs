@@ -21,7 +21,7 @@ use t3dd_collections::ContentHash;
 use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, VALUE_KIND_MARK, schema_of};
 
 use crate::commands::answer::{
-    BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RESTART_TEXT, reload_effect_text,
+    BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RELOAD_OF, RESTART_TEXT, reload_effect_text,
 };
 use crate::commands::forms::{SchemaArgs, SchemaFormat, SchemaResult};
 use crate::decl::{
@@ -764,7 +764,7 @@ fn origin_kind(origin: DefaultOrigin) -> &'static str {
 /// manual, the answers and the tools that read the schema: the keys `x-t3dd-*` of a setting and
 /// of the document, and the words of the moment a value takes effect
 /// (`"next_boundary"`, `{"reload": …, "reason": …}`, `{"build": …}`).
-pub mod schema_words {
+pub(crate) mod schema_words {
     /// The key of the unit of a value (kept from the form the schema of the commands writes).
     pub const UNIT: &str = "x-t3dd-unit";
 
@@ -1247,7 +1247,7 @@ fn effect_text(value: Option<&Value>) -> String {
                     .and_then(|rest| rest.strip_suffix(schema_words::RESOURCE_CLOSE))
                 {
                     Some(resource) => reload_effect_text(resource),
-                    None => format!("reload of {other}"),
+                    None => format!("{RELOAD_OF}{other}"),
                 },
             },
             (_, Some(_)) => String::from(BUILD_TEXT),
