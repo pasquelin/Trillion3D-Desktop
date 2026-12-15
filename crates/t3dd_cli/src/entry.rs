@@ -153,9 +153,15 @@ pub(crate) fn private_folder_words(taken: &[String], here: &Path) -> Vec<String>
 /// stops.
 const CLOSE_THREAD: &str = "t3dd-cli-close";
 
+/// The hold of the registry the tool keeps for the life of the process when the thread that closes
+/// the providers outlives its wait: a static is never dropped, so that thread never lets the registry
+/// go last.
+static KEPT_TILL_EXIT: OnceLock<Arc<Registry>> = OnceLock::new();
+
 /// Closes the transports of the providers of `registry` and waits for the end of the tree of each
 /// call (`Registry::close_providers`), within `left`: on a thread of its own, whose end is awaited
-/// no longer than that; a thread the system refuses closes them on this one.
+/// no longer than that. A thread the system refuses: the providers are closed on this one without
+/// waiting (`Registry::close_providers_at_once`), the trees ending by themselves.
 fn close_providers_within(registry: Arc<Registry>, left: Duration) {
     let (closing, closed) = mpsc::channel::<()>();
     let held = Arc::clone(&registry);
@@ -163,14 +169,23 @@ fn close_providers_within(registry: Arc<Registry>, left: Duration) {
         .name(CLOSE_THREAD.to_owned())
         .spawn(move || {
             held.close_providers();
+            // Its hold let go before its end is told: once its end is heard, the thread holds the
+            // registry no more, and never lets it go last.
+            drop(held);
             drop(closing);
         });
     match spawned {
         // Nothing is ever sent: the wait ends when the thread lets its end of the channel go.
         Ok(_thread) => {
-            let _ended = closed.recv_timeout(left);
+            if closed.recv_timeout(left) == Err(mpsc::RecvTimeoutError::Timeout) {
+                // Past the wait, the thread still holds the registry: this hold is kept for the
+                // life of the process, so that the end of the registry never runs on that thread
+                // while the process ends. Its end does not run then: its folder of checkpoints,
+                // left whole, goes at a later harvest (`commandes.md` amendment 105 point 4).
+                let _kept = KEPT_TILL_EXIT.set(registry);
+            }
         }
-        Err(_) => registry.close_providers(),
+        Err(_) => registry.close_providers_at_once(),
     }
 }
 

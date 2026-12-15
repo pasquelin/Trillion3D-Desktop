@@ -1068,27 +1068,38 @@ impl Registry {
         taken
     }
 
-    /// Closes the transport of every provider declared and waits until the tree of processes of
-    /// each call they held is stopped and reaped: each provider marked closed under its hand over,
-    /// so that its later calls and readings are refused before they reach its transport; the
-    /// close told to every transport, then each waited for, so that the wait lasts the longest
-    /// stop, not their sum. What a program that stops calls before it exits, so that no process of
-    /// a provider outlives it whatever thread holds the registry last (amendment 105). Nothing
-    /// without a provider declared. Off the frame: it waits for the end of processes.
-    pub fn close_providers(&self) {
-        let Some(federation) = self.federation.get() else {
-            return;
-        };
-        let providers = federation.providers();
-        for provider in &providers {
+    /// Marks every provider declared closed, under its hand over, so that its later calls and
+    /// readings are refused before they reach its transport, and tells its transport to close,
+    /// without waiting for anything: what a program that stops and cannot wait calls, the trees of
+    /// the calls ending by themselves (amendment 105). Nothing without a provider declared.
+    pub fn close_providers_at_once(&self) {
+        for provider in self.providers_declared() {
             let hand = provider.hand();
             provider.closed.store(true, Ordering::SeqCst);
             provider.transport.close();
             drop(hand);
         }
-        for provider in &providers {
+    }
+
+    /// Closes every provider declared as `close_providers_at_once` does, then waits until the
+    /// tree of processes of each call they held is stopped and reaped: every transport told before
+    /// any is waited for, so that the wait lasts the longest stop, not their sum. What a program
+    /// that stops calls before it exits, so that no process of a provider outlives it whatever
+    /// thread holds the registry last (amendment 105). Nothing without a provider declared. Off
+    /// the frame: it waits for the end of processes.
+    pub fn close_providers(&self) {
+        self.close_providers_at_once();
+        for provider in self.providers_declared() {
             provider.transport.close_and_wait();
         }
+    }
+
+    /// The providers declared; none without a federation.
+    fn providers_declared(&self) -> Vec<Arc<Provider>> {
+        self.federation
+            .get()
+            .map(|federation| federation.providers())
+            .unwrap_or_default()
     }
 
     /// The federation, once a provider is declared.
@@ -1213,8 +1224,8 @@ impl Registry {
 
     /// Hands the call of the federated job `job` to the transport of its provider: the command
     /// `id`, its arguments as given, `dry_run`; its answer comes to the case of the place of the
-    /// job. A provider disabled since the gate admitted the call refuses it before it leaves
-    /// (`Handed::Disabled`).
+    /// job. A provider disabled since the gate admitted the call, or closed by the program that
+    /// stops (`Registry::close_providers`), refuses it before it leaves (`Handed::Disabled`).
     pub(crate) fn hand_to_provider(
         &self,
         job: JobId,

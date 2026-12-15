@@ -96,7 +96,8 @@ loom = { workspace = true }
 # (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 # The harness of the programs of allocation without the standard one (`l3_no_allocation`,
-# `switch_no_allocation`): the runner written once in `t3dd_platform` reads their arguments with
+# `switch_no_allocation`): the runner written once in `t3dd_base` (`tests/common/`) reads their
+# arguments with
 # it and runs their tests one after the other on the main thread (ordonnanceur.md amendment 77).
 libtest-mimic = { workspace = true }
 
