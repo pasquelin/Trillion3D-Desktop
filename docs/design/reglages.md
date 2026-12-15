@@ -4315,6 +4315,14 @@ impl DeclIndex { pub fn noted(&self) -> &[SettingKey]; }
 
 **État de l'art (DEC-313)** : sans algorithme. **Défauts évités** : D14 ; les autres sans objet.
 
+**Amendement 63, « La table d'un choix dérivé écrite par la macro du socle ; le mot `wide` »** — **à valider (relecture en cours)** (2026-12-15 ; écrit par l'implémenteur de `lot/doublons-48-conversions`, parti de `develop` à `d9c330467`, pour la chasse aux doublons ; écrit pendant l'absence du mainteneur (DEC-090) ; numéro vérifié libre le 2026-12-15 sur `develop`, sur toutes les branches locales et dans les fichiers de tous les arbres (62 le plus haut) ; jumeau de `core.md` amendement 98 points 4 et 5 ; **précise** l'amendement 8 points 8 et 9 ; **aucune promesse retirée** (DEC-264) : chaque mot de `#[setting_choice(…)]` donne ce qu'il donnait ; aucun réglage, aucun code, aucune dépendance neuve). Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **La table n'est plus écrite deux fois.** Quand on la lui demande (`table`), `#[derive(SettingChoice)]` n'écrit plus son propre `ALL`, son `rank`, son `from_rank`, son `byte`, son `from_byte` ni l'assertion de `CHOICE_RANKS` : il écrit l'appel `::t3dd_settings::define_choice_table!(<Type> { <variantes> } <mots>)` (ou `pub(crate) <Type>` avec le mot `crate`), les mots `read`, `byte`, `wide` passés dans cet ordre ; la macro du socle écrit la table, vérifie à la compilation que les variantes sont celles du type, dans leur ordre, numérotées depuis 0, et que leur nombre tient dans un octet (`CHOICE_RANKS`). Sans `table`, la dérivation garde ses deux fonctions locales, comme avant. **Une différence** : une variante numérotée à la main (`Variant = 7`) dans un type qui demande sa table arrête désormais la compilation, comme pour la macro ; aucun type dérivé du moteur ne le fait. | `crates/t3dd_settings_macros/src/choice.rs` |
+| 2 | **Le chemin de la macro** : `t3dd_settings` réexporte `t3dd_base::define_choice_table` (au lieu de `CHOICE_RANKS`, que l'expansion ne lit plus : la macro le lit par `$crate`, le socle, sans que la crate qui dérive en dépende). Ce que promettait l'amendement 8 point 9 (b) tient : une crate qui ne dépend que de `t3dd_settings` compile. | `crates/t3dd_settings/src/lib.rs` |
+| 3 | **Le mot `wide`** (`core.md` amendement 98 point 4) : `wide_word`, le rang en nombre de 64 bits, et avec `read` `from_wide_word`. Refusé sans `table`, comme `read`, `byte` et `crate` ; le refus d'un mot inconnu le nomme (« `setting_choice` takes `table`, `read`, `byte`, `wide` and `crate` »). `StepMode`, `ClockMode` et `WaitMethod` (`t3dd_frame`) le prennent. Essai : `choice_values_are_ranks_of_variants` vérifie l'appel de la macro et ses mots (dans l'ordre, quel que soit celui de l'attribut), et les refus. | `crates/t3dd_settings_macros/src/choice.rs`, `src/expand/tests.rs` |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
