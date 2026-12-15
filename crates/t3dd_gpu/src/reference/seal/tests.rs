@@ -5,7 +5,7 @@
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 use t3dd_gpu_words::{
-    PathId, PathSet, SealWritten, TRUST_KEY_BYTES, trust_key_of, write_seal_table,
+    PathId, PathSet, SealWritten, trust_key_of, trust_key_text, write_seal_table,
 };
 
 use super::*;
@@ -193,49 +193,28 @@ fn reference_refuses_a_capability_it_lacks() {
     );
 }
 
-/// The table of two artifacts the writer of the repository writes byte for byte
-/// (`shaders-et-pipelines.md` §12, `signed_table_form_is_unchanged`): the version 1, the count 2,
-/// then the hash of 32 bytes `0x11`, one need `mesh_shader`, then the hash of 32 bytes `0x22`,
-/// no need.
-fn writer_table() -> Vec<u8> {
-    [
-        &[1, 0, 0, 0][..],
-        &[2, 0, 0, 0],
-        &[0x11; CONTENT_HASH_BYTES],
-        &[1, 0, 0, 0],
-        &[11, 0, 0, 0],
-        b"mesh_shader",
-        &[0x22; CONTENT_HASH_BYTES],
-        &[0, 0, 0, 0],
-    ]
-    .concat()
-}
-
-/// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d)): the reference reads
-/// the very bytes the writer's own test fixes, a form changed on one side fails one of the two.
+/// `reference_reads_the_table_form_of_the_writer` (amendment 67 line 9 (d), amendment 72 line 1):
+/// the reference reads back what the one writer of the form writes, each artifact with its hash
+/// and its needs; the bytes of the form are held once, by the test `the_seal_keeps_its_bytes` of
+/// `t3dd_gpu_words`.
 #[test]
 fn reference_reads_the_table_form_of_the_writer() {
-    let writer = writer_table();
+    let first = ContentHash([0x11; CONTENT_HASH_BYTES]);
+    let second = ContentHash([0x22; CONTENT_HASH_BYTES]);
+    let writer = table_of(&[(first, &["mesh_shader"]), (second, &[])]);
     assert_eq!(
         read_table(&writer),
         Ok(vec![
             SealEntry {
-                hash: ContentHash([0x11; CONTENT_HASH_BYTES]),
+                hash: first,
                 needs: PathSet::EMPTY.with(PathId::MESH_SHADER),
             },
             SealEntry {
-                hash: ContentHash([0x22; CONTENT_HASH_BYTES]),
+                hash: second,
                 needs: PathSet::EMPTY,
             },
         ]
         .into_boxed_slice())
-    );
-    assert_eq!(
-        table_of(&[
-            (ContentHash([0x11; CONTENT_HASH_BYTES]), &["mesh_shader"]),
-            (ContentHash([0x22; CONTENT_HASH_BYTES]), &[]),
-        ]),
-        writer
     );
     // Cut short, longer, or of another version: refused, never read in part.
     let unsealed = Err(GpuError::ArtifactUnsealed { artifact: None });
@@ -259,11 +238,9 @@ fn reference_without_key_trusts_nothing() {
     );
     // The text of a key is read as the key the writer of the tooling wrote: one text per key,
     // lowercase alone (`t3dd_gpu_words`, test `one_text_per_key`).
-    let mut written = [0_u8; TRUST_KEY_BYTES * t3dd_base::HEX_DIGITS_PER_BYTE];
-    t3dd_base::write_hex(test_keys().pk.as_ref(), &mut written);
-    let text = core::str::from_utf8(&written).unwrap_or_default();
+    let text = trust_key_text(*test_keys().pk).to_string();
     assert_eq!(
-        trust_key_of(text).map(ed25519_compact::PublicKey::new),
+        trust_key_of(&text).map(ed25519_compact::PublicKey::new),
         Some(test_keys().pk)
     );
     assert_eq!(trust_key_of(&text.to_uppercase()), None);

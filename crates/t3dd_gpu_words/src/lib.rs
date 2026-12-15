@@ -38,7 +38,7 @@ pub use pipeline::{
 pub use queue::QueueRole;
 pub use seal::{
     SIGNATURE_BYTES, SealEntry, SealTable, SealWritten, TRUST_KEY_BYTES, TRUST_KEY_VARIABLE,
-    build_trust_key, trust_key_of, write_seal_table,
+    trust_key_of, trust_key_text, write_seal_table,
 };
 pub use surface::{
     DisplayLinkDesc, DisplayLinkSink, FrameRateRange, HdrMetadata, PresentedKind, SurfaceColorSpace,

@@ -2,19 +2,22 @@
 //! amendment 72 line 1): the form of the signed table of a package and the public key of the
 //! build, written once for the one writer of the repository (the tooling of the test shaders) and
 //! for its two readers (the reference backend of `t3dd_gpu` and the boundary of Metal), which
-//! each verify the signature and turn a refusal into their own error.
+//! each read the key of the build, verify the signature and turn a refusal into their own error.
 //!
 //! **The form of the signed table**: a word of 32 bits little-endian, the version
-//! [`SEAL_TABLE_VERSION`]; the count of the artifacts; then, per artifact in the order of the
+//! `SEAL_TABLE_VERSION`; the count of the artifacts; then, per artifact in the order of the
 //! package, its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of them,
 //! its length before its bytes of UTF-8. Every count and length is a little-endian word of 32
 //! bits. A capability is named as the table of the paths names it, and only one of
 //! [`crate::SEALED_NEEDS`] is read.
 //!
-//! **The key of the build** (`gpu.shader.trust_key`) is read from `T3DD_GPU_SHADER_TRUST_KEY`
-//! when the crate is built (`option_env!`, DEC-094), never at run time: 64 lowercase hexadecimal
-//! digits, the text of a content hash; absent, empty or of another text, there is no key and every
-//! package is refused.
+//! **The key of the build** (`gpu.shader.trust_key`) is read from the variable
+//! [`trust_key_variable!`] names when each reader is built (`option_env!`, DEC-094), never at run
+//! time and never here: a crate that reads a variable at compile time is built again each time it
+//! changes, and the tooling, which takes these words, is built with and without it. Its text is
+//! 64 lowercase hexadecimal digits, that of a content hash ([`trust_key_of`],
+//! [`trust_key_text`]); absent, empty or of another text, there is no key and every package is
+//! refused.
 //!
 //! Reading and writing allocate nothing: the reader gives each artifact to its caller, which keeps
 //! it where it wants; the writer gives each run of bytes to its caller, which puts it where it
@@ -38,7 +41,9 @@ const WORD_BYTES: usize = size_of::<u32>();
 pub const TRUST_KEY_BYTES: usize = CONTENT_HASH_BYTES;
 
 /// The name of the variable of the build setting `gpu.shader.trust_key`, written once for the
-/// reading below, which takes a literal, and for [`TRUST_KEY_VARIABLE`].
+/// readers of the key, whose `option_env!` takes a literal
+/// (`option_env!(t3dd_gpu_words::trust_key_variable!())`), and for [`TRUST_KEY_VARIABLE`].
+#[macro_export]
 macro_rules! trust_key_variable {
     () => {
         "T3DD_GPU_SHADER_TRUST_KEY"
@@ -47,11 +52,7 @@ macro_rules! trust_key_variable {
 
 /// Fixed (format): the variable of the build setting `gpu.shader.trust_key`, which the tooling
 /// of the test shaders exports: the public key the readers trust, in lowercase hexadecimal.
-pub const TRUST_KEY_VARIABLE: &str = trust_key_variable!();
-
-/// The text of the public key every package is verified under (`gpu.shader.trust_key`, a setting
-/// of build): read from the variable when the crate is built, never at run time.
-const TRUST_KEY_TEXT: Option<&str> = option_env!(trust_key_variable!());
+pub const TRUST_KEY_VARIABLE: &str = crate::trust_key_variable!();
 
 /// The public key written in `text`, 64 lowercase hexadecimal digits; none for any other text
 /// (upper case among them: one text per key).
@@ -59,10 +60,10 @@ pub fn trust_key_of(text: &str) -> Option<[u8; TRUST_KEY_BYTES]> {
     ContentHash::parse(text).ok().map(|key| key.0)
 }
 
-/// The public key of the build; none when the variable was absent, empty or not a key, so that
-/// every package is refused.
-pub fn build_trust_key() -> Option<[u8; TRUST_KEY_BYTES]> {
-    TRUST_KEY_TEXT.and_then(trust_key_of)
+/// The text of the public key `key`, which [`trust_key_of`] reads: 64 lowercase hexadecimal
+/// digits, written without allocating.
+pub fn trust_key_text(key: [u8; TRUST_KEY_BYTES]) -> impl core::fmt::Display {
+    ContentHash(key)
 }
 
 /// What the signed table says of one artifact.
@@ -297,5 +298,10 @@ mod tests {
             trust_key_of(&"ab".repeat(TRUST_KEY_BYTES)),
             Some([0xab; TRUST_KEY_BYTES])
         );
+        let key: [u8; TRUST_KEY_BYTES] =
+            core::array::from_fn(|at| u8::try_from(at * 7).unwrap_or(0));
+        let text = trust_key_text(key).to_string();
+        assert_eq!(text, text.to_lowercase());
+        assert_eq!(trust_key_of(&text), Some(key));
     }
 }

@@ -4,8 +4,11 @@
 //! hashes them.
 //!
 //! - **The signature** of the table, Ed25519, under the key of the build `gpu.shader.trust_key`,
-//!   read from `T3DD_GPU_SHADER_TRUST_KEY` when the crate is built (`option_env!`, DEC-094), never
-//!   at run time; without it, no key is trusted and every package is refused.
+//!   read by this module from `T3DD_GPU_SHADER_TRUST_KEY` when `t3dd_gpu` is built
+//!   (`option_env!`, DEC-094), as the boundary of Metal reads it when it is built, never at run
+//!   time; the name of the variable and the text of the key are those of `t3dd_gpu_words`
+//!   (`trust_key_variable!`, `trust_key_of`), which reads no variable itself (amendment 72
+//!   line 1); without it, no key is trusted and every package is refused.
 //! - **At the creation**, the BLAKE3 hash of each artifact, computed on the bytes given, compared
 //!   with its table; the capabilities it needs, by the names of the table of paths, compared with
 //!   what the device turned on at its opening.
@@ -13,13 +16,13 @@
 //! **The form of the signed table** (amendment 62 line 13 (b)): a word of 32 bits little-endian,
 //! the version `1`; the count of the artifacts; then, per artifact in the order of the package,
 //! its BLAKE3 hash (32 bytes), the count of the capabilities it needs and each of them, its length
-//! before its bytes of UTF-8. Written once with the key of the build, in `t3dd_gpu_words`
-//! (amendment 72 line 1), which the boundary of Metal and the writer of the tooling take too; the
-//! test `reference_reads_the_table_form_of_the_writer` holds this reading against the very bytes
-//! of the writer.
+//! before its bytes of UTF-8. Written once, reader and writer, in `t3dd_gpu_words` (amendment 72
+//! line 1), which the boundary of Metal and the writer of the tooling take too; its bytes are held
+//! there by one test, and `reference_reads_the_table_form_of_the_writer` holds this reading
+//! against what the writer writes.
 
 use t3dd_collections::ContentHash;
-use t3dd_gpu_words::{SealEntry, SealTable, build_trust_key};
+use t3dd_gpu_words::{SealEntry, SealTable, trust_key_of};
 
 use crate::model::capability::GpuCapabilities;
 use crate::model::error::GpuError;
@@ -31,6 +34,11 @@ use crate::pipeline::desc::{SIGNATURE_BYTES, SealedArtifact, VerifiedPackage};
 pub(crate) struct ReferenceSeal {
     artifacts: Box<[SealEntry]>,
 }
+
+/// The text of the public key every package is verified under (`gpu.shader.trust_key`, a setting
+/// of build): read from the variable when the crate is built, never at run time; absent, empty or
+/// not a key, no package is ever accepted.
+const TRUST_KEY_TEXT: Option<&str> = option_env!(t3dd_gpu_words::trust_key_variable!());
 
 /// The refusal of a table outside its seal.
 const UNSEALED_TABLE: GpuError = GpuError::ArtifactUnsealed { artifact: None };
@@ -52,7 +60,8 @@ pub(super) fn verify_package(
     signature: &[u8; SIGNATURE_BYTES],
 ) -> Result<VerifiedPackage, GpuError> {
     verify_under(
-        build_trust_key()
+        TRUST_KEY_TEXT
+            .and_then(trust_key_of)
             .map(ed25519_compact::PublicKey::new)
             .as_ref(),
         table,

@@ -553,10 +553,10 @@ pub(crate) const READ_TEXTURE_WORDS: u32 =
 pub(crate) const TYPICAL_COMMAND_WORDS: u32 = 1 + INDIRECT_WORDS;
 
 /// Fixed (format): where the count of the depth attachments starts in the first word of a render
-/// pass, the colours below it.
+/// pass, the colors below it.
 const DEPTH_COUNT_SHIFT: u32 = u16::BITS;
 
-/// The first word of a render pass: the count of its colour attachments in its low half, that of
+/// The first word of a render pass: the count of its color attachments in its low half, that of
 /// its depth attachments in its high half (`docs/design/gpu.md` amendment 72 line 2). Written by
 /// the recorder, read by the cut, the reference and the realizations: one writing of the word.
 /// A pass names at most as many attachments as the words of one command hold, far below a half.
@@ -564,9 +564,9 @@ const DEPTH_COUNT_SHIFT: u32 = u16::BITS;
 pub struct RenderCounts(u32);
 
 impl RenderCounts {
-    /// The word of `colours` colour attachments and `depth` depth attachments.
-    pub(crate) const fn of(colours: u32, depth: u32) -> Self {
-        Self(colours | depth << DEPTH_COUNT_SHIFT)
+    /// The word of `colors` color attachments and `depth` depth attachments.
+    pub(crate) const fn of(colors: u32, depth: u32) -> Self {
+        Self(colors | depth << DEPTH_COUNT_SHIFT)
     }
 
     /// The counts a tape holds in `word`.
@@ -579,8 +579,8 @@ impl RenderCounts {
         self.0
     }
 
-    /// The count of the colour attachments.
-    pub const fn colours(self) -> u32 {
+    /// The count of the color attachments.
+    pub const fn colors(self) -> u32 {
         self.0 & ((1 << DEPTH_COUNT_SHIFT) - 1)
     }
 
@@ -589,10 +589,10 @@ impl RenderCounts {
         self.0 >> DEPTH_COUNT_SHIFT
     }
 
-    /// The count of every attachment the pass names, in the order they follow: the colours, then
+    /// The count of every attachment the pass names, in the order they follow: the colors, then
     /// the depth.
     pub const fn attachments(self) -> u32 {
-        self.colours() + self.depth()
+        self.colors() + self.depth()
     }
 }
 

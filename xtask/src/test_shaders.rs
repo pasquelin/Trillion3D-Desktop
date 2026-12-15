@@ -36,7 +36,6 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ed25519_compact::{KeyPair, PublicKey, Seed, Signature};
-use t3dd_base::HEX_DIGITS_PER_BYTE;
 use t3dd_collections::ContentHash;
 use t3dd_gpu_words::{SealWritten, write_seal_table};
 
@@ -285,9 +284,17 @@ pub const fn host_has_metal() -> bool {
     cfg!(target_vendor = "apple")
 }
 
-/// `bytes` in lowercase hexadecimal.
+/// The text of the public key `key`, the one text of a key of the build
+/// (`t3dd_gpu_words::trust_key_text`, docs/design/gpu.md amendment 72 line 1).
+fn key_text(key: &PublicKey) -> String {
+    t3dd_gpu_words::trust_key_text(**key).to_string()
+}
+
+/// `bytes` in lowercase hexadecimal, for the tests of the shipped build
+/// (`xtask/src/shipped_build.rs`), which take it until they take [`key_text`].
+#[cfg(test)]
 pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut digits = vec![0; bytes.len() * HEX_DIGITS_PER_BYTE];
+    let mut digits = vec![0; bytes.len() * t3dd_base::HEX_DIGITS_PER_BYTE];
     t3dd_base::write_hex(bytes, &mut digits);
     digits.into_iter().map(char::from).collect()
 }
@@ -501,7 +508,7 @@ pub fn development_public_key(data: Option<&Path>) -> Option<String> {
     read_seed(&path, false)
         .ok()
         .flatten()
-        .map(|key| hex(key.pk.as_ref()))
+        .map(|key| key_text(&key.pk))
 }
 
 /// The compiler of the shaders: the path the setting `setting` names; when it is empty, the one
@@ -976,12 +983,12 @@ pub fn seal(request: &SealRequest<'_>) -> std::result::Result<Sealed, SealError>
     // (docs/design/workspace.md, amendment 50, point 10).
     if !request.metal {
         return Ok(match machine_key(request.data_folder) {
-            Ok(key) => skipped(Skipped::NotApple, hex(key.pk.as_ref()), None),
+            Ok(key) => skipped(Skipped::NotApple, key_text(&key.pk), None),
             Err(error) => skipped(Skipped::NotApple, String::new(), Some(error.to_string())),
         });
     }
     let key = machine_key(request.data_folder).map_err(SealError::Key)?;
-    let trust_key = hex(key.pk.as_ref());
+    let trust_key = key_text(&key.pk);
     let found = find_slangc(
         request.root,
         &request.settings.slangc,
@@ -1565,30 +1572,41 @@ mod tests {
         assert_eq!(left, [std::ffi::OsStr::new("other"), lock.as_os_str()]);
     }
 
-    /// The signed table has the form its reader reads, and its signature verifies under the key
-    /// that signed it only, for those bytes only.
+    /// The signed table has the form its reader reads (its bytes are held once, by the test
+    /// `the_seal_keeps_its_bytes` of `t3dd_gpu_words`, docs/design/gpu.md amendment 72 line 1),
+    /// and its signature verifies under the key that signed it only, for those bytes only.
     #[test]
     fn the_signed_table_has_its_form() -> Outcome {
+        let first = t3dd_collections::ContentHash([7; t3dd_collections::CONTENT_HASH_BYTES]);
+        let second = t3dd_collections::ContentHash([9; t3dd_collections::CONTENT_HASH_BYTES]);
         let table = table_bytes(&[
             TableEntry {
-                hash: t3dd_collections::ContentHash([7; t3dd_collections::CONTENT_HASH_BYTES]),
+                hash: first,
                 needs: vec!["mesh_shader".to_owned()],
             },
             TableEntry {
-                hash: t3dd_collections::ContentHash([9; t3dd_collections::CONTENT_HASH_BYTES]),
+                hash: second,
                 needs: Vec::new(),
             },
         ])?;
-        let mut expected = Vec::new();
-        expected.extend_from_slice(&1_u32.to_le_bytes());
-        expected.extend_from_slice(&2_u32.to_le_bytes());
-        expected.extend_from_slice(&[7; 32]);
-        expected.extend_from_slice(&1_u32.to_le_bytes());
-        expected.extend_from_slice(&11_u32.to_le_bytes());
-        expected.extend_from_slice(b"mesh_shader");
-        expected.extend_from_slice(&[9; 32]);
-        expected.extend_from_slice(&0_u32.to_le_bytes());
-        assert_eq!(table, expected);
+        let mut read = Vec::new();
+        let head = t3dd_gpu_words::SealTable::open(&table);
+        let whole = head.and_then(|head| head.read(&mut |entry| read.push(entry)));
+        assert_eq!(whole, Some(()));
+        let mesh = t3dd_gpu_words::PathSet::EMPTY.with(t3dd_gpu_words::PathId::MESH_SHADER);
+        assert_eq!(
+            read,
+            [
+                t3dd_gpu_words::SealEntry {
+                    hash: first,
+                    needs: mesh,
+                },
+                t3dd_gpu_words::SealEntry {
+                    hash: second,
+                    needs: t3dd_gpu_words::PathSet::EMPTY,
+                },
+            ]
+        );
         let folder = TestFolder::new("seal-table");
         let key = machine_key(Some(folder.path()))?;
         let signature = sign(&key, &table);

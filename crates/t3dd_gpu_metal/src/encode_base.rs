@@ -898,7 +898,7 @@ impl MetalDevice {
             Opcode::BeginRender => {
                 let counts = RenderCounts::from_word(words.word());
                 let _flags = words.word();
-                let colours = counts.colours();
+                let colours = counts.colors();
                 if counts.depth() != 0 {
                     return Err(later("depth_attachment"));
                 }

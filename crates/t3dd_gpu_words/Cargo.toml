@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_gpu_words"
-description = "The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, and the codes of the refusals of the domain gpu."
+description = "The words of the GPU layer shared by the layer and its boundaries: kinds of memory, uses, formats, colour spaces, the metadata of a display, the fixed state of a pipeline, the form of the signed table of the shaders, and the codes of the refusals of the domain gpu."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

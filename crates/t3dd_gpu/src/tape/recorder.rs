@@ -511,14 +511,14 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        let colours = t3dd_base::saturated_u32(pass.colors.len());
+        let colors = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
         // Counted whole: a pass of more attachments than one command holds is refused for its
         // words, before its counts are packed in their halves.
         let words =
-            BEGIN_RENDER_WORDS + (colours.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
+            BEGIN_RENDER_WORDS + (colors.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
         self.command(Opcode::BeginRender, words, |sink| {
-            sink.word(RenderCounts::of(colours, depth).word());
+            sink.word(RenderCounts::of(colors, depth).word());
             sink.word(u32::from(pass.resumes) | u32::from(pass.suspends) << 1);
             for color in pass.colors {
                 sink.attachment(&color.target, color.load, color.store);
