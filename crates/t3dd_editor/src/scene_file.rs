@@ -55,12 +55,8 @@ const BACKUPS_KEPT: u32 = 1;
 /// engine's documents will set it (docs/design/editeur.md, amendment 27).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
-/// Fixed (name): the code of the refusal of a file of a scene out of the folder of the project,
-/// its links followed: the same as the command's (`editor.outside_project`).
-const OUTSIDE_PROJECT: &str = "editor.outside_project";
-
 /// `path` lies in the folder `project` once every link is followed (none: no project, any path):
-/// the file itself when it exists, else its folder; refused ([`OUTSIDE_PROJECT`]) otherwise, or
+/// the file itself when it exists, else its folder; refused (the command's `editor.outside_project`) otherwise, or
 /// when the folder of the project cannot be read.
 pub(crate) fn within_project(path: &Path, project: Option<&Path>) -> Result<(), String> {
     let Some(project) = project else {
@@ -68,7 +64,8 @@ pub(crate) fn within_project(path: &Path, project: Option<&Path>) -> Result<(), 
     };
     let outside = || {
         format!(
-            "{OUTSIDE_PROJECT}: {} lies out of the project",
+            "{}: {} lies out of the project",
+            crate::command::codes::OUTSIDE_PROJECT.as_str(),
             path.display()
         )
     };

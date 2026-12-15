@@ -692,7 +692,7 @@ fn a_file_out_of_the_project_through_a_link_is_refused() {
     assert!(
         refused
             .as_ref()
-            .is_err_and(|why| why.starts_with(OUTSIDE_PROJECT)),
+            .is_err_and(|why| why.starts_with(crate::command::codes::OUTSIDE_PROJECT.as_str())),
         "{refused:?}"
     );
     assert_eq!(
