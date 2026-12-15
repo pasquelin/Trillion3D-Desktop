@@ -13,8 +13,9 @@ mod common;
 mod service;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 use t3dd_base::{EngineError, HostKind, HostSet, KnownModule, ModuleName, TrackId};
 use t3dd_command::test_support::{
@@ -159,8 +160,8 @@ impl ModuleDefinition for Watcher {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
-        *PREPARED_ON.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clock());
+        *LENT.locked() = Some(context.shared_commands());
+        *PREPARED_ON.locked() = Some(context.clock());
         Ok(Box::new(Watcher))
     }
 }
@@ -204,8 +205,7 @@ fn started_with(
 ) -> (t3dd_engine::Engine, Arc<Registry>) {
     let engine = started(builder.modules(present, &DIRECTORY, BuildMark("")));
     let lent = LENT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     (engine, lent)
@@ -510,7 +510,7 @@ struct Coded;
 impl ModuleDefinition for Coded {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        if let Some(list) = *CODES.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(list) = *CODES.locked() {
             declared.error_codes(list);
         }
         Ok(declared)
@@ -573,12 +573,12 @@ fn error_list_describes_every_code_of_the_foundation() {
         assert!(!about.is_empty(), "{code} has a description");
         assert!(!owner.is_empty(), "{code} has an owner");
     }
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::OWN_CODES);
+    *CODES.locked() = Some(&coded_codes::OWN_CODES);
     let (engine, lent) = started_with(builder(&project, &[]), &CODED_LIST);
     let (with_module, version_with_module) = error_list(&lent);
     drop(lent);
     drop(engine);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *CODES.locked() = None;
     assert_ne!(
         version, version_with_module,
         "a code added changes the version"
@@ -604,13 +604,13 @@ fn error_list_describes_every_code_of_the_foundation() {
 fn a_module_code_taken_by_the_foundation_is_refused() {
     let _alone = alone();
     let project = Project::new(None);
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = Some(&coded_codes::TAKEN_CODES);
+    *CODES.locked() = Some(&coded_codes::TAKEN_CODES);
     let refused = builder(&project, &[])
         .modules(&CODED_LIST, &DIRECTORY, BuildMark(""))
         .start()
         .err()
         .unwrap_or_else(|| panic!("a code of the foundation taken by a module is refused"));
-    *CODES.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *CODES.locked() = None;
     assert_eq!(refused.code, t3dd_module::codes::DECLARED_TWICE);
     let said = t3dd_engine::error_text(&refused);
     for name in ["base.text_invalid", "t3dd_base", "coded"] {
@@ -1034,9 +1034,8 @@ fn keep_requester(
     context: &mut PrepareContext<'_>,
     slot: &Mutex<Option<t3dd_module::ServiceRequester>>,
 ) {
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(context.opener().service_requester());
-    *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+    *slot.locked() = Some(context.opener().service_requester());
+    *LENT.locked() = Some(context.shared_commands());
 }
 
 /// A module of the tests that reads, at each service, the share of a step a batch of a service
@@ -1114,8 +1113,7 @@ fn ecs_rules_reach_every_world() {
     RULED_DONE.store(false, Ordering::Relaxed);
     let (mut engine, lent) = started_with(builder(&project, &[]), &RULED_LIST);
     let requester = RULED_REQUESTER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     let _written = lent.call(
@@ -1305,7 +1303,7 @@ fn run_driven<T: Send + 'static>(
         .run()
         .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
     let found = driver.join().unwrap_or_else(|_| panic!("the driver ends"));
-    drop(LENT.lock().unwrap_or_else(PoisonError::into_inner).take());
+    drop(LENT.locked().take());
     (found, run, engine)
 }
 
@@ -2016,11 +2014,7 @@ fn a_due_at_rest_is_served_on_time() {
     let (services, waits, idle, asleep, late, late_sum) = driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         // Taken, so that no static keeps the board of the engine once it stopped.
-        if let Some(requester) = TICK_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        if let Some(requester) = TICK_REQUESTER.locked().take() {
             requester.request();
         }
         wait_until(lent, "the module is served", |_| {
@@ -2125,8 +2119,7 @@ fn every_clock_of_the_host_reads_one_origin() {
         let project = Project::new(None);
         let (engine, lent, _) = watched(&project, &QUIET);
         let host = PREPARED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .take()
             .unwrap_or_else(|| panic!("the module was prepared"));
         let journal = t3dd_journal::shared_clock();
@@ -2479,10 +2472,7 @@ impl ModuleDefinition for Noting {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(std::thread::current());
+        NOTED_ON.locked().push(std::thread::current());
         Watcher.prepare(context)
     }
 }
@@ -2642,10 +2632,7 @@ fn held_service_in_play(drive: impl FnOnce(&Registry) -> Result<(), String> + Se
 #[test]
 fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
     held_service_in_play(|lent| {
-        NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        NOTED_ON.locked().clear();
         written_in_play(
             lent,
             "module.disable",
@@ -2658,10 +2645,7 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
         wait_until(lent, "the module is on again", |lent| {
             Effect::On("noting").seen(lent)
         })?;
-        let noted = NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let noted = NOTED_ON.locked().clone();
         match noted.as_slice() {
             [thread]
                 if t3dd_tasks::test_support::worker_role_of(thread.name().unwrap_or(""))
@@ -2687,18 +2671,12 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
 #[test]
 fn the_preparation_of_the_launch_never_runs_on_a_worker_of_service() {
     let _alone = alone();
-    NOTED_ON
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    NOTED_ON.locked().clear();
     let launch = std::thread::current().id();
     let project = Project::new(Some(LAUNCH_ONE_SERVICE_ONE_WAITED));
     let (engine, lent) = started_with(builder(&project, &[]), &NOTING_LIST);
     driven(engine, lent, move |_| {
-        let noted = NOTED_ON
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let noted = NOTED_ON.locked().clone();
         match noted.as_slice() {
             [thread]
                 if thread.id() == launch
@@ -3532,7 +3510,7 @@ impl ModuleDefinition for PanicsAtStop {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let lent = context.shared_commands();
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&lent));
+        *LENT.locked() = Some(Arc::clone(&lent));
         Ok(Box::new(PanicsAtStopRunning(lent)))
     }
 }
@@ -3546,9 +3524,7 @@ impl RunningModule for PanicsAtStopRunning {
 
     /// A task of the frame panics, once counted; what came of it kept for the test.
     fn stop(self: Box<Self>, _context: &mut StopContext<'_>) {
-        *PANICKED_AT_STOP
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(a_worker_panics(&self.0));
+        *PANICKED_AT_STOP.locked() = Some(a_worker_panics(&self.0));
     }
 }
 
@@ -3579,10 +3555,7 @@ fn a_worker_panic_at_the_stop_of_a_module_fails_the_exit() {
     found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(run.cause, t3dd_engine::ExitCause::Asked);
     let stop = engine.stop();
-    let panicked = PANICKED_AT_STOP
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take();
+    let panicked = PANICKED_AT_STOP.locked().take();
     assert_eq!(
         panicked,
         Some(Ok(())),
@@ -3819,10 +3792,8 @@ impl ModuleDefinition for Placer {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *PLACED_REQUESTER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(context.opener().service_requester());
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        *PLACED_REQUESTER.locked() = Some(context.opener().service_requester());
+        *LENT.locked() = Some(context.shared_commands());
         Ok(Box::new(PlacerRunning {
             commands: context.shared_commands(),
         }))
@@ -3843,7 +3814,7 @@ impl PreparedModule for PlacerRunning {
                 &placed_at(),
             )]))
             .unwrap_or_else(|refused| panic!("the entity is placed: {refused}"));
-        *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = Some(placed);
+        *PLACED.locked() = Some(placed);
         Ok(self)
     }
 }
@@ -3856,7 +3827,7 @@ impl RunningModule for PlacerRunning {
             return;
         }
         PLACED_SERVES.fetch_add(1, Ordering::Relaxed);
-        let placed = *PLACED.lock().unwrap_or_else(PoisonError::into_inner);
+        let placed = *PLACED.locked();
         if let Some(placed) = placed
             && !PLACED_MOVED.load(Ordering::Relaxed)
         {
@@ -3923,8 +3894,7 @@ fn a_host_world_publishes_its_first_step() {
         &PLACER_LIST,
     );
     let requester = PLACED_REQUESTER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .unwrap_or_else(|| panic!("the module was prepared"));
     // The service of the module asked until it is done, or the patience of the thread spent:
@@ -3966,7 +3936,7 @@ fn a_host_world_publishes_its_first_step() {
             "{code}: {written:?}"
         );
     }
-    *PLACED.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *PLACED.locked() = None;
 }
 
 /// The classes the workers of service of the engine of `registry` asked, as `task.thread.list`
@@ -4298,9 +4268,9 @@ impl ModuleDefinition for Holder {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *LENT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.shared_commands());
+        *LENT.locked() = Some(context.shared_commands());
         let opener = context.opener();
-        *HOLDER_OPENER.lock().unwrap_or_else(PoisonError::into_inner) = Some(opener.clone());
+        *HOLDER_OPENER.locked() = Some(opener.clone());
         Ok(Box::new(Holding {
             hold: opener.loading_hold()?,
             watch: opener.loading_watch(),
@@ -4420,8 +4390,7 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
         }
         HOLDER_RELEASES.store(true, Ordering::Release);
         HOLDER_OPENER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .as_ref()
             .ok_or("the holder kept its opener")?
             .request_service();
@@ -4449,10 +4418,5 @@ fn the_window_of_loading_goes_by_its_commands_and_topics() {
         Ok(())
     })
     .unwrap_or_else(|said| panic!("{said}"));
-    drop(
-        HOLDER_OPENER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take(),
-    );
+    drop(HOLDER_OPENER.locked().take());
 }

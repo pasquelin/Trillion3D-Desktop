@@ -10,6 +10,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_frame::commands::StatusBoard;
@@ -20,7 +21,7 @@ use t3dd_frame::track::TrackState;
 use super::lots::with_refused_track;
 use crate::l2_common::{
     IMAGE_60, ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, images_made, locked, main_service, service_lots, settle_but_held, within,
+    image_graph, images_made, main_service, service_lots, settle_but_held, within,
 };
 
 #[test]
@@ -546,7 +547,7 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         for name in ["main", "wall_a", "wall_b"] {
             let graph = image_graph(&rig.scheduler, &Arc::new(ImageProbe::default()));
             let output = rig.add_stage(name_key(name), TestStage::new(graph, 120, start));
-            let copies = locked(&script.settings).output_born(name);
+            let copies = script.settings.locked().output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
                 input.copies = copies;
             }
@@ -619,7 +620,7 @@ fn the_gathered_returns_of_the_master_allocate_nothing() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }

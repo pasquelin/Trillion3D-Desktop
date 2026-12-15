@@ -2,6 +2,7 @@
 //! `send` without a node, the variants that add nothing when empty, the pause decided before
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, TickIndex};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{AuthorityCheck, Component, EcsError, Query, ReflectedValues, World, system};
@@ -23,7 +24,7 @@ use super::trial::{
     add_track_of, assemble, core, order, ran, trial_world,
 };
 use crate::l2_common::settings::{TrialSettings, TrialTrack, world_value};
-use crate::l2_common::{MODULE, Rig, STEP_120, locked, wait_for, within};
+use crate::l2_common::{MODULE, Rig, STEP_120, wait_for, within};
 use t3dd_tasks::test_support::exclusive_task;
 
 /// A system `cosmetic` that writes a type that is not.
@@ -190,7 +191,7 @@ fn failed_step_closed_before_world_returns() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let (track, world) = add_track(&mut rig, "l3.failed", &[core(&BREAKER)], false);
-        locked(&BREAK).push(world);
+        BREAK.locked().push(world);
         let start = rig.conductor.time();
         rig.settle(start);
         wait_for("the breaker ran", || {
@@ -274,7 +275,7 @@ fn toucher(world: &mut World) -> Result<(), EcsError> {
 fn seer(mut marks: Query<'_, &Mark, RowsChanged<Mark>>) -> Result<(), EcsError> {
     let mut changed = 0;
     marks.for_each(|_| changed += 1)?;
-    locked(&SEEN_CHANGED).push(changed);
+    SEEN_CHANGED.locked().push(changed);
     Ok(())
 }
 
@@ -319,7 +320,7 @@ fn failed_step_gives_systems_back_their_state() {
             sim.resume(next);
         }
         rig.settle(next);
-        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![3, 3, 3]);
+        assert_eq!(SEEN_CHANGED.locked().clone(), vec![3, 3, 3]);
         assert_eq!(rig.conductor.track_steps(track), Some(2));
     });
 }
@@ -356,7 +357,7 @@ struct Feeder;
 
 impl ActionFeed for Feeder {
     fn feed(&self, _world: &mut World, tick: TickIndex) -> Result<(), TaskFault> {
-        locked(&FED).push(tick.0);
+        FED.locked().push(tick.0);
         Ok(())
     }
 }
@@ -397,7 +398,7 @@ fn lot_without_step_feeds_no_action() {
             Some(SettingValue::Unsigned(7)),
             "a lot of no step ran"
         );
-        assert!(locked(&FED).is_empty());
+        assert!(FED.locked().is_empty());
         // Running: each step opened is fed once, at its own step.
         let later = start.saturating_add(NanoDuration(3 * STEP_120));
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
@@ -405,7 +406,7 @@ fn lot_without_step_feeds_no_action() {
         }
         rig.settle(later);
         rig.settle(later.saturating_add(NanoDuration(STEP_120)));
-        let fed = locked(&FED).clone();
+        let fed = FED.locked().clone();
         assert!(!fed.is_empty());
         assert_eq!(fed, ran_steps(&rig, track));
     });

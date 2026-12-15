@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, Weak};
 use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
 use t3dd_alloc::settings::{ArenaPolicy, arena_policy_in_force};
 use t3dd_alloc::{CacheAligned, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
@@ -29,7 +30,7 @@ use super::worker::spawn_worker;
 use super::{
     AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
-    WaitedAbsence, WakePolicy, fraction_of, lock, real_of,
+    WaitedAbsence, WakePolicy, fraction_of, real_of,
 };
 use crate::atomics::Hardware;
 use crate::counters::Counter;
@@ -226,7 +227,7 @@ impl SchedulerControl {
     /// an application of settings that fails part way reads to know whether the scheduler took
     /// the topology it was given.
     pub fn topology(&self) -> CpuTopology {
-        lock(&self.shared.topology).clone()
+        self.shared.topology.locked().clone()
     }
 
     /// Starts `count` more workers of `family`, in free places, each with its domain and
@@ -273,7 +274,7 @@ impl SchedulerControl {
             }
             let domain = domains.get(rank).copied().unwrap_or(0);
             let placed_on = worker_placement(
-                &lock(&shared.topology),
+                &shared.topology.locked(),
                 plan,
                 resolved.placement,
                 family == Family::Frame,
@@ -564,8 +565,8 @@ impl SchedulerControl {
         // no reader of these locks is on the path of an image.
         let plan_now = resolved.plan.clone();
         let topology_changed = {
-            let mut plan = lock(&shared.plan);
-            let mut current = lock(&shared.topology);
+            let mut plan = shared.plan.locked();
+            let mut current = shared.topology.locked();
             // Judged as the dry run of `task.topology.reread` judges it, by one comparison: the
             // same machine, wherever it came from; a new source is kept all the same.
             let changed = !current.same_machine(topology);
@@ -577,13 +578,13 @@ impl SchedulerControl {
         };
         // Each setting at its moment (§9): what a thread is made with, at its creation; the classes
         // and the placement at the next rest of each thread; `max_dedicated` and the rest at once.
-        *lock(&shared.creation) = creation_rules(config);
+        *shared.creation.locked() = creation_rules(config);
         // The policy of the arenas: a new one is written in the words the workers read without a
         // lock, under the lock of the writers, and each worker passes it to its arena at its next
         // rest.
         let policy = arena_policy(config);
         {
-            let mut held = lock(&shared.arena_policy);
+            let mut held = shared.arena_policy.locked();
             if *held != policy {
                 *held = policy;
                 shared.arena_words.write(policy);
@@ -1149,7 +1150,7 @@ pub(crate) fn timekeeper_ended(shared: &Shared) {
 /// Unparks the thread that waits for the workers: off the frame, under the ordinary lock of
 /// its handle.
 pub(crate) fn unpark_waiter(shared: &Shared) {
-    if let Some(thread) = lock(&shared.waiter).as_ref() {
+    if let Some(thread) = shared.waiter.locked().as_ref() {
         thread.unpark();
     }
 }
@@ -1159,7 +1160,7 @@ pub(crate) fn unpark_waiter(shared: &Shared) {
 /// what it waits for. Whether it waits: one thread waits at a time, under the ordinary lock of
 /// the place, off the frame.
 fn begin_waiting(shared: &Shared) -> bool {
-    let mut waiter = lock(&shared.waiter);
+    let mut waiter = shared.waiter.locked();
     if shared.waiter_waits.load(Ordering::SeqCst) {
         return false;
     }
@@ -1767,7 +1768,7 @@ impl Scheduler {
             // calibration of the spinning ended, never with it.
             shared.throttle.ask_measure(shared);
         } else if shared.throttle.measure_needed(shared) {
-            let wanted = level_ratio_participants(&lock(&shared.topology)).count;
+            let wanted = level_ratio_participants(&shared.topology.locked()).count;
             let joining = t3dd_base::noise::saturated_u32(joining + 1);
             // This thread reads the measure itself: never a worker of a low class kept off the
             // cores of a loaded machine, which would hold the start.
@@ -2373,7 +2374,7 @@ fn wait_for_workers(shared: &Shared, left: &mut [bool]) {
             .find(|(slot, left)| !**left && holds_worker(slot) && slot.life_held())
             .map(|(slot, _)| &slot.life);
         match held {
-            Some(life) => drop(lock(life)),
+            Some(life) => drop(life.locked()),
             None => std::thread::park(),
         }
     }
@@ -2456,6 +2457,7 @@ mod tests {
     use t3dd_topology::CpuTopology;
 
     use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Lift, held_until};
     use t3dd_base::{ModuleName, NanoDuration};
     use t3dd_topology::ThreadClass;
@@ -2465,7 +2467,7 @@ mod tests {
     use crate::participant::test_waits::until;
     use crate::participant::{
         Count, Family, Occupant, OsThreadId, PerfHintSink, PerfHintState, SchedulerConfig,
-        TaskContext, TaskError, lock,
+        TaskContext, TaskError,
     };
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
@@ -2639,7 +2641,7 @@ mod tests {
         config.peripheral_class = ThreadClass::Economy;
         config.peripheral_clock_class = ThreadClass::Critical;
         let scheduler = quiet(&config);
-        let classes = lock(&scheduler.shared.creation).dedicated_classes;
+        let classes = scheduler.shared.creation.locked().dedicated_classes;
         assert_eq!(classes[DedicatedRole::Service.index()], ThreadClass::Prompt);
         assert_eq!(
             classes[DedicatedRole::Peripheral { clock: false }.index()],
@@ -2662,7 +2664,7 @@ mod tests {
         config.stack_bytes_peripheral = stack(2);
         config.stack_bytes_peripheral_clock = stack(4);
         let scheduler = quiet(&config);
-        let stacks = lock(&scheduler.shared.creation).dedicated_stacks;
+        let stacks = scheduler.shared.creation.locked().dedicated_stacks;
         assert_eq!(stacks[DedicatedRole::Service.index()], stack(1));
         assert_eq!(
             stacks[DedicatedRole::Peripheral { clock: false }.index()],

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::WorkerArena;
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{ReadBack, ThreadClass, current_thread_class};
 
@@ -23,7 +24,7 @@ use super::post::{Placed, Poster, post};
 use super::scheduler::{TaskHandle, set_current_timer_slack};
 use super::take::{Found, Seeker, has_work};
 use super::worker::{Stage, hand_over_queues, run_due, run_found};
-use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, lock, put_cell};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError, put_cell};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::fixed::{TaskOutcome, WaitFor};
@@ -376,7 +377,7 @@ fn attach_enlisted(
     };
     shared.graphs.place_taken(place);
     let slot = &shared.slots[place];
-    let inbox_slots = usize::try_from(lock(&shared.creation).inbox_slots)
+    let inbox_slots = usize::try_from(shared.creation.locked().inbox_slots)
         .ok()
         .and_then(NonZeroUsize::new)
         .unwrap_or(NonZeroUsize::MIN);

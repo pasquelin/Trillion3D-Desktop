@@ -482,14 +482,14 @@ mod tests {
     use crate::machine::{UNREAD_TOTAL_TAKEN, read_machine_memory_facts};
     use crate::settings::DEFAULT_UNREAD_TOTAL_BYTES;
     use crate::test_support::desktop_values;
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::{GIB, MIB};
 
     /// The published value is shared by the whole process: the tests that write it take
     /// turns.
     fn published_alone() -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        TURN.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        TURN.locked()
     }
 
     fn values() -> MemorySettingsValues {

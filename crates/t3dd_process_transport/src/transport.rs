@@ -30,11 +30,12 @@ use t3dd_command::{
     ProviderTransport, ServiceWaker,
 };
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use crate::bounds::{
     LONGEST_CALL_WAIT, NOT_LAUNCHED, OUTPUT_EXTENSION, OUTPUT_FOLDER, OUTPUT_NAME_TRIES,
     QUEUE_CAPACITY_MOST,
 };
-use crate::locked;
 use crate::stream::{
     self, CallStream, LeftReader, ReaderControl, ReaderKeeper, STREAM_END_ENDS_A_CALL,
     SharedStream, stream_awaited_after,
@@ -277,7 +278,7 @@ impl ChildTransport {
     /// Hands `request` to the thread of the transport: born at the first, born again when it
     /// fell; `Busy` when the queue is full.
     fn submit(&self, request: Request) {
-        let mut lanes = locked(&self.lanes);
+        let mut lanes = self.lanes.locked();
         let refused = match self.hand(&mut lanes, request) {
             Ok(()) => return,
             Err(Refused::Dead(request)) => {
@@ -414,14 +415,14 @@ impl ProviderTransport for ChildTransport {
     }
 
     fn cancel(&self, call: ProviderCallId) {
-        if let Some(generation) = locked(&self.lanes).live.as_ref() {
+        if let Some(generation) = self.lanes.locked().live.as_ref() {
             // A thread fallen holds no call any more: each answered by itself.
             let _told = generation.stops.send(Stop::Cancel(call));
         }
     }
 
     fn close(&self) {
-        let mut lanes = locked(&self.lanes);
+        let mut lanes = self.lanes.locked();
         if let Some(generation) = lanes.live.take() {
             let _told = generation.stops.send(Stop::Close);
             lanes.ended = Some(generation.transport);
@@ -431,7 +432,7 @@ impl ProviderTransport for ChildTransport {
 
 impl Drop for ChildTransport {
     fn drop(&mut self) {
-        let lanes = core::mem::take(&mut *locked(&self.lanes));
+        let lanes = core::mem::take(&mut *self.lanes.locked());
         if let Some(generation) = lanes.live {
             let _told = generation.stops.send(Stop::Close);
             // A reading thread left under Windows is not waited for.
@@ -578,7 +579,7 @@ impl Transporter {
         let stream = CallStream::shared(common.domains);
         #[cfg(test)]
         {
-            locked(&stream).probe = Some(Arc::clone(&common.probe));
+            stream.locked().probe = Some(Arc::clone(&common.probe));
         }
         let mut transporter = Self {
             common,
@@ -628,7 +629,7 @@ impl Transporter {
             let places = usize::try_from(description.queue_capacity.get().min(QUEUE_CAPACITY_MOST))
                 .unwrap_or(usize::MAX);
             self.queue.reserve(places.saturating_sub(self.queue.len()));
-            locked(&self.stream).line_bytes =
+            self.stream.locked().line_bytes =
                 usize::try_from(description.event_line_bytes.get()).unwrap_or(usize::MAX);
         }
     }
@@ -730,13 +731,13 @@ impl Transporter {
     /// that, closed, so that its writers meet the end of the pipe rather than a pipe full.
     /// Whether a reading thread holds it again.
     fn rescue_pipe(&mut self, ending: bool) -> bool {
-        if locked(&self.stream).pipe.is_none() {
+        if self.stream.locked().pipe.is_none() {
             return false;
         }
         if self.hand_pipe_again(ending) {
             return true;
         }
-        locked(&self.stream).pipe = None;
+        self.stream.locked().pipe = None;
         false
     }
 
@@ -1057,7 +1058,7 @@ impl Transporter {
         #[cfg(test)]
         let stderr = self.common.probe.foreign_stream().unwrap_or(stderr);
         {
-            let mut case = locked(&self.stream);
+            let mut case = self.stream.locked();
             case.tail
                 .reset(usize::try_from(settings.error_tail_bytes).unwrap_or(usize::MAX));
             case.cut_lines = 0;
@@ -1075,7 +1076,7 @@ impl Transporter {
             drop(tree);
             drop(output);
             let reply = {
-                let mut case = locked(&self.stream);
+                let mut case = self.stream.locked();
                 case.pipe = None;
                 case.reply.take()
             };
@@ -1115,9 +1116,9 @@ impl Transporter {
         let Some(flight) = self.flight.take() else {
             return;
         };
-        let reply = locked(&self.stream).reply.take();
+        let reply = self.stream.locked().reply.take();
         // The end kept becomes text once, for an outcome `Failed` only.
-        let outcome = outcome_of(&flight, || locked(&self.stream).tail.text());
+        let outcome = outcome_of(&flight, || self.stream.locked().tail.text());
         #[cfg(test)]
         if let ProviderOutcome::Written(written) = &outcome {
             self.common.probe.output_read(written.len());

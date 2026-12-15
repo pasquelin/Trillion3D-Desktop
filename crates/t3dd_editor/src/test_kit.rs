@@ -3,6 +3,7 @@
 //! editor would (a click) is taken from it (`t3dd_controls::widgets::test_kit`, opened by the
 //! option `test-support`), never written again here.
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_controls::settings::{LookValues, TextValues};
 use t3dd_controls::text::Text;
@@ -350,10 +351,7 @@ pub(crate) struct HostTurn(std::sync::MutexGuard<'static, Option<SharedHost>>);
 
 /// The turn of the calling test on the host of the program, once the test before it ended.
 pub(crate) fn host_turn() -> HostTurn {
-    HostTurn(
-        HOST.lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+    HostTurn(HOST.locked())
 }
 
 impl HostTurn {

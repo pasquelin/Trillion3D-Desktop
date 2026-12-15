@@ -6,6 +6,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{
@@ -14,7 +15,7 @@ use t3dd_frame::conductor::{
 
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service, image_graph,
-    locked, main_graph, main_service, spec, step_graph, wait_for, within,
+    main_graph, main_service, spec, step_graph, wait_for, within,
 };
 use t3dd_base::test_support::Lift;
 
@@ -64,7 +65,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
                 probe,
                 service,
             );
-            let _ = locked(&script.settings).track_born(track, name);
+            let _ = script.settings.locked().track_born(track, name);
             tracks.push(track);
         }
         drop(held);
@@ -113,7 +114,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         assert_eq!(script.route_leftovers.load(Ordering::Acquire), 0);
         for (track, probe) in tracks.iter().zip(&probes) {
             assert_eq!(
-                locked(&probe.applied).len(),
+                probe.applied.locked().len(),
                 1,
                 "{track:?} applied its version"
             );
@@ -192,7 +193,7 @@ fn lockstep_track_added_before_its_stage_follows_it() {
         wait_for("the lots back", || {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
         });
-        let seen = locked(&images.images).clone();
+        let seen = images.images.locked().clone();
         assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
     });
 }

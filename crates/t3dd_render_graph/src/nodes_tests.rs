@@ -2,9 +2,10 @@
 //! §3.5, §3.13, §12), each named by the fault it catches.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::ModuleName;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_gpu::conformance::open_reference;
 use t3dd_gpu::test_support::watched_device;
@@ -56,9 +57,7 @@ pub(crate) type Log = Arc<Mutex<Vec<&'static str>>>;
 
 /// Writes `what` into `log`.
 pub(crate) fn note(log: &Log, what: &'static str) {
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(what);
+    log.locked().push(what);
 }
 
 /// A node of the owner that says its name.
@@ -326,15 +325,9 @@ impl Rig {
         for region in 0..self._device.upload_ring().regions() {
             let _ = self._device.begin_upload_region(region);
         }
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear();
+        self.log.locked().clear();
         run_once(&mut self.me, self.slot);
-        self.log
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.log.locked().clone()
     }
 }
 
@@ -827,7 +820,7 @@ impl PassRecord for Reads {
             buffer: ctx.buffer(self.buffer.token()),
             range: ctx.range(self.buffer),
         };
-        *self.given.lock().unwrap_or_else(PoisonError::into_inner) = given;
+        *self.given.locked() = given;
         Ok(())
     }
 }
@@ -957,7 +950,7 @@ fn a_lost_import_from_another_process_reads_the_neutral_texture() {
             .unwrap_or_else(|| panic!("the pass {pass}"))
     };
     let (paint, grab) = (at("paint"), at("grab"));
-    let seen = || *given.lock().unwrap_or_else(PoisonError::into_inner);
+    let seen = || *given.locked();
     let _ = play(&image, &device, false);
     let first = seen();
     assert_eq!(first.texture, Some(own.0));

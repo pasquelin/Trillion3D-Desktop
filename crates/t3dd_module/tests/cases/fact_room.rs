@@ -1,11 +1,12 @@
 //! A box of facts copied by the gathering gets its set back emptied, its room kept: a module
 //! that publishes the same facts again allocates their names only, never the table of its box.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{closed, commands, prepared_host, present, scheduler};
 use super::facts::{GIVEN, OutboxKeeper};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_module::{FactOutbox, PresentModule};
 use t3dd_settings::{FactSet, FactValue};
 
@@ -26,11 +27,7 @@ fn a_box_that_republishes_keeps_its_room() -> Outcome {
     let commands = commands()?;
     let host = prepared_host(&[&P_KEEPER], true, &scheduler, &commands)?;
     let board = host.board();
-    let outbox = KEPT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .pop()
-        .ok_or("the outbox was not kept")?;
+    let outbox = KEPT.locked().pop().ok_or("the outbox was not kept")?;
     outbox.publish(GIVEN, FactValue::Text(Box::from("first")))?;
     let mut gathered = FactSet::new().with(HELD_FACT, FactValue::Bool(true));
     board.take_facts(&mut gathered);

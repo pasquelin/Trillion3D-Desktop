@@ -15,10 +15,11 @@
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::{MemorySettingsValues, PressureWatcher, pressure};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
 use t3dd_frame::conductor::WakeHandle;
 use t3dd_settings::fact_names::{MEMORY_ALLOWED_BYTES, MEMORY_PRESSURE};
@@ -201,7 +202,7 @@ impl PressureTimer {
             wake,
             preparation: Mutex::new(None),
         });
-        *READER.lock().unwrap_or_else(PoisonError::into_inner) = Some(PressureReader {
+        *READER.locked() = Some(PressureReader {
             watcher,
             rest: WholeRest::new(t3dd_frame::idle::rest_turns()),
             timer: None,
@@ -266,7 +267,7 @@ impl PressureTimer {
         if let Some(timer) = self.armed.take() {
             let _ = self.scheduler.disarm_timer(timer);
         }
-        let _reader = READER.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let _reader = READER.locked().take();
     }
 }
 
@@ -280,7 +281,7 @@ impl Drop for PressureTimer {
 /// memory read, what changed carried to node S3, the timer retimed to the interval the watcher
 /// says.
 fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
-    let mut cell = READER.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut cell = READER.locked();
     let Some(reader) = cell.as_mut() else {
         return;
     };

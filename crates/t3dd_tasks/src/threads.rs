@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::Thread;
 
 use t3dd_base::ModuleName;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass, current_thread_class};
 
 use crate::fixed::TaskPayload;
-use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
+use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError};
 use crate::priming::{Priming, PrimingKind, PrimingSpec};
 
 /// The provider of threads (§3.24 point 6): called only when a thread is made, never on the
@@ -403,7 +404,7 @@ impl ThreadRegistry {
 
     /// Takes a free place for `record`.
     pub(crate) fn enlist(&self, record: ThreadRecord) -> Result<Enlisted, TaskError> {
-        let mut records = lock(&self.records);
+        let mut records = self.records.locked();
         self.take_free(
             &mut records,
             Listed {
@@ -424,7 +425,7 @@ impl ThreadRegistry {
         opened: Opened,
         most: u32,
     ) -> Result<Enlisted, TaskError> {
-        let mut records = lock(&self.records);
+        let mut records = self.records.locked();
         let dedicated = records
             .iter()
             .flatten()
@@ -485,7 +486,7 @@ impl ThreadRegistry {
     /// Changes the record of place `at`, with the classes whose refusal was said for its thread
     /// (`Listed::said_refused`); nothing when the place is free.
     pub(crate) fn update_said(&self, at: usize, change: impl FnOnce(&mut ThreadRecord, &mut u8)) {
-        if let Some(listed) = lock(&self.records).get_mut(at).and_then(Option::as_mut) {
+        if let Some(listed) = self.records.locked().get_mut(at).and_then(Option::as_mut) {
             change(&mut listed.record, &mut listed.said_refused);
         }
     }
@@ -493,7 +494,7 @@ impl ThreadRegistry {
     /// Frees place `at`: its thread ended. Its generation moves first, under the lock; the
     /// thread that waits for its end, if one does, is woken once the place is free.
     pub(crate) fn release(&self, at: usize) {
-        let mut records = lock(&self.records);
+        let mut records = self.records.locked();
         let waits = match (records.get_mut(at), self.generations.get(at)) {
             (Some(place), Some(generation)) => {
                 generation.fetch_add(1, Ordering::AcqRel);
@@ -513,7 +514,7 @@ impl ThreadRegistry {
     fn wait_for_end_of(&self, enlisted: Enlisted) {
         // Taken before the lock: nothing more is done under it than the note.
         let waiter = std::thread::current();
-        let mut records = lock(&self.records);
+        let mut records = self.records.locked();
         if self.finished(enlisted) {
             return;
         }
@@ -540,7 +541,7 @@ impl ThreadRegistry {
     /// Calls `each` under the lock for every thread still listed of the life `owner`, as it was
     /// enlisted, with its static name and whether it was asked to stop. Off the frame.
     fn each_owned(&self, owner: TaskOwner, mut each: impl FnMut(Enlisted, &'static str, bool)) {
-        let records = lock(&self.records);
+        let records = self.records.locked();
         for (at, listed) in records.iter().enumerate() {
             let Some(listed) = listed else {
                 continue;
@@ -560,16 +561,17 @@ impl ThreadRegistry {
     /// The threads still listed of the module `module` opened by a life before
     /// `before_instance`. Off the frame: one walk of the list, under its lock.
     pub(crate) fn alive_before(&self, module: ModuleName, before_instance: u32) -> u32 {
-        let count = lock(&self.records)
-            .iter()
-            .flatten()
-            .filter(|listed| {
-                listed
-                    .opened
-                    .owner
-                    .is_some_and(|owner| owner.module == module && owner.instance < before_instance)
-            })
-            .count();
+        let count =
+            self.records
+                .locked()
+                .iter()
+                .flatten()
+                .filter(|listed| {
+                    listed.opened.owner.is_some_and(|owner| {
+                        owner.module == module && owner.instance < before_instance
+                    })
+                })
+                .count();
         t3dd_base::noise::saturated_u32(count)
     }
 
@@ -582,7 +584,8 @@ impl ThreadRegistry {
 
     /// The threads listed now: off the frame, it allocates.
     pub(crate) fn list(&self) -> Vec<ThreadRecord> {
-        lock(&self.records)
+        self.records
+            .locked()
             .iter()
             .flatten()
             .map(|listed| listed.record.clone())
@@ -592,7 +595,8 @@ impl ThreadRegistry {
     /// The threads listed, each with its place in the list — the place a refusal of class
     /// names (`task.thread.class_refused`) — and what opened it.
     pub(crate) fn list_with_places(&self) -> Vec<(usize, ThreadRecord, Opened)> {
-        lock(&self.records)
+        self.records
+            .locked()
             .iter()
             .enumerate()
             .filter_map(|(place, listed)| {
@@ -605,7 +609,9 @@ impl ThreadRegistry {
 
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
-        let count = lock(&self.records)
+        let count = self
+            .records
+            .locked()
             .iter()
             .flatten()
             .filter(|listed| test(&listed.record))
@@ -913,7 +919,7 @@ pub(crate) fn spawn_dedicated_for(
     if shared.stopping.load(Ordering::Acquire) {
         return Err(TaskError::Stopping);
     }
-    let rules = *lock(&shared.creation);
+    let rules = *shared.creation.locked();
     // The setting of its own role, never that of another (amendment 26 point 10).
     let role = spec.role.index();
     let class = dedicated_class(

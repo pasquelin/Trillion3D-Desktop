@@ -4,6 +4,7 @@
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, LoadLimit, MAIN_OUTPUT};
@@ -13,7 +14,7 @@ use t3dd_tasks::TaskFault;
 
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
-    image_graph, images_made, locked, main_service, within,
+    image_graph, images_made, main_service, within,
 };
 
 #[test]
@@ -32,7 +33,7 @@ fn two_output_stages_keep_their_rates() {
         let graph = image_graph(&rig.scheduler, &wall_images);
         let wall = rig.add_stage(name_key("wall"), TestStage::new(graph, 24, start));
         for (output, name) in [(main, "main"), (wall, "wall")] {
-            let copies = locked(&script.settings).output_born(name);
+            let copies = script.settings.locked().output_born(name);
             if let Some(input) = rig.conductor.image_input(output) {
                 input.copies = copies;
             }
@@ -69,13 +70,17 @@ fn two_output_stages_keep_their_rates() {
             "{main_after} images at 120"
         );
         assert!((28..=31).contains(&wall_after), "{wall_after} images at 30");
-        let applied = locked(&wall_images.images)
+        let applied = wall_images
+            .images
+            .locked()
             .iter()
             .find(|image| image.applied > 0)
             .and_then(|image| image.rate_setting.clone());
         assert_eq!(applied, Some(SettingValue::Unsigned(30)));
         assert!(
-            locked(&main_images.images)
+            main_images
+                .images
+                .locked()
                 .iter()
                 .all(|image| image.applied == 0)
         );
@@ -94,7 +99,7 @@ fn output_settings_apply_at_image_start() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(main) {
             input.copies = copies;
         }
@@ -120,7 +125,7 @@ fn output_settings_apply_at_image_start() {
         assert!(followed, "an image applied the version");
         // The first image after the version applied it before anything else: its root node
         // read the new value.
-        let seen = locked(&images.images).clone();
+        let seen = images.images.locked().clone();
         let first = seen.iter().position(|image| image.applied > 0);
         let Some(first) = first else {
             panic!("an image applied the version: {seen:?}");
@@ -193,7 +198,7 @@ fn resting_stage_draws_to_apply_its_settings() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let main = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(main) {
             input.copies = copies;
         }
@@ -201,14 +206,14 @@ fn resting_stage_draws_to_apply_its_settings() {
         for step in 0..5 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert!(locked(&images.images).is_empty());
+        assert!(images.images.locked().is_empty());
         // A setting of its scope arrives: one image, which applies it.
         script.write("trial.output.rate", 50);
         rig.ask_service(track);
         for step in 5..10 {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        let seen = locked(&images.images).clone();
+        let seen = images.images.locked().clone();
         assert_eq!(seen.len(), 1, "{seen:?}");
         assert_eq!(seen[0].applied, 1);
         assert_eq!(seen[0].rate_setting, Some(SettingValue::Unsigned(50)));

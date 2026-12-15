@@ -966,7 +966,7 @@ refuser aussi.
 
 Ce sont les mêmes réglages que `dev.bench.*` de l'outillage (`SETTINGS` : la variable et la
 clé de chacun), avec les mêmes défauts ; la série de `xtask` les reçoit par ses options
-(`--load-limit-percent`, `--wait-limit-seconds`…, `docs/manual/workspace-tools.md`), sauf
+(`--load-limit-percent`, `--wait-limit-seconds`…, `docs/help/en/tools/workspace-tools.md`), sauf
 la pause, qu'elle ne fait pas : aucun build ne précède son attente. L'attente et la pause
 reprennent les défauts du script de P0, retiré. Pour mesurer tout de suite sur une machine
 chargée : `T3DD_BENCH_ALLOW_COMPILERS=1 T3DD_BENCH_WAIT_LIMIT_SECONDS=0` ; le résultat dit

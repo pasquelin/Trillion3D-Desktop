@@ -9,12 +9,13 @@ mod l2_common;
 mod poll;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
 
 use attach_answer::AttachAnswer;
 use journal_lines::journal_lines;
 use l2_common::{one_level, quiet_config, until, within};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_command::{JobPriority, JobStep};
 use t3dd_tasks::test_support::DOES_NOTHING;
@@ -33,9 +34,7 @@ static STOPS_WITHOUT_WAIT: Mutex<()> = Mutex::new(());
 
 /// Holds the stops without a wait to this test alone.
 fn alone() -> MutexGuard<'static, ()> {
-    STOPS_WITHOUT_WAIT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    STOPS_WITHOUT_WAIT.locked()
 }
 
 /// What `cell` noted so far.

@@ -8,10 +8,11 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::test_support::{KeptRuns, exclusive_node};
 use t3dd_tasks::{
@@ -164,7 +165,7 @@ fn steps(runs: u32) -> u64 {
 /// Runs `body` on a thread of its own, its turn taken, and fails if it does not end within
 /// `TEST_RUN_LIMIT`.
 fn in_turn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = TURN.locked();
     t3dd_base::test_support::within_limit(body)
 }
 
