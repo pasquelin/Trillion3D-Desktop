@@ -2539,3 +2539,26 @@ fn a_set_that_gathers_its_markers_makes_them_public_and_its_functions_stay() -> 
     lacks(&code, "pub enum StepCommand")?;
     lacks(&code, "mod markers")
 }
+
+#[test]
+fn a_set_that_gathers_its_markers_without_a_command_is_refused() -> Result<(), String> {
+    let refused = written(
+        quote!(module = "demo", markers),
+        quote! {
+            mod commands {
+                /// The simulation stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type SimStepped;
+            }
+        },
+    );
+    match refused {
+        Err(refusal) => holds(
+            &refusal,
+            "`markers` gathers the markers of the commands of the set, and it has none",
+        ),
+        Ok(code) => Err(format!(
+            "a set with `markers` and no command is written: {code}"
+        )),
+    }
+}

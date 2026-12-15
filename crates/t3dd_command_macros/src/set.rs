@@ -610,6 +610,15 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
             );
         }
     }
+    if let Some(span) = set.as_ref().and_then(|set| set.markers)
+        && commands.is_empty()
+    {
+        refusals.at(
+            span,
+            "`markers` gathers the markers of the commands of the set, and it has none: remove \
+             the key, or declare a command",
+        );
+    }
     let mut read_topics = Vec::with_capacity(topics.len());
     for (rank, attr) in &topics {
         let Some(Item::Type(alias)) = kept.get(*rank) else {
@@ -2118,7 +2127,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 .to_owned(),
         ),
     };
-    if set.markers.is_some() && !markers.is_empty() {
+    if set.markers.is_some() {
         written.extend(quote! {
             /// The marker of each command of the set, public: its name (`NAME`) and its
             /// reference (`REF`), which the crate re-exports once (`pub use …::markers::*`).
