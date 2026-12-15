@@ -50,7 +50,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
 | [amendements-002-042.md](commandes/amendements-002-042.md) | 612 | amendements 2-42 |
 | [amendements-043-086.md](commandes/amendements-043-086.md) | 640 | amendements 43-52, 55-67, 69, 71-76, 78-86 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 578 | amendements 87-96, 98-103 |
+| [amendements-087-103.md](commandes/amendements-087-103.md) | 613 | amendements 87-103 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -561,7 +561,7 @@ Les amendements sont rangés par tranches (texte intact) :
 |---|---|---|
 | [amendements-002-042.md](commandes/amendements-002-042.md) | 2-42 | 612 |
 | [amendements-043-086.md](commandes/amendements-043-086.md) | 43-52, 55-67, 69, 71-76, 78-86 | 640 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 87-96, 98-103 | 578 |
+| [amendements-087-103.md](commandes/amendements-087-103.md) | 87-103 | 613 |
 
 ## 16. Validation
 

@@ -26,6 +26,11 @@ serde_json = { workspace = true }
 # The foundation for the facts of the host, the error codes and the messages the registry
 # takes, which are its types.
 t3dd_command = { path = "../crates/t3dd_command" }
+# The search of a program in the path of the system, on every system, and, under Unix, the wait
+# for the end of a timed build without taking it back, its number its own while the stop signals
+# it: both written once in `t3dd_process_transport`; without its option `provider`, nothing more
+# (docs/design/core.md, amendment 74, point 13, and amendment 90, point 11).
+t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false }
 t3dd_base = { path = "../crates/t3dd_base" }
 # The names of the format of a project, each written once by the tooling of a game project: the
 # features of development and of test, the ignore file of git
@@ -67,12 +72,8 @@ conformity-check = { path = "../tools/conformity" }
 
 # The signals that freeze and end the tree of a timed build past its limit, through the safe
 # interface of `rustix`, a key of the workspace (docs/design/workspace.md, amendments 42 and 43).
-# The wait for the end of that build without taking it back, its number its own while the stop
-# signals it, is the one of the repository, written once in `t3dd_process_transport`; without its
-# option `provider`, the wait alone (docs/design/core.md, amendment 74, point 13).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
-t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false }
 
 [dev-dependencies]
 # The aids of the tests of the machine side: a list of the processes written by a test

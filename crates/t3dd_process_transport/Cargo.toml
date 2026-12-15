@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_process_transport"
-description = "The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; and the wait without reaping that the tooling shares."
+description = "The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; the one-shot launches of a program; the wait without reaping and the search of a program in the path that the tooling shares."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,23 +17,47 @@ design = "docs/design/core.md"
 kind = "tool"
 # t3dd_command is public: the transport implements its `ProviderTransport`, and the one way to
 # make a provider served by it gives a `ProviderDecl` from a `ServiceWaker` (amendment 74,
-# point 4). Without the option `provider`, no dependency is public.
-public-deps = ["t3dd_command"]
+# point 4). `t3dd_base` is public under the option `runs`: `ToolRunId` is a handle of its own over
+# a raw handle of the foundation (amendment 90, point 8). Without an option, no dependency is
+# public.
+public-deps = ["t3dd_base", "t3dd_command"]
 
 [features]
 # The transport itself (amendment 74, point 3): the launch, the tree, the reading of the error
-# stream and the surface of point 4. Without it, the wait without reaping alone, which `xtask`
-# takes: neither the federation of `t3dd_command` nor, under Windows, `process-wrap`.
+# stream and the surface of point 4. Without an option, the wait without reaping (Unix) and the
+# search of a program in the path alone, which `xtask` takes: neither the federation of
+# `t3dd_command` nor, under Windows, `process-wrap`.
 default = ["provider"]
-provider = ["dep:t3dd_base", "dep:t3dd_command", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
+provider = ["dep:t3dd_base", "dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
+# The one-shot launches of a program, `ToolRuns` (amendment 90, point 8): over the same tree and
+# wait as the transport; one thread for every end: `pidfd` and `epoll` under Linux, `SIGCHLD`
+# through a pair of sockets and `poll` under the other Unix systems, a runtime of `tokio` on one
+# thread under Windows (`tokio` and its option `process`, `process-wrap` and its option `tokio1`,
+# under Windows only). Without `runs`, `tokio` is never taken.
+runs = [
+    "dep:t3dd_base",
+    "dep:t3dd_command",
+    "dep:t3dd_journal",
+    "dep:process-wrap",
+    "dep:signal-hook",
+    "dep:t3dd_unix_signal_disposition",
+    "rustix/event",
+    "dep:tokio",
+    "tokio?/process",
+    "process-wrap?/tokio1",
+]
 
 [dependencies]
 # The one taking of a lock through poison (`t3dd_base::sync`, core.md amendment 94), for the locks of
-# the transport, under the option `provider`: the federation of `t3dd_command` takes the crate already.
+# the transport (option `provider`) and of the one-shot launches; and the handle of a launch,
+# `ToolRunId` (option `runs`).
 t3dd_base = { path = "../t3dd_base", optional = true }
-t3dd_command = { path = "../t3dd_command", features = ["federation"], optional = true }
+# The provider interface, and the wake of a service (`ServiceWaker`), which `runs` takes alone,
+# without the federation.
+t3dd_command = { path = "../t3dd_command", optional = true }
 # The journal says, once per call, a line of the error stream longer than the longest event line,
-# and, under Windows, a reading thread left (amendment 74, points 6 and 8).
+# and, under Windows, a reading thread left (amendment 74, points 6 and 8); and, once, the
+# one-shot launches that fall back to a thread per launch (amendment 90, point 8 (f)).
 t3dd_journal = { path = "../t3dd_journal", optional = true }
 
 # The group of a child, its last signal and the wait without reaping (`process`), the wait of the
@@ -42,10 +66,22 @@ t3dd_journal = { path = "../t3dd_journal", optional = true }
 # no crate more, under the option `provider`).
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"] }
+# The end of a child of a one-shot launch, read by `SIGCHLD` outside Linux: only
+# `low_level::pipe`, a handler that writes one byte on a pair of sockets (option `runs`; the key
+# of the workspace keeps its option `iterator`).
+signal-hook = { workspace = true, optional = true }
+# Whether the launcher ignores `SIGCHLD`, read before a handler is put on it: a child ignored would
+# be reaped by the system (option `runs`).
+t3dd_unix_signal_disposition = { path = "../t3dd_unix_signal_disposition", optional = true }
 
-# The job object that stops the whole tree of a call (amendment 74, point 15).
+# The job object that stops the whole tree of a call (amendment 74, point 15), and of a one-shot
+# launch through its options `tokio1` (option `runs`).
 [target.'cfg(windows)'.dependencies]
 process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-drop"], optional = true }
+# The one thread that waits for every end of the one-shot launches: a runtime on one thread, the
+# end of a leader awaited by the wait of the pool of threads of the system (option `runs`, with
+# its option `process`).
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
 # A real registry, its answers read by `KeptAnswers` (amendment 74, point 16).

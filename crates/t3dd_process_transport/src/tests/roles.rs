@@ -53,6 +53,10 @@ const FLOOD_ERR_BYTES: usize = 1 << 20;
 /// Fixed (test): the event lines the role `measure` writes once the test opened its window.
 pub(crate) const MEASURED_LINES: u64 = 64;
 
+/// Fixed (test): the variable the role `env` writes in `<name>.env`, given to the child of a
+/// one-shot launch alone.
+pub(crate) const TRIAL_VARIABLE: &str = "T3DD_TRIAL_RUN_VARIABLE";
+
 /// The catalogue of the provider of the tests: `dev.trial.run`, a command that writes.
 const CATALOGUE_COMMANDS: &str = r#"[{"name":"dev.trial.run","title":"dev.trial.run","summary":"dev.trial.run plays a role of the tests","effect":"persist","phase":"background","scope":"global","module":null,"undo":"none","idempotent":false,"connection_state":false,"admin":false,"alloc_free":false,"play":"none","requires":[],"errors":[],"examples":[{"args":{"role":"envelope","dir":"00"},"result":null}],"since":1,"input_schema":{"type":"object","properties":{"role":{"type":"string","description":"the role"},"dir":{"type":"string","description":"the folder of the trial"},"name":{"type":"string","description":"the name of the process"}}},"result_schema":{"type":"object"},"hints":{"readOnlyHint":false}}]"#;
 
@@ -201,6 +205,10 @@ fn play(words: &[String]) -> i32 {
             written(&envelope())
         }
         "hold" => hold(&dir, name),
+        "env" => fs::write(
+            dir.join(format!("{name}.env")),
+            std::env::var(TRIAL_VARIABLE).unwrap_or_default(),
+        ),
         "flood_hold" => {
             let _lock = mark(&dir, name);
             let line = b"dev.trial.flooding a line of a holder outside the tree\n";

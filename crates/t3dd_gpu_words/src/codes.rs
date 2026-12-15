@@ -180,13 +180,35 @@ t3dd_base::error_codes! {
     /// the module, start its watcher (`GpuDevice::start_watch_on`); for the device of the
     /// module, ask again once `module_device` gives another device.
     pub DEVICE_UNWATCHED = "gpu.device_unwatched";
+    /// Bytes or a table of shaders outside their seal: a signature that does not verify under
+    /// the key of the build (or no key in the build), a table of another form, an artifact whose
+    /// bytes are not those its table names, or a proof of another realization. Nothing reached
+    /// the driver. What to do: seal the shaders again with the key of the build.
+    pub ARTIFACT_UNSEALED = "gpu.artifact_unsealed";
+    /// An artifact of shaders needs what the device does not carry, or carries without having
+    /// turned it on at its opening; the refusal names each. Nothing reached the driver. What to
+    /// do: build the artifact without the capability named, run on a device that carries it, or,
+    /// for one only turned off, force it (`gpu.path.force`) and open the device again.
+    pub ARTIFACT_NEEDS_UNSUPPORTED = "gpu.artifact_needs_unsupported";
+    /// A stencil, or more than one sample per pixel, asked of a realization that makes neither
+    /// yet; refused before any native call. What to do: draw without a stencil and with one
+    /// sample per pixel until the realization makes them.
+    pub STENCIL_OR_SAMPLES_UNSUPPORTED = "gpu.stencil_or_samples_unsupported";
+    /// A pipeline recorded while it is not ready: its creation still runs, or failed. Nothing
+    /// was recorded and nothing waits. What to do: skip the draw, or bind its fallback
+    /// (`pipeline_fallbacks`); read its state (`gpu.pipeline.list`).
+    pub PIPELINE_NOT_READY = "gpu.pipeline_not_ready";
+    /// A pipeline that writes more targets of color than the device carries; refused before any
+    /// native call. What to do: write at most the targets the refusal names, or split the pass.
+    pub TARGETS_BEYOND_LIMIT = "gpu.targets_beyond_limit";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
 // their own list `BRIDGE_CODES`, outside `ALL` and `LIST`, so that the registry of the codes of
 // the layer stays the one its design declares (`docs/design/gpu.md` amendment 68 line 4). The
 // realization turns each into a refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into
-// the list above, with what to do, when they declare them.
+// the list above, with what to do, when they declare them (`gpu-L6` moved those of the seal and of
+// the stencil, which the reference backend gives too).
 t3dd_base::error_codes! {
     list BRIDGE_CODES;
     /// The process opened as many devices as a device tag of a boundary can tell apart. What to
@@ -220,15 +242,6 @@ t3dd_base::error_codes! {
     /// The table of the records of the check of the declared accesses is full. What to do: raise
     /// `gpu.validate.access_memory_permille`, the share of the memory budget given to the records.
     pub ACCESS_RECORDS_FULL = "gpu.access_records_full";
-    /// Bytes or a table of shaders outside their seal. What to do: seal the shaders again with
-    /// the key of the build.
-    pub ARTIFACT_UNSEALED = "gpu.artifact_unsealed";
-    /// An artifact of shaders needs what the device does not carry. What to do: build the
-    /// artifact without the capability named, or run on a device that carries it.
-    pub ARTIFACT_NEEDS_UNSUPPORTED = "gpu.artifact_needs_unsupported";
-    /// A stencil, or more than one sample per pixel, asked of a boundary that makes neither yet.
-    /// What to do: draw without a stencil and with one sample per pixel.
-    pub STENCIL_OR_SAMPLES_UNSUPPORTED = "gpu.stencil_or_samples_unsupported";
 }
 
 #[cfg(test)]
@@ -312,6 +325,11 @@ mod tests {
             "gpu.surface.link_ended",
             "gpu.surface.link_out_of_bounds",
             "gpu.device_unwatched",
+            "gpu.artifact_unsealed",
+            "gpu.artifact_needs_unsupported",
+            "gpu.stencil_or_samples_unsupported",
+            "gpu.pipeline_not_ready",
+            "gpu.targets_beyond_limit",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [
@@ -325,9 +343,6 @@ mod tests {
             "gpu.cut_missing",
             "gpu.access_undeclared",
             "gpu.access_records_full",
-            "gpu.artifact_unsealed",
-            "gpu.artifact_needs_unsupported",
-            "gpu.stencil_or_samples_unsupported",
         ];
         assert_eq!(texts(BRIDGE_CODES.codes), bridge);
     }

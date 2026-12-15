@@ -42,7 +42,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md) | 606 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md) | 82 | 14. Découpage en lots |
 | [amendements-002-051.md](reglages/amendements-002-051.md) | 649 | amendements 2-40, 42-51 |
-| [amendements-052-063.md](reglages/amendements-052-063.md) | 532 | amendements 52-63 |
+| [amendements-052-064.md](reglages/amendements-052-064.md) | 544 | amendements 52-64 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -511,7 +511,7 @@ Les amendements sont rangés par tranches (texte intact) :
 | Fichier | Amendements | Lignes |
 |---|---|---|
 | [amendements-002-051.md](reglages/amendements-002-051.md) | 2-40, 42-51 | 649 |
-| [amendements-052-063.md](reglages/amendements-052-063.md) | 52-63 | 532 |
+| [amendements-052-064.md](reglages/amendements-052-064.md) | 52-64 | 544 |
 
 ## 16. Validation
 

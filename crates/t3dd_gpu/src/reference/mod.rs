@@ -9,8 +9,10 @@
 mod execute;
 mod memory;
 mod open;
+mod pipeline;
 mod readback;
 mod retire;
+pub(crate) mod seal;
 mod surface;
 
 #[cfg(test)]
@@ -168,6 +170,10 @@ pub fn simulated_profile(
             texture_to_buffer_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             buffer_to_texture_align_bytes: SIMULATED_TEXEL_COPY_STEP,
             copy_row_pitch_align_bytes: SIMULATED_TEXEL_COPY_STEP,
+            // The most targets a description holds: the reference keeps no target of its own.
+            color_targets: crate::pipeline::desc::TARGET_SHAPE_COLORS_U32,
+            // It encodes no state at a draw: a test that folds gives its own.
+            dynamic_states: crate::pipeline::key::DynamicStates::NONE,
         },
     }
 }

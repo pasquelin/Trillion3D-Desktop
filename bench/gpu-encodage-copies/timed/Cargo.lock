@@ -1579,6 +1579,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -1607,6 +1608,7 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -1634,6 +1636,7 @@ name = "t3dd_gpu"
 version = "0.0.0"
 dependencies = [
  "atomic_refcell",
+ "ed25519-compact",
  "png",
  "raw-window-handle",
  "t3dd_alloc",
@@ -1650,6 +1653,7 @@ dependencies = [
  "t3dd_settings",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_user_folders",
 ]
 
 [[package]]
@@ -1680,6 +1684,14 @@ dependencies = [
  "t3dd_alloc",
  "t3dd_base",
  "t3dd_collections",
+]
+
+[[package]]
+name = "t3dd_macro_support"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1760,6 +1772,7 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "t3dd_base",
+ "t3dd_macro_support",
 ]
 
 [[package]]
@@ -1787,6 +1800,7 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "t3dd_macro_support",
 ]
 
 [[package]]
