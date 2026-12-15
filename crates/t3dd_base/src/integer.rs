@@ -55,7 +55,7 @@ macro_rules! narrowing {
             /// When `value` does not fit; in a constant, the compilation stops there. Never cut
             /// in silence.
             $name, $from => $to,
-            value => panic!("a value narrowed exactly fits the narrower width")
+            panic!("a value narrowed exactly fits the narrower width")
         );
     };
     (saturated $(#[$doc:meta])* $name:ident, $from:ty => $to:ty) => {
@@ -63,20 +63,20 @@ macro_rules! narrowing {
             @function
             $(#[$doc])*
             $name, $from => $to,
-            value => <$to>::MAX
+            <$to>::MAX
         );
     };
-    (@function $(#[$doc:meta])* $name:ident, $from:ty => $to:ty, $value:ident => $past:expr) => {
+    (@function $(#[$doc:meta])* $name:ident, $from:ty => $to:ty, $past:expr) => {
         $(#[$doc])*
         #[must_use]
         #[inline]
-        pub const fn $name($value: $from) -> $to {
+        pub const fn $name(value: $from) -> $to {
             // Widening cast: exact; compared in the wider width first.
-            if $value > <$to>::MAX as $from {
+            if value > <$to>::MAX as $from {
                 $past
             } else {
                 // Checked above: the cast is exact.
-                $value as $to
+                value as $to
             }
         }
     };
