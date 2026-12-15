@@ -32,7 +32,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](editeur/09-01-9-surface-de-commande.md) | 171 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](editeur/13-01-13-ecarts-risques-questions-ouvertes.md) | 124 | 13. Écarts, risques, questions ouvertes … 13.5 Ce que ce design demande aux autres designs |
 | [14-01-14-decoupage-en-lots.md](editeur/14-01-14-decoupage-en-lots.md) | 133 | 14. Découpage en lots … 14.2 Ensuite, un pas à la fois |
-| [amendements/README.md](editeur/amendements/README.md) | 1453 | amendements 1-14, 15-19, 20-25 : un fichier par amendement, une ligne chacun dans cet index (27 fichiers) |
+| [amendements/README.md](editeur/amendements/README.md) | 1485 | amendements 1-14, 15-19, 20-25, 26 (brouillon) : un fichier par amendement, une ligne chacun dans cet index (28 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -507,6 +507,7 @@ l'horloge d'un fil derrière une interface sûre ; amendement 10).
 | zones de profilage (règle 07) | la couche, la vue, chaque bande, la copie, la présentation | `t3dd_profiling` (pas 1) ; une capture du profileur publiée avec la mesure de cadence | chaque zone présente ; éteintes, aucun coût (essai d'allocation inchangé) |
 | coût de l'éditeur sur la vue (DEC-039) | la même scène, rendue seule puis dans l'éditeur | `bench/editeur-vue-3d` (pas 10) | écart dans le bruit |
 | C-2 zéro allocation | les essais d'allocation existants : `the_view_is_drawn_again_with_no_allocation`, `text_icons_and_controls_already_drawn_draw_again_without_allocating`, `the_composed_components_draw_again_without_allocating`, `a_thousand_readouts_that_change_draw_without_allocating`, `rows_taken_around_a_hole_leave_it_and_allocate_nothing` et les vingt autres ; au pas 1b, l'essai neuf `a_camera_drag_allocates_nothing_per_image` (un geste continu ne rend plus d'allocation par image, ni par le registre ni par le journal) | essais de `t3dd_controls` et `t3dd_editor` | 0 |
+| la grille du sol sans bruit (amendement 26, brouillon) | le bruit des lignes du sol dans l'espace (contre la grille rendue quatre fois plus fine) et dans le temps (la caméra qui avance d'un huitième de pixel), par bande de distance ; la teinte allumée ; le sol teinté redessiné sans allocation ; le coût du sol et de son fond en plein écran | essais `the_lines_of_the_floor_have_little_noise_in_space_at_every_distance`, `the_lines_of_the_floor_flicker_little_as_the_camera_walks`, `the_tint_of_the_faded_lines_stays_within_its_inks_and_keeps_the_light_of_the_floor`, `the_tinted_floor_is_drawn_again_with_no_allocation` ; mesure ignorée `the_floor_of_a_full_screen_costs_a_few_milliseconds_on_one_thread`, au calme | les bornes de l'amendement 26, point 5 ; 0 allocation ; le coût, à mesurer au calme avant la fusion |
 | C-8 couverture de commande | chaque bouton, menu, raccourci, geste relié à une commande ; chaque commande atteinte par le terminal, MCP et UTCP | essai neuf `every_gesture_of_the_self_test_is_a_command_in_the_calls_log` et la garde des données gardées (pas 2) ; parité (pas 3) | 100 % |
 | C-9 couverture des réglages | chaque valeur de l'éditeur déclarée | `hardcoded` et `settings-coverage`, verts dès E1 (composants) et E2 (éditeur) ; la disposition au pas 5 | 100 %, les constantes du tableau du §9 seules exceptées |
 | C-1 build incrémental | une ligne changée dans un panneau, puis dans un composant | `bench/temps-de-build` étendu (lot d'entrée) | publié ; le panneau ne recompile pas `t3dd_controls` |
@@ -549,7 +550,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](editeur/amendements/README.md) | 1-14, 15-19, 20-25 | 1453 |
+| [amendements/README.md](editeur/amendements/README.md) | 1-14, 15-19, 20-25, 26 (brouillon) | 1485 |
 
 ## 16. Validation
 

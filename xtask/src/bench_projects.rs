@@ -33,6 +33,7 @@ use syn::visit::{self, Visit};
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
 use crate::process::{self, say};
+use crate::words::{LOCK_FILE, action};
 use crate::workspace::MANIFEST;
 
 /// The library of the machine side, a folder of [`BENCH_FOLDER`]: a member of the workspace,
@@ -51,9 +52,6 @@ const DENY_CONFIGURATION: &str = "deny.toml";
 pub const LINT_MISSING: &str = "bench-lint-missing";
 /// The kind of the refusal of a project whose lints are less strict than the workspace's.
 pub const LINT_WEAKER: &str = "bench-lint-weaker";
-
-/// The lock file of a project, beside its manifest.
-const LOCK_FILE: &str = "Cargo.lock";
 
 /// Fixed (format): what Cargo says when `--locked` stops it from writing a lock that no longer
 /// matches the manifests (`cannot update the lock file … because --locked was passed to prevent
@@ -897,8 +895,12 @@ fn member_folders(folder: &Path, manifest: &Document) -> Result<Vec<PathBuf>> {
         match listed.parent() {
             Some(parent) if listed.file_name().is_some_and(|name| name == "*") => {
                 let place = folder.join(parent);
-                for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
-                    let path = entry.map_err(Error::io("read directory", &place))?.path();
+                for entry in
+                    fs::read_dir(&place).map_err(Error::io(action::READ_DIRECTORY, &place))?
+                {
+                    let path = entry
+                        .map_err(Error::io(action::READ_DIRECTORY, &place))?
+                        .path();
                     if path.join(MANIFEST).is_file() {
                         members.push(path);
                     }
@@ -953,11 +955,11 @@ fn manifest_folders(root: &Path) -> Result<Vec<PathBuf>> {
     let mut pending = vec![PathBuf::from(BENCH_FOLDER)];
     while let Some(folder) = pending.pop() {
         let place = root.join(&folder);
-        for entry in fs::read_dir(&place).map_err(Error::io("read directory", &place))? {
-            let entry = entry.map_err(Error::io("read directory", &place))?;
+        for entry in fs::read_dir(&place).map_err(Error::io(action::READ_DIRECTORY, &place))? {
+            let entry = entry.map_err(Error::io(action::READ_DIRECTORY, &place))?;
             let kind = entry
                 .file_type()
-                .map_err(Error::io("inspect", entry.path()))?;
+                .map_err(Error::io(action::INSPECT, entry.path()))?;
             let name = entry.file_name();
             if kind.is_dir() && !holds_no_project(&folder.join(&name)) {
                 pending.push(folder.join(&name));
@@ -993,7 +995,7 @@ pub(crate) fn plain_relative(root: &Path, path: &Path) -> Option<PathBuf> {
 }
 
 fn read(file: &Path) -> Result<String> {
-    fs::read_to_string(file).map_err(Error::io("read", file))
+    fs::read_to_string(file).map_err(Error::io(action::READ, file))
 }
 
 /// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in
@@ -1222,14 +1224,14 @@ mod tests {
         );
         for broken in ["a_first.rs", "z_last.rs"] {
             fs::write(tiny.join("src").join(broken), [0xff_u8, 0xfe])
-                .map_err(Error::io("write", tiny.join("src").join(broken)))?;
+                .map_err(Error::io(action::WRITE, tiny.join("src").join(broken)))?;
             assert!(
                 launch_refusal(Path::new("bench/tiny"), &tiny)
                     .is_some_and(|refusal| refusal.starts_with("sources:")),
                 "{broken}"
             );
             fs::remove_file(tiny.join("src").join(broken))
-                .map_err(Error::io("remove", tiny.join("src").join(broken)))?;
+                .map_err(Error::io(action::REMOVE, tiny.join("src").join(broken)))?;
         }
         // Nor does a source that does not read as Rust.
         root.write("bench/tiny/src/half.rs", "fn half( {");
@@ -1240,8 +1242,8 @@ mod tests {
         // A folder of the sources that does not list: refused too.
         let sealed = tiny.join("src").join("sealed");
         fs::remove_file(tiny.join("src/half.rs"))
-            .map_err(Error::io("remove", tiny.join("src/half.rs")))?;
-        fs::create_dir(&sealed).map_err(Error::io("create directory", &sealed))?;
+            .map_err(Error::io(action::REMOVE, tiny.join("src/half.rs")))?;
+        fs::create_dir(&sealed).map_err(Error::io(action::CREATE_DIRECTORY, &sealed))?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -1249,7 +1251,7 @@ mod tests {
                 .map_err(Error::io("seal", &sealed))?;
             let refused = launch_refusal(Path::new("bench/tiny"), &tiny);
             fs::set_permissions(&sealed, fs::Permissions::from_mode(0o755))
-                .map_err(Error::io("open", &sealed))?;
+                .map_err(Error::io(action::OPEN, &sealed))?;
             assert!(
                 refused.is_some_and(|refusal| refusal.starts_with("sources:")),
                 "a folder that does not list"

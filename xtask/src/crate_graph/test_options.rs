@@ -14,6 +14,7 @@ use std::path::{Component, Path};
 use conformity_check::layout::RUST_EXTENSION;
 
 use crate::error::{Error, Result};
+use crate::words::{TABLE_COLUMN_SEPARATOR, TABLE_COMMENT, action};
 
 use crate::workspace::DependencyKind;
 
@@ -25,12 +26,6 @@ use super::violation::Violation;
 
 /// The list, relative to the root of the workspace.
 pub const TEST_OPTION_LIST: &str = "tools/hors-livre.tsv";
-
-/// What starts a comment line of the list.
-const COMMENT: char = '#';
-
-/// What separates the columns of a line.
-const COLUMN_SEPARATOR: char = '\t';
 
 /// Fixed (format): the columns of a line: its kind, its name, its reason.
 const COLUMNS: usize = 3;
@@ -111,7 +106,7 @@ impl TestOptionList {
     /// options of the tests but `test-support` could not be told.
     pub fn read(root: &Path) -> Result<Self> {
         let path = root.join(TEST_OPTION_LIST);
-        let text = fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+        let text = fs::read_to_string(&path).map_err(Error::io(action::READ, &path))?;
         Self::parse(&text, &path)
     }
 
@@ -120,11 +115,11 @@ impl TestOptionList {
     pub fn parse(text: &str, path: &Path) -> Result<Self> {
         let mut list = Self::default();
         for (index, line) in text.lines().enumerate() {
-            if line.trim().is_empty() || line.starts_with(COMMENT) {
+            if line.trim().is_empty() || line.starts_with(TABLE_COMMENT) {
                 continue;
             }
             let error = declaration(path, index);
-            let columns: Vec<&str> = line.split(COLUMN_SEPARATOR).map(str::trim).collect();
+            let columns: Vec<&str> = line.split(TABLE_COLUMN_SEPARATOR).map(str::trim).collect();
             let [kind, name, reason] = columns[..] else {
                 return Err(error(format!(
                     "{COLUMNS} columns separated by tabs are expected: kind, name, reason"

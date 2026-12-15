@@ -3,51 +3,32 @@
 //! socket. Every call goes through a safe interface — `nix` on the systems of Unix, `socket2`
 //! on Windows —; nothing here is `unsafe`.
 
-/// The user of the peer of a socket of the Unix domain, as the system says it; `None` when the
-/// system cannot say, which refuses the peer.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-pub(crate) fn peer_user(socket: &impl std::os::fd::AsFd) -> Option<u32> {
-    nix::unistd::getpeereid(socket)
-        .ok()
-        .map(|(uid, _gid)| uid.as_raw())
-}
-
-/// The user of the peer of a socket of the Unix domain, as the system says it (`SO_PEERCRED`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn peer_user(socket: &impl std::os::fd::AsFd) -> Option<u32> {
-    nix::sys::socket::getsockopt(socket, nix::sys::socket::sockopt::PeerCredentials)
-        .ok()
-        .map(|credentials| credentials.uid())
-}
-
-/// The user of the peer: no system of Unix outside those above says it through `nix`; the peer
-/// is refused.
-#[cfg(all(
-    unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "visionos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly",
-        target_os = "linux",
-        target_os = "android"
-    ))
-))]
-pub(crate) fn peer_user(_socket: &impl std::os::fd::AsFd) -> Option<u32> {
-    None
+for_systems! {
+    peer_by_id {
+        /// The user of the peer of a socket of the Unix domain, as the system says it; `None`
+        /// when the system cannot say, which refuses the peer.
+        pub(crate) fn peer_user(socket: &impl std::os::fd::AsFd) -> Option<u32> {
+            nix::unistd::getpeereid(socket)
+                .ok()
+                .map(|(uid, _gid)| uid.as_raw())
+        }
+    }
+    linux {
+        /// The user of the peer of a socket of the Unix domain, as the system says it
+        /// (`SO_PEERCRED`).
+        pub(crate) fn peer_user(socket: &impl std::os::fd::AsFd) -> Option<u32> {
+            nix::sys::socket::getsockopt(socket, nix::sys::socket::sockopt::PeerCredentials)
+                .ok()
+                .map(|credentials| credentials.uid())
+        }
+    }
+    peer_unsaid {
+        /// The user of the peer: no system of Unix outside those above says it through `nix`;
+        /// the peer is refused.
+        pub(crate) fn peer_user(_socket: &impl std::os::fd::AsFd) -> Option<u32> {
+            None
+        }
+    }
 }
 
 /// The user this process runs as.
@@ -66,80 +47,60 @@ pub(crate) struct BufferCeilings {
     pub(crate) receive: Option<u64>,
 }
 
-/// A whole number the system writes as text, as `/proc` and the kernel keys give it.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-fn whole_number(text: &str) -> Option<u64> {
-    text.trim().parse().ok()
-}
-
-/// Fixed (standard): where Linux says the most a socket may ask for sending, and for receiving
-/// (`socket(7)`).
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const LINUX_CEILINGS: (&str, &str) = ("/proc/sys/net/core/wmem_max", "/proc/sys/net/core/rmem_max");
-
-/// The ceilings of the buffers, read from the system: `net.core.wmem_max` and `rmem_max`.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-pub(crate) fn buffer_ceilings() -> BufferCeilings {
-    let read = |path: &str| {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| whole_number(&text))
-    };
-    BufferCeilings {
-        send: read(LINUX_CEILINGS.0),
-        receive: read(LINUX_CEILINGS.1),
+for_systems! {
+    ceilings_read {
+        /// A whole number the system writes as text, as `/proc` and the kernel keys give it.
+        fn whole_number(text: &str) -> Option<u64> {
+            text.trim().parse().ok()
+        }
     }
-}
+    linux {
+        /// Fixed (standard): where Linux says the most a socket may ask for sending, and for
+        /// receiving (`socket(7)`).
+        const LINUX_CEILINGS: (&str, &str) =
+            ("/proc/sys/net/core/wmem_max", "/proc/sys/net/core/rmem_max");
 
-/// Fixed (standard): the key of the kernel of the systems of Apple that says the most a socket
-/// may ask, for sending and for receiving alike.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-const APPLE_CEILING_KEY: &str = "kern.ipc.maxsockbuf";
-
-/// The ceilings of the buffers, read from the key of the kernel `kern.ipc.maxsockbuf`.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-))]
-pub(crate) fn buffer_ceilings() -> BufferCeilings {
-    use sysctl::Sysctl as _;
-
-    let most = sysctl::Ctl::new(APPLE_CEILING_KEY)
-        .and_then(|key| key.value_string())
-        .ok()
-        .and_then(|text| whole_number(&text));
-    BufferCeilings {
-        send: most,
-        receive: most,
+        /// The ceilings of the buffers, read from the system: `net.core.wmem_max` and
+        /// `rmem_max`.
+        pub(crate) fn buffer_ceilings() -> BufferCeilings {
+            let read = |path: &str| {
+                std::fs::read_to_string(path)
+                    .ok()
+                    .and_then(|text| whole_number(&text))
+            };
+            BufferCeilings {
+                send: read(LINUX_CEILINGS.0),
+                receive: read(LINUX_CEILINGS.1),
+            }
+        }
     }
-}
+    apple {
+        /// Fixed (standard): the key of the kernel of the systems of Apple that says the most a
+        /// socket may ask, for sending and for receiving alike.
+        const APPLE_CEILING_KEY: &str = "kern.ipc.maxsockbuf";
 
-/// The ceilings of the buffers: none published on this system; a size asked is asked as set,
-/// and a size the system refuses is said in the journal while the connection keeps its own.
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "tvos",
-    target_os = "visionos"
-)))]
-pub(crate) fn buffer_ceilings() -> BufferCeilings {
-    BufferCeilings::default()
+        /// The ceilings of the buffers, read from the key of the kernel `kern.ipc.maxsockbuf`.
+        pub(crate) fn buffer_ceilings() -> BufferCeilings {
+            use sysctl::Sysctl as _;
+
+            let most = sysctl::Ctl::new(APPLE_CEILING_KEY)
+                .and_then(|key| key.value_string())
+                .ok()
+                .and_then(|text| whole_number(&text));
+            BufferCeilings {
+                send: most,
+                receive: most,
+            }
+        }
+    }
+    ceilings_unread {
+        /// The ceilings of the buffers: none published on this system; a size asked is asked as
+        /// set, and a size the system refuses is said in the journal while the connection keeps
+        /// its own.
+        pub(crate) fn buffer_ceilings() -> BufferCeilings {
+            BufferCeilings::default()
+        }
+    }
 }
 
 /// What became of the buffers asked for a connection.
@@ -279,17 +240,7 @@ mod tests {
         // under Linux and Android, where `/proc` lets it be read (Android keeps it from an
         // application; then the size is asked as set).
         let read = buffer_ceilings();
-        let published = if cfg!(any(target_os = "linux", target_os = "android")) {
-            linux_ceilings_readable()
-        } else {
-            cfg!(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "tvos",
-                target_os = "visionos"
-            ))
-        };
-        if published {
+        if ceilings_published() {
             let (Some(send), Some(receive)) = (read.send, read.receive) else {
                 return Err(format!("no ceiling read: {read:?}").into());
             };
@@ -307,17 +258,27 @@ mod tests {
         Ok(())
     }
 
-    /// Whether `/proc` lets the ceilings of Linux be read here.
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    fn linux_ceilings_readable() -> bool {
-        std::fs::read_to_string(LINUX_CEILINGS.0).is_ok()
-            && std::fs::read_to_string(LINUX_CEILINGS.1).is_ok()
-    }
-
-    /// No ceiling of Linux on this system.
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    fn linux_ceilings_readable() -> bool {
-        false
+    for_systems! {
+        linux {
+            /// Whether the system publishes the ceilings here: under Linux and Android, when
+            /// `/proc` lets them be read.
+            fn ceilings_published() -> bool {
+                std::fs::read_to_string(LINUX_CEILINGS.0).is_ok()
+                    && std::fs::read_to_string(LINUX_CEILINGS.1).is_ok()
+            }
+        }
+        apple {
+            /// Whether the system publishes the ceilings here: always, by its key of the kernel.
+            fn ceilings_published() -> bool {
+                true
+            }
+        }
+        ceilings_unread {
+            /// Whether the system publishes the ceilings here: never.
+            fn ceilings_published() -> bool {
+                false
+            }
+        }
     }
 
     #[test]

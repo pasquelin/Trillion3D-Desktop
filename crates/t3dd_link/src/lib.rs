@@ -24,6 +24,10 @@
 //! asks of the scheduler, and nothing is open while the module is off. No `unsafe` here: the
 //! system is reached through `mio` and `nix`, safe interfaces.
 
+// First: the lists of systems the modules after it are written under.
+#[macro_use]
+mod systems;
+
 mod announce;
 mod client;
 mod doorbell;
@@ -54,7 +58,7 @@ pub use settings::{
     CONNECTIONS_MOST, LinkClass, LinkScope, LinkSettings, LocalTransport, MESSAGE_BYTES_LEAST,
     MESSAGE_BYTES_MOST, PATH_BYTES_MOST, SOCKET_BUFFER_LEAST, SOCKET_BUFFER_MOST, TerminalScope,
 };
-pub use token::{NoRandom, SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
+pub use token::{SessionToken, TOKEN_BYTES, TOKEN_TEXT_BYTES};
 
 /// Fixed (format): the name a project takes the module under, as its manifest writes it
 /// (`[package.metadata.t3dd.module]` of `t3dd_link`); its channel of the journal, `CHANNEL`,

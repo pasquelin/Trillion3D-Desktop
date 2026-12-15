@@ -17,6 +17,7 @@ use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
 use crate::provenance::without_home;
+use crate::words::action;
 use crate::workspace::{PROC_MACRO_KIND, Workspace};
 #[cfg(any(windows, test))]
 use bench_runner::EndedProcess;
@@ -211,7 +212,7 @@ impl Builder<'_> {
 
     fn log(&self, step: &str, extension: &str) -> Result<(PathBuf, File)> {
         let path = self.log_path(step, extension);
-        let file = File::create(&path).map_err(Error::io("create", &path))?;
+        let file = File::create(&path).map_err(Error::io(action::CREATE, &path))?;
         Ok((path, file))
     }
 
@@ -310,13 +311,14 @@ impl Builder<'_> {
             .arg(VERBOSE)
             .stdout(Stdio::from(messages));
         self.run(PRIMING_STEP, command, None)?;
-        let text = fs::read_to_string(&messages_path).map_err(Error::io("read", &messages_path))?;
+        let text =
+            fs::read_to_string(&messages_path).map_err(Error::io(action::READ, &messages_path))?;
         let log_path = self.log_path(PRIMING_STEP, LOG_EXTENSION);
-        let log = fs::read_to_string(&log_path).map_err(Error::io("read", &log_path))?;
+        let log = fs::read_to_string(&log_path).map_err(Error::io(action::READ, &log_path))?;
         let units = units_of(&text)?;
         if units.is_empty() {
             return Err(super::unexpected(
-                "priming build",
+                super::PRIMING_BUILD,
                 format!(
                     "it built nothing. The measured command is `{}`",
                     self.command_line(None)?
@@ -831,7 +833,8 @@ pub(super) fn members_of_units(
     snapshot: &Path,
     workspace: &Workspace,
 ) -> Result<Vec<Option<usize>>> {
-    let resolved_snapshot = fs::canonicalize(snapshot).map_err(Error::io("resolve", snapshot))?;
+    let resolved_snapshot =
+        fs::canonicalize(snapshot).map_err(Error::io(action::RESOLVE, snapshot))?;
     // Each member: its index, its manifest relative to the root, and the copy of that
     // manifest as the tool names it and resolved.
     let manifests: Vec<(usize, &Path, PathBuf, PathBuf)> = workspace
@@ -1568,7 +1571,8 @@ mod tests {
                 return Ok(None);
             }
             // In the group of the tool: Ctrl-C, sent to the group, reaches it.
-            let group = fs::read_to_string(&group_file).map_err(Error::io("read", &group_file))?;
+            let group =
+                fs::read_to_string(&group_file).map_err(Error::io(action::READ, &group_file))?;
             assert_eq!(Some(group.trim().to_owned()), group_of(std::process::id()));
             Ok(Some(()))
         })
@@ -1593,7 +1597,7 @@ mod tests {
         let mut builder_calls_it = false;
         for folder in ["src", "tests"] {
             for file in crate::math_api::rust_files(&tool.join(folder))? {
-                let text = fs::read_to_string(&file).map_err(Error::io("read", &file))?;
+                let text = fs::read_to_string(&file).map_err(Error::io(action::READ, &file))?;
                 let code = || {
                     text.lines().filter(|line| {
                         !line
@@ -1767,7 +1771,7 @@ mod tests {
         let settings = crate::settings::BuildTimeSettings::default();
         let shown = settings.shown_log_lines();
         let chunk = settings.log_chunk()?;
-        let read = |count| last_lines(&path, count, chunk).map_err(Error::io("read", &path));
+        let read = |count| last_lines(&path, count, chunk).map_err(Error::io(action::READ, &path));
         assert_eq!(read(2)?, "line 4998\nline 4999");
         assert_eq!(read(1)?, "line 4999");
         directory.write("log", "only\n");
@@ -1829,7 +1833,7 @@ mod tests {
         #[cfg(unix)]
         let through_link = {
             let link = directory.path().join("link");
-            std::os::unix::fs::symlink(&snapshot, &link).map_err(Error::io("link", &link))?;
+            std::os::unix::fs::symlink(&snapshot, &link).map_err(Error::io(action::LINK, &link))?;
             vec![(unit(link.join("x/core/Cargo.toml")), Some(1))]
         };
         #[cfg(not(unix))]

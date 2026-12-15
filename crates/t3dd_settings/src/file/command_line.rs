@@ -222,7 +222,7 @@ fn read_set(
 ) -> Result<CommandLineSetting, ArgumentError> {
     let (target, text) = split_assignment(given, argument)?;
     let index = values.index();
-    let name = target.split_once('@').map_or(target, |(name, _)| name);
+    let name = crate::address::bare_name(target);
     let refused = |code, message: String| ArgumentError {
         code,
         argument,
@@ -298,10 +298,7 @@ fn read_set(
             let first = errors.into_iter().next();
             Err(match first {
                 Some(error) => refused(error.code, format!("{target}: {}", error.message)),
-                None => refused(
-                    codes::WRONG_TYPE,
-                    format!("{target}: a value it does not hold"),
-                ),
+                None => refused(codes::WRONG_TYPE, codes::wrong_type_text(target)),
             })
         }
     }

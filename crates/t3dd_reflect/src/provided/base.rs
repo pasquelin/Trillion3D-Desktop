@@ -14,7 +14,7 @@ use crate::desc::{
     FieldDesc, PROVIDED_TYPE_VERSION, TimecodeFormatSource, TypeDesc, ValueKind, VariantDesc,
 };
 use crate::error::ReflectError;
-use crate::reflect::{Reflect, Reflected, boxed_default, value_as, visit_composite};
+use crate::reflect::{Reflect, Reflected, value_as, visit_composite};
 use crate::visit::ValueVisitor;
 
 reflect_scalar!(
@@ -89,66 +89,29 @@ reflect_scalar!(
     |value, visitor| visitor.cell_key(*value)
 );
 
-/// Implements the reflection of a wrapper of one `u64` of the foundation: a tuple of one
-/// field, read and written as that number.
-macro_rules! reflect_u64_wrapper {
-    ($ty:ident, $name:literal, $fields:ident) => {
-        /// The one field, by rank.
-        const $fields: &[FieldDesc] = &[FieldDesc::of::<u64>("0")];
-
-        impl Reflected for $ty {
-            const VALUE_KIND: ValueKind = ValueKind::Composite;
-            const TYPE_DESC: &'static TypeDesc = &TypeDesc::tuple(
-                core::any::TypeId::of::<Self>(),
-                $name,
-                PROVIDED_TYPE_VERSION,
-                $fields,
-                Some(boxed_default::<$ty>),
-            );
-
-            fn starting() -> Option<Self> {
-                Some(<$ty>::default())
-            }
-
-            fn from_reflected(value: &dyn Reflect) -> Option<Self> {
-                value_as::<Self>(value).copied()
-            }
-        }
-
-        impl Reflect for $ty {
-            fn type_desc(&self) -> &'static TypeDesc {
-                Self::TYPE_DESC
-            }
-
-            fn field(&self, index: usize) -> Option<&dyn Reflect> {
-                match index {
-                    0 => Some(&self.0),
-                    _ => None,
-                }
-            }
-
-            fn field_mut(&mut self, index: usize) -> Option<&mut dyn Reflect> {
-                match index {
-                    0 => Some(&mut self.0),
-                    _ => None,
-                }
-            }
-
-            fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-                *self = *value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-                Ok(())
-            }
-
-            fn visit(&self, visitor: &mut dyn ValueVisitor) {
-                visit_composite(self, visitor);
-            }
-        }
-    };
-}
-
-reflect_u64_wrapper!(Nanos, "base.nanos", NANOS_FIELDS);
-reflect_u64_wrapper!(NanoDuration, "base.nano_duration", NANO_DURATION_FIELDS);
-reflect_u64_wrapper!(TickIndex, "base.tick_index", TICK_INDEX_FIELDS);
+// The wrappers of one `u64` of the foundation: tuples of one field, read and written as that
+// number, made only from a value of their type.
+crate::reflect_wrapper!(
+    Nanos(u64),
+    name = "base.nanos",
+    version = PROVIDED_TYPE_VERSION,
+    starting = default,
+    reads = itself,
+);
+crate::reflect_wrapper!(
+    NanoDuration(u64),
+    name = "base.nano_duration",
+    version = PROVIDED_TYPE_VERSION,
+    starting = default,
+    reads = itself,
+);
+crate::reflect_wrapper!(
+    TickIndex(u64),
+    name = "base.tick_index",
+    version = PROVIDED_TYPE_VERSION,
+    starting = default,
+    reads = itself,
+);
 
 /// The fields of `TimecodeFormat`: its rate and the drop-frame rule.
 const TIMECODE_FORMAT_FIELDS: &[FieldDesc] = &[

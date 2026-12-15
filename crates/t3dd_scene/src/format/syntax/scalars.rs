@@ -247,9 +247,6 @@ pub(crate) fn write_key(key: &str, out: &mut String) {
     let _ = out.key(TomlKeyBuilder::new(key).as_default());
 }
 
-/// Fixed (standard): the bytes of a full date of RFC 3339, `YYYY-MM-DD`, which TOML 1.0 reads.
-const DATE_BYTES: usize = 10;
-
 /// Fixed (standard): the bytes of the hour and the minutes of a time of RFC 3339, `HH:MM`.
 const HOUR_MINUTE_BYTES: usize = 5;
 
@@ -267,10 +264,13 @@ pub(crate) fn starts_as_time(text: &str) -> bool {
 /// date and the time, `Z` for universal time, and the seconds a time without them lacks
 /// (`07:32` is written `07:32:00`).
 pub(crate) fn write_date_time(raw: &str, out: &mut String) {
+    // A full date of RFC 3339, `YYYY-MM-DD`, which TOML 1.0 reads: the date the foundation
+    // writes at the head of a universal time.
+    use t3dd_base::DATE_TEXT_BYTES;
     let time_at = if starts_as_date(raw) {
         // The date, its separator, then the time.
-        if raw.len() > DATE_BYTES {
-            Some(DATE_BYTES + 1)
+        if raw.len() > DATE_TEXT_BYTES {
+            Some(DATE_TEXT_BYTES + 1)
         } else {
             None
         }
@@ -284,7 +284,7 @@ pub(crate) fn write_date_time(raw: &str, out: &mut String) {
         return;
     };
     if time_at > 0 {
-        out.push_str(raw.get(..DATE_BYTES).unwrap_or_default());
+        out.push_str(raw.get(..DATE_TEXT_BYTES).unwrap_or_default());
         out.push('T');
     }
     let time = raw.get(time_at..).unwrap_or_default();

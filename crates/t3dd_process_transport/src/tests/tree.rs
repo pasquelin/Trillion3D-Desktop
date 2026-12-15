@@ -216,3 +216,33 @@ fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
     drop(trial);
     Ok(())
 }
+
+/// The program that stops closes the providers of its registry while another hold of it lives (in
+/// the tool `t3dd`, a call of HTTP past `cli.call_timeout_ms` on a thread of blocking): the leader
+/// of the call in flight is reaped before `close_providers` returns, its grandchild ends, and a
+/// later call is refused by the federation before it reaches the transport, nothing launched
+/// (`commandes.md` amendment 105). Fault posed: a close that does not wait → the leader still
+/// alive at the return.
+#[test]
+fn closing_the_providers_stops_every_tree_while_the_registry_lives() -> Outcome {
+    let mut trial = Trial::of("plain")?;
+    trial.enabled()?;
+    let pending = trial.call("hang", "child")?;
+    trial.ready("child")?;
+    trial.ready("grandchild")?;
+    trial.registry.close_providers();
+    assert!(!trial.lives("child"), "the leader reaped before the return");
+    trial.ended("grandchild")?;
+    let cancelled = trial.answer(&pending)?;
+    assert_eq!(
+        cancelled.error_code(),
+        Some(codes::CANCELLED),
+        "{cancelled:?}"
+    );
+    let launches = Probe::count(&trial.probe.launches);
+    let later = trial.call("envelope", "later")?;
+    let refused = trial.answer(&later)?;
+    assert_eq!(refused.error_code(), Some(codes::CANCELLED), "{refused:?}");
+    assert_eq!(Probe::count(&trial.probe.launches), launches);
+    Ok(())
+}

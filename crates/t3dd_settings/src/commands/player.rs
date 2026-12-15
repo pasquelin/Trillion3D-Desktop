@@ -166,7 +166,7 @@ pub(crate) fn user_create(
                 .map_err(|error| failure(codes::USER_PROFILE_EXISTS, error.to_string()))?;
             if args.from_platform == Some(false) {
                 for (key, _) in &posed {
-                    let target = format!("{}@user:{id}", service.registry().name(*key));
+                    let target = format!("{}{}", service.registry().name(*key), Address::User(id));
                     let request = ClearRequest {
                         what: ClearWhat::One(SettingTarget::Name(target.into_boxed_str())),
                         source: Source::User,

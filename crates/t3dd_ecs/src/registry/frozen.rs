@@ -8,7 +8,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
-use t3dd_reflect::{Reflect, TypeDesc, TypeKind, check_bounds_keeping_infinities};
+use t3dd_reflect::{Reflect, TypeDesc, check_bounds_keeping_infinities, fields_of};
 
 use crate::deferred::reference_table::ReferenceTable;
 use crate::event::FrozenEvents;
@@ -185,12 +185,7 @@ impl TypeRegistry {
         let mut resources = Vec::new();
         let mut events = Vec::new();
         for set in &self.resource_sets {
-            if !is_name_segment(set.module) {
-                return Err(EcsError::DeclarationRefused {
-                    ty: set.module,
-                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
-                });
-            }
+            check_module_name(set.module)?;
             let names = set
                 .resources
                 .iter()
@@ -229,12 +224,7 @@ impl TypeRegistry {
         let mut modules: Vec<&'static str> = Vec::new();
         let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
         for set in &self.sets {
-            if !is_name_segment(set.module) {
-                return Err(EcsError::DeclarationRefused {
-                    ty: set.module,
-                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
-                });
-            }
+            check_module_name(set.module)?;
             if !modules.contains(&set.module) {
                 modules.push(set.module);
             }
@@ -745,20 +735,24 @@ pub(crate) fn match_by_name(
     Ok(KeyTable { to, from })
 }
 
+/// Refuses a module whose name is not one segment (`t3dd_base::MODULE_NAME_RULE`): the check
+/// of the resources and of the types alike.
+fn check_module_name(module: &'static str) -> Result<(), EcsError> {
+    if is_name_segment(module) {
+        Ok(())
+    } else {
+        Err(EcsError::DeclarationRefused {
+            ty: module,
+            reason: t3dd_base::MODULE_NAME_RULE,
+        })
+    }
+}
+
 /// Checks the bounds of every field of `value`, nested composites included. An infinity a
 /// float field holds is kept wherever its ranges hold it: a value read from a scene keeps
 /// its infinities in the world (docs/design/ecs.md, amendment 18, point 5).
 pub(crate) fn check_value_bounds(value: &dyn Reflect) -> Result<(), EcsError> {
-    let desc = value.type_desc();
-    let fields = match desc.kind {
-        TypeKind::Struct | TypeKind::Tuple => desc.fields,
-        TypeKind::Enum => value
-            .variant_rank()
-            .and_then(|rank| desc.variants.get(rank))
-            .map_or(&[][..], |variant| variant.fields),
-        TypeKind::Opaque => &[],
-    };
-    for (rank, field) in fields.iter().enumerate() {
+    for (rank, field) in fields_of(value).iter().enumerate() {
         if let Some(inner) = value.field(rank) {
             check_bounds_keeping_infinities(field, inner)?;
         }

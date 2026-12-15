@@ -260,6 +260,16 @@ chaque bande avec ses propres tampons, rendus par canal, sans verrou. La scène 
 moteur (`swarm.rs` : cinq entités au départ, une nuée de boîtes en option), pas encore le document de
 scène. Les maths sont celles de `t3dd_math`.
 
+**La grille du sol, sans bruit** (amendement 26, validé le 2026-12-15 ;
+`docs/references/editeur-grille-sans-bruit.md`) : chaque ligne est filtrée par un noyau doux (une boîte
+d'un pixel élargie par une boîte de `editor.chart.floor_line_softness` pixels, le triangle de deux pixels
+par défaut) calculé en forme fermée, au lieu de la boîte d'un pixel ; l'opacité `editor.chart.floor_faintest`
+est ôtée de chaque ligne au lieu d'en être un seuil, pour qu'une ligne s'éteigne sans marche ; les lignes
+d'une taille qui s'estompe laissent sur le sol leur teinte moyenne (`editor.chart.floor_average_tint`),
+posée avec le fond de chaque rangée, sans pixel de plus visité. Deux essais du dépôt chiffrent le bruit
+(dans l'espace contre une grille rendue quatre fois plus fine, dans le temps sur une marche de la caméra
+d'un huitième de pixel) et le tiennent.
+
 **Demain, sans copie** (Q-8, T-GPU-4, DEC-039). Quand le rendu du moteur sait dessiner une vue (P3), la
 vue de l'éditeur devient **une cible du rendu** à la taille du trou, sur l'appareil unique, et la
 composition se fait **sur la carte** :

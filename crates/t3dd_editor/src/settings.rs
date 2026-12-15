@@ -1102,11 +1102,31 @@ pub(crate) struct ChartValues {
     #[setting(default = 8.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_fade_gone: f64,
-    /// Faintest line of the floor laid.
+    /// Faintest line of the floor laid: this opacity is taken off every line of the floor, which
+    /// fades to nothing below it without a step, what is left stretched back to the whole share of
+    /// the line. A line whose whole share is no more than it is never laid: a setting slid across
+    /// that share (its own, or the share of ink of the floor, or a line thinned under a pixel)
+    /// makes the line come or go at once, whole.
     #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Faintest line of the floor laid", category = "view"))]
-    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",
+    #[setting(default = 0.03, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10); taken off without a step (docs/references/editeur-grille-sans-bruit.md §5, step 3)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) floor_faintest: f64,
+    /// Softness of the lines of the floor: the width of the box a line is spread by on the screen,
+    /// over the pixel it is drawn on (0, a box of a pixel alone; 1, a triangle two pixels wide).
+    #[reflect(range(0.0..=3.0), unit = "px", editor(title = "Softness of the lines of the floor", category = "view"))]
+    #[setting(default = 1.0, machine = none, origin = "reasoning: a triangle filter steadies a line that moves (docs/references/editeur-grille-sans-bruit.md §5, step 1); the default the noise of the floor measured by its test (docs/design/editeur.md, amendment 26)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) floor_line_softness: f64,
+    /// Average tint of the faded lines of the floor: the ink a size of lines lays on average,
+    /// laid evenly over the floor as its lines fade, so that the floor keeps its light as the
+    /// camera comes closer or goes away; off, the floor fades into the sky far away.
+    #[reflect(editor(
+        title = "Average tint of the faded lines of the floor",
+        category = "view"
+    ))]
+    #[setting(default = false, machine = none, origin = "reasoning: a fade that keeps the energy of the lines (docs/references/editeur-grille-sans-bruit.md §5, step 2), off by default: measured, it darkens the far floor up to eight times the ink of its lines and ends in an edge at the horizon (docs/design/editeur.md, amendment 26)",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) floor_average_tint: bool,
     /// Distance of the floor shown whole, in heights.
     #[reflect(range(0.0..=1000.0), unit = "ratio", editor(title = "Distance of the floor shown whole, in heights", category = "view"))]
     #[setting(default = 20.0, machine = none, origin = "reasoning: the provisional view of the editor drawn on the processor, as the web editor shows its view; replaced by the renderer of the engine (docs/design/editeur.md §3.10)",

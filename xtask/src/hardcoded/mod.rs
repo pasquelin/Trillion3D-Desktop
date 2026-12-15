@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
 use crate::math_api::{RUST_EXTENSION, SOURCE_FOLDER};
+use crate::words::action;
 
 pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
 
@@ -717,9 +718,9 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
             if !place.is_dir() {
                 continue;
             }
-            let entries = fs::read_dir(place).map_err(Error::io("read directory", place))?;
+            let entries = fs::read_dir(place).map_err(Error::io(action::READ_DIRECTORY, place))?;
             for entry in entries {
-                let entry = entry.map_err(Error::io("read directory", place))?;
+                let entry = entry.map_err(Error::io(action::READ_DIRECTORY, place))?;
                 if entry
                     .file_name()
                     .to_str()
@@ -728,7 +729,7 @@ fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
                     let path = entry.path();
                     if entry
                         .file_type()
-                        .map_err(Error::io("read the kind of", &path))?
+                        .map_err(Error::io(action::READ_KIND, &path))?
                         .is_symlink()
                     {
                         return Err(crate::math_api::linked(&path));
