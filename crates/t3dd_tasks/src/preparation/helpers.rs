@@ -375,12 +375,13 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     born_again(shared, &start);
 }
 
-/// A helper of a set renewed while its rule still applies makes the new set as it leaves — by
-/// its ordinary way or before it made anything —: its place free now, the new set born in it
-/// (amendment 76 point 7). Not in a stop.
-fn born_again(shared: &Arc<Shared>, start: &HelperStart) {
+/// A helper of a set renewed while its rule still applies asks the new set as it leaves — by its
+/// ordinary way or before it made anything —: its place free now, the new set born in it
+/// (amendment 76 point 7), by a task of service, never on this thread (amendment 81 point 1).
+/// Not in a stop.
+fn born_again(shared: &Shared, start: &HelperStart) {
     if !shared.stopping.load(Ordering::Acquire) && leaves(shared, start) {
-        super::born_and_refreshed(shared);
+        super::ask_birth_after_leave(shared);
     }
 }
 
@@ -476,6 +477,11 @@ fn run_turns(
         }
         // Its mark taken by a waker, not by itself: it was woken for a step.
         woken = !asleep.swap(false, Ordering::SeqCst);
+        // Tests only: a helper woken that the system keeps off the cores.
+        #[cfg(test)]
+        while shared.preparation.hold_woken.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
     }
 }
 

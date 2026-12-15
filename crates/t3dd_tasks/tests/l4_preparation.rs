@@ -833,31 +833,33 @@ fn a_helper_refuses_an_attach_from_its_step() {
 /// again, its new helpers at the new class, the old ones gone (`a_helper_never_raises_its_priority`,
 /// amendment 72 point 4 (a)). Fault planted: a helper that posed the new class on itself would keep
 /// its place and its record, the set never born again.
+///
+/// The old helpers leave at their own class: never the lowest here, which a loaded machine may
+/// keep off the cores longer than the bound of a wait (amendment 81) — what the test reads is the
+/// set born again, not how long the system starves its lowest class.
 #[test]
 fn a_helper_never_raises_its_priority() {
     within(|| {
         let mut config = SchedulerConfig::for_tests(1, 1);
-        config.service_class = Some(ThreadClass::Economy);
-        config.preparation.helper_class = Some(ThreadClass::Idle);
+        config.service_class = Some(ThreadClass::Standard);
+        config.preparation.helper_class = Some(ThreadClass::Economy);
         let topology = one_level(4);
         let scheduler = Scheduler::start(&config, &topology)?;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
             .len()
             == 3));
-        assert!(
-            helpers_of(&scheduler, HelperSet::LoadingScreen)
-                .iter()
-                .all(|record| record.requested == ThreadClass::Idle)
-        );
-        config.preparation.helper_class = Some(ThreadClass::Economy);
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .iter()
+            .all(|record| record.requested == ThreadClass::Economy)));
+        config.preparation.helper_class = Some(ThreadClass::Standard);
         scheduler.apply(&config, &topology)?;
         assert!(until(|| {
             let listed = helpers_of(&scheduler, HelperSet::LoadingScreen);
             listed.len() == 3
                 && listed
                     .iter()
-                    .all(|record| record.requested == ThreadClass::Economy)
+                    .all(|record| record.requested == ThreadClass::Standard)
         }));
         window.close();
         Ok::<(), TaskError>(())
