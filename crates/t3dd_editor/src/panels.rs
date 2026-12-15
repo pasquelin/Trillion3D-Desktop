@@ -2424,7 +2424,12 @@ impl Scroll {
 /// simulation), each a form of example as the engine's schema would declare it, the groups a game
 /// is not tuned by first folded. The engine plays no game yet: the files and lists do nothing,
 /// and their tooltips say so; the forms keep what is typed. It scrolls by `scroll`.
-pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scroll: &mut Scroll) {
+pub(crate) fn game_setup(
+    paint: &mut Paint<'_>,
+    rect: Rect,
+    (folds, scene): (&Folds, &str),
+    scroll: &mut Scroll,
+) {
     let panel = PanelId::GameSetup;
     let shown = folds.shown(panel, sections_of(panel, false));
     let body = paint.panel(rect, (panel, Label::PanelGameSetup), Some(shown), None);
@@ -2498,7 +2503,7 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
         lines.close_groups(paint);
     }
     let open = folds.open(panel, 1);
-    if !lines.head(paint, (1, Label::SetupThisScene, SCENE_NAME), open, None) {
+    if !lines.head(paint, (1, Label::SetupThisScene, scene), open, None) {
         return;
     }
     if open {
@@ -3381,7 +3386,7 @@ pub(crate) fn write_name(out: &mut String, naming: swarm::Naming, given: &[Strin
     out.clear();
     out.push_str(naming.stem(given));
     if naming.number > 0 {
-        let _ = write!(out, " {}", naming.number);
+        let _ = write!(out, "{}{}", swarm::NUMBER_SPACE, naming.number);
     }
 }
 
@@ -3614,8 +3619,9 @@ const ENTITY_SECTIONS: [Label; 3] = [
 /// The name of the scene.
 pub(crate) const SCENE_NAME: &str = "Main";
 
-/// The file a scene of the project would be saved in, which the engine does not save yet.
-pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.json";
+/// The file the scene of example shows before it is saved under a name: a file of the engine's
+/// format of the scenes.
+pub(crate) const SCENE_FILE: &str = "Scenes/Main.scene.toml";
 
 /// Paints the properties (§3.3, §4.4) at `rect`: of the entity chosen, else of the scene.
 pub(crate) fn properties(
@@ -3701,8 +3707,9 @@ pub(crate) fn properties(
             }
             match section {
                 0 => {
-                    lines.text(paint, Label::FieldName, SCENE_NAME, false);
-                    lines.text(paint, Label::FieldFile, SCENE_FILE, true);
+                    let scene = &session.editor.scene;
+                    lines.text(paint, Label::FieldName, &scene.name, false);
+                    lines.text(paint, Label::FieldFile, &scene.file_words, true);
                     lines.text(paint, Label::FieldEntities, &texts.values[0], false);
                     lines.text(paint, Label::FieldLights, &texts.values[1], false);
                 }
@@ -4492,11 +4499,80 @@ impl Lines<'_> {
 }
 
 /// The folders of the project the files show: its name, where it lies, the names of its folders,
-/// read once at the opening from the disk.
+/// and its files of scenes (their paths in it, `/` between folders), read once at the opening from
+/// the disk (docs/design/editeur.md, amendment 27 point 3).
 pub(crate) struct Project {
     pub(crate) name: String,
     pub(crate) root: std::path::PathBuf,
     pub(crate) folders: Vec<String>,
+    pub(crate) scenes: Vec<SceneEntry>,
+    /// A number of its lists, another each time they change: what shows them gathers its rows
+    /// again only when it moved.
+    pub(crate) revision: u64,
+}
+
+/// A file of a scene of the project: its path in it (`/` between folders), and where in it lies
+/// the name it shows (its file's, without the end of a scene), found once when it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SceneEntry {
+    pub(crate) path: String,
+    name: std::ops::Range<usize>,
+}
+
+impl SceneEntry {
+    /// The file of a scene at `path` in the project.
+    pub(crate) fn of(path: String) -> Self {
+        let start = path.rfind('/').map_or(0, |slash| slash + 1);
+        let end = start + crate::scene_file::scene_stem(&path[start..]).len();
+        Self {
+            path,
+            name: start..end,
+        }
+    }
+
+    /// The name it shows.
+    pub(crate) fn name(&self) -> &str {
+        self.path.get(self.name.clone()).unwrap_or_default()
+    }
+}
+
+/// Fixed (structure): the last number given to the lists of a project ([`Project::revision`]).
+static PROJECT_REVISIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A number of the lists of a project that no other has had.
+fn project_revision() -> u64 {
+    // Relaxed: only that two numbers differ counts, not an order with other memory.
+    PROJECT_REVISIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
+/// How far the walk of a project for its scenes goes: the most files of scenes it lists
+/// (`editor.scene_file.most_listed`) and the most entries it visits
+/// (`editor.scene_file.most_walked`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneWalk {
+    pub(crate) most_listed: usize,
+    pub(crate) most_walked: usize,
+}
+
+/// What a row of the file browser shows, by its place: a folder of the project, or a file of a
+/// scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileEntry<'a> {
+    Folder(&'a str),
+    Scene(&'a str),
+}
+
+/// How the row `entry` of the file browser shows (none: an empty folder's): its name, its glyph
+/// and tint, and its kind among `kind` (a folder's, a scene's).
+fn file_look<'a>(
+    entry: Option<FileEntry<'a>>,
+    kind: (&'a str, &'a str),
+) -> (&'a str, (Icon, Pixel), &'a str) {
+    match entry {
+        Some(FileEntry::Scene(name)) => (name, (Icon::Scene, theme::chart().tint_scene), kind.1),
+        Some(FileEntry::Folder(name)) => (name, folder_icon(name), kind.0),
+        None => ("", folder_icon(""), kind.0),
+    }
 }
 
 /// The names of the folders in the folder at `path`, sorted by name; none if it cannot be read.
@@ -4519,31 +4595,153 @@ fn folders_listed(entries: std::io::Result<std::fs::ReadDir>) -> Vec<String> {
     folders
 }
 
-/// The project at `path`, read off the images (`editor.project.open`): refused, with what the
-/// system says, when `path` is no folder that can be read.
-pub(crate) fn project_found(path: &std::path::Path) -> Result<Project, String> {
+/// The project at `path`, read off the images (at the launch, and by `editor.project.open`), its
+/// scenes walked as far as `walk` goes: refused, with what the system says, when `path` is no
+/// folder that can be read.
+pub(crate) fn project_found(path: &std::path::Path, walk: SceneWalk) -> Result<Project, String> {
     let entries =
         std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(Project::listed(path, Ok(entries)))
+    let mut project = Project::named(path);
+    project.folders = folders_listed(Ok(entries));
+    project.scenes = scenes_under(path, walk)
+        .into_iter()
+        .map(SceneEntry::of)
+        .collect();
+    Ok(project)
 }
 
 impl Project {
-    /// The project at `path`: its folders (those deeper are read as they are walked to).
-    pub(crate) fn read(path: &std::path::Path) -> Self {
-        Self::listed(path, std::fs::read_dir(path))
-    }
-
-    /// The project at `path`, its folders among `entries`, the folder read once.
-    fn listed(path: &std::path::Path, entries: std::io::Result<std::fs::ReadDir>) -> Self {
+    /// The project at `path`, its lists empty until it is read off the images ([`project_found`]).
+    pub(crate) fn named(path: &std::path::Path) -> Self {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         Self {
             name,
             root: path.to_path_buf(),
-            folders: folders_listed(entries),
+            folders: Vec::new(),
+            scenes: Vec::new(),
+            revision: project_revision(),
         }
     }
+
+    /// The row of place `place`: a folder, then past the folders a file of a scene, by the name it
+    /// shows (a scene's file, without the end of a scene).
+    pub(crate) fn entry(&self, place: usize) -> Option<FileEntry<'_>> {
+        if let Some(folder) = self.folders.get(place) {
+            return Some(FileEntry::Folder(folder));
+        }
+        let scene = self.scenes.get(place - self.folders.len())?;
+        Some(FileEntry::Scene(scene.name()))
+    }
+
+    /// The file of the scene of place `place` (past the folders), as a command names it: its path
+    /// in the project.
+    pub(crate) fn scene_at(&self, place: usize) -> Option<&str> {
+        self.scenes
+            .get(place.checked_sub(self.folders.len())?)
+            .map(|scene| scene.path.as_str())
+    }
+
+    /// The file of a scene at `path` written: listed at its place when it lies in the project
+    /// and is not listed yet. Whether it was added.
+    /// The list holds `most_listed` scenes at most (`editor.scene_file.most_listed`), as the walk
+    /// does: a scene past it is not added.
+    pub(crate) fn note_scene(&mut self, path: &std::path::Path, most_listed: usize) -> bool {
+        if self.scenes.len() >= most_listed {
+            return false;
+        }
+        let Ok(inside) = path.strip_prefix(&self.root) else {
+            return false;
+        };
+        let parts: Option<Vec<&str>> = inside.iter().map(|part| part.to_str()).collect();
+        let Some(parts) = parts else {
+            return false;
+        };
+        let relative = parts.join("/");
+        match self
+            .scenes
+            .binary_search_by(|known| known.path.as_str().cmp(&relative))
+        {
+            Ok(_) => false,
+            Err(at) => {
+                self.scenes.insert(at, SceneEntry::of(relative));
+                self.revision = project_revision();
+                true
+            }
+        }
+    }
+}
+
+/// The files of scenes under the folder `root`, their paths in it (`/` between folders), sorted:
+/// its folders walked in the order of their names, the same on every machine, those whose name
+/// begins with a point (hidden) passed over; the walk stops at the `walk.most_listed`-th scene, or
+/// once it visited `walk.most_walked` entries. Off the images.
+fn scenes_under(root: &std::path::Path, walk: SceneWalk) -> Vec<String> {
+    // A folder is read whole, its names sorted, before the cut at the most visited falls in it:
+    // the price of a cut at the same place on every machine (`editor.scene_file.most_walked`).
+    let mut found = Vec::new();
+    let mut visited = 0_usize;
+    // Each folder to walk by its path in the project, `/` after each of its folders; the next to
+    // walk last.
+    let mut folders = vec![String::new()];
+    // The entries of a folder, by their names, and whether each is a folder: sorted before any is
+    // counted, so that the cut at the most visited falls at the same place on every machine.
+    let mut entries: Vec<(String, bool)> = Vec::new();
+    'walk: while let Some(folder) = folders.pop() {
+        // The most visited reached: the folders left are never read.
+        if visited >= walk.most_walked {
+            break;
+        }
+        #[cfg(test)]
+        FOLDERS_READ.with(|read| read.set(read.get() + 1));
+        let Ok(listed) = std::fs::read_dir(root.join(&folder)) else {
+            continue;
+        };
+        entries.clear();
+        for entry in listed.flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            entries.push((name, is_folder));
+        }
+        // Only the first `left` names are sorted: the names of a folder are unique, so its order
+        // is theirs.
+        let left = walk.most_walked.saturating_sub(visited);
+        if entries.len() > left {
+            entries.select_nth_unstable(left);
+            entries.truncate(left);
+        }
+        entries.sort_unstable();
+        visited += entries.len();
+        entries.retain(|(name, is_folder)| {
+            !name.starts_with('.')
+                && (*is_folder || crate::scene_file::is_scene(std::path::Path::new(name)))
+        });
+        for (name, _) in entries.iter().filter(|(_, is_folder)| !is_folder) {
+            if found.len() == walk.most_listed {
+                break 'walk;
+            }
+            found.push(format!("{folder}{name}"));
+        }
+        let start = folders.len();
+        folders.extend(
+            entries
+                .iter()
+                .filter(|(_, is_folder)| *is_folder)
+                .map(|(name, _)| format!("{folder}{name}/")),
+        );
+        folders[start..].reverse();
+    }
+    found.sort();
+    found
+}
+
+// For the tests: the folders the walk of the scenes read, on this thread.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FOLDERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The icon and the tint of a folder, by its name: the sorts of files the style tints.
@@ -4714,23 +4912,40 @@ impl t3dd_controls::widgets::Branches for FolderBranches<'_> {
     }
 }
 
-/// The folders of the project the list of the file browser shows, in its order: their places
-/// among the folders of the project. Kept between two paintings; filled again without allocating
-/// once it has held as many.
+/// The rows the list of the file browser shows, in its order: their places among the folders of
+/// the project, then past them among its files of scenes ([`Project::entry`]). Kept between two
+/// paintings; filled again without allocating once it has held as many.
 #[derive(Default)]
 pub(crate) struct FileRows {
     places: Vec<u32>,
+    /// What they were gathered for: the number of the lists of the project, the order, and the
+    /// words searched; gathered again only when one changes.
+    gathered: Option<(u64, bool)>,
+    filter: String,
 }
 
 impl FileRows {
-    /// The folders of `project` found by `filter`, from Z to A if `descending`.
+    /// The folders, then the files of scenes, of `project` found by `filter`, each from Z to A if
+    /// `descending`.
     pub(crate) fn gather(&mut self, project: &Project, filter: &str, descending: bool) {
+        if self.gathered == Some((project.revision, descending)) && self.filter == filter {
+            return;
+        }
+        self.gathered = Some((project.revision, descending));
+        self.filter.clear();
+        self.filter.push_str(filter);
         self.places.clear();
-        let total = project.folders.len();
-        for rank in 0..total {
-            let place = if descending { total - 1 - rank } else { rank };
-            if holds(&project.folders[place], filter) {
-                self.places.push(t3dd_base::saturated_u32(place));
+        let folders = project.folders.len();
+        for (first, total) in [(0, folders), (folders, project.scenes.len())] {
+            for rank in 0..total {
+                let place = first + if descending { total - 1 - rank } else { rank };
+                let name = match project.entry(place) {
+                    Some(FileEntry::Folder(name) | FileEntry::Scene(name)) => name,
+                    None => continue,
+                };
+                if holds(name, filter) {
+                    self.places.push(t3dd_base::saturated_u32(place));
+                }
             }
         }
     }
@@ -4747,13 +4962,13 @@ impl FileRows {
 }
 
 /// The rows of the list of the file browser, as the tree reads them under its head of
-/// columns: a folder each, its glyph and tint, its name, its kind (« Dossier »), and a dash for its
-/// size and its date; the folder chosen chosen.
+/// columns: a folder or a scene each, its glyph and tint, its name, its kind (« Dossier »,
+/// « Scène »), and a dash for its size and its date; the folder chosen chosen.
 pub(crate) struct FileBranches<'a> {
     pub(crate) project: &'a Project,
     pub(crate) rows: &'a FileRows,
-    /// The words of the kind of a folder.
-    pub(crate) kind: &'a str,
+    /// The words of the kind of a folder, and of a scene.
+    pub(crate) kind: (&'a str, &'a str),
     /// The place of the folder chosen, if one.
     pub(crate) chosen: Option<u32>,
 }
@@ -4768,16 +4983,11 @@ impl t3dd_controls::widgets::Branches for FileBranches<'_> {
 
     fn row(&self, index: usize) -> TreeSpec<'_> {
         let place = self.rows.place(index);
-        let name = place
-            .and_then(|place| self.project.folders.get(usize::try_from(place).ok()?))
-            .map_or("", String::as_str);
+        let (name, (icon, tint), _) = file_look(self.entry(index), self.kind);
         TreeSpec {
             depth: 0,
             branch: None,
-            icon: Some({
-                let (icon, tint) = folder_icon(name);
-                (icon, Some(tint))
-            }),
+            icon: Some((icon, Some(tint))),
             name,
             suffix: "",
             chosen: place.is_some() && place == self.chosen,
@@ -4790,21 +5000,34 @@ impl t3dd_controls::widgets::Branches for FileBranches<'_> {
         None
     }
 
-    fn cell(&self, _: usize, column: usize) -> &str {
-        if column == 1 { self.kind } else { NO_VALUE }
+    fn cell(&self, index: usize, column: usize) -> &str {
+        if column == 1 {
+            file_look(self.entry(index), self.kind).2
+        } else {
+            NO_VALUE
+        }
+    }
+}
+
+impl FileBranches<'_> {
+    /// What the row `index` shows.
+    fn entry(&self, index: usize) -> Option<FileEntry<'_>> {
+        let place = usize::try_from(self.rows.place(index)?).ok()?;
+        self.project.entry(place)
     }
 }
 
 /// Fixed (structure): the most tiles the file browser shows as icons.
 const FILE_TILES_MOST: usize = 64;
 
-/// Paints the folders of `project` at `rows` as tiles in `list` (the browser shows icons): each
-/// its glyph and tint, its name, `kind` under it; in the order asked.
+/// Paints the folders and the scenes of `project` at `rows` as tiles in `list` (the browser shows
+/// icons): each its glyph and tint, its name, its kind under it (`kind`: a folder's, a scene's);
+/// in the order asked.
 fn files_as_tiles(
     paint: &mut Paint<'_>,
     list: Rect,
     (project, rows): (&Project, &FileRows),
-    kind: &str,
+    kind: (&str, &str),
 ) {
     let mut specs = [TileSpec {
         kind: (Icon::Folder, theme::chart().muted),
@@ -4813,14 +5036,14 @@ fn files_as_tiles(
     }; FILE_TILES_MOST];
     let count = rows.tiles();
     for (slot, place) in specs.iter_mut().zip(&rows.places) {
-        let name = usize::try_from(*place)
+        let entry = usize::try_from(*place)
             .ok()
-            .and_then(|place| project.folders.get(place))
-            .map_or("", String::as_str);
+            .and_then(|place| project.entry(place));
+        let (title, look, sentence) = file_look(entry, kind);
         *slot = TileSpec {
-            kind: folder_icon(name),
-            title: name,
-            sentence: kind,
+            kind: look,
+            title,
+            sentence,
         };
     }
     paint.note(list, Hit::FileTiles);
@@ -5163,12 +5386,12 @@ pub(crate) fn files(
         (area.right() - folders.right() - crate::numbers::TWICE * inset).max(0),
         area.h,
     );
-    let folder_word = paint.word(Label::Folder);
+    let kinds = (paint.word(Label::Folder), paint.word(Label::SceneRoot));
     let filter = searched(&session.editor, PanelId::Files);
-    let total = project.folders.len();
+    let total = project.folders.len() + project.scenes.len();
     rows.gather(project, filter, descending);
     if paint.inputs.files_grid {
-        files_as_tiles(paint, list, (project, rows), folder_word);
+        files_as_tiles(paint, list, (project, rows), kinds);
     } else {
         let widths: [i64; FILE_WIDTHS] = theme::chart().file_columns.map(|points| paint.p(points));
         let column = |title, width, drops| Column {
@@ -5205,7 +5428,7 @@ pub(crate) fn files(
         let branches = FileBranches {
             project,
             rows,
-            kind: folder_word,
+            kind: kinds,
             chosen: session.editor.kept().folder,
         };
         // The list notes its own end on the place it shares with the tiles.
@@ -5893,6 +6116,8 @@ mod tests {
             folders: ["Animations", "Audio", "Controls"]
                 .map(str::to_owned)
                 .to_vec(),
+            scenes: Vec::new(),
+            revision: 0,
         }
     }
 
@@ -6051,7 +6276,7 @@ mod tests {
         let list = FileBranches {
             project: &project,
             rows: &rows,
-            kind: "Dossier",
+            kind: ("Dossier", "Scène"),
             chosen: Some(1),
         };
         assert_eq!(list.count(), 3);
@@ -6064,7 +6289,7 @@ mod tests {
         let found = FileBranches {
             project: &project,
             rows: &rows,
-            kind: "Dossier",
+            kind: ("Dossier", "Scène"),
             chosen: None,
         };
         assert_eq!(found.count(), 1);
@@ -6249,6 +6474,8 @@ mod tests {
                         name: "sample-project".to_owned(),
                         root: std::path::PathBuf::from("/sample-project"),
                         folders: vec!["Audio".to_owned(), "Materials".to_owned()],
+                        scenes: Vec::new(),
+                        revision: 0,
                     },
                     FileRows::default(),
                     String::new(),
@@ -6319,7 +6546,12 @@ mod tests {
                     let (project, rows, count) = &mut self.files;
                     files(&mut paint, rect, (project, rows), &self.session, count);
                 }
-                PanelId::GameSetup => game_setup(&mut paint, rect, &self.folds, &mut self.scroll),
+                PanelId::GameSetup => game_setup(
+                    &mut paint,
+                    rect,
+                    (&self.folds, SCENE_NAME),
+                    &mut self.scroll,
+                ),
                 PanelId::History => history(&mut paint, rect, &self.session.editor),
                 _ => properties(
                     &mut paint,
