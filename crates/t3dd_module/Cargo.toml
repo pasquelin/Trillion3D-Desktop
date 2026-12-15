@@ -49,6 +49,8 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 # proves a service point with nothing to do allocates nothing; the interleavings of the queue of
 # the switches explored by the model checker.
 [dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, frame.md amendment 60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_module = { path = ".", features = ["test-support"] }

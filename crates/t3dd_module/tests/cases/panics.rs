@@ -15,7 +15,7 @@ use super::common::{
 };
 use super::threads::LingerSettings;
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, TrackId};
+use t3dd_base::EngineError;
 use t3dd_ecs::World;
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, ModuleState,
@@ -194,11 +194,7 @@ fn a_panicking_serve_turns_its_module_off() -> Outcome {
     let (mut host, commands) = said_host(&[&P_SERVE_FRAGILE, &P_SERVE_STEADY], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let place = host
         .board()
@@ -287,11 +283,7 @@ fn a_panicking_install_fails_the_start() -> Outcome {
         said_host(&[&P_INSTALL_FRAGILE, &P_INSTALL_STEADY], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.started"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "steady", true, PANICKING_INSTALL_INVOCATION - 1)?;
     ask(&host, "fragile", true, PANICKING_INSTALL_INVOCATION)?;
     let mut failed = 0;
@@ -373,11 +365,7 @@ fn a_panicking_module_takes_its_dependents_down() -> Outcome {
         &scheduler,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
     DOWN_HELD.opener.take()?.request_service();
@@ -471,11 +459,7 @@ fn a_panicking_module_makes_its_facts_absent() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_FACTS_FRAGILE, &P_FACTS_CHILD], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
     let mut published = FactSet::new();
@@ -546,11 +530,7 @@ fn a_panicking_trim_makes_its_module_absent_at_once() -> Outcome {
     let (mut host, commands) = said_host(&[&P_TRIM_FRAGILE, &P_TRIM_CHILD], true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let before = history(&host).len();
     ask(&host, "child", false, TRIM_CHILD_OFF)?;
@@ -670,11 +650,7 @@ fn a_module_torn_down_is_off_in_the_settings() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert_eq!(serve_with(&mut host, &mut ctx, &mut service).installed, 2);
     for key in ["tuned.width", "linger.wait_ms"] {
         assert!(

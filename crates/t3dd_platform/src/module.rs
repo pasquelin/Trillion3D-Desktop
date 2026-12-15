@@ -491,9 +491,7 @@ mod tests {
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{
-        HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
-    };
+    use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock};
     use t3dd_command::{HostFacts, Registry};
     use t3dd_ecs::test_support::test_world;
     use t3dd_module::test_support::{
@@ -767,11 +765,7 @@ mod tests {
     fn a_module_switched_off_then_on_hands_its_new_life_to_the_loop() -> Outcome {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
@@ -802,11 +796,7 @@ mod tests {
     fn a_life_ended_before_the_loop_runs_waits_for_the_next_and_attaches_by_it() -> Outcome {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = std::sync::Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         switch(&host, WINDOW, false, 1)?;
@@ -874,11 +864,7 @@ mod tests {
     fn a_life_the_loop_cannot_attach_by_serves_nothing() -> Outcome {
         let (mut host, given, _asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         switch(&host, WINDOW, false, 1)?;
@@ -929,11 +915,7 @@ mod tests {
     fn a_loop_that_left_keeps_no_life_in_its_link() -> Outcome {
         let (mut host, given, asker, scheduler) = prepared(true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let link = Arc::clone(&ctx.world.resource::<WindowState>()?.client.shared.link);
         let Some(run) = given.locked().pop() else {
@@ -1032,11 +1014,7 @@ mod tests {
         // ends, its ring given back, and the next start takes it again.
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_NOTED, true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
         };
@@ -1068,11 +1046,7 @@ mod tests {
     fn a_start_without_a_display_is_blocked_by_its_name() -> Outcome {
         let (mut host, given, asker, scheduler) = prepared_with(&P_WINDOW_BARE, true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
@@ -1120,11 +1094,7 @@ mod tests {
         let (mut host, given, asker, scheduler, commands) =
             prepared_listening(&P_WINDOW_BARE, true, true)?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());
@@ -1231,11 +1201,7 @@ mod tests {
         let listening = commands.subscribe(source, &[topic]).ok_or("subscribed")?;
         let mut sorter = commands.event_sorter().ok_or("the sorter")?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
         let Some(run) = given.locked().pop() else {
             return Err("a loop was given".into());

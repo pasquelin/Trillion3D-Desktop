@@ -15,7 +15,7 @@ use super::common::{
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, MonotonicClock};
 use t3dd_command::{Capabilities, JobPriority, JobStep, RegistryBuilder};
 use t3dd_ecs::World;
 use t3dd_module::{
@@ -47,11 +47,7 @@ fn start_order_holds_over_a_hundred_launches() -> Outcome {
         ORDER_LOG.restart(launch);
         let mut host = prepared_host(&ORDER_SET, true, &scheduler, &commands)?;
         let mut world = world()?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         install_launch(&mut host, &mut ctx)?;
         assert_eq!(
             ORDER_LOG.of(Step::Install),
@@ -114,11 +110,7 @@ fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LEADING, &P_TRAILING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(TRAIL_LOG.of(Step::Prepare), ["b_leading", "a_trailing"]);
     assert_eq!(TRAIL_LOG.of(Step::Install), ["a_trailing", "b_leading"]);
@@ -159,11 +151,7 @@ fn a_failed_installation_turns_only_its_module_off() -> Outcome {
     let (mut host, commands) = said_host(&FAIL_SET, true, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve(&mut host, &mut ctx);
     assert_eq!((report.installed, report.failed), (2, 1));
     assert_eq!(FAIL_LOG.of(Step::Install), ["first", "second", "third"]);
@@ -308,11 +296,7 @@ fn a_queued_preparation_falls_at_scheduler_stop() -> Outcome {
         "the holding job never ran"
     );
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "queued", true, 9)?;
     serve(&mut host, &mut ctx);
     assert_eq!(host.board().state_of("queued"), Some(ModuleState::Starting));
@@ -438,11 +422,7 @@ fn module_restart_leaves_nothing() -> Outcome {
     RESTART_LOG.restart(3);
     let mut host = prepared_host(&[&P_PULSE, &P_LEAKY], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     for _ in 0..100 {
         let left = switch_and_serve(&mut host, &mut ctx, "pulse", false)?;
@@ -487,11 +467,7 @@ fn switches_follow_requirements() -> Outcome {
     SWITCH_LOG.restart(4);
     let mut host = prepared_host(&[&P_ROOT, &P_LEAF], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(host.board().state_of("leaf"), Some(ModuleState::Off));
     assert!(!present_now(&host, "root") && !present_now(&host, "leaf"));
@@ -568,11 +544,7 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     assert_eq!(
         REST_SEEN.found().len(),
@@ -621,11 +593,7 @@ fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     BRITTLE_LOG.restart(6);
     let mut host = prepared_host(&[&P_BRITTLE, &P_CHILD], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);
     let both_off = until(|| {
@@ -707,11 +675,7 @@ fn a_withheld_capability_is_absent() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_WITHHOLDING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let mut given = Vec::new();
     host.capabilities(&mut given);
@@ -747,11 +711,7 @@ fn capabilities_follow_the_installed_modules() -> Outcome {
     let commands = Arc::new(RegistryBuilder::new(DIRECTORY, &settings, host_kind).freeze()?);
     let mut host = prepared_host(&[&P_WITHHOLDING], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     assert_eq!(commands.capabilities(), Capabilities::WINDOW);
     switch_and_serve(&mut host, &mut ctx, "withholding", true)?;
     // `gpu` withheld by its installation: `audio_device` alone joins the kind of host.
@@ -805,11 +765,7 @@ fn a_refused_preparation_job_leaves_no_stray_outcome() -> Outcome {
     let (mut host, commands) = said_host(&[&P_REFUSED_JOB], false, &scheduler)?;
     let mut heard = Heard::of(&commands, &["module.start_failed", "module.stopped"])?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let refused = head_of(t3dd_tasks::codes::BLOCKING_WITHOUT_WORKER.as_str());
     let mut asked_by = Vec::new();
     for (asked, invocation) in [(1, 41), (2, 42)] {

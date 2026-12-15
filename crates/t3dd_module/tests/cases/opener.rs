@@ -12,7 +12,7 @@ use super::common::{
     Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
     present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos, TrackId};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, PresentModule,
     RunningModule, ServeReport, ServiceContext, StartOutput, StopContext,
@@ -101,11 +101,7 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_KEEPER], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.locked());
     assert_eq!(opened, [Ok(())]);
@@ -205,11 +201,7 @@ fn serve_is_not_called_at_rest() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_AT_REST, &P_NEIGHBOUR], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     for _ in 0..10 {
         assert_eq!(serve(&mut host, &mut ctx).served, 0);
@@ -240,11 +232,7 @@ fn serve_is_called_when_asked() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_ASKED], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     ASKED_SEEN.opener.take()?.request_service();
     assert!(host.board().pending());
@@ -272,11 +260,7 @@ fn a_command_requests_its_module_service() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_COMMANDED], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let requester = COMMANDED_SEEN.opener.take()?.service_requester();
     std::thread::scope(|scope| {
@@ -313,11 +297,7 @@ fn a_request_during_preparation_is_not_lost() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_EARLY], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "early", true, 5)?;
     let mut report = ServeReport::default();
     assert!(until(|| {
@@ -430,11 +410,7 @@ fn opener_refused_after_stop() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_REVOKED], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let opener = REVOKED_LENT.take()?;
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -557,11 +533,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_RACER], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let opener = RACER_LENT.take()?;
     let racer = std::thread::spawn(move || {
@@ -604,11 +576,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_FORGETFUL], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let opener = FORGETFUL_LENT.take()?;
     opener.arm_timer(TimerSpec {
@@ -652,11 +620,7 @@ fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     DEAD_SEEN.opener.take()?.request_service();
     for on in [false, true] {

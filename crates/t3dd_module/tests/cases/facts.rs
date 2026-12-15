@@ -11,7 +11,7 @@ use super::common::{
     DIRECTORY, Inert, closed, commands, install_launch, prepared_host, present, scheduler,
     switch_and_serve, values, world,
 };
-use t3dd_base::{EngineError, ModuleName, MonotonicClock, TrackId};
+use t3dd_base::{EngineError, ModuleName, MonotonicClock};
 use t3dd_module::{
     FactOutbox, ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, codes,
@@ -177,11 +177,7 @@ fn nothing_published_costs_one_load() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_SILENT], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let board = host.board();
     let mut taken = FactSet::new();
@@ -295,11 +291,7 @@ fn a_fact_published_after_stop_is_refused() -> Outcome {
     let mut host = prepared_host(&[&P_OUTBOX_KEEPER], true, &scheduler, &commands)?;
     let board = host.board();
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let first = KEPT_BY_LIFE.locked().remove(0);
     first.publish(GIVEN, FactValue::Text(Box::from("before the stop")))?;

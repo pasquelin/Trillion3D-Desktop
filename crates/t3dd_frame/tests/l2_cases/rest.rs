@@ -1431,11 +1431,7 @@ fn a_module_installed_before_the_conductor_gets_its_handles() {
 fn install_without_conductor_gets_no_board() {
     within(|| {
         let mut world = world();
-        let installed = install(&mut ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        });
+        let installed = install(&mut ServiceContext::main(&mut world));
         assert!(
             installed.board.is_none(),
             "a host without a conductor lends no board"

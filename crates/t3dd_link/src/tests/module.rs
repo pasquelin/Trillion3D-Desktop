@@ -242,11 +242,7 @@ impl Hosted {
     fn serve_lent(&mut self, settings: bool) -> ServeReport {
         let wanted = self.host.board().wanted_generation();
         self.host.graphs_in_force(wanted);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         self.host.serve(
             &mut ctx,
             ServeLent {
@@ -334,11 +330,7 @@ impl Hosted {
 
     /// Stops the host, then the scheduler.
     pub(super) fn end(mut self) -> Outcome {
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         self.host.stop_all(&mut ctx, ChangeCause::HostStop);
         wait_while(
             || !self.link_threads().is_empty(),

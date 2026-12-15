@@ -220,11 +220,7 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     let commands = commands_of(&host)?;
     prepare(&mut host, &scheduler, &commands, &[], (&|_| true, clock))?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
@@ -283,11 +279,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     // Every producer, the door of the injection open; no module takes the ring of the window:
@@ -390,11 +382,7 @@ fn the_commands_inject_touches_and_texts_and_name_their_refusals() -> Outcome {
     })];
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, &settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let mut gate = CommandGate::open(&registry)?;
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
@@ -656,11 +644,7 @@ fn running_with_window_of(
     let mut service = input_settings()?;
     let mut world = test_world(types_of(&host))?;
     world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let lease = lent.locked().take().ok_or("the ring of the window lent")?;
     Ok(WithWindow {
@@ -744,11 +728,7 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
         mut world,
         mut lease,
     } = running_with_window(&P_RULES_LENDER, &LENT_TO_RULES)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -878,11 +858,7 @@ fn background_keep_writes_presses_after_focus_loss() -> Outcome {
         mut world,
         mut lease,
     } = running_with_window(&P_BACKGROUND_LENDER, &LENT_TO_BACKGROUND)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -964,11 +940,7 @@ fn input_off_costs_nothing() -> Outcome {
     assert!(commands.find("input.status").is_some());
     prepare(&mut host, &scheduler, &commands, &[], (&|_| false, clock))?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let counted = allocation_counter::measure(|| {
         for _ in 0..OFF_SERVICE_POINTS {
@@ -1052,11 +1024,7 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let threads = scheduler.thread_list().len();
     let (mut host, registry) = host_with_commands(&P_WITH_KIT, &scheduler, &[])?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     // Its thread runs, its ring is open, and its path is named as the kit names it.
     assert_eq!(scheduler.thread_list().len(), threads + 1);
@@ -1229,11 +1197,7 @@ fn running_with(
     let scheduler = test_scheduler(&CpuTopology::given_one_level(4)?)?;
     let (mut host, registry) = host_with_commands(&P_INPUT, &scheduler, settings)?;
     let mut world = test_world(types_of(&host))?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let gate = CommandGate::open(&registry)?;
     Ok((scheduler, host, world, gate))
@@ -1279,11 +1243,7 @@ fn a_full_queue_says_what_passed_and_warns() -> Outcome {
     )?;
     assert_eq!(envelope.status, Status::Unchanged);
     assert!(envelope.warnings.codes().contains(&codes::RING_FULL));
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1306,11 +1266,7 @@ fn preparation_reads_the_inject_settings() -> Outcome {
             (given.max_events, given.time_window_ms, given.max_motion)
         );
     }
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1645,11 +1601,7 @@ fn text_argument_bound_reads_its_two_bounds() -> Outcome {
         gate.refusal(&mut world, "input.event.simulate", &call(0))?,
         codes::MISSING_ARGUMENT.as_str()
     );
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1852,11 +1804,7 @@ fn device_events_follow_attach_and_detach() -> Outcome {
     attach_lost_cases(window, &mut rings, &commands, &mut heard)?;
     drop(lease);
     drop(rings);
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();
     Ok(())
@@ -1965,11 +1913,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     )?;
     let mut rings = rings_left(&OVERFLOWS_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let window = lease
         .value_mut()
         .downcast_mut::<ProducerRing>()
@@ -2074,11 +2018,7 @@ fn a_deferred_overflow_is_told_at_its_due() -> Outcome {
     )?;
     let mut rings = rings_left(&DEFERRED_RINGS)?;
     let mut heard = Heard::of(&commands, &["input.ring_overflowed"])?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     // The interval the module runs with, lowered in operation before any overflow: the low
     // bound of the setting, so that the wait for the due is short.
     let lowered = (
@@ -2222,11 +2162,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
         "the overflow of the window said"
     );
     assert_eq!(report.due, None, "the overflow said, nothing waits");
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     drop(report);
     drop(lease);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
@@ -2254,11 +2190,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
         let only_input = |name: ModuleName| name == MODULE_NAME;
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
         let mut world = test_world(types_of(&host))?;
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         install(&mut host, &mut ctx)?;
         assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
         if present.len() > 1 {

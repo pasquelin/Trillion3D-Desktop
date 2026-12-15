@@ -345,11 +345,7 @@ impl Hosted {
 
     /// One service point.
     fn serve(&mut self) -> ServeReport {
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut self.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut self.world);
         serve_point(&mut self.host, &mut ctx)
     }
 

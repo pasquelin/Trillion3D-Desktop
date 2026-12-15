@@ -12,7 +12,7 @@ use super::common::{
     Inert, Latch, ask, closed, commands, journal_lines_after, open_thread, prepared_host, present,
     scheduler, serve, serve_until, switch_and_serve, until, world,
 };
-use t3dd_base::{EngineError, TrackId};
+use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::{
     ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
@@ -182,11 +182,7 @@ fn kept_after(
     let commands = commands()?;
     let mut host = prepared_host(&[present], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     first_ends(&mut host, &mut ctx, name, seen)?;
     assert!(
         seen.given_alive(),
@@ -539,11 +535,7 @@ fn a_value_kept_after_the_end_of_the_host_drops_caught() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_LATE_KEEPER], false, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let latch = LATE_LATCH.held();
     ask(&host, "keeper_late", true, 1)?;
     serve(&mut host, &mut ctx);

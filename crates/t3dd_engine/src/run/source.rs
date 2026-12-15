@@ -2480,11 +2480,7 @@ mod tests {
             let Some(host) = self.services.host_mut() else {
                 panic!("the host is at home");
             };
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             host.serve(
                 &mut ctx,
                 ServeLent {
@@ -3284,11 +3280,7 @@ mod tests {
             panic!("the host is at home");
         };
         host.types_changed(types);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut harness.world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut harness.world);
         let _report = host.serve(
             &mut ctx,
             ServeLent {

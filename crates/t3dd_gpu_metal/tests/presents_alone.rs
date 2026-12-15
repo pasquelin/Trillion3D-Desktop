@@ -284,14 +284,7 @@ mod apple {
         drop(device);
         drop(surface);
         drop(window);
-        host.stop_all(
-            &mut ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut world,
-                output: None,
-            },
-            ChangeCause::HostStop,
-        );
+        host.stop_all(&mut ServiceContext::main(&mut world), ChangeCause::HostStop);
         drop(scheduler);
         Ok(None)
     }

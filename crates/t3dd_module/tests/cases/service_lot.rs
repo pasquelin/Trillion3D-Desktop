@@ -14,7 +14,7 @@ use super::common::{
     witness, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, TrackId};
+use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
 use t3dd_module::{
@@ -53,11 +53,7 @@ fn module_work_advances_under_a_loaded_lot() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     ask_off(&host, &LOADED, 17)?;
     for lot in 1..=LOADED.len() {
@@ -113,11 +109,7 @@ fn module_deadline_counts_from_its_own_start() -> Outcome {
         clock,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let age = NanoDuration::from_duration(LOT_AGE);
     assert!(until(|| clock.now().0 >= age.0));
@@ -187,11 +179,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     let scheduler = scheduler()?;
     let (mut host, commands) = said_host(&[&P_OVERLONG], true, &scheduler)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     OVERLONG_OPENER.take()?.request_service();
     let lot = LotBudget {
@@ -231,11 +219,7 @@ fn module_trim_resumes_at_its_cursor() -> Outcome {
         &commands,
     )?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let mut report = TrimReport::new();
     let ended = Some(SPENT_LOT.end());
@@ -277,11 +261,7 @@ fn a_trim_passes_a_module_off_without_counting_it() -> Outcome {
     let commands = commands()?;
     let mut host = prepared_host(&[&P_SKIP_OFF, &P_SKIP_ON], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     ask(&host, "skip_off", false, SKIP_OFF_INVOCATION)?;
     assert_eq!(serve(&mut host, &mut ctx).stopped, 1);

@@ -1999,22 +1999,14 @@ mod objects_served {
                 name,
                 value,
             )?;
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             let report = serve_point_lending(&mut self.host, &mut ctx, Some(&mut self.settings));
             Ok(report.settings_told)
         }
 
         /// A lot of service of the main track: the modules served in it.
         fn lot(&mut self) -> u32 {
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut self.world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut self.world);
             serve_point(&mut self.host, &mut ctx).served
         }
 
@@ -2033,11 +2025,7 @@ mod objects_served {
                 ..
             } = self;
             drop(device);
-            let mut ctx = ServiceContext {
-                track: TrackId::MAIN,
-                world: &mut world,
-                output: None,
-            };
+            let mut ctx = ServiceContext::main(&mut world);
             host.stop_all(&mut ctx, ChangeCause::HostStop);
             scheduler.stop();
         }
@@ -4418,11 +4406,7 @@ mod objects_served {
             ..
         } = running;
         drop(device);
-        let mut ctx = ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = ServiceContext::main(&mut world);
         host.stop_all(&mut ctx, ChangeCause::HostStop);
         assert!(held_in_time(&weak, 1), "let go by the module");
         assert_eq!(HELD_ENDS.taken(), Vec::<&str>::new(), "held by the step");

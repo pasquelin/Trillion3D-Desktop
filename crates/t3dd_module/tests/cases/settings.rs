@@ -126,14 +126,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
     let mut world = world()?;
     world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
     let mut host = prepared_host(&[&P_TUNED], true, &scheduler, &commands)?;
-    install_launch(
-        &mut host,
-        &mut ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        },
-    )?;
+    install_launch(&mut host, &mut ServiceContext::main(&mut world))?;
     let told = TOLD.locked().clone();
     // The width its world reads: the default of the declaration.
     assert_eq!(
@@ -248,11 +241,7 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_FIRST_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let at_install = FIRST_COUNTS.told();
     write_setting(
         &mut service,
@@ -294,11 +283,7 @@ fn a_set_changed_in_the_installing_pass_reaches_its_module() -> Outcome {
         &scheduler,
         &commands,
     )?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     ask(&host, "tuned", true, 3)?;
     serve_with(&mut host, &mut ctx, &mut service);
     // The preparation ran, its outcome given: the next pass installs it.
@@ -338,11 +323,7 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
     let scheduler = scheduler()?;
     let commands = commands()?;
     let (mut host, mut service, mut world) = counted_host(&P_MANY_COUNTED, &scheduler, &commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let mut allocations = 0;
     for width in 1..=STEADY_CHANGES {
         let before = MANY_COUNTS.told();

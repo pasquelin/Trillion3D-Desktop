@@ -2424,11 +2424,7 @@ mod tests {
         assert_eq!(counts.missed_lots.load(Ordering::Acquire), 1);
         assert_eq!(counts.not_lent.load(Ordering::Acquire), 1);
         let mut world = test_world()?;
-        let mut ctx = crate::contract::ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = crate::contract::ServiceContext::main(&mut world);
         let set_count = service.registry().set_count();
         host.serve(
             &mut ctx,
@@ -2583,11 +2579,7 @@ mod tests {
         let mut host = keeper_host(&MISSED_TOLD)?;
         let board = host.board();
         let mut world = test_world()?;
-        let mut ctx = crate::contract::ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = crate::contract::ServiceContext::main(&mut world);
         let mut counts = Vec::new();
         for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
             missed_pass(&mut service, &commands, &board, grace_ms);
@@ -2658,11 +2650,7 @@ mod tests {
             invocation: WRITE_INVOCATION,
         };
         drop(host.board.request("systemic", off)?);
-        let mut ctx = crate::contract::ServiceContext {
-            track: TrackId::MAIN,
-            world: &mut world,
-            output: None,
-        };
+        let mut ctx = crate::contract::ServiceContext::main(&mut world);
         let report = host.serve(
             &mut ctx,
             crate::host::ServeLent {

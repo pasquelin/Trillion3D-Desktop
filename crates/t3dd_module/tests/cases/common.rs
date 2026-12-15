@@ -1285,11 +1285,7 @@ pub fn installed(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     let report = serve_with(&mut host, &mut ctx, service);
     if report.installed != u32::try_from(present.len())? {
         return Err(format!("the launch is not installed: {report:?}").into());

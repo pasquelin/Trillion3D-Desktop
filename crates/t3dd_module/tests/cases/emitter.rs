@@ -141,11 +141,7 @@ fn a_running_module_emits_its_topic() -> Outcome {
     let commands = registry()?;
     let mut host = prepared_host(&[&P_RUNNING], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
     let emitter = emitter_of(&RUNNING_KEPT, 0)?;
@@ -178,11 +174,7 @@ fn an_emitter_of_a_dead_life_emits_nothing() -> Outcome {
     let commands = registry()?;
     let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let mut heard = Heard::of(&commands, &[PLUGGED.name])?;
     let first = emitter_of(&DEAD_KEPT, 0)?;
@@ -349,11 +341,7 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     let commands = registry()?;
     let mut host = prepared_host(&[&P_UNHEARD], true, &scheduler, &commands)?;
     let mut world = world()?;
-    let mut ctx = ServiceContext {
-        track: TrackId::MAIN,
-        world: &mut world,
-        output: None,
-    };
+    let mut ctx = ServiceContext::main(&mut world);
     install_launch(&mut host, &mut ctx)?;
     let emitter = emitter_of(&UNHEARD_KEPT, 0)?;
     let mut recorded = false;
