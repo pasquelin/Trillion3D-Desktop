@@ -16,7 +16,8 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 
 | Partie | Contenu |
 |---|---|
-| [01-etat-de-l-art.md](etude-herbe/01-etat-de-l-art.md) | 1. Décisions et question … 2. L'état de l'art, technique par technique (2.1 à 2.19), les dix techniques qui comptent ; 2.20 seconde passe : publications 2023–2026 et vérifications d'Apple et d'Unreal |
+| [01-etat-de-l-art.md](etude-herbe/01-etat-de-l-art.md) | 1. Décisions et question tranchée ; 2. L'état de l'art, 2.1 à 2.11 (brins sur GPU, placement, tri, dessin, forme, niveaux de détail, brins fins, ombrage, ombres, vent, interaction) |
+| [01-etat-de-l-art-suite.md](etude-herbe/01-etat-de-l-art-suite.md) | 2.12 à 2.19 (anti-crénelage, rayons, lointain, alpha et tuiles, cinéma, chiffres publiés, les dix techniques, Unreal) ; 2.20 seconde passe : publications 2023–2026 et vérifications d'Apple et d'Unreal |
 | [02-architecture-budget-profils.md](etude-herbe/02-architecture-budget-profils.md) | 3. Ce qui fera de nous les meilleurs : architecture et replis par matériel … 4. Budget de frame par niveau … 5. Profils et réglages |
 | [03-interface-mesures-plan.md](etude-herbe/03-interface-mesures-plan.md) | 6. L'interface de l'éditeur … 7. Mesures … 8. Ce que les designs doivent prévoir … 9. Plan … 10. Non vérifié … Sources |
 | [04-verification-par-preuves.md](etude-herbe/04-verification-par-preuves.md) | Troisième passe (2026-12-15) : chaque technique et chaque chiffre relus contre des sources primaires ; verdicts (prouvé, remplacé, non prouvé), corrections, techniques 2024–2026, statut des chiffres de budget, tailles réelles des brins |
