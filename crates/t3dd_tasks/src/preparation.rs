@@ -916,24 +916,22 @@ pub(crate) fn wake_for_shelf(shared: &Shared) {
     if left == 0 {
         return;
     }
-    let helper = helpers::wake_one(shared);
-    if !helper || left > 1 || helpers_below_service(shared) {
+    let woken = helpers::wake_one(shared);
+    if woken.is_none_or(|set| left > 1 || helpers_below_service(shared, set)) {
         wake_service_for_shelf(shared);
     }
 }
 
-/// Whether the helpers of the rule in force run at a class below the workers of service: the
-/// class of play left to its rule (the lowest of the system), or a class chosen lower. A step
-/// woken for such a helper wakes a sleeper of service beside it (amendment 81 point 2): a thread
-/// of the lowest class gets a core only when the system has one to spare, and on a loaded machine
-/// may wait for one without bound, while the worker of service sleeps. Three loads.
-fn helpers_below_service(shared: &Shared) -> bool {
-    let state = &shared.preparation;
-    let Some(set) = state.rule() else {
-        return false;
-    };
+/// Whether the helpers of `set` — the set of the rule in force, a helper of it just woken — run at
+/// a class below the workers of service: the class of play left to its rule (the lowest of the
+/// system, as `priority::pose` takes it), or a class chosen lower. A step woken for such a helper
+/// wakes a sleeper of service beside it (amendment 81 point 2): a thread of the lowest class gets
+/// a core only when the system has one to spare, and on a loaded machine may wait for one without
+/// bound, while the worker of service sleeps. Two loads.
+fn helpers_below_service(shared: &Shared, set: HelperSet) -> bool {
     let service = shared.tunables.class_of(Family::Service).priority();
-    state
+    shared
+        .preparation
         .class_of(set)
         .map_or(set == HelperSet::InPlay, |class| class.priority() < service)
 }
@@ -1060,8 +1058,9 @@ fn ask_birth(shared: &Shared) {
         state.birth_due.store(false, Ordering::Release);
         return;
     }
-    let posted = shared.family_size(Family::Service) > 0 && post_birth(shared);
-    state.birth_due.store(!posted, Ordering::Release);
+    state
+        .birth_due
+        .store(!post_birth(shared), Ordering::Release);
 }
 
 /// A helper of a set renewed left, its rule still in force: the new set is asked from a task of
@@ -1082,14 +1081,17 @@ pub(super) fn ask_birth_after_leave(shared: &Shared) {
     if shared.preparation_inputs().born_size(set) == 0 {
         return;
     }
-    let posted = shared.family_size(Family::Service) > 0 && post_birth(shared);
-    if !posted {
+    if !post_birth(shared) {
         state.birth_due.store(true, Ordering::Release);
     }
 }
 
-/// Posts `BIRTH`: whether the reserve took it.
+/// Posts `BIRTH`, never without a worker of service — a frame worker or the conductor would run
+/// it: whether the reserve took it.
 fn post_birth(shared: &Shared) -> bool {
+    if shared.family_size(Family::Service) == 0 {
+        return false;
+    }
     #[cfg(test)]
     if shared.preparation.refuse_births.load(Ordering::Acquire) {
         return false;
@@ -1414,8 +1416,44 @@ mod tests {
     fn started(mode: InPlayMode) -> crate::Scheduler {
         let mut config = crate::SchedulerConfig::for_tests(1, 1);
         config.preparation.in_play_mode = mode;
-        crate::Scheduler::start(&config, &t3dd_topology::test_support::one_level_machine(4))
+        started_as(&config)
+    }
+
+    /// A scheduler of `config` on four cores.
+    fn started_as(config: &crate::SchedulerConfig) -> crate::Scheduler {
+        crate::Scheduler::start(config, &t3dd_topology::test_support::one_level_machine(4))
             .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Waits until the three helpers of `set` live and sleep.
+    fn until_asleep(set: &helpers::HelperSetState) -> bool {
+        crate::participant::until(|| {
+            set.alive() == 3
+                && set
+                    .asleep
+                    .iter()
+                    .take(3)
+                    .all(|asleep| asleep.load(Ordering::SeqCst))
+        })
+    }
+
+    /// Posts one indivisible step of preparation of `priority`: the mark it sets when it ran.
+    fn post_step(
+        scheduler: &crate::Scheduler,
+        priority: t3dd_command::JobPriority,
+    ) -> Arc<AtomicBool> {
+        let ran = Arc::new(AtomicBool::new(false));
+        let traits = crate::JobTraits {
+            priority,
+            blocking: false,
+            indivisible: true,
+            preparation: true,
+        };
+        let posted = scheduler
+            .job_spawner()
+            .spawn_job(Box::new(Ran(Arc::clone(&ran))), traits);
+        assert!(posted.is_ok());
+        ran
     }
 
     /// The reset of the peak, which takes the lock of writing of the space of addresses, is never
@@ -1663,32 +1701,14 @@ mod tests {
         let mut config = crate::SchedulerConfig::for_tests(1, 1);
         config.service_class = Some(ThreadClass::Standard);
         config.preparation.helper_class = Some(ThreadClass::Economy);
-        let scheduler =
-            crate::Scheduler::start(&config, &t3dd_topology::test_support::one_level_machine(4))
-                .unwrap_or_else(|error| panic!("{error}"));
+        let scheduler = started_as(&config);
         let shared = &scheduler.shared;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(crate::participant::until(|| {
-            set.alive() == 3
-                && set
-                    .asleep
-                    .iter()
-                    .take(3)
-                    .all(|asleep| asleep.load(Ordering::SeqCst))
-        }));
+        assert!(until_asleep(
+            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
+        ));
         let held = t3dd_base::test_support::Lift::holding(&shared.preparation.hold_woken);
-        let ran = Arc::new(AtomicBool::new(false));
-        let traits = crate::JobTraits {
-            priority: t3dd_command::JobPriority::Background,
-            blocking: false,
-            indivisible: true,
-            preparation: true,
-        };
-        let posted = scheduler
-            .job_spawner()
-            .spawn_job(Box::new(Ran(Arc::clone(&ran))), traits);
-        assert!(posted.is_ok());
+        let ran = post_step(&scheduler, t3dd_command::JobPriority::Background);
         assert!(
             crate::participant::until(|| ran.load(Ordering::Acquire)),
             "the step waited for a helper held off the cores"
@@ -1712,8 +1732,7 @@ mod tests {
         let mut config = crate::SchedulerConfig::for_tests(1, 1);
         config.service_class = Some(ThreadClass::Economy);
         config.waited_workers = 1;
-        crate::Scheduler::start(&config, &t3dd_topology::test_support::one_level_machine(4))
-            .unwrap_or_else(|error| panic!("{error}"))
+        started_as(&config)
     }
 
     /// One step a person waits for, a waited worker free: the waited worker is woken, and no
@@ -1724,31 +1743,15 @@ mod tests {
         let scheduler = with_a_waited_worker();
         let shared = &scheduler.shared;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
-        let set = &shared.preparation.sets[HelperSet::LoadingScreen.rank()];
-        assert!(crate::participant::until(|| {
-            set.alive() == 3
-                && set
-                    .asleep
-                    .iter()
-                    .take(3)
-                    .all(|asleep| asleep.load(Ordering::SeqCst))
-        }));
+        assert!(until_asleep(
+            &shared.preparation.sets[HelperSet::LoadingScreen.rank()]
+        ));
         assert!(crate::participant::until(|| shared
             .waited_free
             .load(Ordering::SeqCst)
             == 1));
         let before = shared.preparation.helper_wakes.load(Ordering::Acquire);
-        let ran = Arc::new(AtomicBool::new(false));
-        let traits = crate::JobTraits {
-            priority: t3dd_command::JobPriority::Interactive,
-            blocking: false,
-            indivisible: true,
-            preparation: true,
-        };
-        let posted = scheduler
-            .job_spawner()
-            .spawn_job(Box::new(Ran(Arc::clone(&ran))), traits);
-        assert!(posted.is_ok());
+        let ran = post_step(&scheduler, t3dd_command::JobPriority::Interactive);
         assert!(crate::participant::until(|| ran.load(Ordering::Acquire)));
         assert_eq!(
             shared.preparation.helper_wakes.load(Ordering::Acquire),
@@ -1785,9 +1788,7 @@ mod tests {
     fn no_birth_is_posted_without_a_worker_of_service() {
         let mut config = crate::SchedulerConfig::for_tests(1, 0);
         config.preparation.in_play_mode = InPlayMode::FreeThreads;
-        let scheduler =
-            crate::Scheduler::start(&config, &t3dd_topology::test_support::one_level_machine(4))
-                .unwrap_or_else(|error| panic!("{error}"));
+        let scheduler = started_as(&config);
         let shared = &scheduler.shared;
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
         window.set_tracks_playing(true);
@@ -1832,9 +1833,7 @@ mod tests {
         assert_eq!(status.in_play_mode_source, "platform_default");
         let mut config = crate::SchedulerConfig::for_tests(1, 1);
         config.preparation.in_play_mode_written = true;
-        let written =
-            crate::Scheduler::start(&config, &t3dd_topology::test_support::one_level_machine(4))
-                .unwrap_or_else(|error| panic!("{error}"));
+        let written = started_as(&config);
         let status = crate::commands::preparation_of(&written);
         assert_eq!(status.in_play_mode_source, "setting");
     }

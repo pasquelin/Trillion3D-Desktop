@@ -115,13 +115,11 @@ fn has_work(shared: &Shared, set: HelperSet, index: usize) -> bool {
     allowed_now(shared, set, index) && super::helper_holds(shared) && super::admits(shared)
 }
 
-/// Wakes one helper asleep of the set whose rule applies, among those allowed: whether one was.
-/// After a barrier of the caller.
-pub(super) fn wake_one(shared: &Shared) -> bool {
+/// Wakes one helper asleep of the set whose rule applies, among those allowed: the set of the one
+/// woken, none when none was. After a barrier of the caller.
+pub(super) fn wake_one(shared: &Shared) -> Option<HelperSet> {
     let state = &shared.preparation;
-    let Some(set) = state.rule() else {
-        return false;
-    };
+    let set = state.rule()?;
     let allowed = usize::try_from(state.allowed(set)).unwrap_or(usize::MAX);
     let held = &state.sets[set.rank()];
     for (index, place) in state.places_of(set).enumerate().take(allowed) {
@@ -131,10 +129,10 @@ pub(super) fn wake_one(shared: &Shared) -> bool {
             #[cfg(test)]
             state.helper_wakes.fetch_add(1, Ordering::AcqRel);
             unpark_participant(shared, place);
-            return true;
+            return Some(set);
         }
     }
-    false
+    None
 }
 
 /// Wakes every helper asleep of `set`: a set to be born again, which leaves.
@@ -479,9 +477,7 @@ fn run_turns(
         woken = !asleep.swap(false, Ordering::SeqCst);
         // Tests only: a helper woken that the system keeps off the cores.
         #[cfg(test)]
-        while shared.preparation.hold_woken.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
+        t3dd_base::test_support::held_while(&shared.preparation.hold_woken);
     }
 }
 
