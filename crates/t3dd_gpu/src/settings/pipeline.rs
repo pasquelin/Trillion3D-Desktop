@@ -297,7 +297,8 @@ impl PipelineOptions {
 }
 
 /// Carries to the open `device` what `values` changed of `gpu.pipeline_cache.*`: the identities
-/// kept, the largest cache and the age of an orphan temporary, read at its next writing. Off the frame, at node S3.
+/// kept, the largest cache and the age of an orphan temporary, read at its next writing. Off the
+/// frame, at node S3.
 pub(crate) fn carry_pipeline_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
     if let Some(cache) = value_as::<GpuPipelineCacheSettings>(values) {
         device.set_pipeline_cache_settings(cache);
