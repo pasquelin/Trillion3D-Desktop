@@ -16,8 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::{Lift, held_until};
+use t3dd_base::test_support::{Lift, TEST_MODULE, held_until};
 use t3dd_base::{HostKind, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, call_now, listen, local_person as source};
 use t3dd_command::{CallRequest, Envelope, Plan, Registry, Status, codes as command_codes};

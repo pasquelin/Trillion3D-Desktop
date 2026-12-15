@@ -6,9 +6,8 @@
 //! threads, a panic caught at the frontier of a batch, and the urgent band taken first by
 //! every participant, a thread with nodes bound to it included.
 
-use t3dd_base::test_support::TEST_MODULE;
 use t3dd_base::test_support::{
-    Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_until, held_while,
+    Lift, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, held_until, held_while,
 };
 use t3dd_topology::CpuTopology;
 mod bound;

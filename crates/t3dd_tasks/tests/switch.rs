@@ -9,8 +9,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex, mpsc};
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_MODULE, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::HasErrorCode;

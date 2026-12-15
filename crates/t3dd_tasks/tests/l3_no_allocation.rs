@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_MODULE;
 
 use l3_common::{
     Harness, Par, Track, back_track, config, drain_fillers, excl, fill_queues, one_level, par,
@@ -25,7 +24,7 @@ use l3_common::{
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::ErrorCode;
 use t3dd_base::test_support::{
-    Draws, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, half_below, until_within,
+    Draws, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, half_below, until_within,
 };
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,

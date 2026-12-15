@@ -9,8 +9,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_MODULE, TEST_WAIT_LIMIT};
 use t3dd_tasks::test_support::{exclusive_node, played_lot, pumped_until};
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
