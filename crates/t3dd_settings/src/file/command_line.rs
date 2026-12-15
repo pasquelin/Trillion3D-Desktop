@@ -222,9 +222,7 @@ fn read_set(
 ) -> Result<CommandLineSetting, ArgumentError> {
     let (target, text) = split_assignment(given, argument)?;
     let index = values.index();
-    let name = target
-        .split_once(crate::address::ADDRESS_MARK)
-        .map_or(target, |(name, _)| name);
+    let name = crate::address::bare_name(target);
     let refused = |code, message: String| ArgumentError {
         code,
         argument,

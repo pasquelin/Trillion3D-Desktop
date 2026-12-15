@@ -16,8 +16,7 @@ use t3dd_command::settings::SearchSettings;
 use t3dd_command::{FIELDS, SearchIndex};
 use t3dd_reflect::{Reflect, ReflectError, check_bounds, resolve, value_as};
 
-use crate::commands::catalog::schema_words;
-use crate::commands::catalog::{SettingsCatalog, first_sentence};
+use crate::commands::catalog::{SettingsCatalog, first_sentence, schema_words};
 use crate::commands::declared::FileSettings;
 use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResult};
 use crate::decl::{

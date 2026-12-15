@@ -8,7 +8,15 @@ use core::fmt;
 use t3dd_base::{NameKey, TrackId};
 
 /// Fixed (format): what separates the name of a setting from its address, read and written.
-pub(crate) const ADDRESS_MARK: &str = "@";
+const ADDRESS_MARK: &str = "@";
+
+/// The same mark, as the one character it is: a search for it scans the bytes, with no
+/// searcher to set up.
+const ADDRESS_MARK_CHAR: char = ADDRESS_MARK.as_bytes()[0] as char;
+const _: () = assert!(
+    ADDRESS_MARK.len() == 1,
+    "the address mark is one ASCII character"
+);
 
 /// Fixed (format): what starts the address of a track in its long form (`name@track:<track>`);
 /// the address is written in its short form, `name@<track>`.
@@ -79,9 +87,19 @@ impl fmt::Display for AddressInvalid {
 
 impl std::error::Error for AddressInvalid {}
 
+/// The name of a setting written before the address of `text`; none when `text` has no address.
+pub(crate) fn addressed_name(text: &str) -> Option<&str> {
+    text.split_once(ADDRESS_MARK_CHAR).map(|(name, _)| name)
+}
+
+/// The name of a setting in `text`, its address `@…` aside, if it has one.
+pub(crate) fn bare_name(text: &str) -> &str {
+    addressed_name(text).unwrap_or(text)
+}
+
 /// Splits `text` into the name of a setting and its address.
 pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvalid> {
-    let Some((name, address)) = text.split_once(ADDRESS_MARK) else {
+    let Some((name, address)) = text.split_once(ADDRESS_MARK_CHAR) else {
         return Ok((text, Address::Common));
     };
     let key = |text: &str| NameKey::new(text).map_err(|_| AddressInvalid);
@@ -103,12 +121,19 @@ pub(crate) fn split_address(text: &str) -> Result<(&str, Address), AddressInvali
 
 impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let prefix = match self {
+            Self::Common => return Ok(()),
+            Self::Track(_) => ADDRESS_MARK,
+            Self::Output(_) => t3dd_base::joined_text!(ADDRESS_MARK, OUTPUT_PREFIX),
+            Self::User(_) => t3dd_base::joined_text!(ADDRESS_MARK, USER_PREFIX),
+        };
+        f.write_str(prefix)?;
         match self {
             Self::Common => Ok(()),
-            Self::Track(TrackName::Id(id)) => write!(f, "{ADDRESS_MARK}{id}"),
-            Self::Track(TrackName::Named(name)) => write!(f, "{ADDRESS_MARK}{name}"),
-            Self::Output(stage) => write!(f, "{ADDRESS_MARK}{OUTPUT_PREFIX}{stage}"),
-            Self::User(profile) => write!(f, "{ADDRESS_MARK}{USER_PREFIX}{profile}"),
+            Self::Track(TrackName::Id(id)) => write!(f, "{id}"),
+            Self::Track(TrackName::Named(name)) => write!(f, "{name}"),
+            Self::Output(stage) => write!(f, "{stage}"),
+            Self::User(profile) => write!(f, "{profile}"),
         }
     }
 }

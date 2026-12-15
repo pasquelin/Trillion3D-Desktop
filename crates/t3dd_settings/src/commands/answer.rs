@@ -14,7 +14,7 @@ use t3dd_reflect::{Admitted, NumericRange};
 
 use crate::address::{Address, TrackName};
 use crate::codes;
-use crate::commands::catalog::{SettingsCatalog, schema_words};
+use crate::commands::catalog::{SettingsCatalog, reload_word};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{ReloadTarget, Source, TakesEffect};
@@ -342,9 +342,7 @@ pub(crate) fn target_text(target: Option<PublishTarget>) -> String {
 pub(crate) fn reload_text(target: ReloadTarget) -> String {
     match target {
         ReloadTarget::Resource(name) => format!("resource {name}"),
-        ReloadTarget::Scene => String::from(schema_words::RELOAD_SCENE),
-        ReloadTarget::Module => String::from(schema_words::RELOAD_MODULE),
-        ReloadTarget::Host => String::from(schema_words::RELOAD_HOST),
+        other => String::from(reload_word(other)),
     }
 }
 
@@ -382,9 +380,7 @@ pub(crate) fn reload_effect_text(what: &str) -> String {
 pub(crate) fn reload_target_effect_text(target: ReloadTarget) -> String {
     match target {
         ReloadTarget::Host => String::from(RESTART_TEXT),
-        ReloadTarget::Resource(name) => reload_effect_text(name),
-        ReloadTarget::Scene => reload_effect_text(schema_words::RELOAD_SCENE),
-        ReloadTarget::Module => reload_effect_text(schema_words::RELOAD_MODULE),
+        other => reload_effect_text(reload_word(other)),
     }
 }
 
@@ -431,7 +427,7 @@ pub(crate) fn named_keys(
 ) -> Result<Vec<SettingKey>, CommandError> {
     let mut keys = Vec::with_capacity(names.len());
     for name in names {
-        if name.contains(crate::address::ADDRESS_MARK) {
+        if crate::address::addressed_name(name).is_some() {
             return Err(failure(
                 codes::ADDRESS_INVALID,
                 format!(

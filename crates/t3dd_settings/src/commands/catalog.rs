@@ -102,10 +102,7 @@ impl SettingsCatalog {
     /// its address `@…` aside); none for another. A lookup in the frozen index: no lock, no
     /// allocation.
     pub(crate) fn marked_name(&self, name: &str) -> Option<&str> {
-        let bare = name
-            .split_once(crate::address::ADDRESS_MARK)
-            .map_or(name, |(bare, _)| bare);
-        match self.index.lookup(bare) {
+        match self.index.lookup(crate::address::bare_name(name)) {
             crate::index::Lookup::Found { key, .. } => self
                 .index
                 .decl(key)
@@ -552,6 +549,8 @@ fn name_key_pattern() -> String {
 /// period is under a nanosecond (more than 10⁹ images per second), which the validation
 /// refuses.
 fn refine(schema: &mut Value, scalar: ScalarKind) {
+    /// The kind of a rate, as the writer of the commands marks it.
+    const RATE_KIND: &str = t3dd_reflect::ValueKind::Rate.label();
     let Value::Object(map) = schema else {
         if let Value::Array(items) = schema {
             for item in items {
@@ -561,14 +560,14 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
         return;
     };
     if scalar == ScalarKind::Rate
-        && map.get(VALUE_KIND_MARK).and_then(Value::as_str) == Some("rate")
+        && map.get(VALUE_KIND_MARK).and_then(Value::as_str) == Some(RATE_KIND)
     {
         let mut rate = json!({
             "anyOf": [
                 {"type": "integer", "minimum": 1, "maximum": t3dd_base::Rate::WHOLE_MAX},
                 {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
             ],
-            VALUE_KIND_MARK: "rate"
+            VALUE_KIND_MARK: RATE_KIND
         });
         keep_texts(schema, &mut rate);
         *schema = rate;
@@ -855,6 +854,17 @@ pub mod schema_words {
     pub const RESOURCE_CLOSE: char = ')';
 }
 
+/// The word of the schema that names what reloads: `scene`, `module`, `host`, or the bare name
+/// of a resource (which the schema writes `resource(<name>)`, and the answers `resource <name>`).
+pub(crate) const fn reload_word(target: ReloadTarget) -> &'static str {
+    match target {
+        ReloadTarget::Resource(name) => name,
+        ReloadTarget::Scene => schema_words::RELOAD_SCENE,
+        ReloadTarget::Module => schema_words::RELOAD_MODULE,
+        ReloadTarget::Host => schema_words::RELOAD_HOST,
+    }
+}
+
 /// The moment a value takes effect, as the schema says it.
 fn takes_effect(effect: TakesEffect) -> Value {
     match effect {
@@ -868,9 +878,7 @@ fn takes_effect(effect: TakesEffect) -> Value {
                         schema_words::RESOURCE_CLOSE
                     )
                 }
-                ReloadTarget::Scene => String::from(schema_words::RELOAD_SCENE),
-                ReloadTarget::Module => String::from(schema_words::RELOAD_MODULE),
-                ReloadTarget::Host => String::from(schema_words::RELOAD_HOST),
+                other => String::from(reload_word(other)),
             };
             json!({schema_words::RELOAD: target, schema_words::REASON: reason})
         }

@@ -799,10 +799,7 @@ pub(crate) fn clear_requests(
         // caller checks the others.
         let covered = |request: &ClearRequest| match &request.what {
             ClearWhat::One(SettingTarget::Name(name)) => {
-                let bare = name
-                    .split_once(crate::address::ADDRESS_MARK)
-                    .map_or(&**name, |(bare, _)| bare);
-                bare.starts_with(prefix.as_str())
+                crate::address::bare_name(name).starts_with(prefix.as_str())
             }
             _ => false,
         };
