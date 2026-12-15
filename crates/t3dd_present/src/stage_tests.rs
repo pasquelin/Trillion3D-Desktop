@@ -248,7 +248,7 @@ impl Bench {
     fn of(setup: &Setup) -> Self {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
-            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         )
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
         let attached = scheduler

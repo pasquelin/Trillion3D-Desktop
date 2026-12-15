@@ -28,7 +28,7 @@ const NAME: &str = "stale_layer_image_is_replaced_once";
 mod apple {
     use std::sync::Arc;
 
-    use t3dd_base::{FrameIndex, NanoDuration};
+    use t3dd_base::FrameIndex;
     use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, open_auto_device};
     use t3dd_gpu::test_support::{watched_device, window_surface};
     use t3dd_gpu::{
@@ -87,7 +87,7 @@ mod apple {
             device,
             FrameIndex(frame),
             output,
-            NanoDuration::from_duration(t3dd_base::test_support::TEST_WAIT_LIMIT),
+            t3dd_gpu::test_support::TEST_DEVICE_WAIT,
         );
         let _ = t3dd_gpu::conformance::service_point(device);
         presented
@@ -97,7 +97,7 @@ mod apple {
     fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
             &|| open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default()),
         )
         .map_err(|error| error.to_string())?

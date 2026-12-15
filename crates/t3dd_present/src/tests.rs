@@ -262,7 +262,7 @@ impl Rig {
     fn on(surface_thread: crate::handoff::SurfaceThread) -> Self {
         let Some((scheduler, device)) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
-            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
             &|| open_reference().map(Some),
         )
         .unwrap_or_else(|error| panic!("the device of the reference: {error}")) else {
@@ -805,7 +805,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     };
     let scheduler = Scheduler::start_with(
         &config,
-        &one_level_machine(t3dd_module::test_support::TEST_CORES),
+        &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         Box::new(NativeThreads),
     )
     .unwrap_or_else(|error| panic!("a scheduler: {error}"));
