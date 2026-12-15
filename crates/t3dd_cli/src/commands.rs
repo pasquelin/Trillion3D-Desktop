@@ -267,7 +267,7 @@ pub(crate) fn launch_words(
     grant: &str,
     caller: t3dd_command::Grants,
 ) -> Result<Vec<std::ffi::OsString>, CommandError> {
-    use t3dd_command::codes;
+    use t3dd_command::{Grants, codes};
     let refused = |code, scope: &str, why: &str| {
         t3dd_utcp::refusal_of(
             code,
@@ -275,13 +275,10 @@ pub(crate) fn launch_words(
             vec![("scope", scope.to_owned()), ("why", why.to_owned())],
         )
     };
-    let scopes: Vec<&str> = grant
-        .split(',')
-        .map(str::trim)
-        .filter(|scope| !scope.is_empty())
-        .collect();
-    for scope in &scopes {
-        let held = match t3dd_command::Grants::launch_scope(scope) {
+    let mut scopes: Vec<&str> = Vec::new();
+    for (scope, granted) in Grants::launch_scopes(grant) {
+        scopes.push(scope);
+        let held = match granted {
             Some(granted) => caller.holds(granted),
             None => {
                 return Err(refused(
@@ -309,7 +306,7 @@ pub(crate) fn launch_words(
     let mut words: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
     if !scopes.is_empty() {
         words.push(format!("--{}", crate::entry::GRANT).into());
-        words.push(scopes.join(",").into());
+        words.push(scopes.join(Grants::LAUNCH_SCOPE_SEPARATOR).into());
     }
     Ok(words)
 }

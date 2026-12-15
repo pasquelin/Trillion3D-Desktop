@@ -836,7 +836,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub(super) fn engine_stop(
+    fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
@@ -1002,5 +1002,41 @@ mod tests {
             (ExitCause::StoppedOnPanic, true),
             "the next run ends on the panic, in failure, told in it"
         );
+    }
+}
+
+/// The public names of the commands of the foundation, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 15] = [
+        "engine.info",
+        "engine.loading.open",
+        "engine.loading.status",
+        "engine.stop",
+        "error.list",
+        "journal.channel.list",
+        "journal.clear",
+        "journal.read",
+        "memory.info",
+        "memory.pressure.get",
+        "memory.status",
+        "memory.tag.list",
+        "name.get",
+        "name.status",
+        "profiling.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
     }
 }

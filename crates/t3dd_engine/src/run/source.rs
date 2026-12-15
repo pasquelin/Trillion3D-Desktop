@@ -2105,7 +2105,11 @@ mod tests {
     impl Harness {
         /// What `module.status` says, through the registry of the host.
         fn module_status(&self) -> serde_json::Value {
-            let Some(mut value) = answer(&self.sink.commands, "module.status", "{}") else {
+            let Some(mut value) = answer(
+                &self.sink.commands,
+                t3dd_module::commands::ModuleStatusCommand::NAME,
+                "{}",
+            ) else {
                 panic!("module.status answers at once, in JSON");
             };
             value["result"].take()
@@ -2190,7 +2194,7 @@ mod tests {
     fn write_list_limit(commands: &t3dd_command::Registry) {
         let _waits = answer(
             commands,
-            "setting.set",
+            t3dd_settings::commands::commands::SetCommand::NAME,
             &format!(
                 r#"{{"name":"{}","value":"{LIST_LIMIT}"}}"#,
                 crate::settings::command::CommandSettings::LIST_LIMIT_NAME
@@ -3625,7 +3629,12 @@ mod tests {
 
     /// Whether the main track of the engine of `commands` sleeps, as `frame.status` says it.
     fn main_asleep(commands: &t3dd_command::Registry) -> bool {
-        answer(commands, "frame.status", "{}").is_some_and(|status| {
+        answer(
+            commands,
+            t3dd_frame::commands::FrameStatusCommand::NAME,
+            "{}",
+        )
+        .is_some_and(|status| {
             status["result"]["tracks"]
                 .as_array()
                 .and_then(|tracks| tracks.first())
@@ -3755,7 +3764,12 @@ mod tests {
     /// The count `field` of the conductor of `commands`, as `frame.status` says it: the one
     /// reader of the counts of the conductor of these tests.
     fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
-        answer(commands, "frame.status", "{}").and_then(|status| {
+        answer(
+            commands,
+            t3dd_frame::commands::FrameStatusCommand::NAME,
+            "{}",
+        )
+        .and_then(|status| {
             let count = &status["result"]["conductor"][field];
             count
                 .as_str()

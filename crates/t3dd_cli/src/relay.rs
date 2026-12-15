@@ -174,7 +174,11 @@ static NOT_ADMIN: MessageTemplate = MessageTemplate::checked(
 static NO_CLASS: MessageTemplate = MessageTemplate::checked(
     "{command} is in no catalogue the tool reads: its class is not known, and nothing is sent",
     &["command"],
-    Some("`command.list` says the commands of the host"),
+    Some(t3dd_base::joined_text!(
+        "`",
+        t3dd_command::COMMAND_LIST,
+        "` says the commands of the host"
+    )),
     Some(t3dd_command::COMMAND_LIST),
 );
 

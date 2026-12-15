@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, TickIndex, TrackId};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryReads, CallOrigin, CallSource, Effect, Grants, PlayLimits,
+    AuthorKind, BoundaryBudget, BoundaryReads, CallOrigin, CallSource, Grants, PlayLimits,
     Registry, ServiceWaker, StepSink, TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_reflect::Reflect;
@@ -176,12 +176,8 @@ impl LaunchGrants {
     /// `admin`, separated by commas; `approve` is refused, with every unknown name.
     pub(crate) fn read(self, scopes: &str) -> Result<Self, String> {
         let mut grants = self.0;
-        for scope in scopes
-            .split(',')
-            .map(str::trim)
-            .filter(|scope| !scope.is_empty())
-        {
-            grants = match Grants::launch_scope(scope) {
+        for (scope, granted) in Grants::launch_scopes(scopes) {
+            grants = match granted {
                 Some(granted) => grants.with(granted),
                 None => {
                     return Err(format!(
@@ -196,15 +192,7 @@ impl LaunchGrants {
 
     /// `base` with these scopes granted on top: a class granted here is out of confirmation.
     pub fn over(self, base: Grants) -> Grants {
-        let granted = Effect::ALL
-            .into_iter()
-            .filter(|effect| self.0.grants(*effect))
-            .fold(base, Grants::grant);
-        if self.0.admin() {
-            granted.grant_admin().without_approve()
-        } else {
-            granted.without_approve()
-        }
+        base.with(self.0).without_approve()
     }
 }
 

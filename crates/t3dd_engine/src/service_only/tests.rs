@@ -517,7 +517,10 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
     let mut writer = interface_person_numbered(2);
     let written = commands.call(
         &mut writer,
-        CallRequest::json("setting.set", r#"{"name":"name.max_bytes","value":"200"}"#),
+        CallRequest::json(
+            t3dd_settings::commands::commands::SetCommand::NAME,
+            r#"{"name":"name.max_bytes","value":"200"}"#,
+        ),
     );
     assert!(
         matches!(written, CallTicket::Queued(_)),

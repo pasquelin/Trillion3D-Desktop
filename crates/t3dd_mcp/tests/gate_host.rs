@@ -75,7 +75,7 @@ pub struct Number {
 }
 
 /// The module `relay`: a value given back at once, and one given back at the boundary.
-#[command_set(module = "relay")]
+#[command_set(module = "relay", markers)]
 pub mod relay {
     use std::sync::atomic::Ordering;
 
@@ -86,7 +86,7 @@ pub mod relay {
     /// Give back a text of `value` bytes, at once.
     #[command(name = "relay.text.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    pub fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
+    fn text(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Text, CommandError> {
         super::TEXT_RUNS.fetch_add(1, Ordering::Relaxed);
         let bytes = usize::try_from(args.value).unwrap_or(usize::MAX);
         Ok(Text {
@@ -97,7 +97,7 @@ pub mod relay {
     /// Give back a number that is not finite, at once: an answer without JSON.
     #[command(name = "relay.number.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    pub fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
+    fn number(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Number, CommandError> {
         super::NUMBER_RUNS.fetch_add(1, Ordering::Relaxed);
         Ok(Number { number: f64::NAN })
     }
@@ -105,7 +105,7 @@ pub mod relay {
     /// Give the value back at once.
     #[command(name = "relay.value.get", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    pub fn now(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+    fn now(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
         Ok(Relayed { value: args.value })
     }
 
@@ -115,7 +115,7 @@ pub mod relay {
     /// (`HELD_IN_THE_GATE`).
     #[command(name = "relay.gate.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    pub fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
+    fn held(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
         super::hold_in_the_gate(&super::HELD_IN_THE_GATE);
         Ok(Relayed { value: args.value })
     }
@@ -126,17 +126,14 @@ pub mod relay {
     /// (`HELD_FOR_A_KEY`).
     #[command(name = "relay.source.wait", effect = observe, phase = immediate,
               example(args = r#"{"value": 1}"#))]
-    pub fn held_for_a_key(
-        args: &ValueArgs,
-        _ctx: &ObserveCtx<'_>,
-    ) -> Result<Relayed, CommandError> {
+    fn held_for_a_key(args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Relayed, CommandError> {
         super::hold_in_the_gate(&super::HELD_FOR_A_KEY);
         Ok(Relayed { value: args.value })
     }
 
     /// Give the value back at the boundary of the main track.
     #[command(name = "relay.value.set", effect = control, example(args = r#"{"value": 1}"#))]
-    pub fn later(args: &ValueArgs, _ctx: &mut ControlCtx<'_>) -> Result<Relayed, CommandError> {
+    fn later(args: &ValueArgs, _ctx: &mut ControlCtx<'_>) -> Result<Relayed, CommandError> {
         Ok(Relayed { value: args.value })
     }
 
@@ -149,7 +146,7 @@ pub mod relay {
     /// Give the value back in a job, stepped by the test.
     #[command(name = "relay.value.run", effect = observe, phase = background,
               example(args = r#"{"value": 1}"#))]
-    pub fn work(
+    fn work(
         args: &ValueArgs,
         result: &mut Relayed,
         _ctx: &mut JobCtx<'_>,
@@ -195,10 +192,7 @@ fn registry() -> Outcome<(Arc<Registry>, Boundary)> {
     registry_with(&command_settings())
 }
 
-use relay::{
-    HeldCommand, HeldForAKeyCommand, LaterCommand, NowCommand, NumberCommand, TextCommand,
-    WorkCommand,
-};
+use relay::markers::*;
 use t3dd_command::test_support::test_command_settings as command_settings;
 use t3dd_command::{EVENT_READ, EVENT_SUBSCRIBE, JOB_CANCEL, JOB_WAIT, SESSION_INFO};
 
