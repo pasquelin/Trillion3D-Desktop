@@ -257,7 +257,7 @@ pub(crate) fn give_costs(world: &mut World, costs: PropagationCosts) -> bool {
     {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "the costs of the propagation were refused by a world ({}): it keeps its costs before",
             t3dd_base::HasErrorCode::code(&error).as_str()
         );

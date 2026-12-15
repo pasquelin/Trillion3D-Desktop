@@ -1554,7 +1554,7 @@ impl<'a> Exec<'a> {
         };
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the node `{}` of the module `{}` panicked: {}",
             spec.name,
             spec.module,
@@ -1820,7 +1820,7 @@ impl<'a> Exec<'a> {
             drop(crate::diagnostics::take_panic_stack());
             t3dd_journal::journal!(
                 error,
-                "task",
+                crate::CHANNEL,
                 "a port of end panicked: {}",
                 t3dd_base::panic_text(payload.as_ref())
             );

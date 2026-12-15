@@ -2580,7 +2580,7 @@ impl FrameConductor {
         if let Err(error) = self.stages_changed(scheduler) {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "the steps per image of the tracks in lockstep could not follow the phase master after a stage was removed ({}): their ring stays as it was",
                 error.code.as_str()
             );
@@ -2883,7 +2883,7 @@ impl FrameConductor {
                 desk.desk.answer_refused(case, refused.code);
                 t3dd_journal::journal!(
                     info,
-                    "frame",
+                    crate::CHANNEL,
                     "a consumer of the stage {} is refused: {}",
                     output.0,
                     refused.to_string().as_str()
@@ -4075,7 +4075,7 @@ impl FrameConductor {
                 self.wake_missing_said = true;
                 t3dd_journal::journal!(
                     info,
-                    "frame",
+                    crate::CHANNEL,
                     "the costs of the propagation are not given to the worlds: the wake of the scheduler is not yet calibrated, their propagation goes in series"
                 );
             }
@@ -4206,7 +4206,7 @@ impl FrameConductor {
             if lot.boundary.is_open() && !lot.boundary.refuse_calls(track) {
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the table of the commands of the track {} removed was not open in its generation",
                     track
                 );
@@ -4269,7 +4269,7 @@ impl FrameConductor {
             // The world fell with the task refused, here, its calls answered: said, never hidden.
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "the world of the track {} removed was let go, and its calls answered, on the conductor: the background refused it ({})",
                 track,
                 refused.code().as_str()
@@ -4591,7 +4591,7 @@ impl FrameConductor {
             entry.mode_wait_said = true;
             t3dd_journal::journal!(
                 info,
-                "frame",
+                crate::CHANNEL,
                 "the world of the track {} is still bound to its graph of steps before: the mode of authority of its new graphs is set at its next lot of service",
                 track.to_raw()
             );
@@ -4609,7 +4609,7 @@ impl FrameConductor {
                 self.status.holds.service_graphs_refused += 1;
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "a graph of service that is not the main one was refused for the main track {}: the graph before stays",
                     track.to_raw()
                 );
@@ -4767,7 +4767,7 @@ impl FrameConductor {
             Err(refused) => {
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the wait of the conductor stays as it was: {}",
                     refused.to_string()
                 );
@@ -4811,7 +4811,7 @@ impl FrameConductor {
         } = self.main_reasons;
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
@@ -4857,7 +4857,7 @@ impl FrameConductor {
             if !retried {
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the graph of steps of the new mode of authority of the track {} was refused ({}): the track is paused, and the graph installed again at its next lot of service",
                     track.to_raw(),
                     code.as_str()
@@ -4866,7 +4866,7 @@ impl FrameConductor {
         } else {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "the graph of steps a lot of service bound for the track {} was refused ({}): the graph before stays",
                 track.to_raw(),
                 code.as_str()
@@ -5049,7 +5049,7 @@ impl FrameConductor {
             Err(error) => {
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "a track born at node S2 could not be added ({}): its place is free again",
                     error.code.as_str()
                 );
@@ -5140,7 +5140,7 @@ impl FrameConductor {
             {
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the consumer {} of the stage {} panicked in its call: {} packages it was handed are thrown; its next panics are counted only (frame.consumer.list)",
                     panicked,
                     output.0,
@@ -7297,7 +7297,7 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
     if now {
         t3dd_journal::journal!(
             info,
-            "frame",
+            crate::CHANNEL,
             t3dd_base::joined_text!(
                 "lockstep: ",
                 crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
@@ -7309,7 +7309,7 @@ fn journal_raise(asked: u32, raised: u32, now: bool) {
     } else {
         t3dd_journal::journal!(
             info,
-            "frame",
+            crate::CHANNEL,
             t3dd_base::joined_text!(
                 "lockstep: ",
                 crate::settings::FramePipelineSettings::MAX_PENDING_TICKS_NAME,
@@ -7501,7 +7501,7 @@ impl Drop for FrameConductor {
             // graph alone.
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "a frame conductor was dropped without close: its port of end and the slots of the graphs of its {} tracks stay taken in the scheduler",
                 self.tracks.len()
             );

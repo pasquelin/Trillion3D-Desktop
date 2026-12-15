@@ -181,6 +181,11 @@ t3dd_base::error_codes! {
 /// (`t3dd_link::MODULE_NAME`), so that the name is written once.
 pub const LINK_CODES_OWNER: t3dd_base::ModuleName = t3dd_base::ModuleName("link");
 
+/// Fixed (format): the channel of the journal of the commands, which this crate and the transport
+/// of a provider write and the facade lists with its owner: a channel of the journal, written
+/// once here beside the other names this crate gives the hosts.
+pub const CHANNEL: &str = "command";
+
 t3dd_base::error_codes! {
     list MODULE_CODES;
     /// A module present misses what it needs to run — a fact, a device: it waits, blocked,

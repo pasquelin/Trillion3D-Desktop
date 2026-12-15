@@ -471,7 +471,7 @@ fn a_start_waits_for_workers_of_service_kept_off_the_cores_its_bound_at_most() {
                 t3dd_journal::test_support::settle();
                 t3dd_journal::test_support::count_after(
                     after,
-                    Some("task"),
+                    Some(t3dd_tasks::CHANNEL),
                     "did not wait longer for its workers of service",
                 )
                 .0 >= 1

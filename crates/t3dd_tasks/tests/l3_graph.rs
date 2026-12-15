@@ -2264,7 +2264,7 @@ fn a_panicking_binding_gives_the_graph_back() {
 fn in_journal(text: &str) -> bool {
     until(|| {
         let _ = t3dd_journal::drain();
-        t3dd_journal::test_support::count_after(0, Some("task"), text).0 > 0
+        t3dd_journal::test_support::count_after(0, Some(t3dd_tasks::CHANNEL), text).0 > 0
     })
 }
 

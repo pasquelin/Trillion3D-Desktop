@@ -126,6 +126,9 @@ const COUNT_DIGITS: usize = 20;
 /// Fixed (math): the base of the decimal digits.
 const DECIMAL_BASE: u64 = 10;
 
+/// Fixed (format): the start of the value of `--open` that opens views in the calibrator.
+const CALIBRATOR_OPEN: &str = "calibrator.";
+
 /// Fixed (structure): the clicks of a double click.
 const DOUBLE_CLICK: usize = 2;
 
@@ -169,6 +172,8 @@ pub(crate) enum Wake {
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
+    /// The program of a test image of the calibrator ended: its image, or why there is none.
+    TestImage,
 }
 
 /// The thread that reads the folder of a project asked, and where it answers: the folder and
@@ -1363,6 +1368,11 @@ struct Running {
     modifiers: ModifiersState,
     occluded: bool,
     proxy: EventLoopProxy<Wake>,
+    /// The programs of the test images of the calibrator, made at the first one launched: closed,
+    /// the calibrator runs nothing.
+    children: Option<crate::child::Children>,
+    /// What the calibrator was last shown as: drawn again when what is kept of it moves.
+    calibrator_seen: crate::calibrator::CalibratorKept,
     /// The question asked, waiting to be shown; then the question open, an alert of the system
     /// attached to the window that asked (its answer read at each turn), which alone takes the
     /// input while it is open; and who asked it.
@@ -1805,7 +1815,7 @@ impl Running {
                 self.scroll_seen[place] =
                     crate::session::scrolled(self.scroll_seen[place], lines, (end, unknown_most));
                 self.show_scroll(place, self.scroll_seen[place]);
-                let number = t3dd_base::noise::saturated_u32(place);
+                let number = t3dd_base::saturated_u32(place);
                 self.call_step(Action::ScrollPanel(number, lines), Source::Mouse);
             }
         }
@@ -2015,7 +2025,7 @@ impl Running {
         }
         match held.released(origin) {
             crate::carry::Step::Land((zone, rank)) => {
-                let rank = t3dd_base::noise::saturated_u32(rank);
+                let rank = t3dd_base::saturated_u32(rank);
                 self.call(Action::PanelMove(panel, zone, rank), Source::Mouse);
             }
             crate::carry::Step::Click => {
@@ -2444,6 +2454,7 @@ impl Running {
             }
             self.follow_project();
             self.follow_documents();
+            self.follow_calibrator();
             self.follow_fields();
         } else {
             // A side or a field refused writes nothing: they show what is kept again.
@@ -2735,6 +2746,7 @@ impl Running {
         self.follow_settings_view();
         self.follow_text_values();
         self.follow_navigation();
+        self.follow_calibrator_settings();
         self.follow_look_values();
         self.follow_readout_and_full_screen();
         self.follow_history_and_rate();
@@ -2881,6 +2893,19 @@ impl Running {
             picker.pane.stale = true;
         }
         self.text_laid_again();
+    }
+
+    /// The calibrator follows its settings (`editor.calibrator.*`) when one changed: drawn again at
+    /// once if it is in front.
+    fn follow_calibrator_settings(&mut self) {
+        let followed = &self.session.settings.followed().calibrator;
+        if self
+            .inputs
+            .calibrator
+            .follow_settings(followed.now(), followed.version())
+        {
+            self.stale_calibrator(false);
+        }
     }
 
     /// The list « Speed » of the bar of the view follows its settings
@@ -3227,7 +3252,7 @@ impl Running {
     /// [`Self::follow_documents`]).
     fn take_documents(&mut self, ask: crate::documents::DocumentAsk) {
         use crate::documents::DocumentAsk;
-        let number = t3dd_base::noise::saturated_u32;
+        let number = t3dd_base::saturated_u32;
         let action = match ask {
             DocumentAsk::None => return,
             DocumentAsk::Changed => None,
@@ -3246,7 +3271,7 @@ impl Running {
     /// (`open`): one call of `editor.fold.set` each that changes.
     fn fold_sections(&mut self, place: usize, sections: u32, open: bool) {
         let folds = self.session.editor.kept().folds;
-        let panel = t3dd_base::noise::saturated_u32(place);
+        let panel = t3dd_base::saturated_u32(place);
         for section in 0..u32::BITS {
             if sections & (1 << section) != 0 && folds.open_at(place, section) != Some(open) {
                 self.call(Action::Fold(panel, section, open), Source::Button);
@@ -3542,6 +3567,7 @@ impl Running {
             self.scroll_seen[crate::session::WELCOME_SCROLL],
             self.inputs.look.control,
         );
+        let calibrator = self.inputs.documents.calibrator_shown();
         if self
             .inputs
             .documents
@@ -3550,6 +3576,10 @@ impl Running {
             self.layer_stale = true;
             self.woken = true;
             self.sync_front();
+            // The details follow the calibrator in front or not, in a window of their own too.
+            if self.inputs.documents.calibrator_shown() != calibrator {
+                self.stale_panel(PanelId::Properties);
+            }
         }
     }
 
@@ -3566,6 +3596,212 @@ impl Running {
             self.inputs.collections.clone_from(&kept.collections);
             self.stale_panel(PanelId::Files);
         }
+    }
+
+    /// The calibrator shows the views kept, after the commands of the boundary or a language
+    /// changed: a view opened gets its pane; the program of a test image is launched for each launch
+    /// asked (a view opened, a restart), stopped for a view closed; the session told what each
+    /// program does. Drawn again when what it shows changed. Closed, nothing runs and nothing is
+    /// made.
+    fn follow_calibrator(&mut self) {
+        let share = self.inputs.look.panes.1;
+        let kept = &self.session.editor.kept().calibrator;
+        let mut changed = self.inputs.calibrator.follow(kept, self.language, share);
+        // The details show the test scene of the view chosen, and that alone: drawn again when it
+        // changes, not at each step of a boundary dragged.
+        let mut details = false;
+        if *kept != self.calibrator_seen {
+            // The view chosen, the layout, a boundary: the tab shows it.
+            let subject = |kept: &crate::calibrator::CalibratorKept| {
+                kept.chosen()
+                    .and_then(|id| kept.view(id))
+                    .map(|view| view.subject)
+            };
+            details = subject(kept) != subject(&self.calibrator_seen);
+            self.calibrator_seen.clone_from(kept);
+            changed = true;
+        }
+        // The programs of the views gone stop; the editor does not wait for them.
+        if let Some(children) = self.children.as_mut() {
+            children.stop_where(|view| kept.view(view).is_none_or(|kept| !kept.plays()));
+        }
+        // A view that plays no more (put in a window of its own) describes itself again; its image
+        // is let go.
+        for view in kept.views().iter().filter(|view| !view.plays()) {
+            if let Some(shown) = self.inputs.calibrator.view_mut(view.id)
+                && shown.set_state(crate::calibrator::ViewState::Describing, self.language)
+            {
+                shown.image = t3dd_controls::widgets::ImagePane::new();
+                changed = true;
+            }
+        }
+        for view in kept.views().iter().filter(|view| view.plays()) {
+            let Some(backend) = view.subject.backend() else {
+                continue;
+            };
+            if self
+                .children
+                .as_ref()
+                .is_some_and(|children| children.launched(view.id, view.launches))
+            {
+                continue;
+            }
+            // What a failure quotes at most: the setting as it stands at each launch.
+            let said = self.session.settings.followed().calibrator.now().said_bytes;
+            let said = usize::try_from(said).unwrap_or(usize::MAX);
+            let children = self.children.get_or_insert_with(|| {
+                let proxy = self.proxy.clone();
+                crate::child::Children::new(
+                    crate::child::ChildSetup::beside_the_editor(),
+                    std::sync::Arc::new(move || {
+                        let _ = proxy.send_event(Wake::TestImage);
+                    }),
+                )
+            });
+            let pane = self.inputs.calibrator.laid_at(view.id);
+            let launched = children.launch(
+                (view.id, view.launches),
+                (backend, said),
+                (self.inputs.look, pane),
+            );
+            let state = match launched {
+                Ok(()) => crate::calibrator::ViewState::Making,
+                Err(why) => crate::calibrator::ViewState::Failed(why),
+            };
+            if let Some(shown) = self.inputs.calibrator.view_mut(view.id) {
+                shown.image.clear();
+                shown.set_state(state, self.language);
+            }
+            changed = true;
+        }
+        if changed {
+            self.stale_calibrator(details);
+        }
+        self.note_calibrator_states();
+    }
+
+    /// The calibrator is to be drawn again, and that alone: the document it is shown in, and the
+    /// details of its view chosen when `details`. Nothing while it is not in front: brought there,
+    /// it is drawn whole ([`Self::follow_documents`]).
+    fn stale_calibrator(&mut self, details: bool) {
+        if !self.inputs.documents.calibrator_shown() {
+            return;
+        }
+        self.stale_parts.mark(Part::Document);
+        self.woken = true;
+        if details {
+            self.stale_panel(PanelId::Properties);
+        }
+    }
+
+    /// The images and the failures of the programs of the test images that came, each shown in
+    /// its view if the view plays and it is the launch the view waits for (an older launch, or
+    /// one for a view gone to a window of its own, is let go). Takes no
+    /// wait: what has not come comes with the next wake.
+    fn take_test_images(&mut self) {
+        let Some(children) = self.children.as_mut() else {
+            return;
+        };
+        let kept = &self.session.editor.kept().calibrator;
+        let shown = &mut self.inputs.calibrator;
+        let language = self.language;
+        let mut changed = false;
+        children.take(|delivered| {
+            let current = kept
+                .view(delivered.view)
+                .is_some_and(|view| view.takes(delivered.launch));
+            let Some(view) = shown.view_mut(delivered.view).filter(|_| current) else {
+                return;
+            };
+            let state = match delivered.image {
+                Ok(image) => {
+                    view.image = image;
+                    crate::calibrator::ViewState::Shown
+                }
+                Err(why) => crate::calibrator::ViewState::Failed(why),
+            };
+            view.set_state(state, language);
+            changed = true;
+        });
+        if changed {
+            self.stale_calibrator(false);
+            self.note_calibrator_states();
+        }
+    }
+
+    /// Tells the session what the program of each view of the calibrator does
+    /// (`editor.calibrator.status` reads it), only when it changed.
+    fn note_calibrator_states(&mut self) {
+        let states = &mut self.session.editor.calibrator_states;
+        let views = &self.inputs.calibrator.views;
+        let same = states.len() == views.len()
+            && states
+                .iter()
+                .zip(views)
+                .all(|((id, state), view)| *id == view.id && *state == view.state);
+        if !same {
+            states.clear();
+            states.extend(views.iter().map(|view| (view.id, view.state.clone())));
+        }
+    }
+
+    /// Gives `event` to the list of the test scenes at `rect`: a test scene chosen opens in the
+    /// free pane, by its command.
+    fn give_calibrator_list(&mut self, event: widgets::Event<'_>, rect: Rect) {
+        let (changed, action) = crate::calibrator::list_event(
+            &mut self.inputs.calibrator,
+            event,
+            (&self.inputs.look, self.language),
+            rect,
+        );
+        if let Some(action) = action {
+            self.call(action, Source::Mouse);
+        }
+        if changed {
+            self.stale_calibrator(false);
+        }
+    }
+
+    /// Gives `event` to the run of the layouts of the calibrator at `rect`: a layout chosen by a
+    /// click, an arrow, Home or End is set by its command. Whether the run took it (a key it
+    /// does not walk with goes on to the editor).
+    fn give_calibrator_layouts(&mut self, event: widgets::Event<'_>, rect: Rect) -> bool {
+        let (changed, action) = crate::calibrator::layouts_event(
+            &mut self.inputs.calibrator,
+            event,
+            (&self.inputs.look, rect),
+            &self.session.editor.kept().calibrator,
+        );
+        let walked = matches!(
+            event,
+            widgets::Event::Key(
+                widgets::Key::Left | widgets::Key::Right | widgets::Key::Home | widgets::Key::End,
+                _
+            )
+        );
+        if let Some(action) = action {
+            let source = if walked { Source::Key } else { Source::Mouse };
+            self.call(action, source);
+        }
+        if changed {
+            self.stale_calibrator(false);
+        }
+        walked || !matches!(event, widgets::Event::Key(..))
+    }
+
+    /// Gives `event` to the split of the calibrator: a boundary dragged is shown as it moves, and
+    /// kept at its release by its command.
+    fn give_calibrator_split(&mut self, event: widgets::Event<'_>) {
+        let body = self.inputs.calibrator.body;
+        let look = self.inputs.look;
+        match self.inputs.calibrator.split.event(event, &look, body) {
+            widgets::SplitIntent::None => return,
+            widgets::SplitIntent::Changed(..) => {}
+            widgets::SplitIntent::Committed(edge, share) => {
+                self.call(Action::CalibratorShare(edge, share), Source::Mouse);
+            }
+        }
+        self.stale_calibrator(false);
     }
 
     /// Tells the session whether the scene is the document in front, the moment the tabs change:
@@ -5024,6 +5260,11 @@ impl Running {
             bar: self.bar_tip(),
             scene: &self.texts.scene_tip,
             readout: &self.texts.readout.bubble,
+            // The notes searched only while the pointer is over the run of the layouts.
+            layout: (self.ui.hovered == Some(Hit::CalibratorLayouts))
+                .then(|| self.ui.rect_of(Hit::CalibratorLayouts))
+                .flatten()
+                .and_then(|run| self.inputs.calibrator.layout_tip(&self.inputs.look, run)),
             recent: self
                 .ui
                 .rect_of(Hit::LibraryTiles(crate::ui::LibraryPlace::Start))
@@ -5416,6 +5657,7 @@ impl Running {
         self.texts.scene_tip.clear();
         self.window.set_title(TITLE.text(asked));
         self.install_menu();
+        self.follow_calibrator();
         let bounds = self.settings_bounds();
         if let Some(pane) = self.settings_pane.as_mut() {
             pane.window.set_title(Label::SetTitle.text(asked));
@@ -5497,8 +5739,14 @@ impl Running {
         self.system_menu.clicked(event);
         // File › Recent documents: the document of the row opens again, by its command.
         if let Some(document) = sysmenu::recent_of(event) {
-            let document = t3dd_base::noise::saturated_u32(document);
+            let document = t3dd_base::saturated_u32(document);
             self.call(Action::DocumentOpen(document), Source::Menu);
+            return;
+        }
+        // Tools › Debug: the calibrator, a test scene, the test image of a backend, by their
+        // commands.
+        if let Some(action) = sysmenu::debug_of(event) {
+            self.call(action, Source::Menu);
             return;
         }
         // File › Recent projects: the project of the row opens again, by its command.
@@ -6622,6 +6870,15 @@ impl Running {
                 self.take_documents(ask);
                 return true;
             }
+            Hit::CalibratorList => {
+                self.give_calibrator_list(event, rect);
+                return true;
+            }
+            Hit::CalibratorLayouts => return self.give_calibrator_layouts(event, rect),
+            Hit::CalibratorSplit => {
+                self.give_calibrator_split(event);
+                return true;
+            }
             Hit::Status(place) => {
                 self.give_status(place, event, rect);
                 return true;
@@ -6802,9 +7059,13 @@ impl Running {
     }
 
     /// Gives `event`, a move of the pointer or its leaving, to `hit`: the band of the tabs of the
-    /// documents, or the tiles of a library.
+    /// documents, the tiles of a library, or the run of the layouts of the calibrator.
     fn give_tabs_or_tiles(&mut self, hit: Hit, event: widgets::Event<'_>) {
         match hit {
+            Hit::CalibratorLayouts => {
+                let rect = self.ui.rect_of(hit).unwrap_or_default();
+                self.give_calibrator_layouts(event, rect);
+            }
             Hit::Tabs => {
                 let rect = self.ui.rect_of(hit).unwrap_or_default();
                 let setup = (&self.text, &self.inputs.look);
@@ -7169,6 +7430,14 @@ impl Running {
             }
             Hit::Crumbs => inputs.crumbs.cursor(),
             Hit::Tabs => inputs.documents.cursor_at(setup, rect, point),
+            Hit::CalibratorList => inputs.calibrator.list.cursor(),
+            // A button of the web's switch: the hand (a greyed one is noted refused over it).
+            Hit::CalibratorLayouts => Cursor::Pointer,
+            Hit::CalibratorSplit => inputs
+                .calibrator
+                .split
+                .cursor_at(point, &inputs.look, inputs.calibrator.body)
+                .unwrap_or(Cursor::Default),
             Hit::Form(place) => {
                 let (fields, count, offset) = panels::form_laid(inputs, place, self.language);
                 inputs
@@ -7646,9 +7915,21 @@ impl Running {
                 crate::documents::paint(
                     paint,
                     (zones.document, zones.view),
-                    state.editor.history.unsaved(),
+                    (
+                        state.editor.history.unsaved(),
+                        &state.editor.kept().calibrator,
+                    ),
                 );
             });
+            // The room of each test image in its pane, as laid: its program scales its next image
+            // to it, off the loop.
+            if let Some(children) = self.children.as_ref()
+                && paint.inputs.documents.calibrator_shown()
+            {
+                for (view, room) in paint.inputs.calibrator.laid() {
+                    children.set_room(view, room);
+                }
+            }
         }
         // Each zone shown draws the panel open in it, wherever the layout put it.
         let editor = &self.session.editor;
@@ -8428,6 +8709,8 @@ impl App {
             config_goto: None,
             config_press: self.options.open.clone(),
             proxy: self.proxy.clone(),
+            children: None,
+            calibrator_seen: crate::calibrator::CalibratorKept::new(),
             asked: None,
             question: None,
             asker: Asker::Settings,
@@ -8992,7 +9275,9 @@ impl App {
                 // The band of the tabs (the close of the tab under the pointer) and the tiles of a
                 // library (the tile under it), the same.
                 let under = match running.ui.at(at) {
-                    Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_))) => Some(hit),
+                    Some(hit @ (Hit::Tabs | Hit::LibraryTiles(_) | Hit::CalibratorLayouts)) => {
+                        Some(hit)
+                    }
                     _ => None,
                 };
                 let left = running.over_tabs_or_tiles.filter(|hit| Some(*hit) != under);
@@ -9142,6 +9427,17 @@ impl App {
                 down,
             ));
             running.scrolled();
+        } else if hit == Some(Hit::CalibratorList) {
+            // The list of the test scenes of the calibrator scrolls its rows.
+            let down = -lines * running.inputs.look.control as f32;
+            let rect = running.ui.rect_of(Hit::CalibratorList).unwrap_or_default();
+            let tick = running.tick();
+            running.give_calibrator_list(tick, rect);
+            running.give_calibrator_list(
+                widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down),
+                rect,
+            );
+            running.scrolled();
         } else if let Some(hit @ (Hit::Folders | Hit::FileList)) = hit {
             let down = -lines * running.inputs.look.control as f32;
             let wheel = widgets::Event::Wheel((cursor.0 as f32, cursor.1 as f32), down);
@@ -9226,6 +9522,9 @@ impl App {
                     | Hit::FileList
                     | Hit::Tools(_)
                     | Hit::Tabs
+                    | Hit::CalibratorList
+                    | Hit::CalibratorLayouts
+                    | Hit::CalibratorSplit
                     | Hit::Status(_)),
                 ) = under
                 {
@@ -10119,6 +10418,13 @@ impl App {
             self.options.open = Some("swatch".to_owned());
             return;
         }
+        // The calibrator, its views opened by the command each row of Tools › Debug plays.
+        if let Some(views) = name.strip_prefix(CALIBRATOR_OPEN) {
+            if let Err(message) = self.open_calibrator(views) {
+                eprintln!("t3dd-editor: {message}");
+            }
+            return;
+        }
         // The welcome with its recent documents in front, or one of them opened from it: the tab
         // of the scene closed first, the rest once an image drew the welcome.
         let then = match name.split_once('.') {
@@ -10172,6 +10478,20 @@ impl App {
         if let Err(message) = played {
             eprintln!("t3dd-editor: {message}");
         }
+    }
+
+    /// `--open calibrator.<views>`: opens each of `views` (apart by commas, each the name of a
+    /// test scene, `@` and a backend after it for a test image) in the calibrator, by the command
+    /// its row of Tools › Debug plays, as a person would.
+    fn open_calibrator(&mut self, views: &str) -> Result<(), String> {
+        // Every name read first: one that names nothing refuses the whole list, none opened.
+        let subjects = crate::calibrator::subjects_named(views)
+            .map_err(|view| format!("--open: no test scene {view} in the calibrator"))?;
+        let running = self.running.as_mut().ok_or("no window")?;
+        for subject in subjects {
+            running.call(Action::CalibratorOpen(subject), Source::Menu);
+        }
+        Ok(())
     }
 
     /// Plays `gesture` of `--open` through the very functions the events of the mouse call, with
@@ -10595,6 +10915,8 @@ struct TipSources<'a> {
     /// The tile of the recent document of the welcome under the pointer, and what it says of
     /// itself: its kind in its folder.
     recent: Option<(Rect, &'a str)>,
+    /// The layout of the calibrator under the pointer, and what showing it gives.
+    layout: Option<(Rect, &'a str)>,
     /// The list of the categories of the things to place, if under the pointer.
     categories: Option<Rect>,
     /// The thing to place under the pointer that waits, greyed, where it lies, and why.
@@ -10742,16 +11064,20 @@ fn tip_asked(
         };
         return Some((list, widgets::Placement::Bottom, tip, false));
     }
-    // A recent document of the welcome: its kind in its folder.
-    if hit == Hit::LibraryTiles(crate::ui::LibraryPlace::Start)
-        && let Some((tile, hint)) = sources.recent
-    {
+    // A layout of the calibrator: what showing it gives, as the web's switch says it; a recent
+    // document of the welcome: its kind in its folder.
+    let said = match hit {
+        Hit::CalibratorLayouts => sources.layout,
+        Hit::LibraryTiles(crate::ui::LibraryPlace::Start) => sources.recent,
+        _ => None,
+    };
+    if let Some((piece, hint)) = said {
         let tip = widgets::Tip {
             name: hint,
             shortcut: "",
             explains: "",
         };
-        return Some((tile, widgets::Placement::Bottom, tip, false));
+        return Some((piece, widgets::Placement::Bottom, tip, false));
     }
     let (name, shortcut, explains) = tip_of(hit)?;
     let language = sources.language;
@@ -10948,6 +11274,9 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Folders
         | Hit::FileList
         | Hit::Tabs
+        | Hit::CalibratorList
+        | Hit::CalibratorLayouts
+        | Hit::CalibratorSplit
         | Hit::Status(_)
         | Hit::Inert(_)
         | Hit::Unbuilt(..)
@@ -10967,13 +11296,13 @@ fn play(running: &mut Running, hit: Hit) {
         // The head of the recent documents of the welcome folds their tiles, or shows them.
         Hit::RecentFold => {
             let folded = running.inputs.documents.start.recent_folded;
-            let welcome = t3dd_base::noise::saturated_u32(panels::WELCOME_FOLDS);
+            let welcome = t3dd_base::saturated_u32(panels::WELCOME_FOLDS);
             running.call(Action::Fold(welcome, 0, folded), Source::Button);
         }
         // The button of the card of the recent document picked opens it again.
         Hit::RecentOpen => {
             if let Some(document) = running.inputs.documents.start.picked {
-                let document = t3dd_base::noise::saturated_u32(document);
+                let document = t3dd_base::saturated_u32(document);
                 running.call(Action::DocumentOpen(document), Source::Button);
             }
         }
@@ -10984,7 +11313,7 @@ fn play(running: &mut Running, hit: Hit) {
                 .kept()
                 .folds
                 .open(fold.panel, fold.section);
-            let panel = t3dd_base::noise::saturated_u32(fold.panel.rank());
+            let panel = t3dd_base::saturated_u32(fold.panel.rank());
             running.call(
                 Action::Fold(panel, u32::from(fold.section), !open),
                 Source::Button,
@@ -11060,6 +11389,7 @@ impl ApplicationHandler<Wake> for App {
             }
             // The turn of the loop that follows reads what the thread of presentation did.
             Wake::Presentation => {}
+            Wake::TestImage => running.take_test_images(),
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => {

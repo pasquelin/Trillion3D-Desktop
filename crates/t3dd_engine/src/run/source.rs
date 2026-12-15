@@ -805,7 +805,7 @@ impl FacadeServices {
         } else if self.applying.stop_unplayed() {
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the application of task.* posted is not awaited at the stop: no thread plays the service"
             );
         }
@@ -1129,7 +1129,7 @@ impl FacadeServices {
             Refusal::Passing => {
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     "{} was not posted, posted again later: {}",
                     what,
                     refused.to_string()
@@ -1138,7 +1138,7 @@ impl FacadeServices {
             }
             Refusal::Final => t3dd_journal::journal!(
                 error,
-                "engine",
+                crate::CHANNEL,
                 "{} was not posted, and is not posted again until the next change: {}",
                 what,
                 refused.to_string()
@@ -1185,7 +1185,7 @@ impl FacadeServices {
                 if self.timers_refused == FIRST_TIMER_REFUSED {
                     t3dd_journal::journal!(
                         warn,
-                        "engine",
+                        crate::CHANNEL,
                         "the timer of the post again was refused ({}): posted again at the next lot",
                         refused.to_string()
                     );
@@ -1193,7 +1193,7 @@ impl FacadeServices {
                 } else if self.timers_refused == SECOND_TIMER_REFUSED {
                     t3dd_journal::journal!(
                         error,
-                        "engine",
+                        crate::CHANNEL,
                         t3dd_base::joined_text!(
                             "the timer of the post again was refused twice ({}): what waits is posted at the next command, fact or outcome of a preparation; the table of the timers is full, ",
                             t3dd_tasks::TaskSettings::MAX_TIMERS_NAME

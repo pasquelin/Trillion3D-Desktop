@@ -418,7 +418,7 @@ impl LoadingDepotIntake {
             depot.foreign.fetch_add(1, Ordering::Relaxed);
             t3dd_journal::journal!(
                 warn,
-                "module",
+                crate::CHANNEL,
                 "the module {} refused a value of a foreign type from the depot {} ({})",
                 self.module.0,
                 depot.name,

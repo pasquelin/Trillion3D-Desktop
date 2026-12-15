@@ -459,7 +459,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
         set(&mut host, JournalSettings::FILE_NAME, &text(&file)).status,
         Status::Done
     );
-    t3dd_journal::journal!(warn, "engine", "a record of the test");
+    t3dd_journal::journal!(warn, t3dd_engine::CHANNEL, "a record of the test");
     // Drained by a task of the service the next lot posts.
     wait_for_line(&file, "a record of the test", || {
         host.service_loop().lot();
@@ -1855,13 +1855,21 @@ fn the_file_of_the_journal_is_closed_at_the_stop() {
     let journal = format!("journal.file={}", text(&file));
     let host = project.launch(&["--set", &journal], &[]);
     // Open and written before the stop.
-    t3dd_journal::journal!(warn, "engine", "a record written before the stop");
+    t3dd_journal::journal!(
+        warn,
+        t3dd_engine::CHANNEL,
+        "a record written before the stop"
+    );
     wait_for_line(&file, "before the stop", || {
         let _drained = t3dd_journal::drain();
     });
     let (_code, _report) = host.serve_and_report(Box::new(|_served| Ok(())));
     // Written after the stop: the file is closed, nothing reaches it.
-    t3dd_journal::journal!(warn, "engine", "a record written after the stop");
+    t3dd_journal::journal!(
+        warn,
+        t3dd_engine::CHANNEL,
+        "a record written after the stop"
+    );
     let _drained = t3dd_journal::drain();
     let written = std::fs::read_to_string(&file).unwrap_or_default();
     assert!(!written.contains("after the stop"), "{written}");
@@ -2220,7 +2228,7 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     assert!(grown > critical + 1, "{grown} over the warning written");
     assert!(grown <= warning, "{grown} over {warning}");
     // The watcher never had to refuse: the registry refused first.
-    t3dd_journal::journal!(warn, "engine", "the last record of the test");
+    t3dd_journal::journal!(warn, t3dd_engine::CHANNEL, "the last record of the test");
     wait_for_line(&file, "the last record", || {
         host.service_loop().lot();
     });

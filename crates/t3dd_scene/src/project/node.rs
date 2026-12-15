@@ -87,7 +87,7 @@ impl SceneNode {
             Err(error) => {
                 t3dd_journal::journal!(
                     error,
-                    "scene",
+                    crate::CHANNEL,
                     "{}: the scene node of the track {} found no state of the scene in its world",
                     error.code(),
                     track

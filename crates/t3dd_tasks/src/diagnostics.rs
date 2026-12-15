@@ -757,7 +757,7 @@ pub(crate) fn caught_panic_source(counted: &mut u64) -> PanicSource {
         if !UNCOUNTED_TOLD.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 error,
-                "task",
+                crate::CHANNEL,
                 "a worker caught a panic the hook of panics of the scheduler did not count: the hook was replaced without chaining the one before it, or a panic was relaunched by `resume_unwind` away from where it was caught; no such panic is taken up, and the worker leaves; chain the hook before (`std::panic::take_hook`) in the one you set"
             );
         }

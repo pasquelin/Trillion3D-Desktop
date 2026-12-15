@@ -135,7 +135,7 @@ impl SignalRoute {
         if self.ask_stop() {
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (",
                     StopSettings::SECOND_SIGNAL_EXIT_MS_NAME,
@@ -148,7 +148,7 @@ impl SignalRoute {
         }
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "a stop signal ({}) during a stop: the process ends in {} ms if the stop has not ended",
             signal,
             self.exit_after_ms
@@ -168,7 +168,7 @@ impl SignalRoute {
         }
         t3dd_journal::journal!(
             error,
-            "engine",
+            crate::CHANNEL,
             "the stop did not end {} ms after the signal ({}): the process ends now, its stop not done",
             self.exit_after_ms,
             signal
@@ -236,7 +236,7 @@ impl SignalWatch {
         if !settings.system_signals {
             t3dd_journal::journal!(
                 info,
-                "engine",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "the stop signals of the system are not listened to (",
                     StopSettings::SYSTEM_SIGNALS_NAME,
@@ -250,7 +250,7 @@ impl SignalWatch {
             Ok(listener) => {
                 t3dd_journal::journal!(
                     info,
-                    "engine",
+                    crate::CHANNEL,
                     "the stop signals of the system ask the stop in order: {}",
                     system::LISTENED
                 );
@@ -262,7 +262,7 @@ impl SignalWatch {
             Err(refused) if refused.kind() == std::io::ErrorKind::Unsupported => {
                 t3dd_journal::journal!(
                     info,
-                    "engine",
+                    crate::CHANNEL,
                     "no stop signal of the system is listened to: {}",
                     refused.to_string()
                 );
@@ -271,7 +271,7 @@ impl SignalWatch {
             Err(refused) => {
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     "the stop signals of the system are not listened to, the system's default ends the process: {}",
                     refused.to_string()
                 );

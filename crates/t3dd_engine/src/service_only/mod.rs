@@ -542,7 +542,7 @@ impl ServiceOnlyLoop {
                 Err(refused) => {
                     t3dd_journal::journal!(
                         warn,
-                        "engine",
+                        crate::CHANNEL,
                         "the scheduler kept its configuration: {}",
                         refused.to_string()
                     );

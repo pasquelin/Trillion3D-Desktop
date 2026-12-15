@@ -1185,6 +1185,18 @@ pub struct LookValues {
               scope = user, sources = "user, session", writer = player)]
     pub chip_padding: f64,
 
+    /// The least share of the room of the title of a head that holds a note the title keeps.
+    #[reflect(range(0.0..=1.0), unit = "ratio", editor(title = "Least share of a title before its note", category = "appearance"))]
+    #[setting(default = theme::PANEL_TITLE_LEAST_SHARE, machine = none, origin = "reasoning: half, so that a title and its note are both seen in a narrow head (docs/design/editeur.md, amendment 24)",
+              scope = user, sources = "user, session", writer = player)]
+    pub panel_title_least_share: f64,
+
+    /// The space inside the trough of a run of segments, around them and between two.
+    #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Space inside a run of segments", category = "appearance"))]
+    #[setting(default = theme::SEGMENT_INSET, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",
+              scope = user, sources = "user, session", writer = player)]
+    pub segment_inset: f64,
+
     /// The widest the legend of a page runs before it wraps.
     #[reflect(range(0.0..=1_024.0), unit = "count(points)", editor(title = "Legend of a page", category = "appearance"))]
     #[setting(default = theme::LEGEND_WIDTH, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/references/trillion3d-interface.md)",

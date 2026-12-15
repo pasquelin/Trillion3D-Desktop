@@ -177,7 +177,7 @@ fn drain_journal() {
 /// The refusals of the scheduler the journal said after the number `after`, once drained.
 fn refusals_said_after(after: u64) -> usize {
     drain_journal();
-    t3dd_journal::test_support::messages_after(after, Some("engine"))
+    t3dd_journal::test_support::messages_after(after, Some(crate::CHANNEL))
         .0
         .iter()
         .filter(|message| message.starts_with("the scheduler kept its"))
@@ -784,7 +784,7 @@ impl OutboundWaker for ReEmitter {
                 Ordering::SeqCst,
                 Ordering::SeqCst,
             );
-            t3dd_journal::journal!(warn, "engine", "a record of a test, among events");
+            t3dd_journal::journal!(warn, crate::CHANNEL, "a record of a test, among events");
         }
         if let Some(commands) = self.commands.upgrade() {
             let _emitted = commands.emit(

@@ -467,7 +467,7 @@ fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
 /// The plan of word `word`, and the blocks of its batch.
 fn plan_of_word(word: u64) -> (WorkPlan, u32) {
     let quarter = |shift: u32| u32::try_from((word >> shift) & ((1 << QUARTER) - 1)).unwrap_or(0);
-    let rows = u32::try_from(word & ((1 << HALF_WORD) - 1)).unwrap_or(NO_ROWS);
+    let rows = t3dd_base::low_half(word);
     (
         WorkPlan {
             blocks: quarter(BLOCKS_SHIFT),

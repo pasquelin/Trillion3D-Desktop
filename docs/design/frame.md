@@ -53,6 +53,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-13-ecarts-risques-questions-ouvertes.md](frame/13-01-13-ecarts-risques-questions-ouvertes.md) | 472 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
 | [amendements-001-038.md](frame/amendements-001-038.md) | 690 | amendements 1-38 |
 | [amendements-039-058.md](frame/amendements-039-058.md) | 279 | amendements 39-58 |
+| [amendements-059-059.md](frame/amendements-059-059.md) | 11 | amendements 59-59 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -637,6 +638,7 @@ Les amendements sont rangés par tranches (texte intact) :
 |---|---|---|
 | [amendements-001-038.md](frame/amendements-001-038.md) | 1-38 | 690 |
 | [amendements-039-058.md](frame/amendements-039-058.md) | 39-58 | 279 |
+| [amendements-059-059.md](frame/amendements-059-059.md) | 59-59 | 11 |
 
 ## 16. Validation
 
