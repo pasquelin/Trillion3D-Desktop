@@ -40,6 +40,17 @@ struct Kept {
     keys: BTreeSet<ContentHash>,
 }
 
+impl Kept {
+    /// The bytes of its cache: its keys, in order, in one array sized once.
+    fn cache_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.keys.len().saturating_mul(CONTENT_HASH_BYTES));
+        for key in &self.keys {
+            bytes.extend_from_slice(&key.0);
+        }
+        bytes
+    }
+}
+
 /// The pipelines of a device of the reference.
 #[derive(Debug)]
 pub(crate) struct ReferencePipelines {
@@ -103,7 +114,7 @@ impl ReferencePipelines {
     /// it made, each once, in order, as its writing builds them.
     #[cfg(test)]
     pub(crate) fn cache_bytes(&self) -> Vec<u8> {
-        self.kept().keys.iter().flat_map(|key| key.0).collect()
+        self.kept().cache_bytes()
     }
 
     /// Reads its cache of `identity` (F27): the file it names under its folder, checked; refused,
@@ -163,7 +174,7 @@ impl ReferencePipelines {
                     ),
                 });
             }
-            kept.keys.iter().flat_map(|key| key.0).collect::<Vec<u8>>()
+            kept.cache_bytes()
         };
         write_cache(folder, identity, &content, keep).map_err(|_| GpuError::NativeRefused {
             object: "the file of the cache of pipelines",

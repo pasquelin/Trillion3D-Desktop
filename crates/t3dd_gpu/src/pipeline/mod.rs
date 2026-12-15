@@ -32,7 +32,9 @@ pub(crate) mod state;
 use core::mem;
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, TryLockError, Weak};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockWriteGuard, TryLockError, Weak,
+};
 
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::{BoundedQueue, NameId};
@@ -344,12 +346,7 @@ impl Drop for Pipelines {
     /// writing, and every creation still asked is refused; no work reaches the realization after.
     fn drop(&mut self) {
         let shared = &self.shared;
-        shared.cache.wanted.store(true, Ordering::Release);
-        let guard = shared
-            .cache
-            .lock
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = shared.cache_alone();
         shared.closed.store(true, Ordering::Release);
         if shared.cache_to_write() {
             shared.write_cache_held();
@@ -673,15 +670,20 @@ impl PipelineShared {
     /// Writes the cache of the driver now, alone on it: the creations running end first, and no
     /// new one starts until it is written. Off the image, on a work of service or at the close.
     fn store_cache(&self) {
-        self.cache.wanted.store(true, Ordering::Release);
-        let guard = self
-            .cache
-            .lock
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let guard = self.cache_alone();
         self.write_cache_held();
         drop(guard);
         self.cache.wanted.store(false, Ordering::Release);
+    }
+
+    /// The cache taken alone: the writing asked, so that no new creation starts, and its lock
+    /// taken once the creation running ends.
+    fn cache_alone(&self) -> RwLockWriteGuard<'_, ()> {
+        self.cache.wanted.store(true, Ordering::Release);
+        self.cache
+            .lock
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Writes the cache, the lock of the cache held by the caller.
