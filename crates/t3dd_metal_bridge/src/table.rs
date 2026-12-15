@@ -2112,10 +2112,8 @@ mod tests {
             // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
             let mut seed = NAME_READ_SEED;
             for last in (1..names.len()).rev() {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let other = usize::try_from(seed % (last as u64 + 1)).must();
+                let drawn = t3dd_base::mix::xorshift(&mut seed);
+                let other = usize::try_from(drawn % (last as u64 + 1)).must();
                 names.swap(last, other);
             }
             let run = || {

@@ -40,14 +40,6 @@ pub(crate) struct Found {
     pub(crate) blocking: bool,
 }
 
-/// Fixed (math): the shifts of the generator of a participant's random starts: one step of a
-/// sequence of Marsaglia (xorshift), whose shifts are its definition, not a setting.
-const XORSHIFT: (u32, u32, u32) = (13, 7, 17);
-
-/// Fixed (math): a non-zero seed added to the place of a participant, so that no generator
-/// starts at 0 (where xorshift stays): the fractional part of the golden ratio, in 64 bits.
-const SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
-
 /// Fixed (structure): the rule of the tail leaves the last task of a queue to the fast family
 /// (§3.23, an approached rule): a queue, or the global shelf, gives one to a slow helper only
 /// when a read of its length finds two at least. The length is read, then the task taken, in
@@ -71,18 +63,19 @@ impl Seeker {
         Self {
             place,
             occupant,
-            rng: (place as u64).wrapping_add(1).wrapping_mul(SEED_MIX) | 1,
+            // The place spread over the 64 bits by the golden ratio, made odd: no generator starts
+            // at 0, where xorshift stays.
+            rng: (place as u64)
+                .wrapping_add(1)
+                .wrapping_mul(t3dd_base::mix::GAMMA)
+                | 1,
         }
     }
 
     /// The next 64 random bits of its generator.
     #[inline]
     fn next_draw(&mut self) -> u64 {
-        let (a, b, c) = XORSHIFT;
-        self.rng ^= self.rng << a;
-        self.rng ^= self.rng >> b;
-        self.rng ^= self.rng << c;
-        self.rng
+        t3dd_base::mix::xorshift(&mut self.rng)
     }
 
     /// Searches every band it serves, from the highest; the first task found.
