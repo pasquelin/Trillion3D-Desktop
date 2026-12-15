@@ -552,6 +552,50 @@ pub(crate) const READ_TEXTURE_WORDS: u32 =
 /// header included. The rule of `gpu.tape.chunks` counts the worst image with it.
 pub(crate) const TYPICAL_COMMAND_WORDS: u32 = 1 + INDIRECT_WORDS;
 
+/// Fixed (format): where the count of the depth attachments starts in the first word of a render
+/// pass, the colours below it.
+const DEPTH_COUNT_SHIFT: u32 = u16::BITS;
+
+/// The first word of a render pass: the count of its colour attachments in its low half, that of
+/// its depth attachments in its high half (`docs/design/gpu.md` amendment 72 line 2). Written by
+/// the recorder, read by the cut, the reference and the realizations: one writing of the word.
+/// A pass names at most as many attachments as the words of one command hold, far below a half.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RenderCounts(u32);
+
+impl RenderCounts {
+    /// The word of `colours` colour attachments and `depth` depth attachments.
+    pub(crate) const fn of(colours: u32, depth: u32) -> Self {
+        Self(colours | depth << DEPTH_COUNT_SHIFT)
+    }
+
+    /// The counts a tape holds in `word`.
+    pub const fn from_word(word: u32) -> Self {
+        Self(word)
+    }
+
+    /// The word a tape holds.
+    pub(crate) const fn word(self) -> u32 {
+        self.0
+    }
+
+    /// The count of the colour attachments.
+    pub const fn colours(self) -> u32 {
+        self.0 & ((1 << DEPTH_COUNT_SHIFT) - 1)
+    }
+
+    /// The count of the depth attachments.
+    pub const fn depth(self) -> u32 {
+        self.0 >> DEPTH_COUNT_SHIFT
+    }
+
+    /// The count of every attachment the pass names, in the order they follow: the colours, then
+    /// the depth.
+    pub const fn attachments(self) -> u32 {
+        self.colours() + self.depth()
+    }
+}
+
 /// The kind of a load action, as a word.
 const fn load_kind(load: LoadAction) -> u32 {
     (match load {

@@ -30,7 +30,7 @@ use crate::memory::upload_ring::{IMAGE_OFF_MAIN, Lease, NO_REGION, OPEN};
 use crate::model::error::GpuError;
 use crate::model::handles::{BufferId, PipelineId, TextureId};
 use crate::queue::QueueRole;
-use crate::readback::{ReadSource, ReadTicket, ReadbackRing};
+use crate::readback::{READBACK_RING, ReadSource, ReadTicket, ReadbackRing};
 use crate::retire::widen;
 use crate::settings::tape::WORD_BYTES;
 use crate::tape::chunk_pool::ChunkPool;
@@ -41,8 +41,8 @@ use crate::tape::format::{
     ATTACHMENT_WORDS, AccelBuild, BufferCopy, BufferRange, BufferRef, BufferTexels, CommandWords,
     DrawArgs, EXTENT_AXES, GROUP_AXES, HandleWord, INDIRECT_WORDS, IndirectBatch,
     MAX_COMMAND_WORDS, Opcode, RANGE_WORDS, READ_BACK_HEAD_WORDS, READ_TEXTURE_WORDS, REGION_WORDS,
-    ReadKind, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel, WIDE_WORDS,
-    WordSink, accel_word, header, pipeline_word, read_header,
+    ReadKind, RenderCounts, RenderPassDesc, TEXELS_WORDS, TextureCopy, TextureRegion, TimingLabel,
+    WIDE_WORDS, WordSink, accel_word, header, pipeline_word, read_header,
 };
 
 /// The kinds of pass a tape records.
@@ -511,12 +511,14 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        let attachments = t3dd_base::saturated_u32(pass.colors.len());
+        let colours = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
+        // Counted whole: a pass of more attachments than one command holds is refused for its
+        // words, before its counts are packed in their halves.
         let words = BEGIN_RENDER_WORDS
-            + (attachments.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
+            + (colours.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
         self.command(Opcode::BeginRender, words, |sink| {
-            sink.word(attachments | depth << u16::BITS);
+            sink.word(RenderCounts::of(colours, depth).word());
             sink.word(u32::from(pass.resumes) | u32::from(pass.suspends) << 1);
             for color in pass.colors {
                 sink.attachment(&color.target, color.load, color.store);
@@ -924,7 +926,7 @@ impl<'d> PassRecorder<'d> {
     ) -> Result<ReadTicket, GpuError> {
         if !ring.is_of(self.device) {
             return Err(GpuError::WrongDevice {
-                object: "readback ring",
+                object: READBACK_RING,
             });
         }
         ring.check_live()?;

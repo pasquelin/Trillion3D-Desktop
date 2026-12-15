@@ -168,6 +168,10 @@ pub struct ReadbackRing {
     released: AtomicBool,
 }
 
+/// What a refusal names when it is about a readback ring: the one text, for the ring of the layer,
+/// the recorder and the ring of the reference.
+pub(crate) const READBACK_RING: &str = "readback ring";
+
 /// The refusal of a call on a ring given back.
 const RING_GIVEN_BACK: GpuError = GpuError::StaleHandle {
     object: "a readback ring given back",
@@ -253,7 +257,7 @@ impl ReadbackRing {
     fn check(&self, device: &GpuDevice, ticket: &ReadTicket) -> Result<(), GpuError> {
         if !self.is_of(device) {
             return Err(GpuError::WrongDevice {
-                object: "readback ring",
+                object: READBACK_RING,
             });
         }
         if ticket.ring != self.id {
@@ -382,7 +386,7 @@ impl GpuDevice {
     pub fn release_readback_ring(&self, ring: &ReadbackRing) -> Result<(), GpuError> {
         if !ring.is_of(self) {
             return Err(GpuError::WrongDevice {
-                object: "readback ring",
+                object: READBACK_RING,
             });
         }
         if ring
