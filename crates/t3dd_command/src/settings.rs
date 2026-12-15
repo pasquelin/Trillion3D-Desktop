@@ -1528,6 +1528,11 @@ impl SettingField {
 /// paths of Windows; a longer path is refused when the setting is written.
 pub const PATH_SETTING_MAX_BYTES: usize = 32 * KIB_BYTES;
 
+/// Setting bound (job.checkpoint_dir): `PATH_SETTING_MAX_BYTES` in the width of a length; the
+/// bound of every other path setting too (`persist.backup_dir`, `session.calls_file`,
+/// `link.socket_dir`), written once for every crate that declares one.
+pub const PATH_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
+
 /// Why a path setting is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PathRefusal {
