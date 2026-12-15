@@ -990,7 +990,7 @@ impl Host {
 
 /// The value of `name` the registry runs, as text: the first state `setting.get` answers.
 pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
-    let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let envelope = host.run(GetCommand::NAME, &format!(r#"{{"names":["{name}"]}}"#));
     let states = envelope
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;
@@ -999,3 +999,4 @@ pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
 
 /// The invocation of a queued call.
 pub use t3dd_command::test_support::queued;
+use t3dd_settings::commands::commands::GetCommand;

@@ -25,6 +25,9 @@ use crate::host::{
     FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, SWIFT_MODULE, Start,
     lane_keys, value,
 };
+use t3dd_settings::commands::commands::{
+    ClearCommand, CoverageCheckCommand, DescribeCommand, GetCommand, SetCommand, SourceListCommand,
+};
 
 /// The name of the fast lane, whose default the module `swift` gives.
 const FAST: &str = "lane.fast.weight";
@@ -120,7 +123,7 @@ fn launch_lanes(
 /// The default of `name`, the module that gives it and its origin, as `setting.describe` says
 /// them.
 fn described(host: &mut Host, name: &str) -> Outcome<(String, String, String)> {
-    let envelope = host.run("setting.describe", &json!({ "name": name }).to_string());
+    let envelope = host.run(DescribeCommand::NAME, &json!({ "name": name }).to_string());
     let description = envelope.result_as::<Description>().ok_or("a description")?;
     Ok((
         description.default.clone(),
@@ -163,7 +166,10 @@ fn schema_and_manual_origin(host: &mut Host, name: &str) -> Outcome<(String, Str
 /// The value and the origin of the position of the default of `name`, as
 /// `setting.source.list` gives it for the common value.
 fn default_row(host: &mut Host, name: &str) -> Outcome<(String, String)> {
-    let envelope = host.run("setting.source.list", &json!({ "name": name }).to_string());
+    let envelope = host.run(
+        SourceListCommand::NAME,
+        &json!({ "name": name }).to_string(),
+    );
     let provenance = envelope
         .result_as::<ProvenanceResult>()
         .ok_or("a provenance")?;
@@ -216,12 +222,12 @@ fn keyed_default_per_key_is_explained() -> Outcome {
     );
     // Written, then cleared: the key comes back to its own default.
     let set = host.run(
-        "setting.set",
+        SetCommand::NAME,
         &json!({ "name": FAST, "value": "20" }).to_string(),
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(value(&mut host, FAST)?, "20");
-    let cleared = host.run("setting.clear", &json!({ "names": [FAST] }).to_string());
+    let cleared = host.run(ClearCommand::NAME, &json!({ "names": [FAST] }).to_string());
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
     assert_eq!(value(&mut host, FAST)?, fast);
     Ok(())
@@ -563,7 +569,7 @@ fn machine_check_keeps_keyed_defaults() -> Outcome {
     // A preview on another machine makes a registry again from the declarations: the lanes,
     // named with their key in the middle, with the default the module gives the fast one.
     let preview = host.run(
-        "setting.get",
+        GetCommand::NAME,
         &json!({
             "names": [FAST, SLOW],
             "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}],
@@ -588,7 +594,7 @@ fn machine_check_keeps_keyed_defaults() -> Outcome {
 #[test]
 fn keyed_default_constant_is_named() -> Outcome {
     let mut host = keyed_host();
-    let coverage = host.run("setting.coverage.check", "{}");
+    let coverage = host.run(CoverageCheckCommand::NAME, "{}");
     let named = &coverage
         .result_as::<CoverageResult>()
         .ok_or("the coverage")?

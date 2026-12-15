@@ -14,6 +14,14 @@ use t3dd_settings::commands::forms::{
 use crate::host::{Host, Start, project_path, queued, value};
 use crate::surface::{outweighing_warned, plan_changes};
 use t3dd_settings::PROJECT_FILE;
+use t3dd_settings::commands::commands::{
+    ClearCommand, DiffCommand, FactSimulateCommand, FileCheckCommand, FileMigrateCommand,
+    FileReloadCommand, GetCommand, MachineCheckCommand, MatchSetCommand, OrderSetCommand,
+    PlatformClearCommand, PlatformCreateCommand, PlatformSetCommand, ProfileCreateCommand,
+    ProfileDescribeCommand, ProfileDiffCommand, ProfileListCommand, ProfileRemoveCommand,
+    ProfileSetCommand, ProjectClearCommand, ProjectSetCommand, SaveCommand, SelectorListCommand,
+    SetCommand, UserSetCommand,
+};
 
 /// A project that orders its platforms and holds a profile of the tier.
 const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
@@ -51,7 +59,7 @@ const FLOORED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"floor.wanted
 /// `setting.outweighs`.
 fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
     let written = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -61,7 +69,7 @@ fn project_set(host: &mut Host, name: &str, value: &str) -> (bool, bool) {
 /// The lines of the plan of a write to the project.
 fn project_plan(host: &mut Host, name: &str, value: &str) -> Vec<String> {
     plan_changes(&host.run_dry(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
     ))
 }
@@ -87,10 +95,10 @@ fn a_file_write_says_what_masks_or_outweighs_it() -> Outcome {
         "{plan:?}"
     );
     assert_eq!(project_set(&mut host, "floor.wanted", "1"), (true, false));
-    let set = host.run("setting.set", r#"{"name":"floor.least","value":"6"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"floor.least","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(project_set(&mut host, "floor.least", "5"), (true, false));
-    let set = host.run("setting.set", r#"{"name":"floor.wanted","value":"9"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"floor.wanted","value":"9"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let plan = project_plan(&mut host, "floor.wanted", "3");
     assert!(
@@ -126,21 +134,21 @@ fn a_profile_write_is_judged_at_its_place() -> Outcome {
         project: Some(TIERED),
         ..Start::default()
     });
-    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"5"}]}"#;
     assert_eq!(
-        warned(&mut host, "setting.profile.set", profile),
+        warned(&mut host, ProfileSetCommand::NAME, profile),
         (false, false)
     );
     assert_eq!(value(&mut host, "calls.quality")?, "5");
-    let cleared = host.run("setting.project.clear", r#"{"names":["calls.quality"]}"#);
+    let cleared = host.run(ProjectClearCommand::NAME, r#"{"names":["calls.quality"]}"#);
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
-    let direct = host.run("setting.set", r#"{"name":"calls.quality","value":"4"}"#);
+    let direct = host.run(SetCommand::NAME, r#"{"name":"calls.quality","value":"4"}"#);
     assert_eq!(direct.status, Status::Done, "{direct:?}");
     let profile = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
     assert_eq!(
-        warned(&mut host, "setting.profile.set", profile),
+        warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
     Ok(())
@@ -164,16 +172,16 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     });
     warned(
         &mut host,
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"calls.tier","value":"ultra"}"#,
     );
     warned(
         &mut host,
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"calls.quality","value":"4"}"#,
     );
     assert_eq!(
-        warned(&mut host, "setting.profile.set", profile),
+        warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
     let mut host = Host::new(Start {
@@ -182,16 +190,16 @@ fn a_profile_reached_by_extends_or_by_another_choice_is_masked() -> Outcome {
     });
     warned(
         &mut host,
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.tier","value":"high"}"#,
     );
     warned(
         &mut host,
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"calls.tier","value":"low"}"#,
     );
     assert_eq!(
-        warned(&mut host, "setting.profile.set", profile),
+        warned(&mut host, ProfileSetCommand::NAME, profile),
         (true, false)
     );
     Ok(())
@@ -213,7 +221,7 @@ fn a_platform_write_is_judged_at_its_place() -> Outcome {
     for platform in ["far", "near", "nearer"] {
         let os = if platform == "far" { "haiku" } else { "macos" };
         let created = host.run(
-            "setting.platform.create",
+            PlatformCreateCommand::NAME,
             &format!(
                 r#"{{"platform":"{platform}","conditions":[{{"fact":"os","equals":"{os}"}}]}}"#
             ),
@@ -221,28 +229,28 @@ fn a_platform_write_is_judged_at_its_place() -> Outcome {
         assert_eq!(created.status, Status::Done, "{created:?}");
     }
     let simulated = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[{"name":"os","value":"macos"}]}"#,
     );
     assert_eq!(simulated.status, Status::Done, "{simulated:?}");
-    let set = host.run("setting.set", r#"{"name":"floor.least","value":"6"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"floor.least","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let far = r#"{"platform":"far","name":"floor.least","value":"7"}"#;
     assert_eq!(
-        warned(&mut host, "setting.platform.set", far),
+        warned(&mut host, PlatformSetCommand::NAME, far),
         (false, false)
     );
-    let cleared = host.run("setting.clear", r#"{"names":["floor.least"]}"#);
+    let cleared = host.run(ClearCommand::NAME, r#"{"names":["floor.least"]}"#);
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
     for platform in ["near", "nearer"] {
         let set = host.run(
-            "setting.platform.set",
+            PlatformSetCommand::NAME,
             &format!(r#"{{"platform":"{platform}","name":"floor.least","value":"6"}}"#),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
     }
     // The one the order puts under the other: not the platform the value comes from.
-    let got = host.run("setting.get", r#"{"names":["floor.least"]}"#);
+    let got = host.run(GetCommand::NAME, r#"{"names":["floor.least"]}"#);
     let position = got
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("the state")?
@@ -256,7 +264,7 @@ fn a_platform_write_is_judged_at_its_place() -> Outcome {
     };
     let args = format!(r#"{{"platform":"{under}","name":"floor.least","value":"7"}}"#);
     assert_eq!(
-        warned(&mut host, "setting.platform.set", &args),
+        warned(&mut host, PlatformSetCommand::NAME, &args),
         (true, false),
         "{position}"
     );
@@ -273,7 +281,7 @@ fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
     ] {
         // Read as the source it feeds: its sections are those of its kind, its values those
         // its source admits.
-        let check = host.run("setting.file.check", &crate::host::path_args(&path));
+        let check = host.run(FileCheckCommand::NAME, &crate::host::path_args(&path));
         assert_eq!(check.status, Status::Done, "{check:?}");
         let findings = &check
             .result_as::<CheckResult>()
@@ -281,7 +289,7 @@ fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
             .findings;
         assert!(findings.is_empty(), "{path}: {findings:?}");
         let diff = host.run(
-            "setting.diff",
+            DiffCommand::NAME,
             &format!(r#"{{"a":{{"file":"{path}"}},"b":{{"file":"{path}"}}}}"#),
         );
         let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
@@ -305,7 +313,7 @@ fn diff_says_the_entries_a_file_refuses() -> Outcome {
         "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5,\"calls.workers\":3}}",
     );
     let diff = host.run(
-        "setting.diff",
+        DiffCommand::NAME,
         r#"{"a":{"file":"user:player/other.json"},"b":{"source":"session"}}"#,
     );
     let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
@@ -321,15 +329,15 @@ fn diff_says_the_entries_a_file_refuses() -> Outcome {
 #[test]
 fn save_to_the_project_keeps_a_newer_value_of_the_session() -> Outcome {
     let mut host = shaped();
-    let set = host.run("setting.set", r#"{"name":"calls.count","value":"12"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"12"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let save = queued(host.call(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.count"],"to":"project"}"#,
     ));
     // Prepared: the job is to write 12. Meanwhile the session moves on to 13.
     host.lot();
-    let newer = queued(host.call("setting.set", r#"{"name":"calls.count","value":"13"}"#));
+    let newer = queued(host.call(SetCommand::NAME, r#"{"name":"calls.count","value":"13"}"#));
     host.settle();
     assert_eq!(host.answer(save).status, Status::Done);
     assert_eq!(host.answer(newer).status, Status::Done);
@@ -344,7 +352,7 @@ fn save_to_the_project_keeps_a_newer_value_of_the_session() -> Outcome {
 fn a_profile_of_the_engine_is_replaced_whole() -> Outcome {
     let mut host = shaped();
     let set = host.run(
-        "setting.profile.set",
+        ProfileSetCommand::NAME,
         r#"{"selector":"calls.tier","profile":"ultra","values":[{"name":"calls.quality","value":"7"}]}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -362,7 +370,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
     let before = host.storage.snapshot();
     // A limit whose least value passes its greatest; a limit of a setting no platform sets.
     let crossed = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.quality","limit":{"min":"6","max":"2"}}"#,
     );
     assert_eq!(
@@ -371,7 +379,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
         "{crossed:?}"
     );
     let not_platform = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.title","limit":{"max":"4"}}"#,
     );
     assert_eq!(
@@ -381,7 +389,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
     );
     // A condition that holds on no machine; an order that names a platform twice.
     let condition = host.run(
-        "setting.platform.match.set",
+        MatchSetCommand::NAME,
         r#"{"platform":"small","conditions":[{"fact":"memory.total_bytes","min":16,"max":8}]}"#,
     );
     assert_eq!(
@@ -389,10 +397,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{condition:?}"
     );
-    let order = host.run(
-        "setting.platform.order.set",
-        r#"{"order":["small","small"]}"#,
-    );
+    let order = host.run(OrderSetCommand::NAME, r#"{"order":["small","small"]}"#);
     assert_eq!(
         order.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
@@ -400,7 +405,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
     );
     // A file of profiles outside the profiles of the project.
     let outside = host.run(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         &serde_json::json!({
             "selector": "calls.tier",
             "profile": "top",
@@ -422,7 +427,7 @@ fn a_condition_reads_its_value_as_the_command_line() -> Outcome {
     let mut host = shaped();
     // `"14"` is a text, as `--fact os="14"` reads it.
     let set = host.run(
-        "setting.platform.match.set",
+        MatchSetCommand::NAME,
         r#"{"platform":"small","conditions":[{"fact":"os","equals":"\"14\""}]}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -438,18 +443,18 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
     let mut host = shaped();
     // A profile no file declares is refused, never compared as empty.
     let diff = host.run(
-        "setting.profile.diff",
+        ProfileDiffCommand::NAME,
         r#"{"selector":"calls.tier","a":"high","b":"hgh"}"#,
     );
     assert_eq!(diff.error_code(), Some(codes::PROFILE_UNKNOWN), "{diff:?}");
     // A value inherited from a profile of another file names the file it is written in.
     let create = host.run(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top","extends":"low","values":[{"name":"calls.detail","value":"8"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
     let describe = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top"}"#,
     );
     let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
@@ -471,14 +476,14 @@ fn profiles_are_named_and_traced_to_their_file() -> Outcome {
 fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let mut host = shaped();
     // Read again as it is: nothing is taken as changed.
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
     assert_eq!(reload.changed, 0, "{reload:?}");
     // Migrated while already current: not written again, no copy kept.
     let before = host.kept_copies();
     let migrate = host.run(
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
@@ -506,23 +511,23 @@ fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n\"calls.title\" = \"{long}\"\n"
         ),
     );
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
     // The cap raised in the project; the same title set in the session, then saved to the
     // project, whose text does not change.
     let raised = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"setting.max_text_bytes","value":"4096"}"#,
     );
     assert_eq!(raised.status, Status::Done, "{raised:?}");
     let set = host.run(
-        "setting.set",
+        SetCommand::NAME,
         &format!(r#"{{"name":"calls.title","value":"{long}"}}"#),
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let save = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.title"],"to":"project"}"#,
     );
     assert_eq!(save.status, Status::Done, "{save:?}");
@@ -542,7 +547,7 @@ fn a_profile_after_one_of_another_selector_does_not_use_it() -> Outcome {
         ..Start::default()
     });
     // The free profile is read, after `low`.
-    let list = host.run("setting.profile.list", r#"{"selector":"calls.night"}"#);
+    let list = host.run(ProfileListCommand::NAME, r#"{"selector":"calls.night"}"#);
     let list = list
         .result_as::<t3dd_settings::commands::forms::ProfileList>()
         .ok_or("the profiles")?;
@@ -554,7 +559,7 @@ fn a_profile_after_one_of_another_selector_does_not_use_it() -> Outcome {
     );
     // The profile `low` of the tier is used by nothing: it goes.
     let removed = host.run(
-        "setting.profile.remove",
+        ProfileRemoveCommand::NAME,
         r#"{"selector":"calls.tier","profile":"low"}"#,
     );
     assert_eq!(removed.status, Status::Done, "{removed:?}");
@@ -574,7 +579,7 @@ fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
         )],
         ..Start::default()
     });
-    let check = host.run("setting.machine.check", r#"{"prefix":"calls."}"#);
+    let check = host.run(MachineCheckCommand::NAME, r#"{"prefix":"calls."}"#);
     assert_eq!(check.status, Status::Done, "{check:?}");
     let check = check
         .result_as::<t3dd_settings::commands::forms::MachineCheck>()
@@ -611,7 +616,7 @@ fn a_fault_of_the_reading_is_no_refusal_of_a_value_written() -> Outcome {
     // A value of the same setting written in that file: posed, the fault of the line beside
     // it said among the refusals of the file, never as the value refused.
     let set = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.quality","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -638,7 +643,7 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
     });
     // A dry run answers its plan alone, with no faults.
     let dry = host.run_dry(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
     );
     assert!(dry.result_as::<FileWritten>().is_none(), "{dry:?}");
@@ -646,7 +651,7 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
     // The value it holds written again: the text does not change, nothing is written nor
     // swapped, the fault is said as when it does.
     let set = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -674,7 +679,7 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
         ..Start::default()
     });
     let set = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
@@ -697,17 +702,17 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
 fn an_empty_parent_takes_the_parent_away() -> Outcome {
     let mut host = shaped();
     let create = host.run(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
     let set = host.run(
-        "setting.profile.set",
+        ProfileSetCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top","extends":""}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let describe = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top"}"#,
     );
     let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
@@ -722,7 +727,7 @@ fn profile_diff_lists_all_values() -> Outcome {
     // the side of `low`.
     let mut host = shaped();
     let diff = host.run(
-        "setting.profile.diff",
+        ProfileDiffCommand::NAME,
         r#"{"selector":"calls.tier","a":"low","b":"ultra"}"#,
     );
     assert_eq!(diff.status, Status::Done, "{diff:?}");
@@ -762,11 +767,11 @@ fn selector_deviations_listed() -> Outcome {
         ("calls.budget", "fine", "fine", false),
     ] {
         let set = host.run(
-            "setting.set",
+            SetCommand::NAME,
             &format!(r#"{{"name":"{setting}","value":"{written}"}}"#),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
-        let list = host.run("setting.selector.list", "{}");
+        let list = host.run(SelectorListCommand::NAME, "{}");
         let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
         let row = list
             .selectors
@@ -792,18 +797,18 @@ fn selector_deviations_listed() -> Outcome {
     // `turbo` as `auto` chooses what its rule gives on this machine. The session poses the
     // free choice against its rule (the host gives no unit, and the rule gives `false`): what
     // the level chooses is read apart from the value that runs, which the session gives.
-    let turbo = host.run("setting.set", r#"{"name":"calls.turbo","value":"true"}"#);
+    let turbo = host.run(SetCommand::NAME, r#"{"name":"calls.turbo","value":"true"}"#);
     assert_eq!(turbo.status, Status::Done, "{turbo:?}");
     for (tier, selector, ruled) in [
         ("plain", "calls.budget", false),
         ("ruled", "calls.turbo", true),
     ] {
         let set = host.run(
-            "setting.set",
+            SetCommand::NAME,
             &format!(r#"{{"name":"calls.tier","value":"{tier}"}}"#),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
-        let list = host.run("setting.selector.list", "{}");
+        let list = host.run(SelectorListCommand::NAME, "{}");
         let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
         let row = list
             .selectors
@@ -826,12 +831,12 @@ fn selector_deviations_listed() -> Outcome {
 fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
     let mut host = Host::new(Start::default());
     let set = host.run(
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let written = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -853,7 +858,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     let length = FileSettings::SCHEMA_PATH_LENGTH;
     let set = |host: &mut Host, value: &str| {
         host.run(
-            "setting.set",
+            SetCommand::NAME,
             &serde_json::json!({"name": t3dd_settings::commands::FileSettings::SCHEMA_PATH_NAME, "value": value}).to_string(),
         )
     };
@@ -889,7 +894,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
     // After the refusals, a new file names the default path, relative to it: one folder up
     // for the file of the project, two for a file of a platform.
     let written = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -902,7 +907,7 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
         "{text}"
     );
     let create = host.run(
-        "setting.platform.create",
+        PlatformCreateCommand::NAME,
         r#"{"platform":"x","conditions":[{"fact":"os","equals":"linux"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
@@ -920,12 +925,12 @@ fn a_schema_path_of_another_form_is_refused() -> Outcome {
 fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
     let mut host = shaped();
     let create = host.run(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
     );
     assert_eq!(create.status, Status::Done, "{create:?}");
     let describe = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top"}"#,
     );
     let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
@@ -955,9 +960,9 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
         ..Start::default()
     });
     for (command, name, value) in [
-        ("setting.user.set", "duo.low", "3"),
-        ("setting.set", "duo.low", "1"),
-        ("setting.set", "duo.high", "2"),
+        (UserSetCommand::NAME, "duo.low", "3"),
+        (SetCommand::NAME, "duo.low", "1"),
+        (SetCommand::NAME, "duo.high", "2"),
     ] {
         let done = host.run(
             command,
@@ -965,7 +970,7 @@ fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outco
         );
         assert_eq!(done.status, Status::Done, "{command} {name}: {done:?}");
     }
-    let save = host.run("setting.save", r#"{"names":["duo.low"],"to":"project"}"#);
+    let save = host.run(SaveCommand::NAME, r#"{"names":["duo.low"],"to":"project"}"#);
     assert_eq!(save.status, Status::Done, "{save:?}");
     let saved = save.result_as::<FileWritten>().ok_or("the files")?;
     assert!(
@@ -989,9 +994,9 @@ fn a_project_value_the_session_masks_is_written() -> Outcome {
     // project, it is no wrong combination, and the file is written (`docs/design/reglages.md`,
     // amendment 19, point 56 (b)).
     let mut host = Host::new(Start::default());
-    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let written = host.run("setting.project.set", r#"{"name":"duo.low","value":"9"}"#);
+    let written = host.run(ProjectSetCommand::NAME, r#"{"name":"duo.low","value":"9"}"#);
     assert_eq!(written.status, Status::Done, "{written:?}");
     let text = host
         .file(&project_path(PROJECT_FILE))
@@ -1006,7 +1011,10 @@ fn a_project_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome {
     // Nothing masks a high bound of 0 given to the project, under the low bound: refused by
     // the check of its set before any file is written.
     let mut host = Host::new(Start::default());
-    let refused = host.run("setting.project.set", r#"{"name":"duo.high","value":"0"}"#);
+    let refused = host.run(
+        ProjectSetCommand::NAME,
+        r#"{"name":"duo.high","value":"0"}"#,
+    );
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_COMBINATION),
@@ -1049,10 +1057,10 @@ fn a_platform_value_the_session_masks_is_written() -> Outcome {
     // platform, it is no wrong combination, and its file is written (`docs/design/reglages.md`,
     // amendment 19, points 56 (b) and 57 (c)).
     let mut host = two_platforms();
-    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let written = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"here","name":"duo.low","value":"9"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -1070,7 +1078,7 @@ fn a_platform_value_that_breaks_its_set_is_refused_before_the_file() -> Outcome 
     // the check of its set, and its file is left as it was.
     let mut host = two_platforms();
     let refused = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"here","name":"duo.high","value":"0"}"#,
     );
     assert_eq!(
@@ -1090,7 +1098,7 @@ fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     // amendment 19, point 57 (c)).
     let mut host = two_platforms();
     let written = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"there","name":"duo.high","value":"0"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -1100,7 +1108,7 @@ fn a_value_for_another_platform_is_judged_alone() -> Outcome {
     assert!(text.contains("\"duo.high\" = 0"), "{text}");
     // Its bounds still hold.
     let refused = host.run(
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"there","name":"duo.high","value":"99"}"#,
     );
     assert_eq!(
@@ -1124,10 +1132,10 @@ fn a_project_auto_whose_rule_breaks_its_set_is_refused_before_the_file() -> Outc
         project: Some(RISEN),
         ..Start::default()
     });
-    let set = host.run("setting.set", r#"{"name":"rise.step","value":"6"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"rise.step","value":"6"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let refused = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"rise.base","value":"auto"}"#,
     );
     assert_eq!(
@@ -1150,9 +1158,12 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
     // (`docs/design/reglages.md`, amendment 19, point 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
-    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"3"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"3"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let refused = host.run("setting.project.set", r#"{"name":"ridge.low","value":"5"}"#);
+    let refused = host.run(
+        ProjectSetCommand::NAME,
+        r#"{"name":"ridge.low","value":"5"}"#,
+    );
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_COMBINATION),
@@ -1171,10 +1182,10 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     // amendment 19, points 57 (a) and 58 (b)).
     let mut host = Host::new(Start::default());
     host.main_world_born();
-    let set = host.run("setting.set", r#"{"name":"ridge.high@0","value":"12"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"ridge.high@0","value":"12"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let refused = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"ridge.cap","value":"10"}"#,
     );
     assert_eq!(
@@ -1190,7 +1201,7 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
     );
     assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
     let written = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"ridge.cap","value":"12"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -1207,10 +1218,10 @@ fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
     // the wrong name is said, by its text, once the setting is admitted for such a file
     // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
-    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let refused = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["duo.low"],"to":"platform","platform":"Bad Name"}"#,
     );
     assert_eq!(
@@ -1228,7 +1239,7 @@ fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome
     // the platform name (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
     let refused = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.unknown"],"to":"platform"}"#,
     );
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN), "{refused:?}");
@@ -1241,10 +1252,13 @@ fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
     // settings named admit, their source, is said before the platform name; only the judgment
     // of the values comes after it (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
-    let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
+    let set = host.run(
+        SetCommand::NAME,
+        r#"{"name":"calls.title","value":"saved"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let refused = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.title"],"to":"platform"}"#,
     );
     assert_eq!(
@@ -1266,7 +1280,7 @@ fn a_text_that_cannot_be_read_is_found_at_its_place_its_message_alone() -> Outco
         return Err(format!("the file written: {error:?}").into());
     }
     let check = host.run(
-        "setting.file.check",
+        FileCheckCommand::NAME,
         &crate::host::path_args(&crate::host::project_file_text()),
     );
     let findings = &check
@@ -1305,17 +1319,17 @@ fn a_profile_under_a_closer_one_that_gives_the_value_is_masked() -> Outcome {
     });
     warned(
         &mut host,
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"calls.tier","value":"ultra"}"#,
     );
     let detail = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.detail","value":"3"}]}"#;
     assert_eq!(
-        warned(&mut host, "setting.profile.set", detail),
+        warned(&mut host, ProfileSetCommand::NAME, detail),
         (true, false)
     );
     let quality = r#"{"selector":"calls.tier","profile":"high","values":[{"name":"calls.quality","value":"7"}]}"#;
     assert_eq!(
-        warned(&mut host, "setting.profile.set", quality),
+        warned(&mut host, ProfileSetCommand::NAME, quality),
         (false, false)
     );
     Ok(())
@@ -1336,12 +1350,12 @@ fn a_file_clear_says_what_it_removed() -> Outcome {
     assert_eq!(project_set(&mut host, "floor.wanted", "1"), (true, false));
     let clear = r#"{"names":["floor.least"]}"#;
     assert_eq!(
-        warned(&mut host, "setting.project.clear", clear),
+        warned(&mut host, ProjectClearCommand::NAME, clear),
         (false, false)
     );
     assert_eq!(project_set(&mut host, "floor.least", "1"), (false, false));
     assert_eq!(
-        warned(&mut host, "setting.project.clear", clear),
+        warned(&mut host, ProjectClearCommand::NAME, clear),
         (false, true)
     );
     Ok(())
@@ -1359,19 +1373,19 @@ fn a_clear_of_a_platform_that_does_not_hold_says_nothing() -> Outcome {
     });
     warned(
         &mut host,
-        "setting.platform.create",
+        PlatformCreateCommand::NAME,
         r#"{"platform":"far","conditions":[{"fact":"os","equals":"haiku"}]}"#,
     );
     warned(
         &mut host,
-        "setting.platform.set",
+        PlatformSetCommand::NAME,
         r#"{"platform":"far","name":"floor.least","value":"7"}"#,
     );
     assert_eq!(project_set(&mut host, "floor.least", "6"), (false, true));
     assert_eq!(
         warned(
             &mut host,
-            "setting.platform.clear",
+            PlatformClearCommand::NAME,
             r#"{"platform":"far","names":["floor.least"]}"#
         ),
         (false, false)

@@ -27,7 +27,7 @@ fn diff_with_a_file_answers_once_read() -> Outcome {
     let mut host = Host::new(Start::default());
     export_file(&host)?;
     let diff = host.run_later(
-        "setting.diff",
+        t3dd_settings::commands::commands::DiffCommand::NAME,
         r#"{"a":{"file":"user:player/export.json"},"b":{"source":"default"}}"#,
     );
     assert_eq!(diff.status, Status::Done, "{diff:?}");
@@ -54,7 +54,10 @@ fn with_project() -> Host {
 #[test]
 fn machine_check_freezes_once_read() -> Outcome {
     let mut host = with_project();
-    let check = host.run_later("setting.machine.check", r#"{"prefix":"calls."}"#);
+    let check = host.run_later(
+        t3dd_settings::commands::commands::MachineCheckCommand::NAME,
+        r#"{"prefix":"calls."}"#,
+    );
     assert_eq!(check.status, Status::Done, "{check:?}");
     let check = check.result_as::<MachineCheck>().ok_or("the machines")?;
     assert_eq!(
@@ -70,7 +73,10 @@ fn machine_check_freezes_once_read() -> Outcome {
 fn preview_freezes_once_read() -> Outcome {
     let mut host = with_project();
     let facts = json!({"prefix": "calls.", "facts": [{"name": t3dd_settings::fact_names::CPU_ALLOWED_UNITS, "value": "16"}]});
-    let preview = host.run_later("setting.get", &facts.to_string());
+    let preview = host.run_later(
+        t3dd_settings::commands::commands::GetCommand::NAME,
+        &facts.to_string(),
+    );
     assert_eq!(preview.status, Status::Done, "{preview:?}");
     let states = &preview
         .result_as::<GetResult>()
@@ -90,7 +96,7 @@ fn file_check_never_reports_a_read_that_waits() -> Outcome {
     let mut host = Host::new(Start::default());
     export_file(&host)?;
     let check = host.run_later(
-        "setting.file.check",
+        t3dd_settings::commands::commands::FileCheckCommand::NAME,
         r#"{"path":"user:player/export.json"}"#,
     );
     assert_eq!(check.status, Status::Done, "{check:?}");
@@ -106,7 +112,10 @@ fn file_check_never_reports_a_read_that_waits() -> Outcome {
 fn import_poses_once_read() -> Outcome {
     let mut host = Host::new(Start::default());
     export_file(&host)?;
-    let import = host.run_later("setting.import", r#"{"path":"user:player/export.json"}"#);
+    let import = host.run_later(
+        t3dd_settings::commands::commands::ImportCommand::NAME,
+        r#"{"path":"user:player/export.json"}"#,
+    );
     assert_eq!(import.status, Status::Done, "{import:?}");
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(import.posed, 1, "{import:?}");
@@ -121,9 +130,15 @@ fn user_save_writes_once_read() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        t3dd_settings::commands::commands::UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run_later("setting.user.save", "{}");
+    let save = host.run_later(
+        t3dd_settings::commands::commands::UserSaveCommand::NAME,
+        "{}",
+    );
     assert_eq!(save.status, Status::Done, "{save:?}");
     assert!(save.result_as::<UserSaved>().ok_or("the answer")?.written);
     let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
@@ -139,7 +154,7 @@ fn author_file_is_written_once_read() -> Outcome {
     use t3dd_settings::PROJECT_FILE;
     let mut host = with_project();
     let set = host.run_later(
-        "setting.project.set",
+        t3dd_settings::commands::commands::ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
