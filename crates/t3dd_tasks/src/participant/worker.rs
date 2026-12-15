@@ -3755,7 +3755,7 @@ mod waited_tests {
                     && slot.state.parked.load(Ordering::Acquire)
             })
             .count();
-        t3dd_base::noise::saturated_u32(parked)
+        t3dd_base::saturated_u32(parked)
     }
 
     /// Every worker occupied by `occupant` that stays is parked.

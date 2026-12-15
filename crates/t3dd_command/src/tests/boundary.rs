@@ -583,12 +583,11 @@ fn play_quota_on_64_bits_is_the_quota_on_128() {
     use t3dd_base::NS_PER_SECOND;
     // The rule on 128 bits, where no product of a rate and a step overflows.
     let wide = |rate: u32, step_ns: u64| {
-        u32::try_from(
+        t3dd_base::saturated_u32_of_u128(
             (u128::from(rate) * u128::from(step_ns))
                 .div_ceil(u128::from(NS_PER_SECOND))
                 .max(1),
         )
-        .unwrap_or(u32::MAX)
     };
     let per_tick = crate::play::PLAY_MAX_PER_TICK_MOST;
     // Each factor at its least, at a rate of the tests, at the most its type holds; and the

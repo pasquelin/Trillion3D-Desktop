@@ -344,7 +344,7 @@ mod tests {
 
     /// A table of `artifacts`, each its hash and the names it needs, in the form of the writer.
     fn table_of(artifacts: &[([u8; HASH_BYTES], &[&str])]) -> Vec<u8> {
-        let word = |count: usize| u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes();
+        let word = |count: usize| t3dd_base::saturated_u32(count).to_le_bytes();
         let mut table = Vec::new();
         table.extend_from_slice(&TABLE_VERSION.to_le_bytes());
         table.extend_from_slice(&word(artifacts.len()));

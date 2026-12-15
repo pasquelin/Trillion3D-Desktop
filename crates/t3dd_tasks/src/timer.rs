@@ -532,7 +532,7 @@ impl TimerTable {
             .filter(|case| case.words.is_armed())
             .count();
         TimerStatus {
-            armed: t3dd_base::noise::saturated_u32(armed),
+            armed: t3dd_base::saturated_u32(armed),
             rounds: self.rounds.load(Ordering::Relaxed),
             fired: self.fired.load(Ordering::Relaxed),
             skipped_periods: self.skipped.load(Ordering::Relaxed),
@@ -607,7 +607,7 @@ pub(crate) fn arm_timer(
         table_changed::<Hardware>(&table.version);
         settle(shared, poser);
         return Ok(TimerHandle {
-            case: t3dd_base::noise::saturated_u32(index),
+            case: t3dd_base::saturated_u32(index),
             generation,
         });
     }

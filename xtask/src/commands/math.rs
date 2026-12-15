@@ -38,7 +38,7 @@ impl MathApiResult {
     /// The result of `report`.
     fn of(report: MathApiReport) -> Self {
         Self {
-            files: super::saturated(report.files),
+            files: t3dd_base::saturated_u32(report.files),
             exposed: report
                 .exposed
                 .into_iter()

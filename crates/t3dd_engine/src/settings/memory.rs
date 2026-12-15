@@ -286,8 +286,8 @@ fn budget_bytes(view: &FactView<'_>) -> SettingValue {
 /// A whole number of seconds as a real, exactly: a default that holds in 32 bits, checked when
 /// the engine is compiled.
 const fn seconds(whole_seconds: u64) -> f64 {
-    assert!(whole_seconds <= u32::MAX as u64);
-    whole_seconds as f64
+    // Widening cast of 32 bits to a real: exact.
+    t3dd_base::exact_u32_of_u64(whole_seconds) as f64
 }
 
 /// A duration in seconds as nanoseconds, saturating past what a duration holds.

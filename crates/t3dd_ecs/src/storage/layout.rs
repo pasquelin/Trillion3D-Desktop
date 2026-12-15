@@ -435,7 +435,7 @@ impl ArchetypeLayout {
         self.chunk_sums.rebuild(
             self.groups
                 .iter()
-                .map(|group| t3dd_base::noise::saturated_u32(group.chunks.len())),
+                .map(|group| t3dd_base::saturated_u32(group.chunks.len())),
         );
     }
 
@@ -627,7 +627,7 @@ impl ArchetypeLayout {
         group: u128,
         made: &AtomicU64,
     ) -> Result<&[u32], EcsError> {
-        let free = t3dd_base::noise::saturated_u32(self.free_slots.len());
+        let free = t3dd_base::saturated_u32(self.free_slots.len());
         let unpromised = free.saturating_sub(self.promised);
         self.reserve_slots(chunks.saturating_sub(unpromised), chunks, group, made)?;
         self.promised = self.promised.saturating_add(chunks);

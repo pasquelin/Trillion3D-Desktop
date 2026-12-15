@@ -383,7 +383,30 @@ impl HasErrorCode for GpuError {
 
 impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let code = self.code();
+        // Its code first, then its text after the separator of every code of the engine.
+        t3dd_base::write_code_head(f, self.code())?;
+        self.write_text(f)
+    }
+}
+
+/// The text of a refusal of the layer without its code, as a refusal told as an error of the
+/// engine carries it beside its code (`GpuError::text`).
+pub(crate) struct GpuErrorText<'a>(&'a GpuError);
+
+impl fmt::Display for GpuErrorText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write_text(f)
+    }
+}
+
+impl GpuError {
+    /// Its text without its code: the words its `Display` writes after the head of the code.
+    pub(crate) const fn text(&self) -> GpuErrorText<'_> {
+        GpuErrorText(self)
+    }
+
+    /// Writes its text, without its code.
+    fn write_text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AdapterBelowFloor {
                 adapter,
@@ -391,11 +414,11 @@ impl fmt::Display for GpuError {
                 reason,
             } => write!(
                 f,
-                "{code}: adapter {adapter} misses {missing} ({reason}); choose an adapter that meets the floor"
+                "adapter {adapter} misses {missing} ({reason}); choose an adapter that meets the floor"
             ),
             Self::AdapterNotFound { asked } => write!(
                 f,
-                "{code}: no adapter {asked}; read the adapters again and choose one of the list"
+                "no adapter {asked}; read the adapters again and choose one of the list"
             ),
             Self::NoUsableAdapter {
                 listed,
@@ -403,13 +426,13 @@ impl fmt::Display for GpuError {
                 software_refused,
             } => write!(
                 f,
-                "{code}: {listed} listed, {below_floor} under the floor, {software_refused} refused as software"
+                "{listed} listed, {below_floor} under the floor, {software_refused} refused as software"
             ),
             Self::PathBlocked { capability, reason } => {
-                write!(f, "{code}: {capability} is blocked: {reason}")
+                write!(f, "{capability} is blocked: {reason}")
             }
             Self::NativeRefused { object } => {
-                write!(f, "{code}: the API refused to make {object}")
+                write!(f, "the API refused to make {object}")
             }
             Self::TableFull {
                 table,
@@ -417,62 +440,60 @@ impl fmt::Display for GpuError {
                 setting,
             } => write!(
                 f,
-                "{code}: the table of {table} is full ({capacity}, set by {setting}); give objects back or raise the setting"
+                "the table of {table} is full ({capacity}, set by {setting}); give objects back or raise the setting"
             ),
             Self::NotResidentYet => write!(
                 f,
-                "{code}: the buffer awaits its residency; make the view again once buffer_state says ready"
+                "the buffer awaits its residency; make the view again once buffer_state says ready"
             ),
-            Self::StaleHandle { object } => write!(f, "{code}: the {object} is gone"),
-            Self::AlreadyRetiring => write!(f, "{code}: the object is destroyed already"),
+            Self::StaleHandle { object } => write!(f, "the {object} is gone"),
+            Self::AlreadyRetiring => write!(f, "the object is destroyed already"),
             Self::UseAfterDestroy { object } => {
-                write!(f, "{code}: the {object} is named after its destruction")
+                write!(f, "the {object} is named after its destruction")
             }
-            Self::OutOfBounds { what } => write!(f, "{code}: {what} is out of bounds"),
+            Self::OutOfBounds { what } => write!(f, "{what} is out of bounds"),
             Self::InvalidDescription { reason } => {
-                write!(f, "{code}: the description is refused: {reason}")
+                write!(f, "the description is refused: {reason}")
             }
             Self::MoreImagesThanMade { made } => write!(
                 f,
-                "{code}: the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
+                "the description is refused: more images than the {made} the surface was made with; make the surface again to go past {made}"
             ),
             Self::UsageMismatch { what } => {
-                write!(f, "{code}: {what} asks a use the resource was not made for")
+                write!(f, "{what} asks a use the resource was not made for")
             }
-            Self::CaseTaken => write!(f, "{code}: the case holds an object already"),
+            Self::CaseTaken => write!(f, "the case holds an object already"),
             Self::UploadFull { asked, left } => write!(
                 f,
-                "{code}: {asked} bytes asked, {left} left in the region of this image"
+                "{asked} bytes asked, {left} left in the region of this image"
             ),
             Self::RegionSubmitted => write!(
                 f,
-                "{code}: the region was submitted already, nothing written; write into the region of the image in progress"
+                "the region was submitted already, nothing written; write into the region of the image in progress"
             ),
             Self::RetireFull { capacity } => write!(
                 f,
-                "{code}: the queue of retirements is full ({capacity}, set by {setting}); destroy again after the next service point",
+                "the queue of retirements is full ({capacity}, set by {setting}); destroy again after the next service point",
                 setting = crate::GpuRetireSettings::CAPACITY_NAME
             ),
             Self::BackendAbsent { asked } if *asked == BackendChoice::Auto.as_str() => write!(
                 f,
-                "{code}: no realization of its platform is in this binary, and auto takes only those"
+                "no realization of its platform is in this binary, and auto takes only those"
             ),
             Self::BackendAbsent { asked } => {
-                write!(f, "{code}: the realization {asked} is not in this binary")
+                write!(f, "the realization {asked} is not in this binary")
             }
-            Self::NameRefused { what, error } => write!(
-                f,
-                "{code}: {what} could not be named ({}: {error})",
-                error.code()
-            ),
+            Self::NameRefused { what, error } => {
+                write!(f, "{what} could not be named ({}: {error})", error.code())
+            }
             Self::AccountRefused { what, error } => write!(
                 f,
-                "{code}: {what} has no account of the memory ({}: {error})",
+                "{what} has no account of the memory ({}: {error})",
                 error.code()
             ),
             Self::ProcessorMemoryRefused { what, bytes } => write!(
                 f,
-                "{code}: the system refused {bytes} bytes of processor memory for {what}; its \
+                "the system refused {bytes} bytes of processor memory for {what}; its \
                  error is in the journal, channel gpu"
             ),
             Self::SettingOutOfRange {
@@ -482,105 +503,104 @@ impl fmt::Display for GpuError {
                 highest,
             } => write!(
                 f,
-                "{code}: {key} = {value} is outside its range, {lowest} to {highest}; set it inside"
+                "{key} = {value} is outside its range, {lowest} to {highest}; set it inside"
             ),
             Self::ReservoirPastItsCeiling { bytes, ceiling } => write!(
                 f,
-                "{code}: {chunks} × {chunk_bytes} is {bytes} bytes, above {reservoir_max} ({ceiling} bytes); read it with setting.get, lower {chunks}",
+                "{chunks} × {chunk_bytes} is {bytes} bytes, above {reservoir_max} ({ceiling} bytes); read it with setting.get, lower {chunks}",
                 chunks = crate::GpuTapeSettings::CHUNKS_NAME,
                 chunk_bytes = crate::GpuTapeSettings::CHUNK_BYTES_NAME,
                 reservoir_max = crate::GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME
             ),
             Self::WorstImagePastMemory { bytes, allowed } => write!(
                 f,
-                "{code}: {setting} gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it",
+                "{setting} gives a reservoir of {bytes} bytes for the worst image, above the memory allowed to the process ({allowed} bytes); lower it",
                 setting = crate::GpuTapeSettings::COMMANDS_PER_IMAGE_NAME
             ),
             Self::TapeFull { dropped, chunks } => write!(
                 f,
-                "{code}: the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by {setting}",
+                "the pass is refused whole, {dropped} commands lost; the reservoir of {chunks} chunks is set by {setting}",
                 setting = crate::GpuTapeSettings::CHUNKS_NAME
             ),
             Self::QueueBusy => write!(
                 f,
-                "{code}: the submission token of the queue is held, nothing submitted; submit again once it is given back"
+                "the submission token of the queue is held, nothing submitted; submit again once it is given back"
             ),
             Self::WrongDevice { object } => write!(
                 f,
-                "{code}: the {object} is of another device; give it to the device that made it"
+                "the {object} is of another device; give it to the device that made it"
             ),
             Self::ReadbackFull { slots } => write!(
                 f,
-                "{code}: the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
+                "the {slots} cases of the ring are taken; read or abandon a ticket, or make the ring larger"
             ),
             Self::ReadbackInUse => write!(
                 f,
-                "{code}: the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
+                "the case is written, borrowed or abandoned while its copy runs; read or abandon its ticket"
             ),
-            Self::ReadbackNotRequested => write!(
-                f,
-                "{code}: nothing was asked of the case, or it was read already"
-            ),
+            Self::ReadbackNotRequested => {
+                write!(f, "nothing was asked of the case, or it was read already")
+            }
             Self::ReadbackAbandoned => {
-                write!(f, "{code}: the case was abandoned; drop the ticket")
+                write!(f, "the case was abandoned; drop the ticket")
             }
             Self::KeptTapeWritesReadback => write!(
                 f,
-                "{code}: a tape that reads back to the processor is recorded at each image, never kept"
+                "a tape that reads back to the processor is recorded at each image, never kept"
             ),
             Self::PoolExhausted { reservoir, size } => write!(
                 f,
-                "{code}: the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
+                "the reservoir {reservoir} of {size} places is empty; the image is skipped, nothing recorded nor submitted"
             ),
             Self::KeptTapeNamesUploadRing => write!(
                 f,
-                "{code}: a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
+                "a tape that reads the upload ring is never kept; send the lasting bytes once into a buffer of your own and keep the tape that reads it"
             ),
             Self::WaitInFrame { thread } => write!(
                 f,
-                "{code}: a GPU wait asked on {thread}; ask it from a background job or a tool"
+                "a GPU wait asked on {thread}; ask it from a background job or a tool"
             ),
             Self::BackgroundInFrame { thread } => write!(
                 f,
-                "{code}: a submission outside an image asked on {thread}; make it from a background job or a tool"
+                "a submission outside an image asked on {thread}; make it from a background job or a tool"
             ),
             Self::WaitTimedOut { value, reached } => write!(
                 f,
-                "{code}: the value {value} is not reached at the deadline ({reached} reached); not a hang, which {hang} says; wait again, or ask a longer delay, up to {wait_max}",
+                "the value {value} is not reached at the deadline ({reached} reached); not a hang, which {hang} says; wait again, or ask a longer delay, up to {wait_max}",
                 hang = crate::GpuWatchSettings::HANG_MS_NAME,
                 wait_max = crate::GpuWaitSettings::MAX_MS_NAME
             ),
             Self::UnknownQueue { queue } => write!(
                 f,
-                "{code}: the device has no queue of rank {queue}; name a queue of gpu.queue.list"
+                "the device has no queue of rank {queue}; name a queue of gpu.queue.list"
             ),
             Self::WaitNotSubmitted { value, submitted } => write!(
                 f,
-                "{code}: the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
+                "the value {value} is not submitted on its queue (the last is {submitted}); it would never come"
             ),
             Self::UploadRegionBusy { regions } => write!(
                 f,
-                "{code}: the {regions} background regions are leased or wait for their value; try again after the next service point, or raise {setting}",
+                "the {regions} background regions are leased or wait for their value; try again after the next service point, or raise {setting}",
                 setting = crate::GpuUploadSettings::BACKGROUND_REGIONS_NAME
             ),
             Self::NotMainThread { what } => write!(
                 f,
-                "{code}: {what} touches the display layer off the main thread; call it from the main thread"
+                "{what} touches the display layer off the main thread; call it from the main thread"
             ),
             Self::SurfaceWindowUnavailable => write!(
                 f,
-                "{code}: the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
+                "the system took the window of the surface back, nothing executed; destroy the surface and make it again when the window comes back"
             ),
             Self::SurfaceWindowKindUnsupported { kind } => write!(
                 f,
-                "{code}: a window of kind {kind} is not taken by this realization; give the window of the platform"
+                "a window of kind {kind} is not taken by this realization; give the window of the platform"
             ),
             Self::SurfaceCopyUnsupported {
                 reason,
                 direct,
                 compose,
             } => {
-                write!(f, "{code}: the surface refuses copy ({reason})")?;
+                write!(f, "the surface refuses copy ({reason})")?;
                 if let Some(direct) = direct {
                     write!(f, "; direct tried, refused by {direct}")?;
                 }
@@ -596,22 +616,22 @@ impl fmt::Display for GpuError {
             }
             Self::SurfaceImageStale => write!(
                 f,
-                "{code}: the size or the format of the image are no longer those of its chain; it is let go, acquire again"
+                "the size or the format of the image are no longer those of its chain; it is let go, acquire again"
             ),
             Self::SurfaceTargetTimeWithLink => write!(
                 f,
-                "{code}: a target time and a live display link exclude each other; present without a time, or end the link"
+                "a target time and a live display link exclude each other; present without a time, or end the link"
             ),
             Self::SurfaceLinkEnded => write!(
                 f,
-                "{code}: the display link ended (its surface destroyed or its link replaced); use the control of the live link"
+                "the display link ended (its surface destroyed or its link replaced); use the control of the live link"
             ),
             Self::SurfaceLinkOutOfBounds { what } => {
-                write!(f, "{code}: {what} is outside what the API takes")
+                write!(f, "{what} is outside what the API takes")
             }
             Self::DeviceUnwatched { why } => write!(
                 f,
-                "{code}: the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
+                "the device gives no gate of the image, {why}; start its watcher, or ask the device the module holds now"
             ),
             Self::ArtifactUnsealed {
                 artifact: Some(artifact),

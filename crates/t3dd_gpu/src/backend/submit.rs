@@ -158,12 +158,12 @@ impl BatchList {
         if self.kept.len() >= self.kept.capacity() {
             return Err(GpuError::TableFull {
                 table: "kept entries of a list",
-                capacity: t3dd_base::noise::saturated_u32(self.kept.capacity()),
+                capacity: t3dd_base::saturated_u32(self.kept.capacity()),
                 setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
             });
         }
         self.kept.push(KeptEntry {
-            before: t3dd_base::noise::saturated_u32(self.batches.len()),
+            before: t3dd_base::saturated_u32(self.batches.len()),
             slot: kept.slot(),
         });
         Ok(())

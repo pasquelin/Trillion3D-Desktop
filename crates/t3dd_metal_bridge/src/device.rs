@@ -170,7 +170,7 @@ fn by_family(table: &[(AppleFamily, u32)], family: AppleFamily) -> u32 {
 /// The most threads of one group on `device` of `family`: the lower of the width it gives and the
 /// total of its family; none below the floor.
 fn group_threads(device: &ProtocolObject<dyn MTLDevice>, family: Option<AppleFamily>) -> u32 {
-    let width = u32::try_from(device.maxThreadsPerThreadgroup().width).unwrap_or(u32::MAX);
+    let width = t3dd_base::saturated_u32(device.maxThreadsPerThreadgroup().width);
     family.map_or(0, |family| {
         width.min(by_family(&APPLE_GROUP_THREADS_BY_FAMILY, family))
     })
@@ -326,7 +326,7 @@ fn adapter_info(device: &ProtocolObject<dyn MTLDevice>, system: ThisSystem) -> A
         max_buffer_bytes: u64::try_from(device.maxBufferLength()).unwrap_or(u64::MAX),
         max_texture_2d_side: family.map_or(0, texture_side_of),
         max_group_threads: group_threads(device, family),
-        sampler_slots: u32::try_from(device.maxArgumentBufferSamplerCount()).unwrap_or(u32::MAX),
+        sampler_slots: t3dd_base::saturated_u32(device.maxArgumentBufferSamplerCount()),
         resource_slots: family.map_or(0, |family| {
             by_family(&APPLE_RESOURCE_SLOTS_BY_FAMILY, family)
         }),

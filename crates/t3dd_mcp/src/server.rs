@@ -10,7 +10,8 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use t3dd_base::PERMILLE;
+use t3dd_base::PERMILLE_U32;
+use t3dd_command::grammar::TOOL_NAME;
 use t3dd_command::{
     CALL_BY_NAME, CONFIRMATION_LIST, EVENT_LIST_TOPICS, EVENT_READ, EVENT_UNSUBSCRIBE, JOB_CANCEL,
     RUN_BATCH, codes,
@@ -36,7 +37,7 @@ pub const PROTOCOL_WITH_INITIALIZE: &str = "2025-11-25";
 pub const PROTOCOL_VERSIONS: [&str; 2] = [PROTOCOL_LATEST, PROTOCOL_WITH_INITIALIZE];
 
 /// The name this server gives of itself.
-pub const SERVER_NAME: &str = "t3dd";
+pub const SERVER_NAME: &str = TOOL_NAME;
 
 /// What the server tells an agent before anything else (docs/design/commandes.md §3.12.2).
 /// Written in the code, never from data.
@@ -1681,7 +1682,7 @@ fn asked_again(call: &PreparedCall, asked: &Asked, listed: &Value) -> Result<Out
         Some(_) => Err(RpcError::new(
             INVALID_PARAMS,
             format!(
-                "{} still waits for a person: `t3dd confirm {}`",
+                "{} still waits for a person: `{TOOL_NAME} confirm {}`",
                 call.called(),
                 asked.token
             ),
@@ -1706,7 +1707,7 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
     let name = &call.name;
     let message = format!(
         "{} waits for a person to confirm it. What it would do: {}. A person confirms it \
-         with `t3dd confirm {token}` or at the interface; answering here confirms nothing.",
+         with `{TOOL_NAME} confirm {token}` or at the interface; answering here confirms nothing.",
         call.called(),
         Bounded(plan)
     );
@@ -1726,11 +1727,8 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
 
 /// The scale of the progress of a job: thousandths of the whole (`progress_permille` of
 /// `job.status`), the unit of the foundation, held in the 32 bits this server carries a
-/// progress in. It fits 32 bits: the assertion makes the cast exact, at compile time.
-const PROGRESS_SCALE: u32 = {
-    assert!(PERMILLE <= u32::MAX as u64);
-    PERMILLE as u32
-};
+/// progress in.
+const PROGRESS_SCALE: u32 = PERMILLE_U32;
 
 /// The progress an envelope tells, at most [`PROGRESS_SCALE`]: a job just started (`pending`
 /// with its ticket), or the report of a job (`job.status`, `job.wait`).

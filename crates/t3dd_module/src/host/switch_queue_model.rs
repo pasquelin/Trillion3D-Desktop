@@ -276,7 +276,7 @@ impl Model {
     /// on it —, and the host woken.
     fn pose_kept(&self, invocation: u64) {
         let kept = PlaceUse {
-            rank: t3dd_base::noise::saturated_u32(self.queue.for_commands()),
+            rank: t3dd_base::saturated_u32(self.queue.for_commands()),
             count: 0,
         };
         self.queue.write_request(kept, (invocation, 0), 0);
@@ -478,7 +478,7 @@ impl Model {
     /// The late reader of `invocation`: the places first, each read twice around its fields,
     /// then the ring. I7: its own outcome, pending, or not found — never another's.
     fn late_read(&self, invocation: u64) -> LateRead {
-        for rank in 0..t3dd_base::noise::saturated_u32(self.queue.len()) {
+        for rank in 0..t3dd_base::saturated_u32(self.queue.len()) {
             let read = match self.fault {
                 Fault::LateReadWithoutSecondWord => {
                     self.queue.read_without_second_word(rank, invocation)

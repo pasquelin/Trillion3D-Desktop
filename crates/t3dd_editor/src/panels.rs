@@ -1557,7 +1557,8 @@ const FORM_CHARACTER_FIRST: u8 = 1;
 
 /// The places of the forms of the quality of the rendering, after those of the character: its
 /// resolution, its diagnostics.
-const FORM_RESOLUTION: u8 = FORM_CHARACTER_FIRST + CHARACTER_GROUPS.len() as u8;
+const FORM_RESOLUTION: u8 =
+    FORM_CHARACTER_FIRST + t3dd_base::exact_u8_of_usize(CHARACTER_GROUPS.len());
 const FORM_DIAGNOSTIC: u8 = FORM_RESOLUTION + 1;
 
 /// The places of the forms of the properties of the scene, after those of the quality: its world,
@@ -2515,7 +2516,8 @@ pub(crate) fn game_setup(paint: &mut Paint<'_>, rect: Rect, folds: &Folds, scrol
 
 /// The section of the panel of the game setup that names the sequence the game starts with: after
 /// the project, its groups and this scene.
-const GAME_START_SEQUENCE: u8 = GAME_GROUPS_FIRST + CHARACTER_HEADS.len() as u8;
+const GAME_START_SEQUENCE: u8 =
+    GAME_GROUPS_FIRST + t3dd_base::exact_u8_of_usize(CHARACTER_HEADS.len());
 
 /// Fixed (structure): the groups of the sequence the game starts with, after its line, each folding
 /// as the section after the one before: how it plays, what it does while it plays, what follows its
@@ -4649,7 +4651,7 @@ impl FileRows {
         for rank in 0..total {
             let place = if descending { total - 1 - rank } else { rank };
             if holds(&project.folders[place], filter) {
-                self.places.push(t3dd_base::noise::saturated_u32(place));
+                self.places.push(t3dd_base::saturated_u32(place));
             }
         }
     }

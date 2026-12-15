@@ -124,7 +124,7 @@ fn the_default_rule_of_the_slots_is_not_a_limit_of_the_card() {
     let share = ODD_BUDGET_BYTES / PERMILLE * u64::from(options.table.memory_permille)
         / u64::from(DESCRIPTOR_BYTES);
     // A card that holds fewer cases than the share of the budget, more than the lowest bound.
-    let limit = t3dd_base::noise::saturated_u32_of(share / 2);
+    let limit = t3dd_base::saturated_u32_of(share / 2);
     assert!(limit > *GpuTableSettings::RESOURCE_SLOTS_RANGE.start());
     profile.limits.resource_slots = limit;
     let sizes = sizes_of(&options, &profile);

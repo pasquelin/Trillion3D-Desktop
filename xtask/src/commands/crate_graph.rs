@@ -47,7 +47,7 @@ pub struct CrateGraphReport {
 impl CrateGraphReport {
     /// The report of `report`.
     fn of(report: Report) -> Self {
-        let count = super::saturated::<usize>;
+        let count = t3dd_base::saturated_u32;
         Self {
             members: count(report.members),
             engine_crates: count(report.engine_crates),

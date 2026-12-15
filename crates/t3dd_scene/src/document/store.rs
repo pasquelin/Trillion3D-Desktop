@@ -277,7 +277,7 @@ impl References {
 
     /// The reference to `id`, numbered at its first use.
     pub(crate) fn handle_of_id(&mut self, id: StableId) -> RawHandle {
-        let next = t3dd_base::noise::saturated_u32(self.ids.len());
+        let next = t3dd_base::saturated_u32(self.ids.len());
         let number = *self.numbers.entry(id).or_insert(next);
         if number == next {
             self.ids.push(id);
@@ -680,11 +680,11 @@ impl Document {
     }
 
     pub(crate) fn store_text(&mut self, text: &str) -> TextRange {
-        let start = t3dd_base::noise::saturated_u32(self.texts.len());
+        let start = t3dd_base::saturated_u32(self.texts.len());
         self.texts.push_str(text);
         TextRange {
             start,
-            len: t3dd_base::noise::saturated_u32(text.len()),
+            len: t3dd_base::saturated_u32(text.len()),
         }
     }
 

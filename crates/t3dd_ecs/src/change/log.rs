@@ -627,7 +627,7 @@ impl StructureLog {
         let Some(last) = self.segments.back_mut() else {
             return given > 0;
         };
-        let node = t3dd_base::noise::saturated_u32_of(version.saturating_sub(last.base));
+        let node = t3dd_base::saturated_u32_of(version.saturating_sub(last.base));
         // One walk writes both rings: each record in the first, a removal in the second too.
         self.records.reserve(records.len());
         let mut written = 0_usize;
@@ -1266,7 +1266,7 @@ mod tests {
     fn numbered(count: usize, from: usize) -> Vec<StructureRecord> {
         (from..from + count)
             .map(|position| {
-                let index = t3dd_base::noise::saturated_u32(position);
+                let index = t3dd_base::saturated_u32(position);
                 record_of(EntityHandle::first_of(index))
             })
             .collect()
@@ -1472,7 +1472,7 @@ mod tests {
     fn mixed(count: usize, from: usize, every: usize) -> Vec<StructureRecord> {
         (from..from + count)
             .map(|position| {
-                let entity = EntityHandle::first_of(t3dd_base::noise::saturated_u32(position));
+                let entity = EntityHandle::first_of(t3dd_base::saturated_u32(position));
                 let kind = if position % every == 0 {
                     StructureKind::Destroy
                 } else {

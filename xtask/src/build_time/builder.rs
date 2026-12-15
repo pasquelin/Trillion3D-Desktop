@@ -17,7 +17,7 @@ use crate::document::Shape;
 use crate::error::{Error, FailureOutput, Result};
 use crate::process;
 use crate::provenance::without_home;
-use crate::workspace::Workspace;
+use crate::workspace::{PROC_MACRO_KIND, Workspace};
 #[cfg(any(windows, test))]
 use bench_runner::EndedProcess;
 #[cfg(any(unix, windows))]
@@ -101,10 +101,6 @@ const BUILD_SCRIPT_QUALIFIER: &str = "build script";
 /// Kinds of Cargo target that are a library other crates link: a unit of one is named by
 /// its crate alone, and the probe function of the incremental measure can be written in it.
 pub(super) const LIBRARY_KINDS: &[&str] = &["lib", "rlib", "dylib", "cdylib", "staticlib"];
-
-/// Kind of Cargo target of a procedural-macro crate: a library too, built for the machine
-/// that builds.
-pub(crate) const PROC_MACRO_KIND: &str = "proc-macro";
 
 /// What starts the identifier of a package that lives at a path, as Cargo writes it. Any
 /// other package comes from a registry or a repository, where two versions of it can be

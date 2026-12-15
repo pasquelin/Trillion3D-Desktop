@@ -454,9 +454,9 @@ impl<'w> DeferredWriter<'w> {
     fn creation(&mut self, values: &mut dyn ComponentBundle, n: u32, copied: bool) -> Creation {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(n);
-        let items = t3dd_base::noise::saturated_u32(self.log.items.len());
+        let items = t3dd_base::saturated_u32(self.log.items.len());
         let (row, valid) = self.creation_row(values, copied);
-        let count = t3dd_base::noise::saturated_u32(self.log.items.len()).saturating_sub(items);
+        let count = t3dd_base::saturated_u32(self.log.items.len()).saturating_sub(items);
         Creation {
             pending,
             items,

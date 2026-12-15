@@ -625,11 +625,13 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             capability: ADAPTER_CAPABILITY
         })
     );
-    let reason = text_of(&GpuError::NoUsableAdapter {
+    let reason = GpuError::NoUsableAdapter {
         listed: 2,
         below_floor: 1,
         software_refused: 1,
-    });
+    }
+    .text()
+    .to_string();
     let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     let FloorVerdict::Below { missing, reason } = BELOW else {
@@ -4473,4 +4475,27 @@ mod objects_served {
         scheduler.stop();
         Ok(())
     }
+}
+
+/// The text a refusal of another layer carries, beside its code, never begins with that code:
+/// its `Display` writes none, so the refusal says its code once.
+fn says_its_text_without_its_code(error: &impl RefusalText) {
+    let text = error.text_of();
+    assert!(!text.is_empty());
+    assert!(!text.starts_with(error.code().as_str()), "{text}");
+}
+
+#[test]
+fn a_refusal_of_the_scheduler_is_told_without_its_code() {
+    says_its_text_without_its_code(&TaskError::Stopping);
+}
+
+#[test]
+fn a_refusal_of_the_foundation_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_base::BaseError::RateZero);
+}
+
+#[test]
+fn a_refusal_of_the_world_is_told_without_its_code() {
+    says_its_text_without_its_code(&t3dd_ecs::EcsError::Stale);
 }

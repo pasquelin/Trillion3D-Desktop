@@ -255,7 +255,7 @@ pub mod commands {
         result: &mut FileWritten,
         warn: &mut dyn FnMut(ErrorCode),
     ) -> HandlerResult {
-        result.changed = crate::commands::saturated(
+        result.changed = t3dd_base::saturated_u32(
             keys.iter()
                 .filter(|key| project_entry(before, **key) != project_entry(after, **key))
                 .count(),

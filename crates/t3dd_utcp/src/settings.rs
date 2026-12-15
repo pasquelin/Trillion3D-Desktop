@@ -13,16 +13,10 @@ use crate::endpoints::{ClientSystem, HttpEndpoint, PROGRAM, Template, TemplateSe
 
 /// Setting bound (utcp.cli.program): the cell of a path of `t3dd_command`, in the width of a
 /// length.
-pub const PROGRAM_BYTES_MOST: u32 = {
-    assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
-    PATH_SETTING_MAX_BYTES as u32
-};
+pub const PROGRAM_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
 
 /// Setting bound (utcp.templates): each template at most once.
-pub const TEMPLATES_MOST: u32 = {
-    assert!(Template::ALL.len() <= u32::MAX as usize);
-    Template::ALL.len() as u32
-};
+pub const TEMPLATES_MOST: u32 = t3dd_base::exact_u32_of_usize(Template::ALL.len());
 
 /// Setting bound (utcp.cli.inherited_variables): the variables of an environment a client passes
 /// on, past the lists of the reference client and of the folders of the person on every system.

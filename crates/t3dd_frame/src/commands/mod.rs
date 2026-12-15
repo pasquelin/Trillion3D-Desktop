@@ -18,7 +18,7 @@ pub use board::{
     MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
     StatusReader, TrackCounts, TrackProgress,
 };
-pub(crate) use board::{TouchedMarks, count_of, word_of};
+pub(crate) use board::{TouchedMarks, count_of};
 pub use consumers::{
     ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
     ConsumerStageEntry, WaitingLeaseEntry,

@@ -193,11 +193,8 @@ fn links_of(read: &bridge::AdapterInfo) -> [LinkSet; Technique::COUNT] {
 
 /// The step of the offset in the buffer of a copy from a texture to a buffer, the one the
 /// boundary checks (`docs/design/gpu.md` amendment 29 line 2).
-const TEXTURE_TO_BUFFER_STEP: u32 = {
-    let step = bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
-    assert!(step <= u32::MAX as u64);
-    step as u32
-};
+const TEXTURE_TO_BUFFER_STEP: u32 =
+    t3dd_base::exact_u32_of_u64(bridge::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT);
 
 /// The targets of color of a pass of Metal, the boundary's own (*Metal Feature Set Tables*).
 const COLOR_TARGETS: u32 = {

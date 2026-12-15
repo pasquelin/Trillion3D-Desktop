@@ -253,7 +253,7 @@ fn play_step(
         }
         if step.is_multiple_of(BORN_EVERY) {
             assert_eq!(
-                deferred.at_row(t3dd_base::noise::saturated_u32(next.len())),
+                deferred.at_row(t3dd_base::saturated_u32(next.len())),
                 Ok(())
             );
             deferred.create(&mut body(seed));

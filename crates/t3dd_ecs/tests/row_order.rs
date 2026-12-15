@@ -213,7 +213,7 @@ fn unsaid_after_the_walk(
 
 /// The seed a body without a read writes for the rank `at` of its buffer.
 fn seed_at(at: usize) -> u32 {
-    t3dd_base::noise::saturated_u32(at)
+    t3dd_base::saturated_u32(at)
 }
 
 /// Records a creation before any walk, then walks its block saying each row: each block starts
