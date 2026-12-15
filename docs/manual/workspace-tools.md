@@ -788,9 +788,10 @@ and keeps every other version; if it fails, for a package not yet in the cache, 
 command without `--offline`, which may take a newer version than the workspace's. When the
 reading with the network fails for another reason, as without a network, while the offline
 reading finds the lock stale, the failure is said first, then the lock as perhaps stale, with
-the command: an incomplete cache can make a fresh lock look stale offline. A project without its link to the maths library
-of Trillion3D is reported not verified, as in the whole check. It needs no `cargo-deny`, and
-it is the default step `bench-locks` of `tools/check.sh` and of the CI.
+the command: an incomplete cache can make a fresh lock look stale offline. A project without
+its link to the maths library of Trillion3D is reported not verified, as in the whole check.
+It needs no `cargo-deny`, and it is the default step `bench-locks` of `tools/check.sh` and of
+the CI.
 
 The result: `verified` (the projects), `unverified` and `failed` (each a `project` and a
 `reason`). Each project checked is the event `dev.bench.project_done`. The command fails

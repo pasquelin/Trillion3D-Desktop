@@ -365,8 +365,7 @@ fn unlinked(name: &str) -> String {
 /// `--locked` refuses any change to the lock. Offline, Cargo keeps to what it already holds and
 /// may resolve otherwise than online (cargo-update(1), `--offline`): a machine whose cache lacks
 /// an entry of the index a bench needs, as a cold cache of the CI, would read a fresh lock as
-/// stale. A lock the offline reading finds stale stays said stale when the reading with the
-/// network fails for another reason, which is said beside it. A project whose link to
+/// stale. When both fail, [`lock_refusal`] says why from what each said. A project whose link to
 /// `excluded` is missing is not read.
 fn lock_state(project: &Path, folder: &Path, excluded: Option<&'static str>) -> Result<LockState> {
     if let Some(name) = excluded.filter(|name| !folder.join(name).join(MANIFEST).is_file()) {
