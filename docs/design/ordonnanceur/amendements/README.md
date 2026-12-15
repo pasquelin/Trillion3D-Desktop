@@ -93,3 +93,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [075.md](075.md) | 13 | Amendement 75, « Ce qu'un travail en étapes se lit après l'arrêt de l'ordonnanceur » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), après … |
 | [076.md](076.md) | 29 | Amendement 76, « Ce que le code de taches-pret-de-preparation précise de l'amendement 72 » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), … |
 | [078.md](078.md) | 11 | Amendement 78, « Le canal du journal de l'ordonnanceur nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
+| [080.md](080.md) | 13 | Amendement 80, « Les cœurs de la machine donnée aux essais, écrits une fois » — à valider par le mainteneur … |
