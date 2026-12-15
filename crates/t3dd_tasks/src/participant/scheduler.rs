@@ -3045,7 +3045,7 @@ mod tests {
         // Two levels of three times the most blocking tasks: the service, the slow level, and
         // its half that may block, pass their most.
         let level =
-            u16::try_from(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3).unwrap_or(u16::MAX);
+            t3dd_base::saturated_u16_of_u32(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3);
         let Ok(topology) =
             CpuTopology::given_levels(&[("Performance", level), ("Efficiency", level)])
         else {

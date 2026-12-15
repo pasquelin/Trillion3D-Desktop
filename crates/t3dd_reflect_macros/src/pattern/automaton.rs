@@ -240,7 +240,7 @@ impl<'p> Builder<'p> {
                 representatives.push(value);
             }
             // At most one class per value of a byte: the count fits a byte.
-            classes[byte] = u8::try_from(representatives.len() - 1).unwrap_or(u8::MAX);
+            classes[byte] = t3dd_base::saturated_u8(representatives.len() - 1);
         }
         (classes, representatives)
     }

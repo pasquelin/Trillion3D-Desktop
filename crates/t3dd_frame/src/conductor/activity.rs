@@ -916,7 +916,7 @@ impl OutputBoard {
                 })
                 .collect();
             views.push(StageActivityView {
-                output: u16::try_from(place).unwrap_or(u16::MAX),
+                output: t3dd_base::saturated_u16(place),
                 total: activity.total.load(Ordering::Acquire),
                 bound: activity.bound(),
                 refused: activity.refused.load(Ordering::Acquire),

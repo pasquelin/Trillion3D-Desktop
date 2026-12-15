@@ -141,6 +141,52 @@ narrowing!(
     saturated_u32_of_u128,
     u128 => u32
 );
+narrowing!(
+    saturated
+    /// A count (a length, a rank) as a `u16`, `u16::MAX` past what a `u16` holds: the same rule
+    /// as [`saturated_u32`], in 16 bits.
+    saturated_u16,
+    usize => u16
+);
+narrowing!(
+    saturated
+    /// A value of 32 bits as a `u16`, `u16::MAX` past what a `u16` holds.
+    saturated_u16_of_u32,
+    u32 => u16
+);
+narrowing!(
+    saturated
+    /// A very wide value (a ratio computed on 128 bits) as a `u16`, `u16::MAX` past what a
+    /// `u16` holds: the same rule as [`saturated_u16`], for a value held on 128 bits.
+    saturated_u16_of_u128,
+    u128 => u16
+);
+narrowing!(
+    saturated
+    /// A count (a length, a rank) as a `u8`, `u8::MAX` past what a `u8` holds: the same rule as
+    /// [`saturated_u32`], in a byte.
+    saturated_u8,
+    usize => u8
+);
+narrowing!(
+    saturated
+    /// A value of 16 bits (the number of a button) as a `u8`, `u8::MAX` past what a `u8` holds.
+    saturated_u8_of_u16,
+    u16 => u8
+);
+narrowing!(
+    saturated
+    /// A value of 32 bits as a `u8`, `u8::MAX` past what a `u8` holds.
+    saturated_u8_of_u32,
+    u32 => u8
+);
+narrowing!(
+    saturated
+    /// A wide value as a `u8`, `u8::MAX` past what a `u8` holds: the same rule as
+    /// [`saturated_u8`], for a value held on 64 bits.
+    saturated_u8_of,
+    u64 => u8
+);
 
 /// Fixed (structure): the halves of a word, and the values of a pair a word holds.
 const HALVES: usize = 2;
@@ -192,8 +238,9 @@ mod tests {
         exact_u8_of_u32, exact_u8_of_usize, exact_u16_of_usize, exact_u32_of_u64,
         exact_u32_of_usize, exact_usize_of_u64, greatest_common_divisor_u32,
         greatest_common_divisor_u64, greatest_common_divisor_u128, high_half, low_half,
-        pair_of_word, saturated_u32, saturated_u32_of, saturated_u32_of_u128, word_of_halves,
-        word_of_pair,
+        pair_of_word, saturated_u8, saturated_u8_of, saturated_u8_of_u16, saturated_u8_of_u32,
+        saturated_u16, saturated_u16_of_u32, saturated_u16_of_u128, saturated_u32,
+        saturated_u32_of, saturated_u32_of_u128, word_of_halves, word_of_pair,
     };
 
     #[test]
@@ -240,6 +287,40 @@ mod tests {
         assert_eq!(saturated_u32_of(u64::from(u32::MAX) + 1), u32::MAX);
         assert_eq!(saturated_u32_of_u128(9), 9);
         assert_eq!(saturated_u32_of_u128(u128::from(u32::MAX) + 1), u32::MAX);
+    }
+
+    /// A count is kept up to what a `u16` or a `u8` holds and saturates past it, in each source
+    /// width, in a constant too: the same rule as in 32 bits.
+    #[test]
+    fn a_count_saturates_at_the_most_a_u16_or_a_u8_holds() {
+        const IN_A_CONSTANT: u16 = saturated_u16_of_u128(u128::MAX);
+        assert_eq!(IN_A_CONSTANT, u16::MAX);
+        assert_eq!(saturated_u16(7), 7);
+        assert_eq!(saturated_u16(usize::from(u16::MAX)), u16::MAX);
+        assert_eq!(saturated_u16(usize::from(u16::MAX) + 1), u16::MAX);
+        assert_eq!(saturated_u16_of_u32(u32::from(u16::MAX) - 1), u16::MAX - 1);
+        assert_eq!(saturated_u16_of_u32(u32::MAX), u16::MAX);
+        assert_eq!(saturated_u16_of_u128(9), 9);
+        assert_eq!(saturated_u16_of_u128(u128::from(u16::MAX)), u16::MAX);
+        assert_eq!(saturated_u16_of_u128(u128::MAX), u16::MAX);
+        assert_eq!(saturated_u8(3), 3);
+        assert_eq!(saturated_u8(usize::from(u8::MAX) + 1), u8::MAX);
+        assert_eq!(saturated_u8_of_u16(u16::from(u8::MAX)), u8::MAX);
+        assert_eq!(saturated_u8_of_u16(u16::from(u8::MAX) + 1), u8::MAX);
+        assert_eq!(saturated_u8_of_u32(4), 4);
+        assert_eq!(saturated_u8_of_u32(u32::MAX), u8::MAX);
+        assert_eq!(saturated_u8_of(u64::from(u8::MAX) - 1), u8::MAX - 1);
+        assert_eq!(saturated_u8_of(u64::MAX), u8::MAX);
+        for value in [0, 1, 200, 255, 256, 65_535, 65_536, u64::MAX] {
+            assert_eq!(
+                saturated_u8_of(value),
+                u8::try_from(value).unwrap_or(u8::MAX)
+            );
+            assert_eq!(
+                saturated_u16_of_u128(u128::from(value)),
+                u16::try_from(value).unwrap_or(u16::MAX)
+            );
+        }
     }
 
     /// A word is split into its two halves of 32 bits and joined back, the low half first, in a

@@ -257,7 +257,7 @@ impl BoardEntry {
     /// Notes `cause` as the cause of its last change of state: one atomic store, as the change
     /// is written in the history.
     pub(crate) fn note_cause(&self, cause: ChangeCause) {
-        let kind = u8::try_from(cause.kind_number()).unwrap_or(u8::MAX);
+        let kind = t3dd_base::saturated_u8_of(cause.kind_number());
         self.last_cause
             .store(kind.saturating_add(1), Ordering::Release);
     }

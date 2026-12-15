@@ -221,7 +221,7 @@ fn image_pools_are_taken_before_the_recording() {
     };
     // Warmed: each region's reserve has opened a batch once.
     for region in 0..metal(&card.device).image_cases.regions {
-        let value = u8::try_from(region + 1).unwrap_or(u8::MAX);
+        let value = t3dd_base::saturated_u8(region + 1);
         let region = t3dd_base::saturated_u32(region);
         if let Some(ticket) = card.image(region, value, true) {
             assert_eq!(card.read(ticket), word_of(value));

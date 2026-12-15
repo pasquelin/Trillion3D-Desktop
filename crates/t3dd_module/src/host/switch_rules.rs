@@ -1614,7 +1614,7 @@ pub(crate) enum Start {
 
 /// The kind of `cause`, as the head of an outcome carries it.
 fn kind_of(cause: ChangeCause) -> u8 {
-    u8::try_from(cause.kind_number()).unwrap_or(u8::MAX)
+    t3dd_base::saturated_u8_of(cause.kind_number())
 }
 
 #[cfg(test)]

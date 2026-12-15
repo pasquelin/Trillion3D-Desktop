@@ -705,7 +705,7 @@ fn plan_trees_of_pass(run: &Run<'_>, step: &mut StepWork, pass: u32) -> Result<u
         Some(PropagationForm::DirtyTrees) => PassWork::Nothing,
         Some(PropagationForm::Levels) if step.compiled <= 1 => PassWork::Depths(DepthWork::All),
         Some(PropagationForm::Levels) => {
-            let depth = u16::try_from(pass).unwrap_or(u16::MAX);
+            let depth = t3dd_base::saturated_u16_of_u32(pass);
             match pass.saturating_add(1).cmp(&passes) {
                 core::cmp::Ordering::Less => PassWork::Depths(DepthWork::Chunks(depth)),
                 core::cmp::Ordering::Equal => PassWork::Depths(DepthWork::Tail(depth)),
