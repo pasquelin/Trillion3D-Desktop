@@ -57,20 +57,21 @@ impl OwnedMesh {
     }
 }
 
-/// A small generator of the tests: the same numbers on every run.
-pub struct Draws(u64);
+/// The generator of the tests of t3dd_geometry, on `t3dd_base::test_support::Draws`, with values
+/// in an interval (`unit`, `between`).
+pub struct Draws(t3dd_base::test_support::Draws);
 
 impl Draws {
+    /// The generator of `seed`, spread over the 64 bits by the golden ratio.
     pub fn new(seed: u64) -> Self {
-        Self(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+        Self(t3dd_base::test_support::Draws::new(
+            seed.wrapping_mul(t3dd_base::mix::GAMMA),
+        ))
     }
 
     /// A value in [0, 1).
     pub fn unit(&mut self) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+        t3dd_math::draw::unit_f64(self.0.number())
     }
 
     /// A value in [low, high).

@@ -96,15 +96,12 @@ fn call_never_panics() -> Outcome {
         "\"x\":",
         "{\"a\":{\"b\":[1,2",
     ];
-    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut draws = t3dd_base::test_support::Draws::new(0x9e37_79b9_7f4a_7c15);
     for _ in 0..4000 {
-        t3dd_base::test_support::scattered(&mut state);
-        let pick =
-            |n: usize, s: u64| usize::try_from(s % u64::try_from(n).unwrap_or(1)).unwrap_or(0);
-        let name = names[pick(names.len(), state)];
+        let name = names[draws.below(names.len())];
         let mut args = String::new();
-        for round in 0..pick(8, state >> 8) {
-            args.push_str(pieces[pick(pieces.len(), state >> (round * 4))]);
+        for _ in 0..draws.below(8) {
+            args.push_str(pieces[draws.below(pieces.len())]);
         }
         let ticket = registry.call(&mut source, CallRequest::json(name, &args));
         if let CallTicket::Ready(envelope) = ticket {
