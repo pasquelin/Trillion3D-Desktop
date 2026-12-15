@@ -254,14 +254,13 @@ macro_rules! define_choice_table {
             }
             read docs
         }
-        $crate::define_choice_table!(@words [pub] $ty [byte]);
-        $crate::define_choice_table!(@from_byte [pub] $ty);
+        $crate::define_choice_table!(@widths [pub] $ty [read] [byte]);
     };
     (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } read word pub) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
         $crate::define_choice_table!(@words [pub(crate)] $ty [read]);
         $crate::define_choice_table!(@words [pub(crate)] $ty [word]);
-        $crate::define_choice_table!(@from_word [pub] $ty);
+        $crate::define_choice_table!(@back [pub] $ty [read] from_word word u32);
     };
     (pub(crate) $ty:ident { $($variant:ident),+ $(,)? } $($word:ident)*) => {
         $crate::define_choice_table!(@table [pub(crate)] $ty [$($variant)+]);
@@ -329,76 +328,57 @@ macro_rules! define_choice_table {
     };
     (@widths $vis:tt $ty:ident $read:tt []) => {};
     (@widths [$($vis:tt)+] $ty:ident $read:tt [byte $($rest:ident)*]) => {
-        impl $ty {
-            /// Its rank as a byte, what an atomic or a packed word holds it as: never a lost
-            /// bit, a table holding at most `CHOICE_RANKS` variants.
-            $($vis)+ const fn byte(self) -> u8 {
-                self.rank() as u8
-            }
-        }
-        $crate::define_choice_table!(@back byte [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@width [$($vis)+] $ty byte u8 "a byte");
+        $crate::define_choice_table!(@back [$($vis)+] $ty $read byte);
         $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
     (@widths [$($vis:tt)+] $ty:ident $read:tt [word $($rest:ident)*]) => {
-        impl $ty {
-            /// Its rank as a number of 32 bits, what an atomic or a word of 32 bits holds it as:
-            /// never a lost bit, a table holding at most `CHOICE_RANKS` variants.
-            $($vis)+ const fn word(self) -> u32 {
-                self.rank() as u32
-            }
-        }
-        $crate::define_choice_table!(@back word [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@width [$($vis)+] $ty word u32 "a number of 32 bits");
+        $crate::define_choice_table!(@back [$($vis)+] $ty $read from_word word u32);
         $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
     (@widths [$($vis:tt)+] $ty:ident $read:tt [wide $($rest:ident)*]) => {
-        impl $ty {
-            /// Its rank as a number of 64 bits, what a word of a record, of an event or of a
-            /// board holds it as: never a lost bit.
-            $($vis)+ const fn wide_word(self) -> u64 {
-                self.rank() as u64
-            }
-        }
-        $crate::define_choice_table!(@back wide [$($vis)+] $ty $read);
+        $crate::define_choice_table!(@width [$($vis)+] $ty wide_word u64 "a number of 64 bits");
+        $crate::define_choice_table!(@back [$($vis)+] $ty $read from_wide_word wide_word u64);
         $crate::define_choice_table!(@widths [$($vis)+] $ty $read [$($rest)*]);
     };
-    (@back $width:ident $vis:tt $ty:ident []) => {};
-    (@back byte $vis:tt $ty:ident [read]) => {
-        $crate::define_choice_table!(@from_byte $vis $ty);
-    };
-    (@back word $vis:tt $ty:ident [read]) => {
-        $crate::define_choice_table!(@from_word $vis $ty);
-    };
-    (@back wide [$($vis:tt)+] $ty:ident [read]) => {
+    // Its rank in one width: the one writing of the passage of a rank to a byte or a word.
+    (@width [$($vis:tt)+] $ty:ident $name:ident $int:ident $what:literal) => {
         impl $ty {
-            /// The choice of the number `word`, as `wide_word` gives it; `None` past the last.
-            $($vis)+ const fn from_wide_word(word: u64) -> ::core::option::Option<Self> {
-                // Compared as 64 bits first: a `usize` narrower than a word would cut it.
-                if word < Self::ALL.len() as u64 {
-                    Self::from_rank(word as usize)
-                } else {
-                    ::core::option::Option::None
-                }
+            #[doc = ::core::concat!(
+                "Its rank as ", $what, ", what an atomic, a packed word or a word of a record \
+                 holds it as: never a lost bit, a table holding at most `CHOICE_RANKS` variants."
+            )]
+            $($vis)+ const fn $name(self) -> $int {
+                self.rank() as $int
             }
         }
     };
-    (@from_word [$($vis:tt)+] $ty:ident) => {
-        impl $ty {
-            /// The choice of the number `word`, as `word` gives it; `None` past the last.
-            $($vis)+ const fn from_word(word: u32) -> ::core::option::Option<Self> {
-                // Compared as 32 bits first: a `usize` narrower than a word would cut it.
-                if word < Self::ALL.len() as u32 {
-                    Self::from_rank(word as usize)
-                } else {
-                    ::core::option::Option::None
-                }
-            }
-        }
-    };
-    (@from_byte [$($vis:tt)+] $ty:ident) => {
+    // The way back, with `read`: from a byte, which every rank fits, by `from_rank` alone; from a
+    // word, compared in its width first, a `usize` narrower than a word would cut it.
+    (@back $vis:tt $ty:ident [] $($width:tt)+) => {};
+    (@back [$($vis:tt)+] $ty:ident [read] byte) => {
         impl $ty {
             /// The choice of the byte `byte`, as `byte` gives it; `None` past the last.
             $($vis)+ const fn from_byte(byte: u8) -> ::core::option::Option<Self> {
                 Self::from_rank(byte as usize)
+            }
+        }
+    };
+    (@back [$($vis:tt)+] $ty:ident [read] $name:ident $by:ident $int:ident) => {
+        impl $ty {
+            #[doc = ::core::concat!(
+                "The choice of the number `word`, as `", ::core::stringify!($by),
+                "` gives it; `None` past the last."
+            )]
+            $($vis)+ const fn $name(word: $int) -> ::core::option::Option<Self> {
+                // Compared in the width of the word first: a `usize` narrower than a word would
+                // cut it.
+                if word < Self::ALL.len() as $int {
+                    Self::from_rank(word as usize)
+                } else {
+                    ::core::option::Option::None
+                }
             }
         }
     };

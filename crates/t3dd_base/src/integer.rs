@@ -41,6 +41,7 @@ greatest_common_divisor!(
 /// the crate compiles; a value that does not fit stops the compilation there. A constant
 /// function, which `TryFrom` is not yet (its constant form is unstable in the standard library):
 /// `<narrow>::try_from` stays the conversion of a value read at run time that may not fit.
+/// `$from` is at least as wide as `$to` on every target: the bound is compared in it.
 macro_rules! exact_narrowing {
     ($(#[$doc:meta])* $name:ident, $from:ty => $to:ty) => {
         $(#[$doc])*
