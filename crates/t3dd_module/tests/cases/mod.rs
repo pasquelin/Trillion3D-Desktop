@@ -1,5 +1,6 @@
 //! The cases of the tests of the modules.
 
+pub mod background;
 pub mod blocked;
 pub mod cancelled;
 pub mod commands;
@@ -17,6 +18,7 @@ pub mod in_flight;
 pub mod install_values;
 pub mod keep;
 pub mod launch;
+pub mod loading;
 pub mod offers;
 pub mod opener;
 pub mod panics;

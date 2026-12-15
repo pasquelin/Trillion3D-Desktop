@@ -25,12 +25,6 @@ const SLOWEST_PER: usize = 100;
 /// another length.
 const ON_PERIOD_WITHIN: f64 = 0.25;
 
-/// Fixed (structure): the median of a summary.
-pub const MEDIAN: f64 = 0.5;
-
-/// Fixed (structure): the 99th percentile of a summary.
-const P99: f64 = 0.99;
-
 /// Fixed (math): two times shown make a gap.
 const PAIR: usize = 2;
 
@@ -54,7 +48,7 @@ pub struct Image {
 pub fn images(journal: &str) -> Vec<Image> {
     facts(journal)
         .filter_map(|(at_ms, fact)| {
-            let rest = fact.strip_prefix("main: image by ")?;
+            let rest = fact.strip_prefix(crate::editor_run::IMAGE_FACT)?;
             let (head, sent) = rest.split_once(", handed over at ")?;
             let work_ms = head
                 .rsplit(", ")
@@ -120,8 +114,8 @@ pub fn summary(values: &[f64]) -> Value {
     sorted.sort_by(f64::total_cmp);
     json!({
         "count": sorted.len(),
-        "median": quantile(&sorted, MEDIAN),
-        "p99": quantile(&sorted, P99),
+        "median": quantile(&sorted, bench_runner::MEDIAN),
+        "p99": quantile(&sorted, bench_runner::P99),
         "mean": bench_runner::mean(&sorted),
         "largest": sorted.last().copied(),
     })

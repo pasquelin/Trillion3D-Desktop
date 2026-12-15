@@ -136,7 +136,7 @@ impl Alone {
 
     /// How many previous versions of the file of the project are kept (`backup.list`).
     fn previous_versions(&mut self) -> usize {
-        self.versions_of("project:settings/project.toml")
+        self.versions_of(&format!("project:{}", t3dd_settings::PROJECT_FILE))
     }
 
     /// How many previous versions of the file at the logical path `path` are kept.

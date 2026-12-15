@@ -37,6 +37,7 @@ mod trial;
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::FrameBuffer;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -63,7 +64,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use drift::{DRIFT, DRIFT_TYPES, Drift};
 use l2_common::settings::{TrialOutput, TrialSettings, TrialTrack};
-use l2_common::{MS, Rig, TestStage, graph_of, locked, within};
+use l2_common::{MS, Rig, TestStage, graph_of, within};
 use l4_common::account;
 use t3dd_base::TrackId;
 
@@ -290,8 +291,16 @@ fn a_channel_reads_each_step_apart() {
         .steps()
         .map(|step| {
             (
-                channels.of_step(lights, step.rank).to_vec(),
-                channels.of_step(bones, step.rank).to_vec(),
+                channels
+                    .of_step(lights, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
+                channels
+                    .of_step(bones, step.rank)
+                    .values()
+                    .copied()
+                    .collect(),
             )
         })
         .collect();
@@ -299,14 +308,20 @@ fn a_channel_reads_each_step_apart() {
         by_step,
         [(vec![1, 2], vec![]), (vec![], vec![]), (vec![3], vec![9])]
     );
-    assert_eq!(channels.lane(lights), [1, 2, 3]);
+    assert!(channels.lane(lights).values().copied().eq([1, 2, 3]));
     // Started again, nothing of the former steps is read; the lanes keep their capacity.
     slot.restart(TickIndex(3));
     let alloc = allocation_counter::measure(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
             assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
-            assert_eq!(slot.publication().channels().of_step(lights, 0), [round]);
+            assert!(
+                slot.publication()
+                    .channels()
+                    .of_step(lights, 0)
+                    .values()
+                    .eq([round].iter())
+            );
             slot.restart(TickIndex(3));
         }
     });
@@ -490,7 +505,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
                         .iter()
                         .map(|lane| (lane.as_ptr().addr(), lane.len()))
                         .collect();
-                    locked(&log).push(StepSeen {
+                    log.locked().push(StepSeen {
                         tick: step.clock.tick.0,
                         real: step.real,
                         lanes,
@@ -507,7 +522,7 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     for ms in 0..VIEW_MS {
         rig.settle(start.saturating_add(NanoDuration(ms * MS)));
     }
-    seen.iter().map(|log| locked(log).clone()).collect()
+    seen.iter().map(|log| log.locked().clone()).collect()
 }
 
 #[test]

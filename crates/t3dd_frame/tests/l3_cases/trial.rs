@@ -5,6 +5,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{CallSource, Registry};
 use t3dd_ecs::{
@@ -28,7 +29,7 @@ use t3dd_tasks::BoundGraph;
 use super::commands::{SAVES_SOURCE, project_write};
 use crate::l2_common::facts::{named_session_write, test_rules};
 use crate::l2_common::settings::{TrialSettings, born};
-use crate::l2_common::{Rig, STEP_120, idle_service, locked, main_graph, spec, world_of};
+use crate::l2_common::{Rig, STEP_120, idle_service, main_graph, spec, world_of};
 
 /// A value the systems of the tests write.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -53,13 +54,14 @@ pub static BROKE: AtomicBool = AtomicBool::new(false);
 /// Writes the system `name` and the step of its world in the trace.
 fn trace(world: &World, name: &'static str) -> Result<(), EcsError> {
     let tick = world.resource::<SimClock>()?.tick.0;
-    locked(&TRACE).push((world.id(), name, tick));
+    TRACE.locked().push((world.id(), name, tick));
     Ok(())
 }
 
 /// The steps the system `name` ran at in `world`, in their order.
 pub fn ran(world: WorldId, name: &str) -> Vec<u64> {
-    locked(&TRACE)
+    TRACE
+        .locked()
         .iter()
         .filter(|(of, system, _)| *of == world && *system == name)
         .map(|(_, _, tick)| *tick)
@@ -68,7 +70,8 @@ pub fn ran(world: WorldId, name: &str) -> Vec<u64> {
 
 /// The systems that ran in `world`, in their order.
 pub fn order(world: WorldId) -> Vec<&'static str> {
-    locked(&TRACE)
+    TRACE
+        .locked()
         .iter()
         .filter(|(of, _, _)| *of == world)
         .map(|(_, system, _)| *system)
@@ -109,7 +112,7 @@ pub fn stray(world: &mut World) -> Result<(), EcsError> {
 #[system(module = "trial", exclusive)]
 pub fn breaker(world: &mut World) -> Result<(), EcsError> {
     trace(world, "trial.breaker")?;
-    if locked(&BREAK).contains(&world.id()) {
+    if BREAK.locked().contains(&world.id()) {
         BROKE.store(true, Ordering::Release);
         return Err(EcsError::Full);
     }

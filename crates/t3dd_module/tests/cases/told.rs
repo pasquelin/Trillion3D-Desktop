@@ -6,7 +6,8 @@
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -54,7 +55,7 @@ impl Told {
 
     /// What `facts_changed` gave since the last call, taken.
     fn facts(&self) -> Vec<(Vec<&'static str>, FactValue)> {
-        core::mem::take(&mut *self.facts.lock().unwrap_or_else(PoisonError::into_inner))
+        core::mem::take(&mut *self.facts.locked())
     }
 
     fn settings(&self) -> usize {
@@ -65,10 +66,7 @@ impl Told {
 /// Writes `who` in `order`.
 fn note(order: Option<&Mutex<Vec<&'static str>>>, who: &'static str) {
     if let Some(order) = order {
-        order
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(who);
+        order.locked().push(who);
     }
 }
 
@@ -136,8 +134,7 @@ impl RunningModule for Telling {
     ) {
         self.told
             .facts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .push((changed.to_vec(), facts.get(READ_FACT).clone()));
     }
 
@@ -159,11 +156,7 @@ struct CoreSink {
 
 impl t3dd_module::CoreSettingsSink for CoreSink {
     fn sets_changed(&mut self, sets: &[usize], registry: &SettingsRegistry) {
-        self.seen
-            .ranks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(sets.to_vec());
+        self.seen.ranks.locked().push(sets.to_vec());
         if let Some(tuned) = registry
             .current(TunedSettings::DECL, None)
             .and_then(|values| t3dd_reflect::value_as::<TunedSettings>(values))
@@ -224,11 +217,7 @@ fn a_host_without_modules_applies_a_core_setting() -> Outcome {
     );
     let rank = rank_of(&service, TunedSettings::DECL).ok_or("the tuned set changed")?;
     serve_with(&mut host, &mut ctx, &mut service);
-    let ranks = ALONE_CORE
-        .ranks
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let ranks = ALONE_CORE.ranks.locked().clone();
     assert_eq!(ranks, [vec![rank]]);
     assert_eq!(ALONE_CORE.width.load(Ordering::Relaxed), WRITTEN_WIDTH);
     scheduler.stop();
@@ -264,10 +253,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
         world: &mut world,
         output: None,
     };
-    FIRST_ORDER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    FIRST_ORDER.locked().clear();
     write_setting(
         &mut service,
         &commands,
@@ -275,10 +261,7 @@ fn core_settings_told_before_the_modules() -> Outcome {
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
     serve_with(&mut host, &mut ctx, &mut service);
-    let order = FIRST_ORDER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let order = FIRST_ORDER.locked().clone();
     assert_eq!(order, ["core", "tuned"]);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -772,8 +755,7 @@ impl ModuleDefinition for NextRank {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        *NEXT_RANK_SAW.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(context.facts().get(GIVEN).clone());
+        *NEXT_RANK_SAW.locked() = Some(context.facts().get(GIVEN).clone());
         Ok(Box::new(Telling {
             name: "next_rank",
             told: &GIVER_TOLD,
@@ -803,10 +785,7 @@ fn a_later_rank_sees_facts_of_an_earlier_one() -> Outcome {
         &mut |board| board.take_facts(&mut gathered.borrow_mut()),
         &mut || false,
     )?;
-    let saw = NEXT_RANK_SAW
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let saw = NEXT_RANK_SAW.locked().clone();
     assert_eq!(saw, Some(FactValue::Text(Box::from(PUBLISHED_OS))));
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

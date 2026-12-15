@@ -877,8 +877,10 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
     let noted = noted_refusals(&out);
     assert_eq!(noted.len(), 1, "{noted:?}");
     assert!(
-        noted[0]
-            .starts_with("settings/project.toml (line 1, column 1): task.throttle.release_factor"),
+        noted[0].starts_with(&format!(
+            "{} (line 1, column 1): task.throttle.release_factor",
+            t3dd_settings::PROJECT_FILE
+        )),
         "{noted:?}"
     );
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));

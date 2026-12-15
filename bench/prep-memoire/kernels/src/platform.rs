@@ -9,6 +9,7 @@
 //! stops on what needs it.
 #![cfg(target_os = "macos")]
 
+use crate::fields;
 use crate::harness::mib;
 use libproc::bsd_info::BSDInfo;
 use libproc::pid_rusage::{RUsageInfoV4, pidrusage};
@@ -67,14 +68,10 @@ impl Memory {
     }
 }
 
-/// The name the system gives its cache line size under `sysctl`: a name of macOS, like the
-/// paths of `footprint` and `vmmap`, not a setting.
-const CACHE_LINE_SYSCTL: &str = "hw.cachelinesize";
-
 /// The cache line of this machine, in bytes (`sysctl hw.cachelinesize`), or why it could not be
 /// read.
 pub fn cache_line_bytes() -> Result<u64, String> {
-    read_sysctl_whole(CACHE_LINE_SYSCTL)
+    read_sysctl_whole(bench_runner::CACHE_LINE_KEY)
 }
 
 /// The control `name` of `sysctl` (`Ctl::new`) and its first value (`value`), a whole number at
@@ -144,7 +141,7 @@ pub struct Kinds {
 pub fn kinds(file: &Path) -> Result<Kinds, String> {
     let pid = std::process::id();
     let out = Command::new("/usr/bin/footprint")
-        .args(["--pid", &pid.to_string(), "-f", "bytes", "-w", "--json"])
+        .args(["--pid", &pid.to_string(), "-f", fields::BYTES, "-w", "--json"])
         .arg(file)
         // Its text is not read (the JSON is in `file`); its errors are.
         .stdout(Stdio::null())
@@ -158,7 +155,7 @@ pub fn kinds(file: &Path) -> Result<Kinds, String> {
             stderr.lines().next().unwrap_or("")
         ));
     }
-    let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let text = std::fs::read_to_string(file).map_err(bench_runner::io_failed_on(file))?;
     let json: Value = serde_json::from_str(&text).map_err(|e| format!("footprint: {e}"))?;
     kinds_of(&json, pid)
 }
@@ -170,7 +167,7 @@ fn kinds_of(json: &Value, pid: u32) -> Result<Kinds, String> {
     let unit = json["bytes per unit"]
         .as_u64()
         .ok_or("footprint: no 'bytes per unit'")?;
-    let process = json["processes"]
+    let process = json[fields::PROCESSES]
         .as_array()
         .into_iter()
         .flatten()

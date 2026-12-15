@@ -35,6 +35,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::births::WorldBirths;
 use super::costs::PropagationMeasure;
+use super::loading::LoadingTopics;
 use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
@@ -349,6 +350,15 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
         conductor,
     )?;
+    // The first window of loading, of the kind `LoadingScreen`: it opens once every module of the
+    // start is installed, and closes once every module that holds it said it done
+    // (`docs/design/core.md` amendment 90 point 2 (a)).
+    let modules: Vec<ModuleName> = host.declarations().map(|(module, _)| module).collect();
+    host.open_first_loading(Box::new(LoadingTopics::new(
+        Arc::clone(&commands),
+        service.registry(),
+        modules.into_iter(),
+    )));
     // The reading of the pressure: a timer of the scheduler, not the conductor's.
     let mut pressure = PressureTimer::start(
         pressure,
@@ -433,6 +443,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         compiler: scheduler.graph_compiler(),
         commands: Arc::clone(&commands),
         cases,
+        outputs: conductor.output_board(),
     });
     let compiled = recipes.compile(&recipe);
     let generation = recipe.generation();
@@ -546,8 +557,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
 
 #[cfg(test)]
 mod tests {
-    use std::sync::PoisonError;
-
+    use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::TestFolder;
     use t3dd_settings::Lookup;
 
@@ -567,7 +577,7 @@ mod tests {
     /// 46 point 2).
     #[test]
     fn the_counts_of_the_launch_hold_the_passes_of_the_propagation() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let folder = TestFolder::new("t3dd-passes");
         // Written by the project, the one source the setting takes.
         let project = format!(

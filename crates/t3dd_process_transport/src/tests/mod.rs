@@ -49,6 +49,8 @@ use std::time::Duration;
 use std::time::Instant;
 
 #[cfg(any(feature = "provider", feature = "runs"))]
+use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
+#[cfg(any(feature = "provider", feature = "runs"))]
 use t3dd_command::ServiceWaker;
 #[cfg(feature = "provider")]
 use t3dd_command::test_support::{HeldJobs, KeptAnswers, TEST_LISTENER, answered_now};
@@ -58,8 +60,6 @@ use t3dd_command::{
     FEDERATION_SET, Grants, HostFacts, JobId, Registry, RegistryBuilder, Status,
 };
 
-#[cfg(any(feature = "provider", feature = "runs"))]
-use crate::locked;
 #[cfg(feature = "provider")]
 use crate::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
 #[cfg(feature = "provider")]
@@ -145,13 +145,13 @@ struct TrialSource(Arc<Mutex<TrialLaunch>>);
 #[cfg(feature = "provider")]
 impl LaunchSource for TrialSource {
     fn describe(&self) -> Result<LaunchDescription, String> {
-        let mut launch = locked(&self.0);
+        let mut launch = self.0.locked();
         launch.describes += 1;
         launch.description.clone()
     }
 
     fn call_settings(&self) -> CallSettings {
-        locked(&self.0).settings
+        self.0.locked().settings
     }
 }
 
@@ -167,27 +167,24 @@ pub(crate) struct TrialWake {
 impl TrialWake {
     /// One wake more, told to every waiter.
     pub(crate) fn wake(&self) {
-        *locked(&self.count) += 1;
+        *self.count.locked() += 1;
         self.woken.notify_all();
     }
 
     /// The wakes so far.
     fn count(&self) -> u64 {
-        *locked(&self.count)
+        *self.count.locked()
     }
 
     /// Waits for a wake past `seen`, until `deadline`: whether one came.
     fn wait_past(&self, seen: u64, deadline: Instant) -> bool {
-        let mut count = locked(&self.count);
+        let mut count = self.count.locked();
         while *count == seen {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return false;
             }
-            count = self
-                .woken
-                .wait_timeout(count, left)
-                .map_or_else(|poisoned| poisoned.into_inner().0, |(count, _)| count);
+            count = self.woken.wait_timeout_locked(count, left).0;
         }
         true
     }
@@ -306,7 +303,7 @@ impl Trial {
 
     /// What the provider says of its launch, locked for a change.
     pub(crate) fn launch(&self) -> MutexGuard<'_, TrialLaunch> {
-        locked(&self.launch)
+        self.launch.locked()
     }
 
     /// Calls `name` with `args` as a person at a terminal ([`person`]): the envelope given at once,

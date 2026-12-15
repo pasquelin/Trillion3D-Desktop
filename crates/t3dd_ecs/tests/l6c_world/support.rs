@@ -5,9 +5,10 @@
 pub use t3dd_ecs::test_support::type_key;
 
 use core::any::TypeId;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use t3dd_base::StableId;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::give;
@@ -913,13 +914,12 @@ pub struct Keeper {
 impl StructureObserver for Keeper {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
         self.records
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .extend(records.iter().map(|record| (record.kind(), record.key())));
     }
 
     fn rekeyed(&mut self, map: &t3dd_ecs::KeyMap) {
-        let mut anchor = self.anchor.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut anchor = self.anchor.locked();
         *anchor = anchor.and_then(|key| map.component(key));
     }
 }

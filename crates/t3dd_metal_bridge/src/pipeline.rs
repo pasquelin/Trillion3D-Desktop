@@ -30,11 +30,12 @@ use objc2_metal::{
     MTLPipelineOption, MTLPixelFormat, MTLPrimitiveType, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState,
 };
+use t3dd_gpu_words::PUSH_DATA_HIGHEST_U32;
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
 use crate::encode::APPLE_COLOR_TARGETS_PER_PASS;
-use crate::memory::{NativeObject, TextureFormat};
+use crate::memory::{NativeObject, TextureFormat, pixel_format};
 use crate::queue::ApiPath;
 use crate::seal::{NeedSet, SealedArtifact};
 use crate::table::NativeSlot;
@@ -217,7 +218,7 @@ pub struct ComputePipelineDesc<'a> {
     pub kernel: ShaderEntry<'a>,
     /// The threads of one group of its dispatches, each side at least one, their product within
     /// what the device and the pipeline take.
-    pub group_size: [u32; crate::compute::GROUP_AXES],
+    pub group_size: [u32; t3dd_gpu_words::GROUP_AXES],
     /// The bytes of the block of push data its kernel reads (`gpu.push_data_bytes`).
     pub push_bytes: u32,
     /// Its name, for the tools of the system.
@@ -239,7 +240,7 @@ pub(crate) struct RenderPipelineObject {
 #[derive(Debug)]
 pub(crate) struct ComputePipelineObject {
     pub(crate) native: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    pub(crate) group_size: [u32; crate::compute::GROUP_AXES],
+    pub(crate) group_size: [u32; t3dd_gpu_words::GROUP_AXES],
     pub(crate) push_bytes: u32,
 }
 
@@ -282,21 +283,15 @@ fn write_mask(mask: u8) -> MTLColorWriteMask {
     })
 }
 
-/// Fixed (standard): the most bytes a block of push data may have, the upper bound of
-/// `gpu.push_data_bytes` (§9: the largest root signature of Direct3D 12, 64 words of 32 bits, which
-/// a larger block could not hold as root constants). The realization compares a pipeline with the
-/// setting itself; the boundary bounds what any shader may read past its binding (P19).
-pub const PUSH_DATA_MOST_BYTES: u32 = 256;
-
 /// Fixed (format): the bits of `ColorTargetState::write_mask` that name a channel.
 const WRITE_ALL: u8 = WRITE_RED | WRITE_GREEN | WRITE_BLUE | WRITE_ALPHA;
 
 /// Checks the block of push data of a pipeline before any native call (P19, P45): at most
-/// [`PUSH_DATA_MOST_BYTES`], the bytes of the block of zeros a pass binds in its place until a
+/// [`PUSH_DATA_HIGHEST_U32`], the bytes of the block of zeros a pass binds in its place until a
 /// block is bound, so that a shader never reads past the buffer bound.
 /// `gpu.invalid_description` otherwise.
 fn check_push(push_bytes: u32) -> Result<(), BridgeError> {
-    if push_bytes > PUSH_DATA_MOST_BYTES {
+    if push_bytes > PUSH_DATA_HIGHEST_U32 {
         return Err(BridgeError::InvalidDescription);
     }
     Ok(())
@@ -441,7 +436,7 @@ impl BridgeDevice {
             // `APPLE_COLOR_TARGETS_PER_PASS` (checked by `check_render`), the color targets every
             // descriptor of the floor has: inside the array.
             let attachment = unsafe { attachments.objectAtIndexedSubscript(index) };
-            attachment.setPixelFormat(color.format.native());
+            attachment.setPixelFormat(pixel_format(color.format));
             attachment.setWriteMask(write_mask(color.write_mask));
             match &color.blend {
                 Some(blend) => {
@@ -481,7 +476,7 @@ impl BridgeDevice {
             // SAFETY: P40 — as under Metal 4 just above: `index` below the targets of the
             // description, at most `APPLE_COLOR_TARGETS_PER_PASS` (checked by `check_render`).
             let attachment = unsafe { attachments.objectAtIndexedSubscript(index) };
-            attachment.setPixelFormat(color.format.native());
+            attachment.setPixelFormat(pixel_format(color.format));
             attachment.setWriteMask(write_mask(color.write_mask));
             attachment.setBlendingEnabled(color.blend.is_some());
             if let Some(blend) = &color.blend {
@@ -494,8 +489,7 @@ impl BridgeDevice {
             }
         }
         pipeline.setDepthAttachmentPixelFormat(
-            desc.depth
-                .map_or(MTLPixelFormat::Invalid, TextureFormat::native),
+            desc.depth.map_or(MTLPixelFormat::Invalid, pixel_format),
         );
         // P21: the permission of the indirect command buffers, always.
         pipeline.setSupportIndirectCommandBuffers(true);
@@ -592,7 +586,7 @@ mod tests {
     const UNSEALED: [u8; 4] = [0; 4];
 
     /// `descriptions_out_of_bounds_are_refused_before_compiling` (A1, A3, A4, A6 of the review; G1
-    /// of the conformity): a block of push data past `PUSH_DATA_MOST_BYTES`, a mask of writing with
+    /// of the conformity): a block of push data past `PUSH_DATA_HIGHEST_U32`, a mask of writing with
     /// a bit past the four channels, no sample, and a group of threads with a side past what the
     /// device reads for that side (the total of a pipeline is compared once it is made), are
     /// refused by `gpu.invalid_description`; a target of stencil, several samples, and a state of
@@ -637,7 +631,7 @@ mod tests {
             /// Samples per pixel the boundary does not make yet.
             const SEVERAL_SAMPLES: u8 = 4;
             for made in [
-                described(PUSH_DATA_MOST_BYTES + 4),
+                described(PUSH_DATA_HIGHEST_U32 + 4),
                 RenderPipelineDesc {
                     colors: &wide,
                     ..described(0)

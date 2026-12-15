@@ -63,8 +63,8 @@ use crate::commands::session::{
 };
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
-    migrate_player_file, read_settings_text,
+    AUTHOR_EXTENSION, FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat,
+    SettingsText, migrate_player_file, read_settings_text,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
@@ -76,10 +76,6 @@ use crate::source::{
     EntryValue, FileLayer, ParsedSettingsFile, PreparedSource, SourceSnapshot, prepare_source,
 };
 
-/// Fixed (format): the extension of a file of the author, as a path gives it, without its dot.
-pub(crate) const AUTHOR_EXTENSION_NAME: &str = "toml";
-/// Fixed (format): the extension of a file of the author, its dot written: the end of its name.
-pub const AUTHOR_EXTENSION: &str = t3dd_base::joined_text!(".", AUTHOR_EXTENSION_NAME);
 /// Fixed (format): the folder of the files of settings, in the project: the one place of the
 /// project file, the platform files and the files of profiles.
 pub const SETTINGS_FOLDER: &str = "settings";
@@ -397,7 +393,7 @@ pub(crate) fn storage_path(text: &str) -> Result<StoragePath, CommandError> {
     StoragePath::parse(text).ok_or_else(|| {
         failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
-            format!("{text}: a path is `root:path`, as `project:settings/project.toml`"),
+            format!("{text}: a path is `root:path`, as `project:{PROJECT_FILE}`"),
         )
     })
 }

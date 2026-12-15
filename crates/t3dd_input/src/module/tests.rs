@@ -6,9 +6,10 @@ use crate::settings::{
 };
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::Outcome;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{
     EngineError, HostKind, HostProfile, HostSet, KnownModule, ModuleName, MonotonicClock, TrackId,
 };
@@ -32,7 +33,9 @@ use t3dd_tasks::test_support::test_scheduler;
 use super::*;
 use crate::commands::INPUT_RESOURCES;
 use crate::commands::inject::{SimulateArgs, SimulateResult, SimulatedEvent};
-use crate::commands::status::{DeviceDetail, DeviceList, InputStatus, StateList};
+use crate::commands::status::{
+    DeviceDetail, DeviceList, INJECTION, InputStatus, PLATFORM_PREFIX, StateList, time_source_word,
+};
 use crate::devices::{AttachedDevice, DeviceKind, InputPath};
 use crate::record::{InputKind, NO_WINDOW};
 use crate::ring::{EventTime, ProducerRing, Written};
@@ -40,6 +43,11 @@ use crate::settings::RING_RECORDS_LEAST;
 use crate::test_support::until;
 use t3dd_command::CommandError;
 use t3dd_topology::CpuTopology;
+
+/// The name of this module, as the generated list and the board name it.
+const INPUT: &str = MODULE_NAME.0;
+/// The name of the module of the windows, the lender of the ring of the window.
+const WINDOW: &str = t3dd_module::MAIN_THREAD_MODULE.0;
 
 /// The directory of the tests: no module beyond those present.
 static DIRECTORY: &[KnownModule] = &[];
@@ -67,7 +75,7 @@ const fn present(
 }
 
 /// The module `input` of the game.
-static P_INPUT: PresentModule = present("input", &[], &MODULE);
+static P_INPUT: PresentModule = present(INPUT, &[], &MODULE);
 
 /// The frozen registry of the commands the modules of `host` declare, the board of the host
 /// published with it, as the facade builds it.
@@ -143,7 +151,7 @@ struct WindowWitness;
 impl ModuleDefinition for WindowWitness {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.takes("input", WINDOW_RING);
+        declared.takes(INPUT, WINDOW_RING);
         Ok(declared)
     }
 
@@ -151,7 +159,7 @@ impl ModuleDefinition for WindowWitness {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let mut lease = context.take_offer("input", WINDOW_RING)?;
+        let mut lease = context.take_offer(INPUT, WINDOW_RING)?;
         let written = lease
             .value_mut()
             .downcast_mut::<ProducerRing>()
@@ -196,7 +204,7 @@ impl RunningModule for Holding {
 }
 
 static WITNESS: WindowWitness = WindowWitness;
-static P_WINDOW: PresentModule = present("window", &["input"], &WITNESS);
+static P_WINDOW: PresentModule = present(WINDOW, &[INPUT], &WITNESS);
 
 #[test]
 fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
@@ -220,8 +228,8 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
     install(&mut host, &mut ctx)?;
     // The witness wrote on the ring of the window: it was offered open, of the producer
     // `Window`.
-    assert_eq!(host.board().state_of("input"), Some(ModuleState::On));
-    assert_eq!(host.board().state_of("window"), Some(ModuleState::On));
+    assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
+    assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::On));
     // The ring offered is open: `input.status` says so.
     assert!(
         ctx.world
@@ -229,11 +237,11 @@ fn the_ring_of_the_window_reaches_the_module_that_requires_input() -> Outcome {
             .status()
             .producers
             .iter()
-            .any(|producer| producer.producer == "window" && producer.open)
+            .any(|producer| producer.producer == WINDOW && producer.open)
     );
     host.serve(&mut ctx, unbounded());
     host.stop_all(&mut ctx, ChangeCause::HostStop);
-    assert_eq!(host.board().state_of("input"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of(INPUT), Some(ModuleState::Off));
     // Nothing stays: no state in the world, no thread of the module.
     assert!(ctx.world.resource::<InputState>().is_err());
     assert_eq!(scheduler.thread_list().len(), threads);
@@ -291,7 +299,7 @@ fn the_commands_read_the_state_of_the_module() -> Outcome {
         .filter(|producer| producer.open)
         .map(|producer| producer.producer.as_str())
         .collect();
-    assert_eq!(open, ["injection"]);
+    assert_eq!(open, [INJECTION]);
     // The injected device, and only it when the kind is asked.
     let listed: DeviceList = gate.result(ctx.world, "input.device.list", "{}")?;
     let injected: DeviceList =
@@ -563,7 +571,7 @@ struct WindowLender {
 impl ModuleDefinition for WindowLender {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.takes("input", WINDOW_RING);
+        declared.takes(INPUT, WINDOW_RING);
         Ok(declared)
     }
 
@@ -571,8 +579,8 @@ impl ModuleDefinition for WindowLender {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let lease = context.take_offer("input", WINDOW_RING)?;
-        *self.lent.lock().unwrap_or_else(PoisonError::into_inner) = Some(lease);
+        let lease = context.take_offer(INPUT, WINDOW_RING)?;
+        *self.lent.locked() = Some(lease);
         Ok(Box::new(Lent))
     }
 }
@@ -594,13 +602,13 @@ static LENT_TO_RULES: LentWindow = Mutex::new(None);
 static RULES_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_RULES,
 };
-static P_RULES_LENDER: PresentModule = present("window", &["input"], &RULES_LENDER);
+static P_RULES_LENDER: PresentModule = present(WINDOW, &[INPUT], &RULES_LENDER);
 
 static LENT_TO_BACKGROUND: LentWindow = Mutex::new(None);
 static BACKGROUND_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_BACKGROUND,
 };
-static P_BACKGROUND_LENDER: PresentModule = present("window", &["input"], &BACKGROUND_LENDER);
+static P_BACKGROUND_LENDER: PresentModule = present(WINDOW, &[INPUT], &BACKGROUND_LENDER);
 
 /// A tool that runs the module and the lender `lender`, the settings of the module in its
 /// world.
@@ -654,11 +662,7 @@ fn running_with_window_of(
         output: None,
     };
     install(&mut host, &mut ctx)?;
-    let lease = lent
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("the ring of the window lent")?;
+    let lease = lent.locked().take().ok_or("the ring of the window lent")?;
     Ok(WithWindow {
         scheduler,
         host,
@@ -673,7 +677,7 @@ fn running_with_window_of(
 fn input_settings() -> Outcome<SettingsService> {
     let mut builder = SettingsBuilder::new(DIRECTORY, HostKind::Tool, HostProfile::Headless);
     for set in SETTING_SETS {
-        builder.add_set(ModuleName("input"), set)?;
+        builder.add_set(MODULE_NAME, set)?;
     }
     let (registry, _) = builder.freeze()?;
     Ok(test_settings_service(registry, TEST_SAVES_SOURCE))
@@ -714,7 +718,7 @@ fn producer_line(
 
 /// The times of the system the ring of the window refused, as `input.status` says them.
 fn window_stamps_rejected(world: &World) -> Outcome<u64> {
-    Ok(producer_line(&*world.resource::<InputState>()?, "window")?.stamp_rejected)
+    Ok(producer_line(&*world.resource::<InputState>()?, WINDOW)?.stamp_rejected)
 }
 
 /// Fixed (structure): how much earlier than its receipt the tests date a time of the system,
@@ -823,9 +827,14 @@ fn rules_changed_in_operation_take_effect_at_the_service_point() -> Outcome {
             ),
             (9, 7, 2_000, 500)
         );
-        assert!(state.status().producers.iter().all(
-            |producer| producer.producer == "injection" || producer.time_source == "reception"
-        ));
+        assert!(
+            state
+                .status()
+                .producers
+                .iter()
+                .all(|producer| producer.producer == INJECTION
+                    || producer.time_source == time_source_word(OsTimestamp::Reception))
+        );
         // A motion at the bound before, lowered since, is refused: no clock read.
         let before = f64::from(InputInjectSettings::default().max_motion);
         let refused = inject(&state, vec![simulated("relative", 0, [before, 0.0], None)])
@@ -926,7 +935,7 @@ impl InputProducerMaker for CountingMaker {
 
 static COUNTING_MAKER: CountingMaker = CountingMaker;
 static STAYS_OFF: InputModule = InputModule::new(&[&COUNTING_MAKER]);
-static P_STAYS_OFF: PresentModule = present("input", &[], &STAYS_OFF);
+static P_STAYS_OFF: PresentModule = present(INPUT, &[], &STAYS_OFF);
 
 #[test]
 fn input_off_costs_nothing() -> Outcome {
@@ -940,7 +949,7 @@ fn input_off_costs_nothing() -> Outcome {
         host_values(TEST_DEDICATED_THREADS),
         clock,
     )?;
-    assert_eq!(absent.board().state_of("input"), None);
+    assert_eq!(absent.board().state_of(INPUT), None);
     let commands = commands_of(&absent)?;
     prepare(&mut absent, &scheduler, &commands, &[], (&|_| false, clock))?;
     assert!(commands.find("input.status").is_none());
@@ -969,7 +978,7 @@ fn input_off_costs_nothing() -> Outcome {
     // No allocation at its service points, no producer made, no thread, no ring nor state in
     // the world, no fact.
     assert_eq!(counted.count_total, 0);
-    assert_eq!(host.board().state_of("input"), Some(ModuleState::Off));
+    assert_eq!(host.board().state_of(INPUT), Some(ModuleState::Off));
     assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
     assert!(ctx.world.resource::<InputState>().is_err());
@@ -981,7 +990,7 @@ fn input_off_costs_nothing() -> Outcome {
 }
 
 /// A module of the tests alone in its game: no module `input` beside it.
-static P_WINDOW_ALONE: PresentModule = present("window", &[], &ALONE);
+static P_WINDOW_ALONE: PresentModule = present(WINDOW, &[], &ALONE);
 
 /// A module that declares nothing and prepares nothing.
 struct Alone;
@@ -1016,23 +1025,26 @@ impl crate::producer::InputProducer for KitProducer {
 /// The maker of the producer of the kit of the tests.
 struct KitMaker;
 
+/// The name of the path of the kit of the tests, as its maker gives it.
+const KIT_PATH: &str = "console_pads";
+
 impl InputProducerMaker for KitMaker {
     fn make(&self) -> Box<dyn crate::producer::InputProducer> {
         Box::new(KitProducer)
     }
 
     fn path_name(&self) -> &'static str {
-        "console_pads"
+        KIT_PATH
     }
 }
 
 static KIT_MAKER: KitMaker = KitMaker;
 static WITH_KIT: InputModule = InputModule::new(&[&KIT_MAKER]);
-static P_WITH_KIT: PresentModule = present("input", &[], &WITH_KIT);
+static P_WITH_KIT: PresentModule = present(INPUT, &[], &WITH_KIT);
 static TOO_MANY: [&dyn InputProducerMaker; PLATFORM_PRODUCERS_MOST + 1] =
     [&KIT_MAKER; PLATFORM_PRODUCERS_MOST + 1];
 static WITH_TOO_MANY: InputModule = InputModule::new(&TOO_MANY);
-static P_WITH_TOO_MANY: PresentModule = present("input", &[], &WITH_TOO_MANY);
+static P_WITH_TOO_MANY: PresentModule = present(INPUT, &[], &WITH_TOO_MANY);
 
 #[test]
 fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Outcome {
@@ -1053,10 +1065,10 @@ fn the_producers_of_a_kit_run_on_their_threads_and_stop_with_the_module() -> Out
     let kit = status
         .producers
         .iter()
-        .find(|producer| producer.producer == "platform-0")
+        .find(|producer| producer.producer == format!("{PLATFORM_PREFIX}0"))
         .ok_or("the producer of the kit")?;
     assert!(kit.open);
-    assert_eq!(kit.path, "console_pads");
+    assert_eq!(kit.path, KIT_PATH);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     // Its thread is asked to stop with the module, and ends.
     let _ = until(|| scheduler.thread_list().len() <= threads);
@@ -1404,7 +1416,7 @@ fn handed(rings: &mut InputRings, now: u64) -> Vec<u16> {
 
 /// The status of the injection queue, as `input.status` says it.
 fn injection_line(state: &InputState) -> Outcome<crate::commands::status::ProducerStatusLine> {
-    producer_line(state, "injection")
+    producer_line(state, INJECTION)
 }
 
 #[test]
@@ -1672,15 +1684,14 @@ impl ModuleDefinition for InputGivingRings {
             },
         );
         let rings = core::mem::replace(&mut prepared.rings, unread);
-        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(rings);
+        *self.out.locked() = Some(rings);
         Ok(Box::new(prepared))
     }
 }
 
 /// The reading side of the rings the preparation left in `out`.
 fn rings_left(out: &RingsOut) -> Outcome<InputRings> {
-    out.lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    out.locked()
         .take()
         .ok_or_else(|| "the rings of the module left to the test".into())
 }
@@ -1760,12 +1771,12 @@ static LENT_TO_DEVICES: LentWindow = Mutex::new(None);
 static DEVICES_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_DEVICES,
 };
-static P_DEVICES_LENDER: PresentModule = present("window", &["input"], &DEVICES_LENDER);
+static P_DEVICES_LENDER: PresentModule = present(WINDOW, &[INPUT], &DEVICES_LENDER);
 static DEVICES_RINGS: RingsOut = Mutex::new(None);
 static DEVICES_INPUT: InputGivingRings = InputGivingRings {
     out: &DEVICES_RINGS,
 };
-static P_DEVICES_INPUT: PresentModule = present("input", &[], &DEVICES_INPUT);
+static P_DEVICES_INPUT: PresentModule = present(INPUT, &[], &DEVICES_INPUT);
 
 #[test]
 fn device_events_follow_attach_and_detach() -> Outcome {
@@ -1923,12 +1934,12 @@ static LENT_TO_OVERFLOWS: LentWindow = Mutex::new(None);
 static OVERFLOWS_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_OVERFLOWS,
 };
-static P_OVERFLOWS_LENDER: PresentModule = present("window", &["input"], &OVERFLOWS_LENDER);
+static P_OVERFLOWS_LENDER: PresentModule = present(WINDOW, &[INPUT], &OVERFLOWS_LENDER);
 static OVERFLOWS_RINGS: RingsOut = Mutex::new(None);
 static OVERFLOWS_INPUT: InputGivingRings = InputGivingRings {
     out: &OVERFLOWS_RINGS,
 };
-static P_OVERFLOWS_INPUT: PresentModule = present("input", &[], &OVERFLOWS_INPUT);
+static P_OVERFLOWS_INPUT: PresentModule = present(INPUT, &[], &OVERFLOWS_INPUT);
 
 /// Fixed (structure): the interval of the reports the test starts with, the top bound of
 /// `input.report_interval_ms`: no test lasts it.
@@ -1986,7 +1997,7 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     host.serve(&mut ctx, unbounded());
     assert!(heard.since(&commands, usize::MAX).is_empty());
     assert_eq!(
-        producer_line(&*ctx.world.resource::<InputState>()?, "window")?.overflowed,
+        producer_line(&*ctx.world.resource::<InputState>()?, WINDOW)?.overflowed,
         first + second
     );
     // The interval lowered in operation, then past: the next overflow is said with the one that
@@ -2022,12 +2033,12 @@ static LENT_TO_DEFERRED: LentWindow = Mutex::new(None);
 static DEFERRED_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_DEFERRED,
 };
-static P_DEFERRED_LENDER: PresentModule = present("window", &["input"], &DEFERRED_LENDER);
+static P_DEFERRED_LENDER: PresentModule = present(WINDOW, &[INPUT], &DEFERRED_LENDER);
 static DEFERRED_RINGS: RingsOut = Mutex::new(None);
 static DEFERRED_INPUT: InputGivingRings = InputGivingRings {
     out: &DEFERRED_RINGS,
 };
-static P_DEFERRED_INPUT: PresentModule = present("input", &[], &DEFERRED_INPUT);
+static P_DEFERRED_INPUT: PresentModule = present(INPUT, &[], &DEFERRED_INPUT);
 
 /// Waits until the clock of the module, which its state in `world` holds, reaches `due`,
 /// sleeping at each look what is left of it, at most `TEST_WAIT_LIMIT`: whether it did.
@@ -2159,7 +2170,7 @@ impl ModuleDefinition for InputGivingReport {
         let prepared = MODULE.prepared(context)?;
         let values = Values::read(context);
         let report = OverflowReport::new(context, &values.base, &prepared.state.shared)?;
-        *self.out.lock().unwrap_or_else(PoisonError::into_inner) = Some(report);
+        *self.out.locked() = Some(report);
         Ok(Box::new(prepared))
     }
 }
@@ -2168,12 +2179,12 @@ static LENT_TO_NO_DUE: LentWindow = Mutex::new(None);
 static NO_DUE_LENDER: WindowLender = WindowLender {
     lent: &LENT_TO_NO_DUE,
 };
-static P_NO_DUE_LENDER: PresentModule = present("window", &["input"], &NO_DUE_LENDER);
+static P_NO_DUE_LENDER: PresentModule = present(WINDOW, &[INPUT], &NO_DUE_LENDER);
 static NO_DUE_REPORT: ReportOut = Mutex::new(None);
 static NO_DUE_INPUT: InputGivingReport = InputGivingReport {
     out: &NO_DUE_REPORT,
 };
-static P_NO_DUE_INPUT: PresentModule = present("input", &[], &NO_DUE_INPUT);
+static P_NO_DUE_INPUT: PresentModule = present(INPUT, &[], &NO_DUE_INPUT);
 
 #[test]
 fn no_overflow_waiting_no_due() -> Outcome {
@@ -2190,8 +2201,7 @@ fn no_overflow_waiting_no_due() -> Outcome {
         &small_rings(LONG_INTERVAL_MS),
     )?;
     let mut report = NO_DUE_REPORT
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the report of the module left to the test")?;
     // No overflow at all: a service gives no due.
@@ -2241,7 +2251,7 @@ fn window_ring_opened_only_when_taken() -> Outcome {
             clock,
         )?;
         let commands = commands_of(&host)?;
-        let only_input = |name: ModuleName| name.0 == "input";
+        let only_input = |name: ModuleName| name == MODULE_NAME;
         prepare(&mut host, &scheduler, &commands, &[], (&only_input, clock))?;
         let mut world = test_world(types_of(&host))?;
         let mut ctx = ServiceContext {
@@ -2250,11 +2260,11 @@ fn window_ring_opened_only_when_taken() -> Outcome {
             output: None,
         };
         install(&mut host, &mut ctx)?;
-        assert_eq!(host.board().state_of("input"), Some(ModuleState::On));
+        assert_eq!(host.board().state_of(INPUT), Some(ModuleState::On));
         if present.len() > 1 {
-            assert_eq!(host.board().state_of("window"), Some(ModuleState::Off));
+            assert_eq!(host.board().state_of(WINDOW), Some(ModuleState::Off));
         }
-        let line = producer_line(&*ctx.world.resource::<InputState>()?, "window")?;
+        let line = producer_line(&*ctx.world.resource::<InputState>()?, WINDOW)?;
         assert_eq!(line.open, window_open, "{} modules present", present.len());
         host.stop_all(&mut ctx, ChangeCause::HostStop);
     }

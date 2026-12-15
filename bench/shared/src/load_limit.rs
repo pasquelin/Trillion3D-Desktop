@@ -14,7 +14,7 @@
 use serde_json::{Value, json};
 
 /// Fixed (math): a whole, in percent.
-const WHOLE_PERCENT: u64 = 100;
+pub const WHOLE_PERCENT: u64 = 100;
 
 /// One core, in percent of a core, a whole: the unit of a load as `ps` gives it.
 pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
@@ -24,7 +24,9 @@ pub const ONE_CORE_PERCENT: u64 = WHOLE_PERCENT;
 /// the same setting.
 pub const LEAST_LOAD_LIMIT_PERCENT: u64 = 1;
 
-/// The word that asks for the rule, in place of a number, in the setting of the limit.
+/// The word that asks, in place of a value, for one read on the machine or chosen by the bench
+/// itself: the rule in the setting of the load limit; a count of the machine in a setting of a
+/// bench (DEC-148); a seed, a run or a mode the bench chooses.
 pub const DERIVED: &str = "auto";
 
 /// The logical cores of each level of cores of a machine, the fastest level first; empty when
@@ -150,7 +152,7 @@ mod platform {
     /// level is not read here.
     pub(super) fn core_levels(_same_level_percent: u64) -> CoreLevels {
         let read = crate::sysctl_number;
-        let logical_cores = read("hw.nperflevels")
+        let logical_cores = read(crate::CORE_LEVELS_KEY)
             .map(|levels| {
                 (0..levels)
                     .map_while(|level| read(&format!("hw.perflevel{level}.logicalcpu")))
@@ -171,11 +173,8 @@ mod platform {
     use super::CoreLevels;
     use std::path::Path;
 
-    /// Where Linux mounts its folder of devices.
-    const DEVICES_ROOT: &str = "/sys";
-
     pub(super) fn core_levels(same_level_percent: u64) -> CoreLevels {
-        super::sysfs::levels_under(Path::new(DEVICES_ROOT), same_level_percent)
+        super::sysfs::levels_under(Path::new(crate::DEVICES_ROOT), same_level_percent)
     }
 }
 
@@ -552,8 +551,10 @@ mod tests {
             );
             return;
         }
-        let parallelism = std::thread::available_parallelism().map(|n| n.get() as u64);
-        assert!(parallelism.is_ok_and(|n| n <= total), "{levels:?}");
+        assert!(
+            crate::pair::units().is_some_and(|n| n <= total),
+            "{levels:?}"
+        );
         assert!(load_limit_rule(&levels.logical_cores) >= ONE_CORE_PERCENT);
     }
 }

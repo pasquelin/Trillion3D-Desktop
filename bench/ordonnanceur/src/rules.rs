@@ -8,7 +8,7 @@
 //! issues, which name the change a part measures and the paths that prove it; the settings of the
 //! scheduler of each build; the contrasts of two paths of one build; the text of its rule.
 
-use bench_runner::noise_rule_text_with_the_clock;
+use crate::fields;
 use bench_runner::pair::{
     Build, Launch, NOT_SLOWER, SLOWER, SUMMARY, Side, Sides, TickRule, Words, blocked_on, gap_at,
 };
@@ -27,12 +27,12 @@ const FIRST_AGAINST_SECOND: Sides = Sides {
 /// What each launch writes of each of its paths, in this order, the summary of its values where
 /// [`SUMMARY`] stands.
 pub const LAUNCH_FIELDS: &[&str] = &[
-    "units_per_lot",
-    "resolution_ns",
+    fields::UNITS_PER_LOT,
+    fields::RESOLUTION_NS,
     SUMMARY,
-    "refused",
-    "table",
-    "scheduler_config",
+    fields::REFUSED,
+    fields::TABLE,
+    fields::SCHEDULER_CONFIG,
 ];
 
 /// The settings in force of the scheduler of each build, as its launches wrote them for every
@@ -45,9 +45,9 @@ pub fn scheduler_configs(launches: &[Launch]) -> Value {
         let written = launches
             .iter()
             .filter(|l| l.build == build)
-            .filter_map(|l| l.output["result"]["paths"].as_array())
+            .filter_map(|l| l.output["result"][fields::PATHS].as_array())
             .flatten()
-            .map(|p| p["scheduler_config"].clone());
+            .map(|p| p[fields::SCHEDULER_CONFIG].clone());
         for config in written {
             if !seen.contains(&config) {
                 seen.push(config);
@@ -72,7 +72,7 @@ pub fn words(part: Part) -> Words {
     Words {
         loss: Box::new(move |slower| loss_words(part, slower)),
         not_slower: Box::new(move |faster| not_slower_words(part, faster)),
-        extra: vec![("part", json!(part.name()))],
+        extra: vec![(fields::PART, json!(part.name()))],
     }
 }
 
@@ -193,17 +193,14 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
     read
 }
 
+/// What this bench's rule says of its own: how the step of a path is given.
+const OWN_RULE: &str = "the step given is the largest resolution the launches wrote for the path (the step of the \
+     clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its \
+     bound nodes, its batches, its tasks; per poster for `retake` and `task-end`)";
+
 /// The rule as the result writes it: the common text, then what is this bench's own.
 pub fn noise_rule() -> String {
-    format!(
-        "{}; the step given is the largest resolution the launches wrote for the path (the step of the \
-         clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its bound nodes, its batches, its tasks; per \
-         poster for `retake` and `task-end`); the head is first, the reference second; at p50, the \
-         median of all the values of a build with their interquartile range; at p99, the median \
-         of the 99th percentiles of the executions of a build, each from its own lots, with the \
-         interquartile range of those percentiles; no relative threshold (DEC-130)",
-        noise_rule_text_with_the_clock()
-    )
+    bench_runner::pair::noise_rule(OWN_RULE)
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
@@ -16,7 +17,7 @@ use t3dd_frame::track::TrackState;
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    locked, main_service, service_lots, spec, wait_for, within,
+    main_service, service_lots, spec, wait_for, within,
 };
 
 #[test]
@@ -35,7 +36,7 @@ fn settings_mailbox_moves_allocate_nothing() {
         let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         {
-            let mut settings = locked(&script.settings);
+            let mut settings = script.settings.locked();
             let _ = settings.track_born(main, "main");
             let _ = settings.track_born(other, "other");
             let copies = settings.output_born("main");
@@ -66,11 +67,13 @@ fn settings_mailbox_moves_allocate_nothing() {
         );
         // Every version made reached its track, in its order, and came back; none stayed on
         // the route or was refused there.
-        let applied: Vec<u64> = locked(&other_probe.applied)
+        let applied: Vec<u64> = other_probe
+            .applied
+            .locked()
             .iter()
             .map(|(_, version, _)| *version)
             .collect();
-        let made = locked(&script.versions).clone();
+        let made = script.versions.locked().clone();
         assert_eq!(applied, made, "every version applied, in order");
         assert_eq!(made.len() as u64, versions + 20);
         assert_eq!(script.route_leftovers.load(Ordering::Acquire), 0);
@@ -101,7 +104,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
         let start = rig.conductor.time();
         // The first lot of service gives a deadline 80 ms later; the second, none.
         let due = start.saturating_add(NanoDuration(80 * MS));
-        locked(&script.dues).push_back(Some(due));
+        script.dues.locked().push_back(Some(due));
         rig.ask_service(main);
         rig.settle(start);
         let report = rig.cycle(start);
@@ -109,16 +112,16 @@ fn service_due_is_the_deadline_in_simulated_time() {
             rig.conductor.tracks().get(main).map(|track| track.state),
             Some(TrackState::Asleep { .. })
         ));
-        assert_eq!(locked(&script.lots).len(), 1, "the lot asked");
+        assert_eq!(script.lots.locked().len(), 1, "the lot asked");
         assert_eq!(report.deadline, Some(due), "the deadline of the service");
         // Nothing out: the loop would sleep to the deadline, woken by nothing.
         assert_eq!(rig.conductor.in_flight(), 0);
         assert_eq!(rig.conductor.wakes_awaited(report.deadline).1, Some(due));
         // Just before it, no lot of service; at it, one.
         rig.settle(Nanos(due.0 - 1));
-        assert_eq!(locked(&script.lots).len(), 1, "not before its deadline");
+        assert_eq!(script.lots.locked().len(), 1, "not before its deadline");
         rig.settle(due);
-        let lots = locked(&script.lots).clone();
+        let lots = script.lots.locked().clone();
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert_eq!(rig.conductor.status().service_due_lots, 1);
         // The second gave no deadline: none any more.
@@ -138,18 +141,18 @@ fn service_due_wakes_the_conductor_once() {
             .clock()
             .now()
             .saturating_add(NanoDuration(80 * MS));
-        locked(&script.dues).push_back(Some(due));
+        script.dues.locked().push_back(Some(due));
         rig.ask_service(main);
         // Stopped once the second lot of service ran: a state, not a pause.
         let lots = Arc::clone(&script);
-        rig.run_until(TEST_WAIT_LIMIT, move || locked(&lots.lots).len() >= 2);
+        rig.run_until(TEST_WAIT_LIMIT, move || lots.lots.locked().len() >= 2);
         // The track fell asleep after its first lot, and the loop slept until the deadline:
         // one wake at it, which launched the second lot of service, at the deadline or after.
         assert!(matches!(
             rig.conductor.tracks().get(main).map(|track| track.state),
             Some(TrackState::Asleep { .. })
         ));
-        let lots = locked(&script.lots).clone();
+        let lots = script.lots.locked().clone();
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert!(lots[1] >= due);
         let status = rig.conductor.status();
@@ -182,7 +185,7 @@ fn paused_track_takes_its_settings() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let service = idle_service(&rig.scheduler);
         let paused = rig.add_track("l2.paused", Rate::whole(120), true, &paused_probe, service);
-        let _ = locked(&script.settings).track_born(paused, "paused");
+        let _ = script.settings.locked().track_born(paused, "paused");
         let start = rig.conductor.time();
         rig.settle(start);
         script.write("trial.track.weight@paused", 9);
@@ -191,12 +194,12 @@ fn paused_track_takes_its_settings() {
         rig.settle(start.saturating_add(NanoDuration(2 * STEP_120)));
         // A lot of no step applied the version to the paused world, and it stays paused at
         // its step 0.
-        let versions = locked(&script.versions).clone();
-        let applied = locked(&paused_probe.applied).clone();
+        let versions = script.versions.locked().clone();
+        let applied = paused_probe.applied.locked().clone();
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].0, paused);
         assert_eq!(Some(applied[0].1), versions.first().copied());
-        assert_eq!(locked(&paused_probe.empty_lots).clone(), vec![(paused, 0)]);
+        assert_eq!(paused_probe.empty_lots.locked().clone(), vec![(paused, 0)]);
         assert!(paused_probe.steps_of(paused).is_empty());
         assert!(matches!(
             rig.conductor.tracks().get(paused).map(|track| track.state),
@@ -226,7 +229,7 @@ fn full_mailbox_holds_back_the_main_service() {
         let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
         let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
-        let _ = locked(&script.settings).track_born(held, "held");
+        let _ = script.settings.locked().track_born(held, "held");
         let holding = rig.hold_at_home(held, main);
         for value in 1..=6 {
             script.write("trial.track.weight@held", value);
@@ -241,7 +244,7 @@ fn full_mailbox_holds_back_the_main_service() {
         // Two versions fill the held track's mailbox, the third waits on the route: no lot of
         // service of the main track leaves while it waits, and it is counted.
         assert_eq!(
-            locked(&script.lots).len(),
+            script.lots.locked().len(),
             3,
             "the lots of service before the hold"
         );
@@ -259,12 +262,14 @@ fn full_mailbox_holds_back_the_main_service() {
             rig.ask_service(main);
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert!(locked(&script.lots).len() >= 6);
-        let applied: Vec<u64> = locked(&held_probe.applied)
+        assert!(script.lots.locked().len() >= 6);
+        let applied: Vec<u64> = held_probe
+            .applied
+            .locked()
             .iter()
             .map(|(_, version, _)| *version)
             .collect();
-        let versions = locked(&script.versions).clone();
+        let versions = script.versions.locked().clone();
         assert_eq!(
             applied,
             versions[..applied.len()].to_vec(),
@@ -304,7 +309,7 @@ fn before_over_half() -> BeforeOverHalf {
     if let Err(error) = rig.conductor.set_main_track(main) {
         panic!("{error}");
     }
-    let _ = locked(&script.settings).track_born(before, "before");
+    let _ = script.settings.locked().track_born(before, "before");
     let mut now = rig.conductor.time().0;
     // One buffer more than half the list of returns (twice the places of the mailbox): each
     // version applied by the track before, taken out of its list while it is home.
@@ -472,7 +477,7 @@ fn sleeping_track_is_woken_by_its_settings() {
             &sleeping_probe,
             service,
         );
-        let _ = locked(&script.settings).track_born(sleeping, "sleeping");
+        let _ = script.settings.locked().track_born(sleeping, "sleeping");
         let start = rig.conductor.time();
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
@@ -491,7 +496,7 @@ fn sleeping_track_is_woken_by_its_settings() {
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
         assert_eq!(rig.conductor.status().holds.woken_by_settings, 1);
-        let applied = locked(&sleeping_probe.applied).clone();
+        let applied = sleeping_probe.applied.locked().clone();
         assert_eq!(applied.len(), 1);
         assert_eq!(applied[0].0, sleeping);
         assert!(
@@ -503,8 +508,10 @@ fn sleeping_track_is_woken_by_its_settings() {
 
 /// The versions written so far, and those a probe applied, in order.
 fn versions_of(script: &ServiceScript, probe: &Probe) -> (Vec<u64>, Vec<u64>) {
-    let made = locked(&script.versions).clone();
-    let applied = locked(&probe.applied)
+    let made = script.versions.locked().clone();
+    let applied = probe
+        .applied
+        .locked()
         .iter()
         .map(|(_, version, _)| *version)
         .collect();
@@ -523,7 +530,7 @@ fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
-        let _ = locked(&script.settings).track_born(main, "main");
+        let _ = script.settings.locked().track_born(main, "main");
         for value in 1..=3 {
             script.write("trial.track.weight@main", value);
         }
@@ -535,7 +542,7 @@ fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
             rig.ask_service(main);
             rig.settle(start);
         }
-        assert_eq!(locked(&script.lots).len(), 3);
+        assert_eq!(script.lots.locked().len(), 3);
         assert!(
             rig.conductor
                 .track_lot(main)
@@ -547,9 +554,9 @@ fn main_track_own_full_mailbox_never_holds_its_service_for_ever() {
         rig.ask_service(main);
         let (lots, applying) = (Arc::clone(&script), Arc::clone(&probe));
         rig.run_until(TEST_WAIT_LIMIT, move || {
-            locked(&lots.lots).len() >= 4 && locked(&applying.applied).len() >= 3
+            lots.lots.locked().len() >= 4 && applying.applied.locked().len() >= 3
         });
-        assert!(locked(&script.lots).len() >= 4, "the service went on");
+        assert!(script.lots.locked().len() >= 4, "the service went on");
         let (made, applied) = versions_of(&script, &probe);
         assert_eq!(applied, made, "every version applied, in order");
         assert!(rig.conductor.status().holds.settings_only_lots >= 1);
@@ -572,7 +579,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let main = rig.add_track_with(spec, &main_probe, service, Vec::new());
         let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
-        let _ = locked(&script.settings).track_born(held, "held");
+        let _ = script.settings.locked().track_born(held, "held");
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
@@ -589,7 +596,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
             rig.ask_service(main);
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert_eq!(locked(&script.lots).len(), 3);
+        assert_eq!(script.lots.locked().len(), 3);
         // The main track asks for its service: neither the passage of the fixed steps nor the
         // one after the master's image lets it play, though images leave.
         rig.ask_service(main);
@@ -611,7 +618,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
             step += 1;
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
-        assert!(locked(&script.lots).len() >= 4, "the service passed");
+        assert!(script.lots.locked().len() >= 4, "the service passed");
         assert!(
             main_probe.count_of(main) > played,
             "the main track plays again"
@@ -645,13 +652,13 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let other_probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
-        let _ = locked(&script.settings).track_born(other, "other");
+        let _ = script.settings.locked().track_born(other, "other");
         let holding = rig.hold_at_home(other, main);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
@@ -675,14 +682,14 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         holding.store(false, Ordering::Release);
         wait_for("the versions shown, the steps and the images on", || {
             rig.cycle(start);
-            locked(&script.versions).len() >= 2 * usize::from(places) + 4
+            script.versions.locked().len() >= 2 * usize::from(places) + 4
                 && probe.count_of(main) >= 3
                 && images.images_count() >= 3
                 && images.applied_count() >= u32::from(places) + 2
-                && locked(&other_probe.applied).len() >= usize::from(places) + 2
+                && other_probe.applied.locked().len() >= usize::from(places) + 2
         });
         script.ask_again.store(false, Ordering::Release);
-        assert_eq!(locked(&script.versions).len(), 2 * usize::from(places) + 4);
+        assert_eq!(script.versions.locked().len(), 2 * usize::from(places) + 4);
     });
 }
 
@@ -714,7 +721,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-        let copies = locked(&script.settings).output_born("main");
+        let copies = script.settings.locked().output_born("main");
         if let Some(input) = rig.conductor.image_input(stage) {
             input.copies = copies;
         }
@@ -781,7 +788,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
             2 * u32::from(places) + 1,
             "every version shown"
         );
-        assert_eq!(locked(&script.versions).len(), 2 * usize::from(places) + 1);
+        assert_eq!(script.versions.locked().len(), 2 * usize::from(places) + 1);
     });
 }
 
@@ -800,7 +807,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         let main = rig.add_track("l2.main", Rate::whole(1), false, &main_probe, service);
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.short", Rate::whole(120), false, &probe, service);
-        let _ = locked(&script.settings).track_born(track, "short");
+        let _ = script.settings.locked().track_born(track, "short");
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = image_graph(&rig.scheduler, &images);
@@ -840,8 +847,8 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         rig.settle(Nanos(now + STEP_120));
         rig.settle(Nanos(now + 2 * STEP_120));
         // The settings were applied by a lot of no step, which took nothing.
-        assert_eq!(locked(&probe.applied).len(), 1);
-        assert!(locked(&probe.empty_lots).iter().any(|(of, _)| *of == track));
+        assert_eq!(probe.applied.locked().len(), 1);
+        assert!(probe.empty_lots.locked().iter().any(|(of, _)| *of == track));
         assert_eq!(ring(&rig), before, "the ring as it was");
         assert_eq!(
             rig.conductor.steps_skipped(wall),
@@ -892,7 +899,7 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
             // A first lot of service: its deadline falls `offset` cycles later, then each lot
             // of service gives a deadline already past, twelve times.
             {
-                let mut dues = locked(&script.dues);
+                let mut dues = script.dues.locked();
                 dues.push_back(Some(Nanos(now.get() + offset * MS)));
                 for _ in 0..12 {
                     dues.push_back(Some(Nanos(0)));
@@ -951,9 +958,9 @@ fn a_service_asked_again_never_starves_the_steps() {
         script.ask_again.store(false, Ordering::Release);
         assert!(probe.count_of(main) >= 29, "{} steps", probe.count_of(main));
         assert!(
-            locked(&script.lots).len() >= 29,
+            script.lots.locked().len() >= 29,
             "{} lots of service",
-            locked(&script.lots).len()
+            script.lots.locked().len()
         );
     });
 }
@@ -972,7 +979,7 @@ fn service_due_lots_counts_each_lot_once() {
         let start = rig.conductor.time();
         // The first lot of service asked; each of the next ten gives a deadline already past.
         {
-            let mut dues = locked(&script.dues);
+            let mut dues = script.dues.locked();
             for _ in 0..11 {
                 dues.push_back(Some(Nanos(0)));
             }

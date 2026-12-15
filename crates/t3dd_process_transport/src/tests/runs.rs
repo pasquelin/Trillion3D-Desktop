@@ -12,6 +12,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::grammar::{ARGS_OPTION, CALL_ENTRY};
 
 use super::roles::{SEVEN, TRIAL_COMMAND, TRIAL_VARIABLE, args_of, lead};
@@ -119,7 +121,7 @@ impl RunsProbe {
     /// Keeps a second handle of the read end of the pair of `listener`.
     #[cfg(unix)]
     pub(crate) fn keep_pair(&self, listener: &crate::wait::grouped::EndListener) {
-        *super::locked(&self.pair) = listener.pair_read().ok();
+        *self.pair.locked() = listener.pair_read().ok();
     }
 }
 
@@ -620,7 +622,10 @@ fn dropping_tool_runs_unregisters_sigchld() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     let run = trial.start("exit7", "seven")?;
     assert!(exited_with(&trial.end_of(run)?, SEVEN));
-    let mut pair = super::locked(&trial.probe().pair)
+    let mut pair = trial
+        .probe()
+        .pair
+        .locked()
         .take()
         .ok_or("the pair of the grouped wait was not kept")?;
     drop(trial);

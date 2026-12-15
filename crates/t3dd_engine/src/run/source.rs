@@ -20,14 +20,17 @@
 
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::Thread;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ErrorCode, HasErrorCode, NanoDuration, Nanos, TrackId};
 use t3dd_collections::{BoundedQueue, name_head};
 use t3dd_command::Registry;
 use t3dd_ecs::AuthorityCheck;
-use t3dd_frame::conductor::{RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange};
+use t3dd_frame::conductor::{
+    OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
+};
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
@@ -174,6 +177,10 @@ pub(crate) struct RecipeCompiler {
     pub(crate) commands: Arc<Registry>,
     /// The cases of the publication of a step: the places of the participants of the scheduler.
     pub(crate) cases: NonZeroU32,
+    /// The board of the outputs of the conductor: the registry the channels the systems of the
+    /// modules write are declared in, and the consumers that take them (`frame.md` amendment 57
+    /// point 3).
+    pub(crate) outputs: OutputBoard,
 }
 
 impl RecipeCompiler {
@@ -223,11 +230,13 @@ impl RecipeCompiler {
     }
 
     /// The template of every graph of steps of this host: it plays the commands of its track at
-    /// each boundary and publishes in the cases of the participants of the scheduler.
+    /// each boundary, publishes in the cases of the participants of the scheduler, and its systems
+    /// write the channels of their modules for the consumers of the board of the outputs.
     fn step_template(&self) -> StepTemplate {
         StepTemplate::ordinary()
             .with_commands(Arc::clone(&self.commands), MAIN_BOUNDARY)
             .publish_cases(self.cases)
+            .with_channels(self.outputs.clone())
     }
 }
 
@@ -519,7 +528,7 @@ pub(crate) struct RetryMark {
 /// The body of `POST_RETRY`: the mark lowered, then the work raised, which wakes the conductor;
 /// the return of its lot posts again what waits.
 fn post_retry_due(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
-    let cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+    let cell = RETRY.locked();
     if let Some(mark) = cell.as_ref() {
         mark.armed.store(false, Ordering::SeqCst);
         mark.board.raise(ModuleDemand::WORK);
@@ -739,7 +748,7 @@ impl FacadeServices {
             board: Arc::clone(&board),
         });
         {
-            let mut cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cell = RETRY.locked();
             debug_assert!(
                 cell.is_none(),
                 "two facades live in one process: the mark of the post again is taken"
@@ -863,7 +872,7 @@ impl FacadeServices {
         if let Some(timer) = self.retry_timer.take() {
             let _ = self.scheduler.disarm_timer(timer);
         }
-        let mut cell = RETRY.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut cell = RETRY.locked();
         if cell
             .as_ref()
             .is_some_and(|mark| Arc::ptr_eq(mark, &self.retry))
@@ -1532,9 +1541,10 @@ mod tests {
     //! reader of the pressure; each takes the lock of the tests of the hosts first.
     use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard};
     use std::time::{Duration, Instant};
 
+    use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
     use t3dd_base::test_support::{
         Lift, TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, held_until, until_within,
     };
@@ -1680,17 +1690,13 @@ mod tests {
         pub(super) fn apply(&self, _config: &SchedulerConfig) {
             assert!(!self.panics, "the trial application panics");
             self.threads
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
+                .locked()
                 .push(std::thread::current().name().unwrap_or("").to_owned());
             let applied = self.applied.fetch_add(1, Ordering::SeqCst) + 1;
             if applied == 1 {
-                let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut held = self.held.locked();
                 while *held {
-                    held = self
-                        .let_go
-                        .wait(held)
-                        .unwrap_or_else(PoisonError::into_inner);
+                    held = self.let_go.wait_locked(held);
                 }
             }
         }
@@ -1710,7 +1716,7 @@ mod tests {
         }
 
         fn let_go(&self) {
-            *self.held.lock().unwrap_or_else(PoisonError::into_inner) = false;
+            *self.held.locked() = false;
             self.let_go.notify_all();
         }
     }
@@ -1836,7 +1842,7 @@ mod tests {
         present: &'static [&'static t3dd_module::PresentModule],
         launched: bool,
     ) -> Harness {
-        let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let alone = ONE_AT_A_TIME.locked();
         let folder = TestFolder::new("t3dd-facade");
         let launch = launch_in(
             folder.path(),
@@ -1920,6 +1926,14 @@ mod tests {
             compiler: scheduler.graph_compiler(),
             commands: Arc::clone(&commands),
             cases: core::num::NonZeroU32::MIN,
+            // The board of the outputs a conductor of the facade would make: woken by the counter of
+            // the test, its stages and consumers none.
+            outputs: t3dd_frame::conductor::OutputBoard::new(
+                counter.handle.clone(),
+                scheduler.clock(),
+                0,
+                &t3dd_frame::settings::OutputBoardSettings::default(),
+            ),
         });
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());
@@ -2204,7 +2218,7 @@ mod tests {
     /// `command.list_limit`.
     #[test]
     fn the_facade_without_modules_applies_a_core_setting() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) = engine_alone("core-setting");
         write_list_limit(&commands_of(&engine));
         let applied = runs_until_the_limit(&mut engine);
@@ -2218,7 +2232,7 @@ mod tests {
     /// amendment 25 points 70 and 223 (1)), played by real lots of the conductor.
     #[test]
     fn a_facade_lot_without_the_host_loses_no_set() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) = engine_alone("without-host");
         let commands = commands_of(&engine);
         let before = page_length(&commands);
@@ -3053,11 +3067,7 @@ mod tests {
             held.load(Ordering::SeqCst),
             "the worker of service was held"
         );
-        let threads = trial
-            .threads
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let threads = trial.threads.locked().clone();
         assert!(
             matches!(threads.as_slice(), [thread] if t3dd_tasks::test_support::worker_role_of(thread) == Some(t3dd_tasks::test_support::WorkerRole::Waited)),
             "the application ran on {threads:?}"
@@ -3553,7 +3563,7 @@ mod tests {
     /// events, a cycle each.
     #[test]
     fn an_emitter_in_play_wakes_the_conductor_for_no_cycle() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) =
             engine_with("emitter-in-play", &[IN_PLAY, &longest_sort_interval()]);
         let commands = commands_of(&engine);
@@ -3635,7 +3645,7 @@ mod tests {
     /// (`t3dd_frame`).
     #[test]
     fn an_event_a_task_played_by_the_conductor_emits_is_sorted_before_it_waits() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) = engine_with("played-emits", &["--set=task.service_workers=0"]);
         let commands = commands_of(&engine);
         let Some(topic) = commands.topic("task.workers.changed") else {
@@ -3761,7 +3771,7 @@ mod tests {
     /// pass due → each turn of the drain skips its wait, a core at work until the lot is back.
     #[test]
     fn a_stop_with_a_lot_out_and_events_waiting_never_turns_empty() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let (mut engine, _folder) =
             engine_with("drain-events", &[IN_PLAY, "--set=task.frame_workers=1"]);
         let commands = commands_of(&engine);
@@ -3860,7 +3870,7 @@ mod tests {
     /// without end and the word as it was → a wake and two cycles an interval.
     #[test]
     fn an_emitter_without_end_at_rest_costs_one_cycle_an_interval() {
-        let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+        let _alone = ONE_AT_A_TIME.locked();
         let interval =
             sort_interval_argument(u64::try_from(REST_INTERVAL.as_micros()).unwrap_or(u64::MAX));
         let (mut engine, _folder) = engine_with("relentless-at-rest", &[&interval]);

@@ -1284,8 +1284,8 @@ mod tests {
         let (epochs_a, table_a) = table(1);
         let (epochs_b, table_b) = table(1);
         let slot = create(&table_a);
-        let guard_a = epochs_a.open(BatchKind::Frame);
-        let guard_b = epochs_b.open(BatchKind::Frame);
+        let guard_a = epochs_a.open(BatchKind::Image);
+        let guard_b = epochs_b.open(BatchKind::Image);
         assert_eq!(
             table_b.resolve(&guard_a, slot),
             Err(BridgeError::WrongDevice)
@@ -1316,7 +1316,7 @@ mod tests {
         let timelines = QueueTimelines::new(1, 0);
         let values = TestValues::new(&timelines);
         let slot = create(&table);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         assert!(table.resolve(&guard, slot).is_ok());
         table.retire(slot).must();
         for _ in 0..4 {
@@ -1489,7 +1489,7 @@ mod tests {
         let (epochs, table) = table(NAMES);
         prime_this_thread();
         let names: Vec<NativeSlot> = (0..NAMES).map(|_| create(&table)).collect();
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let before = PLACE_LOOKUPS.with(core::cell::Cell::get);
         for &name in &names {
             assert!(table.read(&guard, name).is_ok());
@@ -1555,7 +1555,7 @@ mod tests {
     #[test]
     fn a_name_of_an_untaken_rank_is_refused() {
         let (epochs, table) = table(4);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let forged = |generation| NativeSlot {
             rank: 3,
             generation,
@@ -1760,12 +1760,12 @@ mod tests {
                     0 => {
                         match encoder {
                             0 => read = epochs.open_read(),
-                            1 => epochs.open_count(read, BatchKind::Frame),
+                            1 => epochs.open_count(read, BatchKind::Image),
                             2 => {
                                 // A failed confirmation takes the count back; the encoding
                                 // then names nothing.
-                                if epochs.open_confirm(read, BatchKind::Frame) {
-                                    guard = Some(epochs.guard(read, BatchKind::Frame));
+                                if epochs.open_confirm(read, BatchKind::Image) {
+                                    guard = Some(epochs.guard(read, BatchKind::Image));
                                 }
                             }
                             3 => {
@@ -1835,7 +1835,7 @@ mod tests {
                 match actor {
                     0 => {
                         match step {
-                            0 => guard = Some(epochs.open(BatchKind::Frame)),
+                            0 => guard = Some(epochs.open(BatchKind::Image)),
                             1 => {
                                 if let Some(guard) = &guard {
                                     executed = kept.verify(guard, &table).is_ok();
@@ -1891,7 +1891,7 @@ mod tests {
         assert_eq!(release(&table, slot), Ok(ReleaseStep::Freed));
         // The slot is taken again by another object: the generation tells them apart.
         let _other = create(&table);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         assert_eq!(
             kept.verify(&guard, &table),
             Err(KeptVerifyError::Stale(crate::epoch::KeptStale))
@@ -1952,7 +1952,7 @@ mod tests {
                     prime_this_thread();
                     start.wait();
                     while !stop.load(Ordering::Acquire) {
-                        let guard = epochs.open(BatchKind::Frame);
+                        let guard = epochs.open(BatchKind::Image);
                         for (index, named) in live.iter().enumerate() {
                             let packed = named.load(Ordering::Acquire);
                             if packed == POISON {
@@ -2032,7 +2032,7 @@ mod tests {
             .collect();
         // Each object: the test's count and the table's.
         let counted = |object: &Arc<Probe>| Arc::strong_count(object);
-        let guard = epochs.open(BatchKind::Frame);
+        let guard = epochs.open(BatchKind::Image);
         let reads: Vec<_> = slots[..ARC_SWAP_FAST_SLOTS]
             .iter()
             .map(|&slot| table.read(&guard, slot).must())
@@ -2112,14 +2112,12 @@ mod tests {
             // Fisher and Yates, by a xorshift of 64 bits: an order without pattern, the same each run.
             let mut seed = NAME_READ_SEED;
             for last in (1..names.len()).rev() {
-                seed ^= seed << 13;
-                seed ^= seed >> 7;
-                seed ^= seed << 17;
-                let other = usize::try_from(seed % (last as u64 + 1)).must();
+                let drawn = t3dd_base::mix::xorshift(&mut seed);
+                let other = usize::try_from(drawn % (last as u64 + 1)).must();
                 names.swap(last, other);
             }
             let run = || {
-                let guard = epochs.open(BatchKind::Frame);
+                let guard = epochs.open(BatchKind::Image);
                 let mut times: Vec<Duration> = (0..NAME_READ_RUNS)
                     .map(|_| {
                         let began = Instant::now();
@@ -2168,7 +2166,7 @@ mod tests {
             scope
                 .spawn(|| {
                     prime_this_thread();
-                    let guard = epochs.open(BatchKind::Frame);
+                    let guard = epochs.open(BatchKind::Image);
                     allocation_counter::measure(|| {
                         drop(table.read(&guard, slot).must());
                     })

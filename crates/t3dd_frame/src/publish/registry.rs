@@ -13,13 +13,15 @@
 //! each case a `OnceLock`, the count its publication.
 
 use core::any::TypeId;
-use core::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-use t3dd_alloc::MemoryAccount;
-use t3dd_base::{EngineError, ModuleName, NameKey, message};
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{EngineError, HasErrorCode, ModuleName, NameKey, message};
 
 use super::channel::PublishChannel;
+use super::channel_out::ChannelValue;
 use crate::track::FrameError;
 
 /// One channel declared: its name, the module that declared it, the type of its values and its
@@ -56,16 +58,154 @@ pub struct ChannelRegistry {
     written: AtomicU32,
     /// Held by a declaration only, off the image: the search and the writing in one step.
     declaring: Mutex<()>,
+    /// What the writers of each channel did, by rank (`frame.md` amendment 57 point 11): reserved
+    /// with the table, read without a lock.
+    counts: Box<[ChannelCounts]>,
+    /// Raised by node 10 when a writer lost a value: the conductor reads this one word per cycle,
+    /// and walks the counts only when it is raised (`say_losses`).
+    losses_raised: AtomicBool,
+}
+
+/// What the writers of one channel did (`frame.channel.list`, `frame.md` amendment 57 point 11):
+/// one atomic word each, written on cold paths only, read without a lock.
+#[derive(Debug, Default)]
+struct ChannelCounts {
+    /// The values the channel received at the last step handed over that wrote it.
+    values_last_step: AtomicU64,
+    /// The values its writers lost, each repaired by a complete publication.
+    values_lost: AtomicU64,
+    /// The reserves of the cases of its writers.
+    cases_grown: AtomicU64,
+    /// The times its writers had to run again: a resume that goes back, a round never handed
+    /// over, a loss.
+    rounds_redone: AtomicU64,
+    /// The values lost since the journal last said a loss of the channel: 0 when none is to be
+    /// said. Raised by node 10, lowered by the conductor as it says it.
+    unsaid: AtomicU64,
+}
+
+/// The four counts of a channel, as `frame.channel.list` reads them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct ChannelTally {
+    /// The values the channel received at the last step handed over that wrote it.
+    pub(crate) values_last_step: u64,
+    /// The values its writers lost.
+    pub(crate) values_lost: u64,
+    /// The reserves of the cases of its writers.
+    pub(crate) cases_grown: u64,
+    /// The times its writers had to run again.
+    pub(crate) rounds_redone: u64,
 }
 
 impl ChannelRegistry {
-    /// A registry of `ranks` ranks (`frame.channels.max`), all reserved now. Off the frame.
+    /// A registry of `ranks` ranks (`frame.channels.max`), all reserved now, with their counts.
+    /// Off the frame.
     pub(crate) fn new(ranks: u32) -> Self {
         let ranks = usize::try_from(ranks).unwrap_or(usize::MAX);
         Self {
             cases: (0..ranks).map(|_| OnceLock::new()).collect(),
             written: AtomicU32::new(0),
             declaring: Mutex::new(()),
+            counts: (0..ranks).map(|_| ChannelCounts::default()).collect(),
+            losses_raised: AtomicBool::new(false),
+        }
+    }
+
+    /// Declares the channel named by the type `C` for `module` (`frame.md` amendment 57 point 2
+    /// (a)): its account declared by its name (`ChannelValue::ACCOUNT`), then the channel by
+    /// `declare`, so that the point of service of a module and the parameter that writes the
+    /// channel find the same rank, whichever declares first. Off the image.
+    ///
+    /// # Errors
+    ///
+    /// `memory.accounts_full` when the account cannot be declared; those of `declare`.
+    pub fn declare_value<C: ChannelValue>(
+        &self,
+        module: ModuleName,
+    ) -> Result<PublishChannel<C::Value>, FrameError> {
+        let account = declare_account(C::ACCOUNT).map_err(|refused| {
+            EngineError::new(
+                refused.code(),
+                message!("the account {account} of the channel {name} could not be declared", account = C::ACCOUNT, name = C::NAME.as_str();
+                         hint = "read the accounts of the memory"; hint_command = "memory.status"),
+            )
+        })?;
+        self.declare::<C::Value>(C::NAME, module, account)
+    }
+
+    /// The counts of the channel of `rank`; none past the table.
+    pub(crate) fn tally(&self, rank: u16) -> ChannelTally {
+        self.counts
+            .get(usize::from(rank))
+            .map_or_else(ChannelTally::default, |counts| ChannelTally {
+                values_last_step: counts.values_last_step.load(Ordering::Relaxed),
+                values_lost: counts.values_lost.load(Ordering::Relaxed),
+                cases_grown: counts.cases_grown.load(Ordering::Relaxed),
+                rounds_redone: counts.rounds_redone.load(Ordering::Relaxed),
+            })
+    }
+
+    /// The values the channel of `rank` received at the last step handed over that wrote it: by
+    /// node 10, only when it differs from what the same graph wrote before.
+    pub(crate) fn note_values_last_step(&self, rank: u16, values: u64) {
+        if let Some(counts) = self.counts.get(usize::from(rank)) {
+            counts.values_last_step.store(values, Ordering::Relaxed);
+        }
+    }
+
+    /// `values` values lost by a writer of the channel of `rank`: counted, and the loss raised for
+    /// the conductor to say. By node 10, on the path of a loss only.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_lost(&self, rank: u16, values: u64) {
+        if let Some(counts) = self.counts.get(usize::from(rank)) {
+            counts.values_lost.fetch_add(values, Ordering::Relaxed);
+            counts.unsaid.fetch_add(values, Ordering::Relaxed);
+            self.losses_raised.store(true, Ordering::Release);
+        }
+    }
+
+    /// `cases` reserves of cases grown by a writer of the channel of `rank`. By its plan, on a
+    /// cold path.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_grown(&self, rank: u16, cases: u64) {
+        if let Some(counts) = self.counts.get(usize::from(rank)) {
+            counts.cases_grown.fetch_add(cases, Ordering::Relaxed);
+        }
+    }
+
+    /// A writer of the channel of `rank` runs again. By its plan, on a cold path.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn note_redone(&self, rank: u16) {
+        if let Some(counts) = self.counts.get(usize::from(rank)) {
+            counts.rounds_redone.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Calls `say` with each channel whose writers lost values since it was last said, and their
+    /// count, each said once per run of losses: by the conductor between two cycles. One word
+    /// read when nothing was lost; the table walked only when a loss raised it.
+    pub(crate) fn say_losses(&self, say: &mut dyn FnMut(ChannelView, u64)) {
+        if !self.losses_raised.load(Ordering::Acquire)
+            || !self.losses_raised.swap(false, Ordering::AcqRel)
+        {
+            return;
+        }
+        for rank in 0..self.written.load(Ordering::Acquire) {
+            let Ok(rank) = u16::try_from(rank) else {
+                break;
+            };
+            let Some(counts) = self.counts.get(usize::from(rank)) else {
+                break;
+            };
+            let lost = counts.unsaid.swap(0, Ordering::Relaxed);
+            if lost > 0
+                && let Some(view) = self.view(rank)
+            {
+                say(view, lost);
+            }
         }
     }
 
@@ -86,10 +226,7 @@ impl ChannelRegistry {
     ) -> Result<PublishChannel<T>, FrameError> {
         // A declaration that panicked left nothing half written: every case is written whole by
         // `OnceLock::set`, and the count only after it.
-        let _held = self
-            .declaring
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _held = self.declaring.locked();
         let written = self.written.load(Ordering::Acquire);
         for rank in 0..written {
             let Some(declared) = self.declared(rank) else {

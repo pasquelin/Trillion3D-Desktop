@@ -2,7 +2,9 @@
 //! B), on a stand-in of the transport (`Scripted`): it keeps the readings and the calls it is
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use t3dd_base::sync::MutexThroughPoison;
 
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use serde_json::{Value, json};
@@ -53,7 +55,7 @@ pub(super) struct Script {
 impl Script {
     /// What the stand-in keeps, locked.
     fn held(&self) -> MutexGuard<'_, ScriptHeld> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+        self.held.locked()
     }
 
     /// Answers the oldest reading asked with `outcome`: whether one was asked.
@@ -1965,7 +1967,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
             while !done.load(Ordering::SeqCst) && since.elapsed() < DISABLE_WAIT {
                 std::thread::yield_now();
             }
-            *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(handle);
+            *kept.locked() = Some(handle);
         }));
     assert!(hooked.is_ok());
     let mut source = local_person(true);
@@ -1975,11 +1977,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
         CallRequest::json("dev.check.run", "{}"),
     )?;
     jobs.run_once(&registry);
-    let handle = thread
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-        .ok_or("the hook never ran")?;
+    let handle = thread.locked().take().ok_or("the hook never ran")?;
     handle.join().map_err(|_| "the disable panicked")?;
     // The call left before the disable, which cancelled it: nothing is left in the transport.
     assert!(

@@ -11,10 +11,11 @@ mod poll;
 mod wait;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{ErrorCode, ModuleName, NanoDuration};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
 use t3dd_command::{Registry, TopicId};
@@ -40,11 +41,6 @@ t3dd_base::error_code!(
 /// The module of the enlistments of the tests.
 const MODULE: ModuleName = ModuleName("test.priming");
 
-/// Takes `mutex`, a panic of another test left aside.
-fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 /// Every play of the priming tasks of the tests: the thread, and the tag of the enlistment.
 static PLAYS: Mutex<Vec<(ThreadId, u64)>> = Mutex::new(Vec::new());
 
@@ -56,7 +52,8 @@ fn tag() -> u64 {
 
 /// The threads that played the enlistment `tag`, in the order of their plays.
 fn plays(tag: u64) -> Vec<ThreadId> {
-    held(&PLAYS)
+    PLAYS
+        .locked()
         .iter()
         .filter(|(_, played)| *played == tag)
         .map(|(thread, _)| *thread)
@@ -65,12 +62,14 @@ fn plays(tag: u64) -> Vec<ThreadId> {
 
 /// Whether the calling thread played the enlistment `tag`.
 fn played_here(tag: u64) -> bool {
-    held(&PLAYS).contains(&(std::thread::current().id(), tag))
+    PLAYS.locked().contains(&(std::thread::current().id(), tag))
 }
 
 /// Records a play of the calling thread, by the tag of `payload`.
 fn note_play(payload: TaskPayload) {
-    held(&PLAYS).push((std::thread::current().id(), payload.0[0]));
+    PLAYS
+        .locked()
+        .push((std::thread::current().id(), payload.0[0]));
 }
 
 /// Each thread in `threads` once, and how many there are; a thread twice fails.
@@ -162,7 +161,8 @@ static CHECKS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 
 /// The checks of the tag `tag`: how many, and how many ran on a thread that had not played.
 fn checks(tag: u64) -> (usize, usize) {
-    held(&CHECKS)
+    CHECKS
+        .locked()
         .iter()
         .filter(|(at, _)| *at == tag)
         .fold((0, 0), |(all, unplayed), (_, played)| {
@@ -173,7 +173,7 @@ fn checks(tag: u64) -> (usize, usize) {
 fn check(_ctx: &TaskContext<'_>, payload: TaskPayload) {
     let tag = payload.0[0];
     let played = played_here(tag);
-    held(&CHECKS).push((tag, played));
+    CHECKS.locked().push((tag, played));
 }
 
 /// Checks that its thread played the enlistment of its tag.
@@ -208,7 +208,7 @@ fn each_worker_plays_a_priming_once_and_only_once() {
         assert_eq!(once_each(&plays(first)), workers, "every worker, once");
         assert_eq!(once_each(&plays(second)), workers, "every worker, once");
         // In the order of the enlistments, on every thread.
-        let order = held(&PLAYS).clone();
+        let order = PLAYS.locked().clone();
         for thread in plays(first) {
             let at = |tag| order.iter().position(|played| *played == (thread, tag));
             assert!(at(first) < at(second), "played out of order");
@@ -300,7 +300,7 @@ static IN_HOLD: AtomicU32 = AtomicU32::new(0);
 /// the test lets go: the worker takes that check right after it.
 fn hold_then_check(ctx: &TaskContext<'_>, payload: TaskPayload) {
     if ctx.spawn_fixed(&CHECK, payload, Band::Frame).is_err() {
-        held(&CHECKS).push((payload.0[0], false));
+        CHECKS.locked().push((payload.0[0], false));
     }
     HOLDING.fetch_add(1, Ordering::AcqRel);
     hold_until_released();
@@ -341,7 +341,7 @@ static HOLDS: Mutex<()> = Mutex::new(());
 /// own scheduler raises its own guard right after it, so that the guard falls before the
 /// scheduler, whose stop waits for its workers.
 fn with_holds(body: impl FnOnce()) {
-    let _holds = held(&HOLDS);
+    let _holds = HOLDS.locked();
     RELEASE.store(false, Ordering::Release);
     HOLDING.store(0, Ordering::Release);
     // Falls after the guard below, once `RELEASE` is raised, whatever way the test ends.
@@ -823,16 +823,16 @@ fn a_dedicated_thread_is_not_primed() {
                 scheduler.spawn_dedicated(
                     spec,
                     Box::new(|_| {
-                        *held(&DEDICATED) = Some(std::thread::current().id());
+                        *DEDICATED.locked() = Some(std::thread::current().id());
                         hold_until_released();
                     }),
                 )
             });
-            assert!(until(|| held(&DEDICATED).is_some()));
+            assert!(until(|| DEDICATED.locked().is_some()));
             let at = tag();
             let priming = enlist(&scheduler, &RECORD, at);
             assert!(played(&first) && played(&priming));
-            let dedicated = held(&DEDICATED).unwrap_or_else(|| panic!("its thread"));
+            let dedicated = DEDICATED.locked().unwrap_or_else(|| panic!("its thread"));
             for tag in [before, at] {
                 assert!(
                     !plays(tag).contains(&dedicated),
@@ -909,7 +909,7 @@ fn two_enlistments_at_once_are_both_played_in_order() {
         } else {
             (other, one)
         };
-        let order = held(&PLAYS).clone();
+        let order = PLAYS.locked().clone();
         assert_eq!(once_each(&plays(early)), 4);
         assert_eq!(once_each(&plays(late)), 4);
         for thread in plays(early) {
@@ -939,12 +939,15 @@ fn an_enlistment_from_a_service_task_is_played() {
                 Band::Service,
                 blocking,
                 Box::new(move |_| {
-                    *held(&ENLISTED) = Some(enlist(&from, &RECORD, at));
+                    *ENLISTED.locked() = Some(enlist(&from, &RECORD, at));
                 }),
             )
             .unwrap_or_else(|error| panic!("{error}"));
         assert!(until(|| scheduler.is_finished(handle)));
-        let priming = held(&ENLISTED).take().unwrap_or_else(|| panic!("enlisted"));
+        let priming = ENLISTED
+            .locked()
+            .take()
+            .unwrap_or_else(|| panic!("enlisted"));
         assert!(played(&priming));
         assert_eq!(once_each(&plays(at)), 3);
     });

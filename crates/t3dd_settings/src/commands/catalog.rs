@@ -858,7 +858,7 @@ pub(crate) fn first_sentence(doc: &str) -> String {
 const ADMIN_SENTENCE: &str = " Writing it needs the scope admin; without it, a person confirms \
                               each change at the moment it is asked.";
 
-/// The reference of the settings in the manual (`docs/manual/settings.md`), in Markdown, drawn
+/// The reference of the settings in the manual (`docs/help/en/settings/settings.md`), in Markdown, drawn
 /// from the full schema of `catalog`: one section per domain, one row per setting.
 pub fn settings_manual(catalog: &SettingsCatalog) -> String {
     let Ok(document) = serde_json::from_slice::<Value>(&catalog.schema().full) else {

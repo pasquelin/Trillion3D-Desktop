@@ -19,32 +19,6 @@ use t3dd_collections::NameId;
 
 use crate::model::handles::{AccelId, BufferId, PipelineId, TextureId};
 
-/// Writes, for a closed choice a tape holds by its rank, `word`, its word, and with `read`,
-/// `of_word`, the choice a word says (`None` for a word no choice has): the one writing of the
-/// passage between the table of a choice and a word of a tape. Every rank fits a word: the table
-/// holds at most `t3dd_base::CHOICE_RANKS` choices, checked by the compiler.
-macro_rules! tape_word {
-    ($vis:vis $ty:ident) => {
-        impl $ty {
-            /// Its word in a tape: its rank, which a word holds whole.
-            $vis const fn word(self) -> u32 {
-                self.rank() as u32
-            }
-        }
-    };
-    ($vis:vis $ty:ident, read $($read_vis:tt)*) => {
-        $crate::tape::format::tape_word!($vis $ty);
-
-        impl $ty {
-            /// The choice the word `word` says; `None` for a word no choice has.
-            $($read_vis)* fn of_word(word: u32) -> Option<Self> {
-                usize::try_from(word).ok().and_then(Self::from_rank)
-            }
-        }
-    };
-}
-pub(crate) use tape_word;
-
 /// Fixed (format): where the count of the words of a command starts in its header word.
 pub(crate) const LENGTH_SHIFT: u32 = 16;
 /// Fixed (format): the code of operation in a header word.
@@ -65,8 +39,8 @@ pub const EXTENT_AXES: usize = t3dd_math::PAIR_PARTS;
 pub const CHANNELS: usize = 4;
 /// Fixed (format): the fields of a place in a texture after its handle: level, layer, x, y.
 pub const PLACE_FIELDS: usize = 4;
-/// Fixed (format): the axes of a count of groups.
-pub const GROUP_AXES: usize = 3;
+/// The axes of a count of groups, written once with the boundaries (`t3dd_gpu_words`).
+pub use t3dd_gpu_words::GROUP_AXES;
 /// Fixed (format): a fill starts and ends on a word of four bytes, the word it repeats, on every
 /// realization (Metal asks it under macOS: `docs/design/gpu.md` amendment 10 line 206).
 pub const FILL_ALIGN: u64 = 4;
@@ -163,9 +137,7 @@ t3dd_base::define_choice_table!(pub(crate) Opcode {
     EndTiming,
     ReadBack,
     Accesses
-} read);
-
-tape_word!(Opcode, read);
+} read word);
 
 impl Opcode {
     /// The name of the code, as a report says which command was skipped.
@@ -203,7 +175,7 @@ pub(crate) const fn header(opcode: Opcode, words: u32) -> u32 {
 /// The code and the count of the words that follow, read from a header word; `None` for a
 /// code the format does not have.
 pub(crate) fn read_header(word: u32) -> Option<(Opcode, u32)> {
-    Some((Opcode::of_word(word & OPCODE_MASK)?, word >> LENGTH_SHIFT))
+    Some((Opcode::from_word(word & OPCODE_MASK)?, word >> LENGTH_SHIFT))
 }
 
 /// The kinds of object a handle word names.
@@ -228,9 +200,7 @@ t3dd_base::define_choice_table!(pub(crate) HandleKind {
     Pipeline,
     Accel,
     Upload
-} read);
-
-tape_word!(HandleKind, read);
+} read word);
 
 /// A handle as a tape holds it: its kind, its index and its generation, in two words.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -274,7 +244,7 @@ impl HandleWord {
     /// The handle the two words `first` and `second` hold; `None` for a kind the format does
     /// not have.
     pub(crate) fn read(first: u32, second: u32) -> Option<Self> {
-        let kind = HandleKind::of_word(first >> KIND_SHIFT)?;
+        let kind = HandleKind::from_word(first >> KIND_SHIFT)?;
         Some(Self {
             kind,
             index: first & INDEX_MASK,
@@ -453,9 +423,7 @@ t3dd_base::define_choice_table!(pub(crate) CopyKind {
     BufferToTexture,
     TextureToBuffer,
     TextureToTexture
-} read);
-
-tape_word!(pub(crate) CopyKind, read pub);
+} read word pub);
 
 /// The kinds of the source of a read back, as their word, their rank, says them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -466,9 +434,7 @@ pub enum ReadKind {
     Texture,
 }
 
-t3dd_base::define_choice_table!(pub(crate) ReadKind { Buffer, Texture } read);
-
-tape_word!(pub(crate) ReadKind, read pub);
+t3dd_base::define_choice_table!(pub(crate) ReadKind { Buffer, Texture } read word pub);
 
 /// What a render pass does with an attachment at its start.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -494,9 +460,7 @@ t3dd_base::define_choice_table!(pub(crate) LoadKind {
     Load,
     Clear,
     DontCare
-} read);
-
-tape_word!(LoadKind, read);
+} read word);
 
 /// What a render pass does with an attachment at its end.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -612,9 +576,7 @@ enum StoreKind {
     DontCare,
 }
 
-t3dd_base::define_choice_table!(pub(crate) StoreKind { Store, DontCare });
-
-tape_word!(StoreKind);
+t3dd_base::define_choice_table!(pub(crate) StoreKind { Store, DontCare } word);
 
 /// Where the words of a command are written: the recorder, which writes them into its
 /// chunks, or a test.
@@ -799,7 +761,7 @@ impl<'w> CommandWords<'w> {
     /// The next attachment: its place, its load action and whether it is stored.
     pub fn attachment(&mut self) -> Option<((HandleWord, [u32; PLACE_FIELDS]), LoadAction, bool)> {
         let region = self.region();
-        let kind = LoadKind::of_word(self.word());
+        let kind = LoadKind::from_word(self.word());
         let colour: [f32; CHANNELS] = core::array::from_fn(|_| f32::from_bits(self.word()));
         let load = match kind? {
             LoadKind::Load => LoadAction::Load,

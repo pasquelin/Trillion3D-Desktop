@@ -31,10 +31,10 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::RawHandle;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::ServiceWaker;
 
 use crate::bounds::{RUN_DEADLINE_MOST, RUNS_IN_FLIGHT_LEAST, RUNS_IN_FLIGHT_MOST};
-use crate::locked;
 
 #[cfg(all(test, unix))]
 pub(crate) use unix::Deadlines;
@@ -391,7 +391,7 @@ impl Table {
 impl Shared {
     /// Ends the launch `run` with `end`, and wakes the caller.
     pub(crate) fn end_now(&self, run: ToolRunId, end: ToolRunEnd) {
-        locked(&self.table).end(run, end);
+        self.table.locked().end(run, end);
         self.wake.wake();
     }
 }
@@ -432,7 +432,11 @@ impl ToolRuns {
     ///
     /// `Busy` when the launches in flight reach the capacity.
     pub fn start(&self, launch: ToolLaunch) -> Result<ToolRunId, ToolRunRefused> {
-        let run = locked(&self.shared.table).reserve(self.shared.max_in_flight)?;
+        let run = self
+            .shared
+            .table
+            .locked()
+            .reserve(self.shared.max_in_flight)?;
         if LAUNCHES_NO_PROGRAM {
             self.shared.end_now(
                 run,
@@ -468,13 +472,13 @@ impl ToolRuns {
 
     /// Hands the ends not taken yet into `into`, at a service point after a wake.
     pub fn take_ended(&self, into: &mut Vec<(ToolRunId, ToolRunEnd)>) {
-        into.append(&mut locked(&self.shared.table).ended);
+        into.append(&mut self.shared.table.locked().ended);
     }
 }
 
 impl Drop for ToolRuns {
     fn drop(&mut self) {
-        locked(&self.shared.table).closing = true;
+        self.shared.table.locked().closing = true;
         self.backend.close(&self.shared);
     }
 }

@@ -15,6 +15,9 @@ use t3dd_journal::rules::{
 };
 use t3dd_journal::settings as journal;
 use t3dd_journal::{JournalLevel, JournalSettingsValues};
+use t3dd_module::depot::{
+    DEFAULT_LOADING_DEPOT_SLOTS, LOADING_DEPOT_SLOTS_LEAST, LOADING_DEPOT_SLOTS_MOST,
+};
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::{CPU_AVAILABLE_TOTAL, MEMORY_ALLOWED_BYTES};
 use t3dd_settings::{
@@ -46,6 +49,23 @@ pub const DEFAULT_MODULE_HISTORY_RECORDS: u32 = 1024;
 pub const MODULE_HISTORY_LOWEST: u32 = 64;
 /// Setting bound (module.history_records): 2²⁰ records.
 pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
+/// Setting default (module.background_per_module): a module holds few works at once — one
+/// compilation of a shape per output, one building per batch of meshes, one preparation per group
+/// of pipelines —; 16 cover four screens with four works each.
+pub const DEFAULT_BACKGROUND_PER_MODULE: u32 = 16;
+/// Setting bound (module.background_per_module): one work at a time.
+pub const BACKGROUND_PER_MODULE_LOWEST: u32 = 1;
+/// Setting bound (module.background_per_module): past it, a module gathers its pieces in one work
+/// in steps; the common reserve `task.job_slots` bounds the whole.
+pub const BACKGROUND_PER_MODULE_HIGHEST: u32 = 1024;
+/// Setting default (engine.loading.warn_after_ms): a window of loading is said late past half a
+/// minute; a starting point, measured by `bench/pipelines-chargement`, which publishes the time of
+/// the gate when cold.
+pub const DEFAULT_LOADING_WARN_AFTER_MS: u32 = 30_000;
+/// Setting bound (engine.loading.warn_after_ms): a tenth of a second.
+pub const LOADING_WARN_AFTER_MS_LOWEST: u32 = 100;
+/// Setting bound (engine.loading.warn_after_ms): an hour.
+pub const LOADING_WARN_AFTER_MS_HIGHEST: u32 = 3_600_000;
 /// Setting default (engine.module_prepare_warn_ms): a wait longer than what a person takes as
 /// at once deserves to be explained; a threshold of warning, not a budget.
 pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
@@ -394,6 +414,27 @@ pub struct ModuleSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the history of the modules is made when the host starts"))]
     pub history_records: u32,
+
+    /// The works of the background a module holds at once, posted and not taken back yet: past
+    /// it, a post is refused `module.background_busy`.
+    #[reflect(range(BACKGROUND_PER_MODULE_LOWEST..=BACKGROUND_PER_MODULE_HIGHEST),
+              unit = "count(works)")]
+    #[setting(default = DEFAULT_BACKGROUND_PER_MODULE, machine = none,
+              origin = "reasoning: a module holds few works at once, one compilation of a shape per output, one building per batch of meshes, one preparation per group of pipelines; 16 cover four screens with four works each, and a module gathers more pieces in one work in steps",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the shelves of the works of the background are made with the host"))]
+    pub background_per_module: u32,
+
+    /// The places of a depot of loading (`docs/design/core.md` amendment 90 point 3): the values
+    /// posted its taker has not taken yet; past it, a post is given back to its poster, which
+    /// posts it again. The registry takes a new value at once, but a depot reads it only at the
+    /// installation of its taker: a depot keeps its places until its taker is switched on, or
+    /// started, again; a host that is not lent the registry then gives the default.
+    #[reflect(range(LOADING_DEPOT_SLOTS_LEAST..=LOADING_DEPOT_SLOTS_MOST), unit = "count(values)")]
+    #[setting(default = DEFAULT_LOADING_DEPOT_SLOTS, machine = none,
+              origin = "reasoning: one shape compiled per output and per variant kept, a few tens per loading, with a margin of ten",
+              sources = "project, session", writer = author)]
+    pub loading_depot_slots: u32,
 }
 
 /// The settings `engine.*`: the project, the role, the warning of a slow preparation, the delay
@@ -445,6 +486,23 @@ pub struct EngineSettings {
               sources = "project, session", writer = author,
               takes_effect = reload(host, reason = "the thread of the conductor is made when the host starts"))]
     pub conductor_stack_bytes: u64,
+}
+
+/// The settings `engine.loading.*`: the window of loading (`docs/design/core.md` amendment 90).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "engine.loading_settings", version = 1, default)]
+#[settings(domain = "engine.loading", group = none)]
+pub struct LoadingSettings {
+    /// The time past which a window of loading still open is said late, once, in the journal and
+    /// by `engine.loading_opened`, naming the modules that hold it. The window never closes for
+    /// it. The registry takes a new value at once, but the facade reads it only when a window
+    /// opens, at a lot that lends it the registry: a window open keeps the delay it opened with,
+    /// and a window opened at a lot without the registry keeps the last delay read.
+    #[reflect(range(LOADING_WARN_AFTER_MS_LOWEST..=LOADING_WARN_AFTER_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_LOADING_WARN_AFTER_MS, machine = none,
+              origin = "to_measure: bench/pipelines-chargement",
+              sources = "project, session", writer = author)]
+    pub warn_after_ms: u32,
 }
 
 /// The settings `engine.service_only.*`: the loop of a host without a track.
@@ -514,6 +572,7 @@ pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
     IdSettings::DECL,
     ModuleSettings::DECL,
     EngineSettings::DECL,
+    LoadingSettings::DECL,
     ServiceOnlySettings::DECL,
     StopSettings::DECL,
 ];
@@ -626,11 +685,25 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
 t3dd_base::named_below! {
     NameSettings::MAX_BYTES_NAME => t3dd_collections::settings::names::NAME_MAX_BYTES,
     JournalSettings::RINGS_MAX_BYTES_NAME => journal::names::JOURNAL_RINGS_MAX_BYTES,
+    ModuleSettings::BACKGROUND_PER_MODULE_NAME => t3dd_module::background::names::BACKGROUND_PER_MODULE,
+    ModuleSettings::LOADING_DEPOT_SLOTS_NAME => t3dd_module::loading::names::LOADING_DEPOT_SLOTS,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The hosts of the tests of the modules hold as many works of the background per module as
+    /// the facade declares by default (`module.background_per_module`): their copy of the default
+    /// never drifts from it.
+    #[test]
+    fn the_hosts_of_the_tests_hold_the_declared_background_per_module() {
+        let tests = t3dd_module::test_support::host_values(1).background_per_module;
+        assert_eq!(
+            u32::try_from(tests.get()).ok(),
+            Some(DEFAULT_BACKGROUND_PER_MODULE)
+        );
+    }
 
     /// The level of `journal.level.<name>` in a registry of a host of `profile` whose channels
     /// are those of the foundation and `modules`.

@@ -193,7 +193,7 @@ impl ExclusiveTask for BoundaryNode {
         }
         // The settings of the publication of this step, read again only when the copies moved.
         if let Some(publication) = &self.publication {
-            publication.follow(&lot.world, lot.plan.ticks)?;
+            publication.follow(&lot.world, lot.plan.ticks, lot.slot.is_some())?;
         }
         // The version of the world at this boundary, after step 1c: what the families compare
         // their copies at.

@@ -61,13 +61,5 @@ pub use transport::{
     CallSettings, ChildTransport, LaunchDescription, LaunchSource, provider_declaration,
 };
 
-/// Locks `mutex`; a lock a fallen thread left is taken all the same: what each lock of the crate
-/// holds stays whole between two of its steps.
-#[cfg(any(feature = "provider", feature = "runs"))]
-pub(crate) fn locked<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 #[cfg(unix)]
 pub use wait::wait_for_end_unreaped;

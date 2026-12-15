@@ -20,9 +20,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use t3dd_base::Fnv;
 use t3dd_base::Nanos;
 use t3dd_collections::intern;
-use t3dd_reflect::shape::Fnv;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{

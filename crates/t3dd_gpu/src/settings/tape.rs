@@ -105,11 +105,9 @@ pub(crate) const PER_QUEUE_HIGHEST: u32 = 1_048_576;
 /// Setting bound (gpu.push_data_bytes): `standard:` the least push constants Vulkan
 /// guarantees.
 pub(crate) const PUSH_DATA_LOWEST: u64 = 128;
-/// Setting bound (gpu.push_data_bytes): `standard:` the largest root signature of Direct3D 12
-/// (64 words of 32 bits), which a larger block could not hold in root constants. Public: the
-/// boundary of Metal bounds every block of push data by it, held equal at compile time
-/// (`t3dd_gpu_metal`, `bridge_codes.rs`).
-pub const PUSH_DATA_HIGHEST: u64 = 256;
+/// The upper bound of `gpu.push_data_bytes`, written once with the boundaries
+/// (`t3dd_gpu_words`).
+pub use t3dd_gpu_words::PUSH_DATA_HIGHEST;
 
 /// Setting bound (gpu.tape.reservoir_memory_permille): `reasoning:` a thousandth of the memory
 /// allowed.
@@ -1491,13 +1489,13 @@ mod tests {
         service: u64,
         participants: u64,
     ) -> t3dd_settings::SettingsRegistry {
-        use t3dd_base::{HostKind, HostProfile, ModuleName};
+        use t3dd_base::{HostKind, HostProfile};
         use t3dd_settings::{CommandLineSetting, EntryValue, SettingsBuilder};
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         t3dd_tasks::declare_sets(&mut builder).unwrap_or_else(|error| panic!("{error}"));
         for set in [GpuFlightSettings::DECL, GpuPoolSettings::DECL] {
             builder
-                .add_set(ModuleName("gpu"), set)
+                .add_set(crate::MODULE_NAME, set)
                 .unwrap_or_else(|error| panic!("{error}"));
         }
         let given = [

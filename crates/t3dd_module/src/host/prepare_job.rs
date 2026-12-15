@@ -18,9 +18,10 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::thread::Thread;
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_command::JobStep;
@@ -103,21 +104,17 @@ impl Drop for Outcomes {
     /// the host ended.
     fn drop(&mut self) {
         while let Some(outcome) = self.results.pop() {
-            drop_caught(&self.board.counts, self.name_at(outcome.place), outcome);
+            drop_caught(
+                &self.board.counts,
+                self.board.name_at(outcome.place),
+                outcome,
+            );
         }
         self.drop_kept();
     }
 }
 
 impl Outcomes {
-    /// The name of the module at `place`; empty for a place no module holds.
-    fn name_at(&self, place: usize) -> ModuleName {
-        self.board
-            .entries
-            .get(place)
-            .map_or(ModuleName(""), |entry| entry.name)
-    }
-
     /// Empties the cell of the value each module kept for the host, in the reverse order of the
     /// sort, as the outcomes drop: a value a preparation handed after the end of the host.
     fn drop_kept(&self) {
@@ -133,12 +130,8 @@ impl Outcomes {
         let Some(shelf) = self.shelves.get(place) else {
             return;
         };
-        let kept = shelf
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        drop_caught(&self.board.counts, self.name_at(place), kept);
+        let kept = shelf.kept.locked().take();
+        drop_caught(&self.board.counts, self.board.name_at(place), kept);
     }
 
     /// Gives `outcome` of the module `name`, then wakes whoever waits: the board, always, and

@@ -17,7 +17,7 @@ use objc2_metal::{
 
 use crate::BridgeError;
 use crate::argument_table::{Binding, pose};
-use crate::cut::PassStages;
+use crate::cut::PassKinds;
 use crate::device::BridgeDevice;
 use crate::draw::{
     ComputeWork, OpenWork, PosedCompute, indirect_arguments, on_either_encoder, push_fits,
@@ -25,13 +25,11 @@ use crate::draw::{
 use crate::encode::{NativeBatch, Parts, as_buffer};
 use crate::memory::NativeObject;
 use crate::table::NativeSlot;
+use t3dd_gpu_words::GROUP_AXES;
 
-/// Fixed (format): the bytes of the arguments of one indirect dispatch, three words of 32 bits (the
-/// groups along each axis; `MTLDispatchThreadgroupsIndirectArguments`).
-pub const DISPATCH_ARGUMENTS_BYTES: u64 = 3 * 4;
-
-/// Fixed (structure): the axes of a group of threads and of a grid of groups.
-pub const GROUP_AXES: usize = 3;
+/// The bytes of the arguments of one indirect dispatch: a word of 32 bits for the groups along
+/// each axis (`MTLDispatchThreadgroupsIndirectArguments`).
+pub const DISPATCH_ARGUMENTS_BYTES: u64 = (GROUP_AXES * size_of::<u32>()) as u64;
 
 /// The pass of compute open in a batch.
 #[derive(Debug)]
@@ -71,12 +69,12 @@ pub(crate) fn metal3_bind(
 /// The cut that holds back the dispatches, if one waits, written in the open pass of compute of
 /// `native`.
 fn write_dispatch_cut(native: &mut crate::encode::BatchNative) {
-    if let Some(cut) = native.take_cut(PassStages::COMPUTE) {
+    if let Some(cut) = native.take_cut(PassKinds::COMPUTE) {
         let written = match (&native.compute, &native.parts) {
             (Some(ComputeEncoder::Metal4(encoder)), _) => crate::cut::metal4_barriers_in_pass(
                 ProtocolObject::from_ref(&**encoder),
                 cut,
-                PassStages::COMPUTE,
+                PassKinds::COMPUTE,
             ),
             (Some(ComputeEncoder::Metal3(encoder)), Parts::Metal3 { fence, .. }) => {
                 crate::cut::metal3_compute_cut_in_pass(encoder, fence)
@@ -120,7 +118,7 @@ impl NativeBatch {
         }
         native.end_pass();
         let bindings = device.bind_table().pass_bindings();
-        let made = native.open_encoder(PassStages::COMPUTE, |parts, cut| match parts {
+        let made = native.open_encoder(PassKinds::COMPUTE, |parts, cut| match parts {
             Parts::Metal4 { buffer, tables, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                 for (binding, _, address) in bindings {
@@ -147,7 +145,7 @@ impl NativeBatch {
         native.declared.pass_opened();
         native.work = OpenWork::Compute(ComputeWork {
             pipeline: None,
-            push: crate::pipeline::PUSH_DATA_MOST_BYTES,
+            push: t3dd_gpu_words::PUSH_DATA_HIGHEST_U32,
         });
         Ok(())
     }

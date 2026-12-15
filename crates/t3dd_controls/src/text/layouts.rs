@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use parley::Layout;
-use t3dd_reflect::shape::Fnv;
+use t3dd_base::Fnv;
 
 /// A line laid out.
 pub(super) struct Shaped {

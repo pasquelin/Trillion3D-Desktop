@@ -10,8 +10,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
+use t3dd_base::sync::MutexThroughPoison;
+
 use super::{GoneOnExit, LineReader, SharedStream, read_again_on_interrupt};
-use crate::locked;
 use crate::transport::Stop;
 
 /// The way the thread of the transport says a pipe is in the case.
@@ -59,7 +60,7 @@ pub(crate) fn spawn_reader(
 
 /// The loop of the reading thread: a pipe taken from the case at each word, read to its end.
 fn read_until_closed(hearing: Receiver<()>, stream: &SharedStream, stops: &Sender<Stop>) {
-    let line_bytes = locked(stream).line_bytes;
+    let line_bytes = stream.locked().line_bytes;
     let mut lines = LineReader::new(line_bytes);
     while hearing.recv().is_ok() {
         #[cfg(test)]
@@ -67,7 +68,7 @@ fn read_until_closed(hearing: Receiver<()>, stream: &SharedStream, stops: &Sende
             return;
         }
         let pipe = {
-            let mut case = locked(stream);
+            let mut case = stream.locked();
             lines.fit(case.line_bytes);
             case.pipe.take()
         };
@@ -75,7 +76,7 @@ fn read_until_closed(hearing: Receiver<()>, stream: &SharedStream, stops: &Sende
             loop {
                 let read = read_again_on_interrupt(&mut pipe, lines.room());
                 #[cfg(test)]
-                if let Some(probe) = &locked(stream).probe {
+                if let Some(probe) = &stream.locked().probe {
                     probe.reader_round();
                 }
                 match read {

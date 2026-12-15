@@ -49,11 +49,12 @@ use core::ops::Range;
 use core::sync::atomic::AtomicU8;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::{BoundedQueue, RankStock};
 use t3dd_math::half::to_half;
 
@@ -463,7 +464,7 @@ pub(super) struct PresentReach {
 impl PresentReach {
     /// The background reservoir, locked.
     fn book(&self) -> MutexGuard<'_, ReserveBook> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+        self.book.locked()
     }
 
     /// Adds `reserves` to the background reservoir of the main queue: off the image, its queue
@@ -536,8 +537,7 @@ impl PresentReach {
             .ok_or(GpuError::OutOfBounds {
                 what: "a batch case",
             })?
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+            .locked();
         if !held.filled || held.generation != generation {
             return Err(GpuError::StaleHandle { object: "batch" });
         }
@@ -688,7 +688,7 @@ fn read_rows(words: &mut CommandWords<'_>) -> Option<Rows> {
 
 /// Reads a copy of texels and its extent.
 fn read_texel_copy(words: &mut CommandWords<'_>) -> Option<(TexelCopy, [u32; EXTENT_AXES])> {
-    let copy = match CopyKind::of_word(words.word())? {
+    let copy = match CopyKind::from_word(words.word())? {
         CopyKind::BufferToTexture => {
             let rows = read_rows(words);
             TexelCopy::BufferToTexture(rows?, read_place(words)?)
@@ -1039,7 +1039,7 @@ impl ReferenceExecution {
         }
         // Off the image: a release passes through the service point, and freeing is no
         // allocation.
-        let mut content = cell.content.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut content = cell.content.locked();
         if content.generation == slot.generation() {
             content.bytes = Vec::new();
         } else {
@@ -1092,12 +1092,7 @@ impl ReferenceExecution {
 
     /// The case `case` of a kept form, locked.
     fn kept_case(&self, case: u32) -> Option<MutexGuard<'_, KeptCase>> {
-        Some(
-            self.kept
-                .get(widen(case))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        Some(self.kept.get(widen(case))?.locked())
     }
 
     /// The case of the kept form `slot`, locked, when its rank is one of a kept form.
@@ -1194,7 +1189,7 @@ impl ReferenceExecution {
 
     /// The background reservoir of the main queue, locked.
     fn book(&self) -> MutexGuard<'_, ReserveBook> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
+        self.book.locked()
     }
 
     /// Takes out the present the batch case `case` carries.
@@ -1207,17 +1202,12 @@ impl ReferenceExecution {
         let cell = self.contents.get(widen(rank))?;
         // Relaxed: read by the release of its occupant, which the card passed.
         cell.used.store(true, Ordering::Relaxed);
-        Some(cell.content.lock().unwrap_or_else(PoisonError::into_inner))
+        Some(cell.content.locked())
     }
 
     /// The case `case`, locked.
     fn case(&self, case: u32) -> Option<MutexGuard<'_, BatchCase>> {
-        Some(
-            self.cases
-                .get(widen(case))?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        Some(self.cases.get(widen(case))?.locked())
     }
 
     /// The free cases of `kind` on `queue`, for the part `part` of an image.
@@ -1385,7 +1375,7 @@ fn read_shape(shapes: &[ShapeCell], rank: u32, generation: u32) -> Option<Shape>
         mips: cell.mips.load(Ordering::Relaxed),
         layers: cell.layers.load(Ordering::Relaxed),
         samples: cell.samples.load(Ordering::Relaxed),
-        format: TextureFormat::of_word(format)?,
+        format: TextureFormat::from_word(format)?,
     };
     // Acquire: a creation that cleared the generation before rewriting these words is seen
     // by the reading below.
@@ -1506,11 +1496,7 @@ impl ReferenceDevice {
     /// their order; `None` before any.
     #[cfg(test)]
     pub(crate) fn last_copy_steps(&self) -> Option<[CopyStep; COPY_STEPS]> {
-        *self
-            .execution
-            .last_copy
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        *self.execution.last_copy.locked()
     }
 
     /// For the tests: where the case `slot` of the ring `ring` starts in its native object.
@@ -2034,7 +2020,7 @@ impl ReferenceDevice {
     ) -> Result<(), SkippedCommand> {
         let ring = ReadRingId::new(words.word(), words.word());
         let slot = words.word();
-        let kind = ReadKind::of_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
+        let kind = ReadKind::from_word(words.word()).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
         let (source, bytes) = match kind {
             ReadKind::Buffer => {
                 let range = words.range().ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
@@ -2049,7 +2035,7 @@ impl ReferenceDevice {
             ReadKind::Texture => {
                 let place = read_place(&mut words).ok_or(SKIPPED_OUTSIDE_ITS_RESOURCE)?;
                 let extent = [words.word(), words.word()];
-                let declared = TextureFormat::of_word(words.word());
+                let declared = TextureFormat::from_word(words.word());
                 let row_bytes = words.wide();
                 let (native, shape) = self.native_place(handles, place, extent)?;
                 copy_usages(Some(&shape), None)?;
@@ -2114,7 +2100,7 @@ impl ReferenceDevice {
         let _generation = words.word();
         let slot = words.word();
         let ring = self.readback.ring(rank)?;
-        match ReadKind::of_word(words.word())? {
+        match ReadKind::from_word(words.word())? {
             ReadKind::Buffer => {
                 let (from, offset, bytes) = words.range()?;
                 self.copy_out(from, &ring, slot, |_| core::iter::once((offset, 0, bytes)))
@@ -2617,10 +2603,7 @@ impl SubmitBackend for ReferenceDevice {
                 if let Some(present) = present {
                     #[cfg(test)]
                     {
-                        *execution
-                            .last_copy
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner) = Some(present.steps());
+                        *execution.last_copy.locked() = Some(present.steps());
                     }
                     self.run_present(&present);
                 }

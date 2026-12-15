@@ -17,12 +17,12 @@ use std::path::PathBuf;
 
 use crate::BridgeError;
 use crate::access::{
-    AccessBits, AccessCheck, AccessEntry, CutEntry, LastAccess, LogicalQueue, PassEntry, StageBits,
+    AccessCheck, AccessEntry, AccessMask, CutEntry, LastAccess, PassEntry, QueueRole, StageMask,
     SubmitEntry,
 };
 use crate::common::{options, paths};
 use crate::compute::DISPATCH_ARGUMENTS_BYTES;
-use crate::cut::{Cut, PassStages};
+use crate::cut::{Cut, PassKinds};
 use crate::depth_stencil::{CompareOp, DepthStencilDesc};
 use crate::device::{BridgeDevice, OpenOptions, open};
 use crate::draw::{
@@ -77,15 +77,15 @@ const TRIANGLE_TEXEL: [u8; 4] = [64, 128, 191, 255];
 const NEAR_TEXEL: [u8; 4] = [255, 0, 0, 255];
 const FAR_TEXEL: [u8; 4] = [0, 255, 0, 255];
 
-/// The bits of stages and of accesses the declared accesses of these tests name: any values do,
-/// the boundary compares them only.
-const STAGE_COMPUTE: StageBits = StageBits(1);
-const STAGE_INDIRECT: StageBits = StageBits(1 << 1);
-const ACCESS_WRITE: AccessBits = AccessBits(1);
-const ACCESS_INDIRECT: AccessBits = AccessBits(1 << 1);
+/// The stages and the accesses the declared accesses of these tests name, the words of the layer
+/// (the boundary compares them only).
+const STAGE_COMPUTE: StageMask = StageMask::COMPUTE;
+const STAGE_INDIRECT: StageMask = StageMask::INDIRECT;
+const ACCESS_WRITE: AccessMask = AccessMask::SHADER_WRITE;
+const ACCESS_INDIRECT: AccessMask = AccessMask::INDIRECT_READ;
 
 /// The one logical queue of these tests.
-const MAIN: LogicalQueue = LogicalQueue(0);
+const MAIN: QueueRole = QueueRole::Main;
 
 /// The thousandths of the budget the check of these tests reserves.
 const PERMILLE: u16 = 10;
@@ -195,7 +195,7 @@ impl DrawStage {
         device
             .reserve_access_check(AccessCheck::On {
                 memory_permille: PERMILLE,
-                queues: [device.queue(0).must(); crate::access::LOGICAL_QUEUES],
+                queues: [device.queue(0).must(); QueueRole::COUNT],
             })
             .must();
         let shaders = Shaders::read(device)?;
@@ -632,14 +632,14 @@ fn artifact_needing_what_the_device_lacks_is_refused() {
         };
         assert_eq!(artifact, 0);
         assert_eq!(
-            missing.names().collect::<Vec<_>>(),
-            ["dxr"],
+            missing.paths().collect::<Vec<_>>(),
+            [t3dd_gpu_words::PathId::DXR],
             "{:?}",
             stage.api
         );
         assert_eq!(
             BridgeError::ArtifactNeedsUnsupported { artifact, missing }.code(),
-            "gpu.artifact_needs_unsupported"
+            t3dd_gpu_words::codes::ARTIFACT_NEEDS_UNSUPPORTED.as_str()
         );
     }
 }
@@ -737,8 +737,8 @@ fn indirect_draw_reads_what_the_gpu_wrote() {
             .cut(
                 stage.device(),
                 &Cut {
-                    before: PassStages::COMPUTE,
-                    after: PassStages::RENDER,
+                    before: PassKinds::COMPUTE,
+                    after: PassKinds::RENDER,
                 },
             )
             .must();
@@ -918,8 +918,8 @@ fn indirect_dispatch_runs_the_groups_it_reads() {
             )
             .must();
         let copy_to_compute = Cut {
-            before: PassStages::COPY,
-            after: PassStages::COMPUTE,
+            before: PassKinds::COPY,
+            after: PassKinds::COMPUTE,
         };
         batch.cut(device, &copy_to_compute).must();
         batch.begin_compute(device).must();
@@ -930,8 +930,8 @@ fn indirect_dispatch_runs_the_groups_it_reads() {
             .must();
         batch.dispatch([1, 1, 1]).must();
         let compute_to_compute = Cut {
-            before: PassStages::COMPUTE,
-            after: PassStages::COMPUTE,
+            before: PassKinds::COMPUTE,
+            after: PassKinds::COMPUTE,
         };
         batch.cut(device, &compute_to_compute).must();
         batch.set_compute_pipeline(device, marker).must();
@@ -983,8 +983,8 @@ fn compute_cut_orders_every_pass_before_it() {
             )
             .must();
         let copy_to_compute = Cut {
-            before: PassStages::COPY,
-            after: PassStages::COMPUTE,
+            before: PassKinds::COPY,
+            after: PassKinds::COMPUTE,
         };
         batch.cut(device, &copy_to_compute).must();
         batch.begin_compute(device).must();
@@ -995,8 +995,8 @@ fn compute_cut_orders_every_pass_before_it() {
             .must();
         batch.dispatch([1, 1, 1]).must();
         let compute_to_compute = Cut {
-            before: PassStages::COMPUTE,
-            after: PassStages::COMPUTE,
+            before: PassKinds::COMPUTE,
+            after: PassKinds::COMPUTE,
         };
         batch.cut(device, &compute_to_compute).must();
         let second = stage.words([5, 6, 7, 8], 0);
@@ -1025,7 +1025,7 @@ fn compute_cut_orders_every_pass_before_it() {
 }
 
 /// `push_data_past_its_block_is_refused` (P19, P45; A1 and B2 of the review, 4 and 17 of the second
-/// round): a pipeline whose block of push data passes `PUSH_DATA_MOST_BYTES` is refused at its
+/// round): a pipeline whose block of push data passes `PUSH_DATA_HIGHEST` is refused at its
 /// making (`gpu.invalid_description`); one whose block passes the neutral buffer of the device, of
 /// 64 bytes here, is made, and drawn without a block bound, the pass binding its own block of zeros
 /// (fault seen failing: the neutral buffer bound in its place, the pipeline refused); a block bound
@@ -1039,7 +1039,7 @@ fn compute_cut_orders_every_pass_before_it() {
 #[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
 fn push_data_past_its_block_is_refused() {
     for mut stage in stages() {
-        let past = crate::pipeline::PUSH_DATA_MOST_BYTES + 4;
+        let past = t3dd_gpu_words::PUSH_DATA_HIGHEST_U32 + 4;
         let made = stage.try_render_pipeline(&stage.shaders.triangle, "triangle", None, past);
         assert_eq!(
             made.err(),
@@ -1573,8 +1573,8 @@ fn draw_outside_a_render_pass_is_refused() {
         batch.set_render_pipeline(device, triangle, None).must();
         assert_eq!(batch.dispatch([1, 1, 1]), refused, "{:?}", stage.api);
         let cut = Cut {
-            before: PassStages::RENDER,
-            after: PassStages::RENDER,
+            before: PassKinds::RENDER,
+            after: PassKinds::RENDER,
         };
         assert_eq!(batch.cut(device, &cut), refused, "{:?}", stage.api);
         batch.end_render();

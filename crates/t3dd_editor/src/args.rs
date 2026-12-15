@@ -810,7 +810,7 @@ fn on_off(name: &str, value: Option<OsString>) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use t3dd_reflect::shape::Fnv;
+    use t3dd_base::Fnv;
 
     #[test]
     fn the_help_joined_from_the_declarations_is_the_help_written_before() {

@@ -45,7 +45,8 @@ use crate::settings::TestShadersSettings;
 
 /// Fixed (structure): the folder of the key of development, under the folder of data of the
 /// person (docs/design/workspace.md, amendment 49, point 3).
-const KEY_FOLDER: &str = "t3dd/dev-shader-key";
+const KEY_FOLDER: &str =
+    t3dd_base::joined_text!(t3dd_user_folders::ENGINE_USER_FOLDER, "/dev-shader-key");
 
 /// Fixed (structure): the file of the seed of the key, in [`KEY_FOLDER`].
 const SEED_FILE: &str = "seed";
@@ -398,11 +399,19 @@ fn make_key_folder(folder: &Path) -> Result<()> {
     }
 }
 
-/// The start of the name of what is made beside `path`, marked by `suffix`: the one writing of
-/// that name, which [`beside`] draws and [`sweep_fresh_seeds`] looks for.
+/// The name of `path` marked by `suffix`, `<name>.<suffix>`: the one writing of a name made
+/// beside a path, its lock and what is drawn beside it.
+fn marked_name(path: &Path, suffix: &str) -> OsString {
+    let mut name = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
+    name.push(format!(".{suffix}"));
+    name
+}
+
+/// The start of the name of what is made beside `path`, marked by `suffix`, which [`beside`]
+/// draws and [`sweep_fresh_seeds`] looks for.
 fn beside_prefix(path: &Path, suffix: &str) -> OsString {
-    let mut prefix = path.file_name().unwrap_or(OsStr::new(suffix)).to_owned();
-    prefix.push(format!(".{suffix}-"));
+    let mut prefix = marked_name(path, suffix);
+    prefix.push("-");
     prefix
 }
 
@@ -885,18 +894,18 @@ fn sweep_beside_package(folder: &Path) {
     }
 }
 
+/// The file of the lock of the package `folder`, beside it: `<package>.lock`.
+fn lock_path(folder: &Path) -> PathBuf {
+    folder.with_file_name(marked_name(folder, LOCK_SUFFIX))
+}
+
 /// The lock of the package `folder`, held until the file it gives back goes: a file beside it,
 /// `<package>.lock`, locked whole by the system, so that two seals never read, sweep, make or put
 /// the package in place at once. The second waits, then finds the package the first made.
 fn lock_package(folder: &Path) -> Result<fs::File> {
     let parent = folder.parent().unwrap_or(folder);
     fs::create_dir_all(parent).map_err(Error::io("create directory", parent))?;
-    let mut name = folder
-        .file_name()
-        .unwrap_or(OsStr::new(LOCK_SUFFIX))
-        .to_owned();
-    name.push(format!(".{LOCK_SUFFIX}"));
-    let path = folder.with_file_name(name);
+    let path = lock_path(folder);
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -1062,13 +1071,16 @@ mod tests {
             .collect()
     }
 
+    /// The folder of the package the settings of a test name, under the build directory.
+    const PACKAGE_FOLDER: &str = "test-shaders";
+
     /// The settings of a test: the sources of `sources`, `slangc` the compiler named (empty:
-    /// none), the package in `test-shaders`.
+    /// none), the package in [`PACKAGE_FOLDER`].
     fn settings_of(sources: &[&str], slangc: &str) -> TestShadersSettings {
         let sources: Vec<String> = sources.iter().map(|&source| source.to_owned()).collect();
         TestShadersSettings {
             sources: t3dd_settings::SettingList::of(&sources),
-            target_dir: "test-shaders".to_owned(),
+            target_dir: PACKAGE_FOLDER.to_owned(),
             slangc: slangc.to_owned(),
         }
     }
@@ -1151,7 +1163,10 @@ mod tests {
         let first = passed(sealed(&root, &settings, &data, false), "the first seal");
         assert!(first.resealed);
         assert_eq!(first.skipped, None);
-        assert_eq!(first.package_dir, root.join("target/test-shaders"));
+        assert_eq!(
+            first.package_dir,
+            root.join(DEFAULT_BUILD_FOLDER).join(PACKAGE_FOLDER)
+        );
         assert_eq!(first.artifacts.len(), 1);
         assert_eq!(first.artifacts[0].source, "shaders/triangle.slang");
         assert_eq!(first.artifacts[0].bytes, 8);
@@ -1194,9 +1209,10 @@ mod tests {
         );
         let mut beside = names(&root.join(DEFAULT_BUILD_FOLDER))?;
         beside.sort();
+        let lock = super::lock_path(Path::new(PACKAGE_FOLDER));
         assert_eq!(
             beside,
-            ["test-shaders", "test-shaders.lock"],
+            [Path::new(PACKAGE_FOLDER).as_os_str(), lock.as_os_str()],
             "the old package is removed"
         );
         Ok(())
@@ -1548,7 +1564,10 @@ mod tests {
         drop(lock);
         let mut left = names(folder.path()).unwrap_or_else(|error| panic!("{error}"));
         left.sort();
-        assert_eq!(left, ["other", "test-shaders.lock"]);
+        let lock = super::lock_path(Path::new("test-shaders"));
+        // The form of the name of the lock, pinned: `<package>.lock`.
+        assert_eq!(lock, Path::new("test-shaders.lock"));
+        assert_eq!(left, [std::ffi::OsStr::new("other"), lock.as_os_str()]);
     }
 
     /// The signed table has the form its reader reads, and its signature verifies under the key

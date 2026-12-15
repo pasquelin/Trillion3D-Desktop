@@ -35,8 +35,7 @@ const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
 /// refused when it is built; the error of the step that meets it says it whole.
-const QUOTA_WANTS_A_FAMILY: &str =
-    "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
+const QUOTA_WANTS_A_FAMILY: &str = "it takes a `StepQuota`, which only a member of a family takes: declare the system in a family (family = \"…\"), or take the quota away";
 
 /// The units of a step whose budget is `budget_ns`, for units of a mean duration `mean_ns`:
 /// as many as the budget holds, at least `LEAST_QUOTA`; `LEAST_QUOTA` while no duration was
@@ -1138,6 +1137,18 @@ mod tests {
         let text = error.to_string();
         assert!(
             text.contains("frame_test.lonely") && text.contains("only a member of a family"),
+            "{text}"
+        );
+        // The reason carries its remedy, the hint of every refusal of a declaration sends to it.
+        assert!(
+            text.contains(
+                "declare the system in a family (family = \"…\"), or take the quota away"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            error.message.template().hint,
+            Some("the reason says what to change"),
             "{text}"
         );
         Ok(())

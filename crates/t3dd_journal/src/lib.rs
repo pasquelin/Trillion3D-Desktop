@@ -78,14 +78,10 @@ pub use writer::{
 #[doc(hidden)]
 pub use writer::{write_record, write_record_about};
 
-/// What `journal!` writes its values through, and joins the text of a record with its code by.
+/// What `journal!` writes its values through, and joins the text of a record with its code or
+/// its name by (`domain.reason: text`, the separator of an error said as text, at compile time).
 #[doc(hidden)]
-pub use t3dd_base::{EncodeArg, RawHandle, TickIndex, joined_text};
-
-/// Fixed (format): what stands between the code of a record and its text, `domain.reason: text`,
-/// the form `journal!(level, channel, code = CODE, "text")` writes at compile time.
-#[doc(hidden)]
-pub const CODE_SEPARATOR: &str = ": ";
+pub use t3dd_base::{CODE_SEPARATOR, EncodeArg, RawHandle, TickIndex, joined_text};
 
 /// Writes a record of the journal, from any thread:
 ///
@@ -93,8 +89,11 @@ pub const CODE_SEPARATOR: &str = ": ";
 /// `journal!(level, channel, subject = handle, tick = tick, "text", values…)`, or, under a
 /// declared error code (a `t3dd_base::ErrorCode` constant), `journal!(level, channel, code =
 /// CODE, "text", values…)`, whose text is `domain.reason: text`, joined at compile time: the same
-/// bytes as written whole, nothing done at the run. The form `code =` does not combine with
-/// `subject =` and `tick =`: a record about an object at a step writes its code in its text.
+/// bytes as written whole, nothing done at the run. A name that is no declared code (the name a
+/// line starts with, a `&'static str` constant) takes the same join: `journal!(level, channel,
+/// line = NAME, "text", values…)`, whose text is `NAME: text`. The forms `code =` and `line =` do
+/// not combine with `subject =` and `tick =`: a record about an object at a step writes its code
+/// in its text.
 ///
 /// The level is `trace`, `debug`, `info`, `warn` (or `warning`) or `error`; the channel a
 /// `&'static str` known at compile time; the text too, written whole or joined from constants
@@ -133,10 +132,13 @@ pub const CODE_SEPARATOR: &str = ": ";
 #[macro_export]
 macro_rules! journal {
     ($level:ident, $channel:expr, code = $code:expr, $format:expr $(, $value:expr)* $(,)?) => {
+        $crate::journal!($level, $channel, line = $code.as_str(), $format $(, $value)*)
+    };
+    ($level:ident, $channel:expr, line = $line:expr, $format:expr $(, $value:expr)* $(,)?) => {
         $crate::journal!(
             $level,
             $channel,
-            $crate::joined_text!($code.as_str(), $crate::CODE_SEPARATOR, $format)
+            $crate::joined_text!($line, $crate::CODE_SEPARATOR, $format)
             $(, $value)*
         )
     };

@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::NanoDuration;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, auto_adapter};
@@ -449,15 +450,10 @@ fn readback_slots_start_on_the_texture_copy_step() {
     // The step of the rows of a reading, as the recording computes it from the public limits:
     // the least common multiple of the step of the slices of the upload ring and of the step of
     // the rows of a copy of texels, each one at least.
-    let (upload, rows) = (
-        u64::from(limits.upload_align_bytes.max(1)),
-        u64::from(limits.copy_row_pitch_align_bytes.max(1)),
-    );
-    let (mut divisor, mut rest) = (upload, rows);
-    while rest != 0 {
-        (divisor, rest) = (rest, divisor % rest);
-    }
-    let row = texel.next_multiple_of(upload / divisor * rows);
+    let row = texel.next_multiple_of(t3dd_math::integer::steps_multiple(
+        limits.upload_align_bytes.max(1),
+        limits.copy_row_pitch_align_bytes.max(1),
+    ));
     let ring = card
         .device
         .create_readback_ring(SLOTS as u32, row + texel)
@@ -1409,9 +1405,7 @@ fn a_heap_retire_never_waits_for_a_placement() {
         panic!("the object is a heap");
     };
     // A placement in progress, held in the lock of the placer by this thread.
-    let placing = creator
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let placing = creator.locked();
     let (said, heard) = std::sync::mpsc::channel();
     let released = std::thread::scope(|scope| {
         scope.spawn(|| {

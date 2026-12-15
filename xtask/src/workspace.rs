@@ -679,11 +679,11 @@ mod tests {
                 Vec::new(),
                 vec![
                     (
-                        &["bin".to_owned()][..],
+                        &[BINARY_KIND.to_owned()][..],
                         Path::new("/w/crates/top/src/main.rs")
                     ),
                     (
-                        &["bin".to_owned()][..],
+                        &[BINARY_KIND.to_owned()][..],
                         Path::new("/w/crates/top/src/probe.rs")
                     )
                 ],

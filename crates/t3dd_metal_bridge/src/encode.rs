@@ -46,7 +46,7 @@ use objc2_metal::{
 };
 
 use crate::access::SubmitEntry;
-use crate::cut::{Cut, PassStages};
+use crate::cut::{Cut, PassKinds};
 use crate::device::{BridgeDevice, DeviceId};
 use crate::epoch::{BatchKind, EpochGuard, Epochs, KeptObjects, KeptVerifyError};
 use crate::event::QueueEvents;
@@ -1497,7 +1497,7 @@ impl BatchNative {
     /// the barrier of the queue holds back the stages it names in the passes after it too, so the
     /// command takes the whole cut. Under Metal 3, the wait for the fence holds back only the pass
     /// that makes it, so the cut keeps waiting for the other work it holds back.
-    pub(crate) fn take_cut(&mut self, kind: PassStages) -> Option<Cut> {
+    pub(crate) fn take_cut(&mut self, kind: PassKinds) -> Option<Cut> {
         let cut = self.cut.filter(|cut| cut.after.contains(kind))?;
         self.cut = match self.parts {
             Parts::Metal4 { .. } => None,
@@ -1529,7 +1529,7 @@ impl BatchNative {
     /// puts the cut back for the next command (`gpu.native_refused`).
     pub(crate) fn open_encoder<E>(
         &mut self,
-        kind: PassStages,
+        kind: PassKinds,
         make: impl FnOnce(&Parts, Option<Cut>) -> Option<(E, crate::cut::Written)>,
     ) -> Result<E, BridgeError> {
         let refused = self.refusal_injected();
@@ -1563,19 +1563,19 @@ impl BatchNative {
         if let Some(open) = self.copy.take() {
             // Under Metal 3 a cut ended the pass: a cut waits here only under Metal 4.
             if let CopyEncoder::Metal4(encoder) = &open
-                && let Some(cut) = self.take_cut(PassStages::COPY)
+                && let Some(cut) = self.take_cut(PassKinds::COPY)
             {
                 let written = crate::cut::metal4_barriers_in_pass(
                     ProtocolObject::from_ref(&**encoder),
                     cut,
-                    PassStages::COPY,
+                    PassKinds::COPY,
                 );
                 self.count_cut_messages(written);
             }
             return Ok(self.copy.insert(open));
         }
         // At most one encoder per pass, nothing per command (P181).
-        let made = self.open_encoder(PassStages::COPY, |parts, cut| match parts {
+        let made = self.open_encoder(PassKinds::COPY, |parts, cut| match parts {
             Parts::Metal4 { buffer, .. } => buffer.computeCommandEncoder().map(|encoder| {
                 let written = crate::cut::Written::metal4(ProtocolObject::from_ref(&*encoder), cut);
                 (CopyEncoder::Metal4(encoder), written)
@@ -1859,7 +1859,7 @@ impl BatchNative {
         let attachment = self.parts.clearing_attachment();
         attachment.setTexture(Some(target));
         attachment.setClearColor(native_clear(color));
-        let made = self.open_encoder(PassStages::RENDER, |parts, cut| match parts {
+        let made = self.open_encoder(PassKinds::RENDER, |parts, cut| match parts {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| {
@@ -3040,7 +3040,7 @@ fn commit_feedback(place: &Arc<PoolPlace>) -> CommitFeedback {
 pub(crate) mod tests {
     use super::*;
     use crate::common::paths;
-    use crate::cut::{Cut, PassStages};
+    use crate::cut::{Cut, PassKinds};
     use crate::device::OpenedDevice;
     use crate::device::tests::{open_on, send, send_declared, wait_done};
     use crate::memory::{BufferDesc, TextureDesc, TextureFormat};
@@ -3058,8 +3058,8 @@ pub(crate) mod tests {
 
     /// A cut from the copies to the copies: what a copy wrote, the next one reads.
     const COPY_TO_COPY: Cut = Cut {
-        before: PassStages::COPY,
-        after: PassStages::COPY,
+        before: PassKinds::COPY,
+        after: PassKinds::COPY,
     };
 
     /// The texel the tests paint at column `x` and row `y`: each tells its place.
@@ -3154,7 +3154,7 @@ pub(crate) mod tests {
         pub(crate) fn batch(&mut self) -> NativeBatch {
             self.opened
                 .device
-                .open_batch(&mut self.pool, BatchKind::Frame)
+                .open_batch(&mut self.pool, BatchKind::Image)
                 .must()
         }
 
@@ -3795,7 +3795,7 @@ pub(crate) mod tests {
             // cut, its wait towards its own queue is kept: a command buffer of waits is made.
             let first = send(
                 device,
-                device.open_batch(&mut pool, BatchKind::Frame).must(),
+                device.open_batch(&mut pool, BatchKind::Image).must(),
                 &[],
             );
             let wait = NativeWait {
@@ -3804,12 +3804,12 @@ pub(crate) mod tests {
             };
             wait_done(&opened, queue, first.value);
             pool.recycle(first.spent).must();
-            let waiting = device.open_batch(&mut pool, BatchKind::Frame).must();
+            let waiting = device.open_batch(&mut pool, BatchKind::Image).must();
             let Parts::Metal3 { queue: native, .. } = &waiting.parts.native.parts else {
                 panic!("a batch of Metal 3");
             };
             let native = Retained::clone(native);
-            let brake = device.open_batch(&mut brake_pool, BatchKind::Frame).must();
+            let brake = device.open_batch(&mut brake_pool, BatchKind::Image).must();
             let held = brake.hold_on_gpu(device);
             let braked = send(device, brake, &[]);
             let (entered, made) = (AtomicUsize::new(0), AtomicUsize::new(0));

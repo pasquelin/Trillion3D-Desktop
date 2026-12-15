@@ -19,13 +19,13 @@ use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
 use process_wrap::tokio::{ChildWrapper, CommandWrap, JobObject, JobObjectChild, KillOnDrop};
+use t3dd_base::sync::MutexThroughPoison;
 use tokio::runtime::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{
     OutputFiles, RunDeadline, Shared, StopAsk, ToolRunEnd, ToolRunId, WAIT_THREAD, launch_refused,
 };
-use crate::locked;
 
 /// A launch in flight: the lane that stops it.
 pub(crate) struct Run {
@@ -85,7 +85,7 @@ impl Backend {
         deadline: Option<RunDeadline>,
     ) {
         let requests = {
-            let mut born = locked(&self.born);
+            let mut born = self.born.locked();
             match &mut *born {
                 Some(born) => Ok(born.requests.clone()),
                 None => bear(shared).map(|new| born.insert(new).requests.clone()),
@@ -104,7 +104,7 @@ impl Backend {
             }
         };
         let (stop, stopped) = oneshot::channel();
-        locked(&shared.table).hold(run, Run { stop: Some(stop) });
+        shared.table.locked().hold(run, Run { stop: Some(stop) });
         if let Err(unsent) = requests.send(Request {
             run,
             command,
@@ -128,7 +128,9 @@ impl Backend {
 
     /// Stops the whole job of `run`; its end is `Cancelled`.
     pub(crate) fn cancel(&self, shared: &Shared, run: ToolRunId) {
-        let stop = locked(&shared.table)
+        let stop = shared
+            .table
+            .locked()
             .run_mut(run)
             .and_then(|live| live.stop.take());
         if let Some(stop) = stop {
@@ -140,14 +142,16 @@ impl Backend {
     /// Stops every launch in flight, closes the lane, and joins the thread, which waits for the
     /// end of each task first.
     pub(crate) fn close(&self, shared: &Shared) {
-        let stops: Vec<oneshot::Sender<()>> = locked(&shared.table)
+        let stops: Vec<oneshot::Sender<()>> = shared
+            .table
+            .locked()
             .runs_mut()
             .filter_map(|(_, live)| live.stop.take())
             .collect();
         for stop in stops {
             let _sent = stop.send(());
         }
-        let born = locked(&self.born).take();
+        let born = self.born.locked().take();
         if let Some(Born { requests, thread }) = born {
             drop(requests);
             let _joined = thread.join();
@@ -202,7 +206,7 @@ fn launch(shared: &Arc<Shared>, request: Request, tasks: &mut tokio::task::JoinS
         outputs,
         stopped,
     } = request;
-    if locked(&shared.table).closing {
+    if shared.table.locked().closing {
         drop(command);
         outputs.remove();
         not_launched(shared, run, "the launches are closing");

@@ -4,7 +4,8 @@
 //! nothing: when nobody listens, two atomic loads in all, the life then the listeners of the
 //! topic.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
 
 use super::common::{
@@ -104,18 +105,14 @@ impl ModuleDefinition for Emits {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let emitter = context.emitter(PLUGGED.name)?;
-        self.kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(emitter);
+        self.kept.locked().push(emitter);
         Ok(Box::new(Inert))
     }
 }
 
 /// The emitter the preparation of the life `life` (counted from 0) left in `kept`.
 fn emitter_of(kept: &Mutex<Vec<TopicEmitter>>, life: usize) -> Outcome<TopicEmitter> {
-    kept.lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    kept.locked()
         .get(life)
         .cloned()
         .ok_or_else(|| format!("no emitter of the life {life}").into())
@@ -123,7 +120,7 @@ fn emitter_of(kept: &Mutex<Vec<TopicEmitter>>, life: usize) -> Outcome<TopicEmit
 
 /// Clears what `kept` holds of a test, before its host is dropped.
 fn clear(kept: &Mutex<Vec<TopicEmitter>>) {
-    kept.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    kept.locked().clear();
 }
 
 /// A value that may be shared between threads and cloned: what a module keeps its emitter in.
@@ -235,7 +232,7 @@ impl ModuleDefinition for Asker {
             code(context.emitter("emits.unplugged")),
             context.emitter(PLUGGED.name).is_ok(),
         );
-        *ASKED.lock().unwrap_or_else(PoisonError::into_inner) = Some(asked);
+        *ASKED.locked() = Some(asked);
         Ok(Box::new(Inert))
     }
 }
@@ -273,8 +270,7 @@ fn a_topic_of_another_module_is_refused() -> Outcome {
     let host = prepared_host(&[&P_ELSEWHERE, &P_ASKER], true, &scheduler, &commands)?;
     assert!(commands.topic(ELSEWHERE_PLUGGED.name).is_some());
     let asked = ASKED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the asker was never prepared")?;
     assert_eq!(
@@ -309,9 +305,7 @@ impl ModuleDefinition for Unmerged {
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
         let asked = context.emitter(PLUGGED.name).err().map(|error| error.code);
-        *UNMERGED_ASKED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(asked);
+        *UNMERGED_ASKED.locked() = Some(asked);
         Ok(Box::new(Inert))
     }
 }
@@ -328,8 +322,7 @@ fn a_topic_the_registry_does_not_hold_is_not_found() -> Outcome {
     let host = prepared_host(&[&P_UNMERGED], true, &scheduler, &commands)?;
     assert!(commands.topic(PLUGGED.name).is_none());
     let asked = UNMERGED_ASKED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .take()
         .ok_or("the module was never prepared")?;
     assert_eq!(asked, Some(t3dd_command::codes::NOT_FOUND));

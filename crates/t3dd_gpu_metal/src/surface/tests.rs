@@ -2,7 +2,7 @@
 //! targets refused before any call of the boundary. The surface on a window is played by the
 //! example `p2-image-d-essai`, which shows its image on the screen (`--window`).
 
-use t3dd_gpu::{RuntimeImages, SurfaceDesc};
+use t3dd_gpu::{PassKinds, RuntimeImages, SurfaceDesc};
 
 use super::*;
 use crate::tests::name;
@@ -27,15 +27,15 @@ fn copy_is_cut_from_the_last_write_of_its_output() {
     assert_eq!(
         entry_cut(OutputLastWrite::COLOR_WRITE),
         Some(bridge::Cut {
-            before: bridge::PassStages::RENDER,
-            after: bridge::PassStages::COPY,
+            before: PassKinds::RENDER,
+            after: PassKinds::COPY,
         })
     );
     assert_eq!(
         entry_cut(OutputLastWrite::COPY_WRITE),
         Some(bridge::Cut {
-            before: bridge::PassStages::COPY,
-            after: bridge::PassStages::COPY,
+            before: PassKinds::COPY,
+            after: PassKinds::COPY,
         })
     );
     let unseen = OutputLastWrite {
@@ -128,7 +128,7 @@ fn the_layer_counts_times_its_history_drops() {
     let time = |drawable_id, seconds| bridge::PresentedTime {
         drawable_id,
         seconds,
-        kind: bridge::PresentedKind::Shown,
+        kind: bridge::PresentedKind::Displayed,
     };
     for drawable in 0..WINDOW {
         note_pending(&mut book.pending, drawable, FrameIndex(drawable as u64));

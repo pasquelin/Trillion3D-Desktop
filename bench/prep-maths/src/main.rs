@@ -40,9 +40,16 @@
 //! | `T3DD_PREP_MATHS_LOOPS` | all twelve | the loops to measure, by name, separated by commas; a part of them writes its own result file by default ([`PARTIAL_OUTPUTS`]) |
 //! | `T3DD_TRILLION3D_MOTOR` | `Trillion3D-Motor` beside the main working tree | the repository of Trillion3D |
 
+// The widest group of a loop, one file for the command and the loops.
+#[path = "../kernels/src/group.rs"]
+mod group;
+// The names both sides write, one file for both.
+#[path = "../kernels/src/fields.rs"]
+mod fields;
+
 use bench_runner::{
-    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, git, known_names_in,
-    machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold, quantile,
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_RELEASE, Replays, Stop, TimedProgram, git,
+    known_names_in, machine_cpu, names_given_in, noise_gap, noise_rule_text, noise_threshold,
     recorded_versions, setting_text, sorted_wholes_setting, whole_setting,
 };
 use serde_json::{Map, Value, json};
@@ -62,24 +69,24 @@ struct Variant {
 const VARIANTS: [Variant; 3] = [
     // Every case, at the level of the measuring machine.
     Variant {
-        name: "apple-m2",
-        cpu: "apple-m2",
+        name: bench_runner::preparatory_cpu_level!(),
+        cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "",
-        timed: "all",
+        timed: fields::ALL,
     },
     // glam without its SIMD paths (Q-M5).
     Variant {
-        name: "apple-m2-glam-scalar",
-        cpu: "apple-m2",
+        name: concat!(bench_runner::preparatory_cpu_level!(), "-glam-scalar"),
+        cpu: bench_runner::PREPARATORY_CPU_LEVEL,
         features: "glam-scalar",
-        timed: "glam",
+        timed: fields::GLAM,
     },
     // The floor of the engine, single precision only (Q-M6).
     Variant {
         name: "apple-m1",
         cpu: "apple-m1",
         features: "",
-        timed: "f32",
+        timed: fields::F32,
     },
 ];
 
@@ -87,18 +94,13 @@ const VARIANTS: [Variant; 3] = [
 const SIBLING: &str = "Trillion3D-Motor";
 /// The maths package in that repository.
 const PACKAGE: &str = "packages/math/rust";
-/// The folder of the loops, relative to the root, and the build folders relative to it.
-const KERNELS: &str = "bench/prep-maths/kernels";
-const BUILD_FOLDER: &str = "target/bench/prep-maths-kernels";
+/// The loops: their folder, their build folder and their program.
+const KERNELS_BUILD: TimedProgram<'static> = bench_runner::timed_program!("kernels", &[]);
+/// The folder of the loops, relative to the root.
+const KERNELS: &str = KERNELS_BUILD.folder;
 
 const DEFAULT_SIZES: &str = "16,1024,65536,1048576";
 const DEFAULT_SAMPLES: u64 = 21;
-/// The least number of samples of a measure (the demand: median and interquartile range of at
-/// least ten samples).
-const LEAST_SAMPLES: u64 = 10;
-/// The least number of samples of a trial, which proves that the bench runs and measures
-/// nothing.
-const LEAST_TRIAL_SAMPLES: u64 = 1;
 const DEFAULT_RUNS: u64 = 3;
 const DEFAULT_SAMPLE_MS: u64 = 20;
 const LEAST_SAMPLE_MS: u64 = 1;
@@ -106,42 +108,23 @@ const DEFAULT_WARMUP_MS: u64 = 300;
 const LEAST_WARMUP_MS: u64 = 1;
 const DEFAULT_SEED: u64 = 20_261_117;
 
-/// The loops of `kernels/src/cases.rs` (`LOOPS`), by name, in the order of the demand: a test
-/// (`the_loop_names_are_those_of_the_loops`) reads that file and fails when the two differ.
-const LOOP_NAMES: [&str; 12] = [
-    "M1",
-    "M2",
-    "M3",
-    "M4-rotate",
-    "M4-slerp",
-    "M5",
-    "M6",
-    "M7",
-    "M8",
-    "M9",
-    "M10",
-    "M11",
-];
 /// The loop of the rotation of a series of vectors, which `wide` measures alone and compares to
-/// the method of trillion3d-math (DEC-123). A test checks it is one of `LOOP_NAMES`.
-const ROTATION_LOOP: &str = "M4-rotate";
+/// the method of trillion3d-math (DEC-123). A test checks it is one of `fields::LOOP_NAMES`.
+const ROTATION_LOOP: &str = fields::M4_ROTATE;
 /// The result file of a measure of every loop.
-const FULL_OUTPUT: &str = "bench/resultats/P1/prep-maths.json";
+const FULL_OUTPUT: &str = bench_runner::result_file!("P1");
 /// The result file of a measure of some loops only, by the loops measured: so that it never
 /// takes the place of the full result. The rotation of a series of vectors by `wide` (DEC-123)
 /// is measured alone.
 const PARTIAL_OUTPUTS: [(&[&str], &str); 1] = [(
     &[ROTATION_LOOP],
-    "bench/resultats/P1/prep-maths-rotation.json",
+    bench_runner::result_file!("P1", "-rotation"),
 )];
 /// The result file of a measure of any other part of the loops.
-const OTHER_PARTIAL_OUTPUT: &str = "bench/resultats/P1/prep-maths-partial.json";
-/// The widest group of a structure-of-arrays loop (`WIDEST_GROUP` of `kernels/src/main.rs`):
-/// every size is a multiple of it, and holds at least two groups.
-const WIDEST_GROUP: u64 = 8;
+const OTHER_PARTIAL_OUTPUT: &str = bench_runner::result_file!("P1", "-partial");
 
-/// The programs the bench runs and measures, as `ps` names them.
-const MEASURED_PROGRAMS: &[&str] = &["prep-maths-kernels"];
+/// The program the bench runs and measures, as `ps` names it.
+const KERNELS_PROGRAM: &str = KERNELS_BUILD.program;
 
 /// The settings of the bench, as read.
 struct Params {
@@ -186,7 +169,7 @@ fn main() -> ExitCode {
 
 impl PrepMaths {
     fn params(&self) -> Result<&Params, Stop> {
-        bench_runner::read_before(&self.params, "the settings")
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
     }
 
     fn package_state(motor: &Path) -> Result<PackageState, Stop> {
@@ -223,11 +206,21 @@ impl PrepMaths {
     }
 }
 
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_MATHS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_MATHS_SAMPLES";
+/// The variable of the setting `sizes`.
+const SIZES_VAR: &str = "T3DD_PREP_MATHS_SIZES";
+/// The variable of the setting `t3dd_trillion3d_motor`.
+const TRILLION3D_MOTOR_VAR: &str = "T3DD_TRILLION3D_MOTOR";
+
 /// The repository of Trillion3D: the one `T3DD_TRILLION3D_MOTOR` names, or the sibling of the
 /// main working tree; canonical, so that the link resolves the same from every folder.
 fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
-    let (given, located_by) = match setting_text("T3DD_TRILLION3D_MOTOR")? {
-        Some(path) => (PathBuf::from(path), "T3DD_TRILLION3D_MOTOR"),
+    let (given, located_by) = match setting_text(TRILLION3D_MOTOR_VAR)? {
+        Some(path) => (PathBuf::from(path), TRILLION3D_MOTOR_VAR),
         None => {
             let common = git(
                 root,
@@ -241,7 +234,7 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
     };
     let motor = given.canonicalize().map_err(|e| {
         Stop::Usage(format!(
-            "cannot find the repository of Trillion3D at {} ({e}); set T3DD_TRILLION3D_MOTOR",
+            "cannot find the repository of Trillion3D at {} ({e}); set {TRILLION3D_MOTOR_VAR}",
             given.display()
         ))
     })?;
@@ -256,23 +249,16 @@ fn locate(root: &Path) -> Result<(PathBuf, &'static str), Stop> {
 }
 
 fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
-    let sizes = sorted_wholes_setting("T3DD_PREP_MATHS_SIZES", DEFAULT_SIZES, 2 * WIDEST_GROUP)?;
-    if sizes.iter().any(|n| n % WIDEST_GROUP != 0) {
-        return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_SIZES: every size must be a multiple of {WIDEST_GROUP}, at least {}",
-            2 * WIDEST_GROUP
-        )));
+    let sizes = sorted_wholes_setting(SIZES_VAR, DEFAULT_SIZES, 2 * group::WIDEST_GROUP)?;
+    if sizes.iter().any(|n| n % group::WIDEST_GROUP != 0) {
+        return Err(Stop::Usage(format!("{SIZES_VAR}: {}", group::sizes_rule())));
     }
-    let least_samples = if trial {
-        LEAST_TRIAL_SAMPLES
-    } else {
-        LEAST_SAMPLES
-    };
-    let samples = whole_setting("T3DD_PREP_MATHS_SAMPLES", DEFAULT_SAMPLES, least_samples)?;
-    let runs = whole_setting("T3DD_PREP_MATHS_RUNS", DEFAULT_RUNS, 1)?;
+    let least_samples = bench_runner::least_samples(trial);
+    let samples = whole_setting(SAMPLES_VAR, DEFAULT_SAMPLES, least_samples)?;
+    let runs = whole_setting(RUNS_VAR, DEFAULT_RUNS, 1)?;
     if runs > samples {
         return Err(Stop::Usage(format!(
-            "T3DD_PREP_MATHS_RUNS ({runs}) must not exceed T3DD_PREP_MATHS_SAMPLES ({samples})"
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
         )));
     }
     let known: Vec<&str> = VARIANTS.iter().map(|v| v.name).collect();
@@ -310,8 +296,8 @@ fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
 /// order of the demand (`bench_runner::known_names_in`); `None` when it is unset or names them
 /// all. An unknown name is refused, a name given twice kept once.
 fn chosen_loops(lookup: bench_runner::Lookup) -> Result<Option<Vec<&'static str>>, Stop> {
-    let chosen = known_names_in(lookup, "T3DD_PREP_MATHS_LOOPS", &LOOP_NAMES)?;
-    Ok((chosen.len() < LOOP_NAMES.len()).then_some(chosen))
+    let chosen = known_names_in(lookup, "T3DD_PREP_MATHS_LOOPS", &fields::LOOP_NAMES)?;
+    Ok((chosen.len() < fields::LOOP_NAMES.len()).then_some(chosen))
 }
 
 /// The result file of a measure of `loops` (`None`: every loop).
@@ -328,19 +314,11 @@ fn output_of_loops(loops: Option<&[&str]>) -> &'static str {
 /// The arguments of the build of `variant` at `cpu`, its level read on this machine, for the
 /// host read, run in the folder of the loops.
 fn build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
-    bench_runner::release_build_args_with(
-        &bench_runner::back_to_root(KERNELS, &format!("{BUILD_FOLDER}/{}", variant.name)),
-        cpu.rustflags_config(),
-        &PINNED_RELEASE,
-        variant.features,
-    )
+    KERNELS_BUILD.variant_build_args(cpu, variant.name, &PINNED_RELEASE, variant.features)
 }
 
 fn program(root: &Path, variant: &Variant) -> PathBuf {
-    bench_runner::released_program(
-        &root.join(BUILD_FOLDER).join(variant.name),
-        "prep-maths-kernels",
-    )
+    KERNELS_BUILD.variant_path(root, variant.name)
 }
 
 /// Whether the build of `variant` is the one asked for, from what it says it was compiled for
@@ -350,13 +328,13 @@ fn program(root: &Path, variant: &Variant) -> PathBuf {
 fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
     cpu.check_release_with(
         compiled,
-        &json!({ "glam_scalar_math": !variant.features.is_empty() }),
+        &json!({ fields::GLAM_SCALAR_MATH: !variant.features.is_empty() }),
     )
 }
 
 impl Bench for PrepMaths {
-    fn name(&self) -> &'static str {
-        "prep-maths"
+    bench_runner::bench_identity! {
+        programs: &[KERNELS_PROGRAM],
     }
 
     /// Read after the settings: the loops measured choose the file.
@@ -364,25 +342,17 @@ impl Bench for PrepMaths {
         output_of_loops(self.params.as_ref().and_then(|p| p.loops.as_deref()))
     }
 
-    fn manifest_dir(&self) -> &'static str {
-        env!("CARGO_MANIFEST_DIR")
-    }
-
-    fn programs(&self) -> &'static [&'static str] {
-        MEASURED_PROGRAMS
-    }
-
     fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
         let p = read_params(root, trial)?;
         let written = json!({
-            "sizes": p.sizes,
-            "samples": p.samples,
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
             "runs": p.runs,
-            "sample_ms": p.sample_ms,
-            "warmup_ms": p.warmup_ms,
-            "seed": p.seed,
+            fields::SAMPLE_MS: p.sample_ms,
+            fields::WARMUP_MS: p.warmup_ms,
+            fields::SEED: p.seed,
             "variants": p.variants.iter().map(|v| v.name).collect::<Vec<_>>(),
-            "loops": p.loops.as_deref().unwrap_or(&LOOP_NAMES),
+            fields::LOOPS: p.loops.as_deref().unwrap_or(&fields::LOOP_NAMES),
             "trillion3d_located_by": p.located_by,
             "build_environment": p.recorded,
         });
@@ -402,10 +372,11 @@ impl Bench for PrepMaths {
             )));
         }
         let kernels = root.join(KERNELS);
-        let link = kernels.join("trillion3d-math");
+        let link = kernels.join(fields::TRILLION3D_MATH);
         match std::fs::symlink_metadata(&link) {
-            Ok(meta) if meta.file_type().is_symlink() => std::fs::remove_file(&link)
-                .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?,
+            Ok(meta) if meta.file_type().is_symlink() => {
+                std::fs::remove_file(&link).map_err(bench_runner::failed_on(&link))?
+            }
             Ok(_) => {
                 return Err(Stop::Failed(format!(
                     "{} exists and is not a link",
@@ -415,13 +386,13 @@ impl Bench for PrepMaths {
             Err(_) => {}
         }
         std::os::unix::fs::symlink(motor.join(PACKAGE), &link)
-            .map_err(|e| Stop::Failed(format!("{}: {e}", link.display())))?;
+            .map_err(bench_runner::failed_on(&link))?;
 
         let wanted = [
-            "glam",
-            "wide",
-            "ultraviolet",
-            "trillion3d-math",
+            fields::GLAM,
+            fields::WIDE,
+            fields::ULTRAVIOLET,
+            fields::TRILLION3D_MATH,
             "libm",
             "serde_json",
         ];
@@ -448,7 +419,7 @@ impl Bench for PrepMaths {
         let mut replays = Replays::default();
         for (&variant, &rank) in variants.iter().zip(&ranks) {
             let cpu = &levels[rank];
-            eprintln!("prep-maths: building {}", variant.name);
+            bench_runner::say!("building {}", variant.name);
             let built = CheckedBuild {
                 folder: &kernels,
                 from_root: Some(KERNELS),
@@ -459,7 +430,7 @@ impl Bench for PrepMaths {
                     variant.name, variant.features
                 )),
                 program: &program(root, variant),
-                describe: &["--describe"],
+                describe: &[bench_runner::DESCRIBE_OPTION],
             }
             .run(&|compiled| built_as_asked(cpu, variant, compiled))?;
             replays.keep(variant.name, built.replay);
@@ -470,8 +441,11 @@ impl Bench for PrepMaths {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let p = self.params()?;
-        let sizes = bench_runner::joined(&p.sizes, ",");
-        let loops = p.loops.as_ref().map(|names| names.join(","));
+        let sizes = bench_runner::joined(&p.sizes, bench_runner::LIST_SEPARATOR);
+        let loops = p
+            .loops
+            .as_ref()
+            .map(|names| names.join(bench_runner::LIST_SEPARATOR));
         let mut outputs: Vec<(&'static Variant, PathBuf)> = Vec::new();
         let mut runs_log = Vec::new();
         for run in 0..p.runs {
@@ -482,29 +456,32 @@ impl Bench for PrepMaths {
                 let mut command = Command::new(program(&context.root, variant));
                 command
                     .args([
-                        "--variant",
+                        fields::VARIANT_OPTION,
                         variant.name,
-                        "--timed",
+                        fields::TIMED_OPTION,
                         variant.timed,
-                        "--sizes",
+                        fields::SIZES_OPTION,
                         &sizes,
                     ])
-                    .args(["--samples", &samples.to_string()])
-                    .args(["--sample-ms", &p.sample_ms.to_string()])
-                    .args(["--warmup-ms", &p.warmup_ms.to_string()])
-                    .args(["--seed", &p.seed.to_string()])
-                    .args(["--order-seed", &p.seed.wrapping_add(run).to_string()])
-                    .arg("--output")
+                    .args([fields::SAMPLES_OPTION, &samples.to_string()])
+                    .args([fields::SAMPLE_MS_OPTION, &p.sample_ms.to_string()])
+                    .args([fields::WARMUP_MS_OPTION, &p.warmup_ms.to_string()])
+                    .args([fields::SEED_OPTION, &p.seed.to_string()])
+                    .args([
+                        fields::ORDER_SEED_OPTION,
+                        &p.seed.wrapping_add(run).to_string(),
+                    ])
+                    .arg(bench_runner::OUTPUT_OPTION)
                     .arg(&output);
                 if run == 0 {
-                    command.arg("--exactness");
+                    command.arg(fields::EXACTNESS_OPTION);
                 }
                 if let Some(names) = &loops {
-                    command.args(["--loops", names]);
+                    command.args([fields::LOOPS_OPTION, names]);
                 }
                 let status = command
                     .status()
-                    .map_err(|e| Stop::Failed(format!("prep-maths-kernels: {e}")))?;
+                    .map_err(bench_runner::not_run(KERNELS_PROGRAM))?;
                 if !status.success() {
                     return Err(Stop::Failed(format!(
                         "the loops of {} failed ({status}); their output: {}",
@@ -514,8 +491,8 @@ impl Bench for PrepMaths {
                 }
                 runs_log.push(json!({
                     "run": run,
-                    "variant": variant.name,
-                    "samples": samples,
+                    fields::VARIANT: variant.name,
+                    fields::SAMPLES: samples,
                     "conditions_after": context.machine.conditions(),
                 }));
                 outputs.push((variant, output));
@@ -539,7 +516,10 @@ impl Bench for PrepMaths {
         let (mut coverage, mut protocol) = (Value::Null, Value::Null);
         for (_, result) in &mut merged {
             summarise(result);
-            for (key, kept) in [("coverage", &mut coverage), ("protocol", &mut protocol)] {
+            for (key, kept) in [
+                (fields::COVERAGE, &mut coverage),
+                (fields::PROTOCOL, &mut protocol),
+            ] {
                 let removed = result.as_object_mut().and_then(|f| f.remove(key));
                 if kept.is_null()
                     && let Some(value) = removed
@@ -556,7 +536,7 @@ impl Bench for PrepMaths {
                     "name": v.name,
                     "cpu": v.cpu,
                     "features": v.features,
-                    "timed": v.timed,
+                    fields::TIMED: v.timed,
                     "build": self.replays.line(v.name)?,
                     "result": result,
                 }))
@@ -578,8 +558,8 @@ impl Bench for PrepMaths {
             "resolved_versions": self.versions,
             // Between two medians, no step of the clock given (`comparisons`).
             "noise_rule": noise_rule_text(),
-            "coverage": coverage,
-            "protocol": protocol,
+            fields::COVERAGE: coverage,
+            fields::PROTOCOL: protocol,
             "runs": runs_log,
             "comparisons": comparisons,
             "variants": variants,
@@ -590,42 +570,36 @@ impl Bench for PrepMaths {
 /// Adds the samples of `next`, a later run of the same variant, to `base` (already in the merged
 /// form, see [`first_run`]): case by case, size by size. A missing part is a failure, not a skip.
 fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
-    let (Some(cases), Some(others)) = (base["cases"].as_array_mut(), next["cases"].as_array())
-    else {
-        return Err("a run has no cases".into());
-    };
-    if cases.len() != others.len() {
-        return Err("two runs of a variant have different cases".into());
-    }
-    for (case, other) in cases.iter_mut().zip(others) {
-        if case["id"] != other["id"] {
-            return Err(format!(
-                "two runs differ: {} and {}",
-                case["id"], other["id"]
-            ));
-        }
+    for (case, other) in bench_runner::paired_cases(base, next, fields::VARIANT)? {
         // A run that fails a check exits in error and stops the bench before any merge: the
         // `check_failed` of the first run stands for all of them.
-        if other["check_failed"]
+        if other[fields::CHECK_FAILED]
             .as_array()
             .is_none_or(|f| !f.is_empty())
         {
-            return Err(format!("{}: a run failed its result check", case["id"]));
+            return Err(format!(
+                "{}: a run failed its result check",
+                case[fields::ID]
+            ));
         }
-        let Some(timings) = case["timings"].as_array_mut() else {
-            return Err(format!("{}: a run has no timings", case["id"]));
+        let Some(timings) = case[fields::TIMINGS].as_array_mut() else {
+            return Err(format!("{}: a run has no timings", case[fields::ID]));
         };
         for timing in timings {
-            let Some(more) = other["timings"]
+            let Some(more) = other[fields::TIMINGS]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|t| t["n"] == timing["n"])
+                .find(|t| t[fields::N] == timing[fields::N])
             else {
-                return Err(format!("{}: a run lacks n = {}", other["id"], timing["n"]));
+                return Err(format!(
+                    "{}: a run lacks n = {}",
+                    other[fields::ID],
+                    timing[fields::N]
+                ));
             };
-            bench_runner::merge_samples(timing, more, "samples_ns_per_element")
-                .map_err(|why| format!("{}: {why}", other["id"]))?;
+            bench_runner::merge_samples(timing, more, fields::SAMPLES_NS_PER_ELEMENT)
+                .map_err(|why| format!("{}: {why}", other[fields::ID]))?;
         }
     }
     Ok(())
@@ -634,41 +608,33 @@ fn merge_run(base: &mut Value, next: &Value) -> Result<(), String> {
 /// A timing of the first run of a variant put in the merged form: the passes per sample and the
 /// number of samples as lists, one entry per run.
 fn first_run(timing: &mut Value) {
-    let passes = timing["passes_per_sample"].take();
-    let count = timing["samples_ns_per_element"]
+    let passes = timing[fields::PASSES_PER_SAMPLE].take();
+    let count = timing[fields::SAMPLES_NS_PER_ELEMENT]
         .as_array()
         .map_or(0, Vec::len);
-    timing["passes_per_sample"] = json!([passes]);
+    timing[fields::PASSES_PER_SAMPLE] = json!([passes]);
     timing["samples_per_run"] = json!([count]);
 }
 
 /// Every timing of every case of a run.
 fn timings_mut(result: &mut Value) -> impl Iterator<Item = &mut Value> {
-    result["cases"]
+    result[fields::CASES]
         .as_array_mut()
         .into_iter()
         .flatten()
-        .flat_map(|case| case["timings"].as_array_mut().into_iter().flatten())
+        .flat_map(|case| case[fields::TIMINGS].as_array_mut().into_iter().flatten())
 }
 
 /// The statistics of every timing of `result`, over all its samples.
 fn summarise(result: &mut Value) {
     for timing in timings_mut(result) {
-        let mut samples: Vec<f64> = timing["samples_ns_per_element"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_f64)
-            .collect();
+        let mut samples: Vec<f64> =
+            bench_runner::written_numbers(&timing[fields::SAMPLES_NS_PER_ELEMENT]);
         samples.sort_by(f64::total_cmp);
         if samples.is_empty() {
             continue;
         }
-        let (q1, median, q3) = (
-            quantile(&samples, 0.25),
-            quantile(&samples, 0.5),
-            quantile(&samples, 0.75),
-        );
+        let (q1, median, q3) = bench_runner::quartiles(&samples);
         timing["ns_per_element"] = json!({ "median": median, "q1": q1, "q3": q3, "iqr": q3 - q1 });
     }
 }
@@ -685,7 +651,7 @@ impl Timed<'_> {
     }
 
     fn label(&self) -> String {
-        format!("{}:{}", self.variant, self.field("id"))
+        format!("{}:{}", self.variant, self.field(fields::ID))
     }
 }
 
@@ -696,7 +662,7 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
     let timed: Vec<Timed> = runs
         .iter()
         .flat_map(|(v, r)| {
-            r["cases"]
+            r[fields::CASES]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -708,29 +674,33 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
         // Only what the build timed: the loops write timings only for those; the others (the
         // cases in double precision of `apple-m1`, those of the other libraries in
         // `apple-m2-glam-scalar`) come with an empty list, there for their exactness.
-        .filter(|t| t.case["timings"].as_array().is_some_and(|a| !a.is_empty()))
+        .filter(|t| t.case[fields::TIMINGS].as_array().is_some_and(|a| !a.is_empty()))
         .collect();
     let mut out = Vec::new();
     for a in &timed {
         for b in &timed {
-            let alike =
-                a.field("op") == b.field("op") && a.field("precision") == b.field("precision");
-            let same_id = a.field("id") == b.field("id");
+            let alike = a.field(fields::OP) == b.field(fields::OP)
+                && a.field(fields::PRECISION) == b.field(fields::PRECISION);
+            let same_id = a.field(fields::ID) == b.field(fields::ID);
             let question = match (
                 (a.variant, b.variant),
-                (a.field("candidate"), b.field("candidate")),
+                (a.field(fields::CANDIDATE), b.field(fields::CANDIDATE)),
             ) {
-                (("apple-m2", "apple-m2"), ("glam", "trillion3d-math")) if alike => "Q-M1",
-                (("apple-m2", "apple-m2"), ("wide", "glam")) if alike => "Q-M3",
-                (("apple-m2", "apple-m2"), ("ultraviolet", "wide")) if alike => "Q-M4",
+                (("apple-m2", "apple-m2"), (fields::GLAM, fields::TRILLION3D_MATH)) if alike => {
+                    "Q-M1"
+                }
+                (("apple-m2", "apple-m2"), (fields::WIDE, fields::GLAM)) if alike => "Q-M3",
+                (("apple-m2", "apple-m2"), (fields::ULTRAVIOLET, fields::WIDE)) if alike => "Q-M4",
                 // The rotation of a series by `wide` against the method of trillion3d-math, the
                 // fastest of the forms admitted (DEC-123); against glam, it is Q-M3.
-                (("apple-m2", "apple-m2"), ("wide", "trillion3d-math"))
-                    if alike && a.field("op") == ROTATION_LOOP =>
+                (("apple-m2", "apple-m2"), (fields::WIDE, fields::TRILLION3D_MATH))
+                    if alike && a.field(fields::OP) == ROTATION_LOOP =>
                 {
                     "DEC-123"
                 }
-                (("apple-m2", "apple-m2-glam-scalar"), ("glam", "glam")) if same_id => "Q-M5",
+                (("apple-m2", "apple-m2-glam-scalar"), (fields::GLAM, fields::GLAM)) if same_id => {
+                    "Q-M5"
+                }
                 (("apple-m2", "apple-m1"), _) if same_id => "Q-M6",
                 _ => continue,
             };
@@ -742,25 +712,23 @@ fn compare(runs: &[(&Variant, Value)]) -> Vec<Value> {
 
 /// The statistics of `case` at size `n`.
 fn at_size<'a>(case: &'a Value, n: &Value) -> Option<&'a Value> {
-    case["timings"]
+    case[fields::TIMINGS]
         .as_array()?
         .iter()
-        .find(|x| x["n"] == *n)
+        .find(|x| x[fields::N] == *n)
         .map(|x| &x["ns_per_element"])
 }
 
 fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
     let mut out = Vec::new();
-    for at in a.case["timings"].as_array().into_iter().flatten() {
-        let Some(sb) = at_size(b.case, &at["n"]) else {
+    for at in a.case[fields::TIMINGS].as_array().into_iter().flatten() {
+        let Some(sb) = at_size(b.case, &at[fields::N]) else {
             continue;
         };
         let sa = &at["ns_per_element"];
-        let (Some(ma), Some(mb), Some(ia), Some(ib)) = (
-            sa["median"].as_f64(),
-            sb["median"].as_f64(),
-            sa["iqr"].as_f64(),
-            sb["iqr"].as_f64(),
+        let (Some((ma, ia)), Some((mb, ib))) = (
+            bench_runner::written_median_iqr(sa),
+            bench_runner::written_median_iqr(sb),
         ) else {
             continue;
         };
@@ -772,7 +740,7 @@ fn pairs(question: &str, a: &Timed, b: &Timed) -> Vec<Value> {
             "question": question,
             "a": a.label(),
             "b": b.label(),
-            "n": at["n"],
+            fields::N: at[fields::N],
             "median_a": ma,
             "median_b": mb,
             "ratio_b_over_a": mb / ma,
@@ -841,7 +809,7 @@ mod tests {
                 case(&format!("{op}/f64/trillion3d-math/t"), op, "f64", "trillion3d-math", 1.0, 0.0),
             ]})
         };
-        assert!(LOOP_NAMES.contains(&ROTATION_LOOP));
+        assert!(fields::LOOP_NAMES.contains(&ROTATION_LOOP));
         let found = compare(&[(variant("apple-m2"), cases(ROTATION_LOOP))]);
         assert_eq!(
             named(&found, "DEC-123"),
@@ -867,7 +835,7 @@ mod tests {
         let chosen = |list| loops(list).ok().flatten();
         assert_eq!(chosen("M4-rotate"), Some(vec!["M4-rotate"]));
         assert_eq!(chosen("M8, M1,M8"), Some(vec!["M1", "M8"]));
-        assert!(loops(&LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
+        assert!(loops(&fields::LOOP_NAMES.join(",")).is_ok_and(|l| l.is_none()));
         assert!(chosen_loops(&|_: &str| Ok(None)).is_ok_and(|l| l.is_none()));
         assert!(loops("M4").is_err());
         assert!(loops("").is_err());
@@ -879,24 +847,6 @@ mod tests {
         assert_eq!(output_of_loops(Some(&["M1", "M8"])), OTHER_PARTIAL_OUTPUT);
         let files: Vec<&str> = PARTIAL_OUTPUTS.iter().map(|(_, f)| *f).collect();
         assert!(!files.contains(&FULL_OUTPUT) && !files.contains(&OTHER_PARTIAL_OUTPUT));
-    }
-
-    /// The names of the loops, read against the `name` of each entry of `LOOPS` in
-    /// `kernels/src/cases.rs`, in order.
-    #[test]
-    fn the_loop_names_are_those_of_the_loops() {
-        let source = include_str!("../kernels/src/cases.rs");
-        let table = source
-            .split("pub const LOOPS")
-            .nth(1)
-            .and_then(|rest| rest.split("\n];").next())
-            .unwrap_or("");
-        let names: Vec<&str> = table
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix("name: \""))
-            .filter_map(|l| l.strip_suffix("\","))
-            .collect();
-        assert_eq!(names, LOOP_NAMES.to_vec());
     }
 
     #[test]

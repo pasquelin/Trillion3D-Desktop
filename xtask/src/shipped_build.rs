@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(dependency_files("editor", &read)?, [Path::new("/w/a-1.d")]);
         let unread = [
             unit("lib", vec![PathBuf::from("/w/a-1.d")]),
-            unit("bin", Vec::new()),
+            unit(BINARY_KIND, Vec::new()),
         ];
         assert!(matches!(
             dependency_files("editor", &unread),
@@ -816,7 +816,7 @@ mod tests {
                 Unit {
                     manifest: PathBuf::from("/w/editor/Cargo.toml"),
                     target: "editor".to_owned(),
-                    kinds: vec!["bin".to_owned()],
+                    kinds: vec![BINARY_KIND.to_owned()],
                     dependency_files: vec![PathBuf::from(
                         "/w/target/shipped-check/release/deps/editor-2.d"
                     )],

@@ -26,7 +26,7 @@ fn project_set_edits_the_file_and_applies_it() -> Outcome {
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let written = envelope.result_as::<FileWritten>().ok_or("the files")?;
-    assert_eq!(written.files, ["project:settings/project.toml"]);
+    assert_eq!(written.files, [crate::host::project_file_text()]);
     let text = host.file(&project_path(PROJECT_FILE)).ok_or("the file")?;
     // The form of the file kept: its comment, its line.
     assert!(text.contains("# The count of the project."), "{text}");

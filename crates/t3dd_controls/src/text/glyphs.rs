@@ -23,7 +23,7 @@ use skrifa::outline::{
     Target,
 };
 use skrifa::{FontRef, GlyphId, MetadataProvider};
-use t3dd_reflect::shape::Fnv;
+use t3dd_base::Fnv;
 
 /// Setting default (controls.text.subpixel_steps): the positions within a pixel a glyph is
 /// rasterized at, across. Four steps of a quarter of a pixel: the spacing laid out stays, to a

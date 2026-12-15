@@ -459,8 +459,44 @@ pub struct PickSettings {
     pub marks: SettingList<String>,
 }
 
-#[cfg(feature = "author-files")]
 pub use t3dd_settings::test_support::project_path;
+
+/// The relative path, in the project, of the platform file or the file of profiles `name`:
+/// `settings/platforms/<name>.toml` or `settings/profiles/<name>.toml`, joined at compile time.
+macro_rules! settings_file {
+    (platform $name:literal) => {
+        t3dd_base::joined_text!(
+            t3dd_settings::PLATFORMS_FOLDER,
+            "/",
+            $name,
+            t3dd_settings::AUTHOR_EXTENSION
+        )
+    };
+    (profiles $name:literal) => {
+        t3dd_base::joined_text!(
+            t3dd_settings::PROFILES_FOLDER,
+            "/",
+            $name,
+            t3dd_settings::AUTHOR_EXTENSION
+        )
+    };
+}
+pub(crate) use settings_file;
+
+/// The file `relative` of the project, as `root:path`: how the commands name it.
+pub fn file_text(relative: &str) -> String {
+    project_path(relative).to_text()
+}
+
+/// The file of the project, as `root:path`.
+pub fn project_file_text() -> String {
+    file_text(t3dd_settings::PROJECT_FILE)
+}
+
+/// The arguments of a command that names one file: `{"path": path}`.
+pub fn path_args(path: &str) -> String {
+    serde_json::json!({ "path": path }).to_string()
+}
 
 /// A world of the main track: what its boundary reads.
 pub type MainWorld = ResourceList;
@@ -621,7 +657,7 @@ impl Host {
                 let platform = relative
                     .strip_prefix(PLATFORMS_FOLDER)
                     .and_then(|rest| rest.strip_prefix('/'))
-                    .and_then(|name| name.strip_suffix(".toml"));
+                    .and_then(|name| name.strip_suffix(t3dd_settings::AUTHOR_EXTENSION));
                 let layer = match platform {
                     Some(name) => FileLayer::Platform(t3dd_base::NameKey::new(name)?),
                     None if relative

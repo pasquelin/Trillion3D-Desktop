@@ -14,8 +14,9 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 
@@ -180,7 +181,7 @@ impl ReferenceChain {
     /// Gives every image `bytes` zeroed bytes: a size or a format changed, off the image.
     fn resize_images(&self, bytes: usize) {
         for image in &self.images {
-            let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut image = image.locked();
             image.clear();
             image.resize(bytes, 0);
         }
@@ -191,7 +192,7 @@ impl ReferenceChain {
     pub(crate) fn image_bytes(&self, case: u32) -> Vec<u8> {
         self.images
             .get(widen(case))
-            .map(|image| image.lock().unwrap_or_else(PoisonError::into_inner).clone())
+            .map(|image| image.locked().clone())
             .unwrap_or_default()
     }
 }
@@ -231,7 +232,7 @@ impl CasePresent {
             if *step == CopyStep::Copy
                 && let Some(image) = chain.images.get(widen(self.image.case))
             {
-                let mut image = image.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut image = image.locked();
                 let len = image.len().min(bytes.len());
                 if let (Some(into), Some(from)) = (image.get_mut(..len), bytes.get(..len)) {
                     into.copy_from_slice(from);

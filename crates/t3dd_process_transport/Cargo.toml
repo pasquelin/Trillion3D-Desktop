@@ -28,7 +28,7 @@ public-deps = ["t3dd_base", "t3dd_command"]
 # search of a program in the path alone, which `xtask` takes: neither the federation of
 # `t3dd_command` nor, under Windows, `process-wrap`.
 default = ["provider"]
-provider = ["dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
+provider = ["dep:t3dd_base", "dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
 # The one-shot launches of a program, `ToolRuns` (amendment 90, point 8): over the same tree and
 # wait as the transport; one thread for every end: `pidfd` and `epoll` under Linux, `SIGCHLD`
 # through a pair of sockets and `poll` under the other Unix systems, a runtime of `tokio` on one
@@ -48,7 +48,9 @@ runs = [
 ]
 
 [dependencies]
-# The handle of a launch, `ToolRunId` (option `runs`).
+# The one taking of a lock through poison (`t3dd_base::sync`, core.md amendment 94), for the locks of
+# the transport (option `provider`) and of the one-shot launches; and the handle of a launch,
+# `ToolRunId` (option `runs`).
 t3dd_base = { path = "../t3dd_base", optional = true }
 # The provider interface, and the wake of a service (`ServiceWaker`), which `runs` takes alone,
 # without the federation.
