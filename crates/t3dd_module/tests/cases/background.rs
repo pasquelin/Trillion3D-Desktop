@@ -1140,7 +1140,15 @@ fn background_list_names_each_work() -> Outcome {
         "module.background.list",
         r#"{"module":"bg_listed"}"#,
     )?;
-    assert_eq!(named, list);
+    // The two lists are read one after the other: the age of a work may have grown between.
+    let aged_alike = |list: &BackgroundList| {
+        let mut list = list.clone();
+        for work in &mut list.works {
+            work.age_ms = 0;
+        }
+        list
+    };
+    assert_eq!(aged_alike(&named), aged_alike(&list));
     let unknown = call(
         &commands,
         CallRequest::json("module.background.list", r#"{"module":"bg_nobody"}"#),
