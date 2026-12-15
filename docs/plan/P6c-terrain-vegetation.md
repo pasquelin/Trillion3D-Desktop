@@ -24,7 +24,7 @@ Ces études de `docs/references/` sont **verrouillées** : leurs techniques rete
 | `etude-audio.md` | zones sonores d'ambiance, vent, eau (T-AUD-8, T-MON-13) |
 | `etude-effets-visuels.md` | pluie, neige, éclaboussures et humidité en trois étages, partage du vent et des cartes de hauteur avec les effets (T-EFX-20 ; DEC-202) |
 | `etude-editeur.md` | pinceaux sur le GPU, annulation par différences de tuiles atomique, couches non destructives (T-EDI-4, T-EDI-23 ; DEC-210) |
-| `etude-herbe.md` (2026-12-15, écrite par l'agent de recherche) | l'herbe fabriquée sur GPU sans mémoire par brin, triée par brin avec occlusion, un dessin indirect par niveau, couverture constante, contre-jour réel vers le soleil, ombres reçues et projetées, interaction indépendante de la cadence, plusieurs espèces, hauteurs du terrain lisibles par le GPU, vent de monde partagé ; chemin en calcul pour tout matériel, mesh shaders là où il existe (DEC-142) : exigences EX-27 à EX-40 de la spec, questions Q-16 à Q-18 |
+| `etude-herbe.md` | herbe : brins sans mémoire triés sur GPU, couverture constante, transmission, deux couches d'ombre, vent et interaction partagés, profils jeu/cinéma, budget par niveau, panneau de mesure |
 
 ## Pourquoi ce chantier
 
