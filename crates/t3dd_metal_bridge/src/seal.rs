@@ -6,8 +6,8 @@
 //! table is signed by Ed25519 off the process of the game, after the validator of the API passed
 //! each artifact. The boundary checks the signature **once per package**
 //! ([`BridgeDevice::verify_package`]), under the public key fixed when the crate is built (the
-//! build setting `gpu.shader.trust_key`, read by `option_env!` when this crate is built, its
-//! variable and its text those of `t3dd_gpu_words`, P94): no function receives a key.
+//! build setting `gpu.shader.trust_key`, read when this crate is built by
+//! `t3dd_gpu_words::build_trust_key!`, P94): no function receives a key.
 //! The verified state **is** the value [`VerifiedPackage`], which only this module makes. Each
 //! artifact is then compared at the making of its library: the capabilities it needs with those
 //! the device carries (P119), then the hash of the very bytes Metal reads with the table (P18):
@@ -33,7 +33,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLGPUFamily, MTLLibrary};
 use t3dd_collections::CONTENT_HASH_BYTES;
 pub use t3dd_gpu_words::SIGNATURE_BYTES;
-use t3dd_gpu_words::{PathId, PathSet, SEALED_NEEDS, SealEntry, SealTable, trust_key_of};
+use t3dd_gpu_words::{PathId, PathSet, SEALED_NEEDS, SealEntry, SealTable};
 
 use crate::BridgeError;
 use crate::device::BridgeDevice;
@@ -173,11 +173,6 @@ pub struct SealedArtifact<'p> {
     pub index: u32,
 }
 
-/// The text of the public key every package is verified under (`gpu.shader.trust_key`, a setting
-/// of build, P94): read from the variable when the crate is built, never at run time; absent,
-/// empty or not a key, no package is ever accepted.
-const TRUST_KEY_TEXT: Option<&str> = option_env!(t3dd_gpu_words::trust_key_variable!());
-
 /// Reads the signed table (`t3dd_gpu_words::SealTable`): its version, its artifacts, their hashes
 /// and their needs. Refused (`gpu.artifact_unsealed`) for any other version, a table cut short or
 /// longer than it says, a name the boundary does not know (a name of bytes that are not UTF-8
@@ -203,8 +198,7 @@ impl BridgeDevice {
         table: &[u8],
         signature: &[u8; SIGNATURE_BYTES],
     ) -> Result<VerifiedPackage, BridgeError> {
-        let key = TRUST_KEY_TEXT
-            .and_then(trust_key_of)
+        let key = t3dd_gpu_words::build_trust_key!()
             .map(ed25519_compact::PublicKey::new)
             .ok_or(BridgeError::ArtifactUnsealed)?;
         let signature = ed25519_compact::Signature::new(*signature);

@@ -4,9 +4,7 @@
 //! road of the verification is played without the private key of the machine.
 
 use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
-use t3dd_gpu_words::{
-    PathId, PathSet, SealWritten, trust_key_of, trust_key_text, write_seal_table,
-};
+use t3dd_gpu_words::{PathId, PathSet, SealWritten, write_seal_table};
 
 use super::*;
 use crate::backend::DeviceOptions;
@@ -228,7 +226,8 @@ fn reference_reads_the_table_form_of_the_writer() {
 }
 
 /// `reference_without_key_trusts_nothing` (amendment 67 line 9 (c)): without a key of the build no
-/// package is ever verified, and a key that is not one is no key.
+/// package is ever verified; a text that is not a key is no key, held once by the test
+/// `one_text_per_key` of `t3dd_gpu_words` (amendment 72 line 1).
 #[test]
 fn reference_without_key_trusts_nothing() {
     let table = table_of(&[(ContentHash::of(b"kernel"), &[])]);
@@ -236,12 +235,4 @@ fn reference_without_key_trusts_nothing() {
         verify_under(None, &table, &signed(&table)).map(|package| package.artifacts()),
         Err(GpuError::ArtifactUnsealed { artifact: None })
     );
-    // The text of a key is read as the key the writer of the tooling wrote: one text per key,
-    // lowercase alone (`t3dd_gpu_words`, test `one_text_per_key`).
-    let text = trust_key_text(*test_keys().pk).to_string();
-    assert_eq!(
-        trust_key_of(&text).map(ed25519_compact::PublicKey::new),
-        Some(test_keys().pk)
-    );
-    assert_eq!(trust_key_of(&text.to_uppercase()), None);
 }

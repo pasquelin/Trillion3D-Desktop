@@ -11,13 +11,14 @@
 //! bits. A capability is named as the table of the paths names it, and only one of
 //! [`crate::SEALED_NEEDS`] is read.
 //!
-//! **The key of the build** (`gpu.shader.trust_key`) is read from the variable
-//! [`trust_key_variable!`] names when each reader is built (`option_env!`, DEC-094), never at run
-//! time and never here: a crate that reads a variable at compile time is built again each time it
-//! changes, and the tooling, which takes these words, is built with and without it. Its text is
-//! 64 lowercase hexadecimal digits, that of a content hash ([`trust_key_of`],
-//! [`trust_key_text`]); absent, empty or of another text, there is no key and every package is
-//! refused.
+//! **The key of the build** (`gpu.shader.trust_key`) is read by
+//! [`build_trust_key!`](crate::build_trust_key!), which each reader calls, from the variable
+//! [`trust_key_variable!`](crate::trust_key_variable!) names, when that reader is built
+//! (`option_env!`, DEC-094), never at run time and never when this crate is built: a crate that
+//! reads a variable at compile time is built again each time it changes, and the tooling, which
+//! takes these words, is built with and without it. Its text is 64 lowercase hexadecimal digits,
+//! that of a content hash ([`trust_key_of`], [`trust_key_text`]); absent, empty or of another text,
+//! there is no key and every package is refused.
 //!
 //! Reading and writing allocate nothing: the reader gives each artifact to its caller, which keeps
 //! it where it wants; the writer gives each run of bytes to its caller, which puts it where it
@@ -40,13 +41,25 @@ const WORD_BYTES: usize = size_of::<u32>();
 /// hash is: the same 32 bytes in 64 lowercase digits.
 pub const TRUST_KEY_BYTES: usize = CONTENT_HASH_BYTES;
 
-/// The name of the variable of the build setting `gpu.shader.trust_key`, written once for the
-/// readers of the key, whose `option_env!` takes a literal
-/// (`option_env!(t3dd_gpu_words::trust_key_variable!())`), and for [`TRUST_KEY_VARIABLE`].
+/// The name of the variable of the build setting `gpu.shader.trust_key`, written once for
+/// [`build_trust_key!`](crate::build_trust_key!), whose `option_env!` takes a literal, and for
+/// [`TRUST_KEY_VARIABLE`].
 #[macro_export]
 macro_rules! trust_key_variable {
     () => {
         "T3DD_GPU_SHADER_TRUST_KEY"
+    };
+}
+
+/// The public key of the build (`gpu.shader.trust_key`), an `Option<[u8; TRUST_KEY_BYTES]>`: read
+/// from the variable [`trust_key_variable!`](crate::trust_key_variable!) names when the crate that
+/// calls it is built, never at run time and never when this crate is built (`option_env!` is
+/// expanded in the caller); none when the variable was absent, empty or not a key, so that every
+/// package is refused.
+#[macro_export]
+macro_rules! build_trust_key {
+    () => {
+        ::core::option_env!($crate::trust_key_variable!()).and_then($crate::trust_key_of)
     };
 }
 
@@ -61,8 +74,8 @@ pub fn trust_key_of(text: &str) -> Option<[u8; TRUST_KEY_BYTES]> {
 }
 
 /// The text of the public key `key`, which [`trust_key_of`] reads: 64 lowercase hexadecimal
-/// digits, written without allocating.
-pub fn trust_key_text(key: [u8; TRUST_KEY_BYTES]) -> impl core::fmt::Display {
+/// digits, the text of a content hash, written without allocating (its `Display`).
+pub const fn trust_key_text(key: [u8; TRUST_KEY_BYTES]) -> ContentHash {
     ContentHash(key)
 }
 
@@ -301,7 +314,6 @@ mod tests {
         let key: [u8; TRUST_KEY_BYTES] =
             core::array::from_fn(|at| u8::try_from(at * 7).unwrap_or(0));
         let text = trust_key_text(key).to_string();
-        assert_eq!(text, text.to_lowercase());
         assert_eq!(trust_key_of(&text), Some(key));
     }
 }

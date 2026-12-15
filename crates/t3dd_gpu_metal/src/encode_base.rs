@@ -898,14 +898,13 @@ impl MetalDevice {
             Opcode::BeginRender => {
                 let counts = RenderCounts::from_word(words.word());
                 let _flags = words.word();
-                let colours = counts.colors();
                 if counts.depth() != 0 {
                     return Err(later("depth_attachment"));
                 }
                 // Every attachment checked and resolved first: nothing is cleared for a pass
                 // refused.
                 let mut clears = [None; bridge::APPLE_COLOR_TARGETS_PER_PASS];
-                self.attachments(handles, words, colours, &mut clears)?;
+                self.attachments(handles, words, counts.colors(), &mut clears)?;
                 for (slot, colour) in clears.iter().flatten() {
                     batch
                         .clear(self.bridge(), *slot, colour.map(f64::from))

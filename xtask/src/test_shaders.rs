@@ -1053,6 +1053,8 @@ mod tests {
     use std::path::Path;
 
     use t3dd_base::test_support::{TestFolder, write_file};
+    use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
+    use t3dd_gpu_words::{PathId, PathSet, SealEntry, SealTable};
 
     use super::{
         KEY_FOLDER, SEED_FILE, SealError, SealRequest, Sealed, Skipped, TableEntry, machine_key,
@@ -1577,8 +1579,8 @@ mod tests {
     /// and its signature verifies under the key that signed it only, for those bytes only.
     #[test]
     fn the_signed_table_has_its_form() -> Outcome {
-        let first = t3dd_collections::ContentHash([7; t3dd_collections::CONTENT_HASH_BYTES]);
-        let second = t3dd_collections::ContentHash([9; t3dd_collections::CONTENT_HASH_BYTES]);
+        let first = ContentHash([7; CONTENT_HASH_BYTES]);
+        let second = ContentHash([9; CONTENT_HASH_BYTES]);
         let table = table_bytes(&[
             TableEntry {
                 hash: first,
@@ -1590,20 +1592,20 @@ mod tests {
             },
         ])?;
         let mut read = Vec::new();
-        let head = t3dd_gpu_words::SealTable::open(&table);
+        let head = SealTable::open(&table);
         let whole = head.and_then(|head| head.read(&mut |entry| read.push(entry)));
         assert_eq!(whole, Some(()));
-        let mesh = t3dd_gpu_words::PathSet::EMPTY.with(t3dd_gpu_words::PathId::MESH_SHADER);
+        let mesh = PathSet::EMPTY.with(PathId::MESH_SHADER);
         assert_eq!(
             read,
             [
-                t3dd_gpu_words::SealEntry {
+                SealEntry {
                     hash: first,
                     needs: mesh,
                 },
-                t3dd_gpu_words::SealEntry {
+                SealEntry {
                     hash: second,
-                    needs: t3dd_gpu_words::PathSet::EMPTY,
+                    needs: PathSet::EMPTY,
                 },
             ]
         );
