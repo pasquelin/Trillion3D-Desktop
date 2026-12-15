@@ -1165,15 +1165,16 @@ impl PostedBy {
 }
 
 /// Posts the token of the next step of the job of `place`, of generation `generation`; who
-/// serves the shelf is told by the rule of `by`. A token of the shelf of the waited steps is
-/// dated, for the longest wait before its start (amendment 42 point 16).
+/// serves the shelf is told by the rule of `by`. A token of a shelf of the waited steps — the
+/// steps of preparation a person waits for included — is dated, for the longest wait before its
+/// start (amendment 42 point 16, ordonnanceur amendment 76 round 5 point 7).
 fn post_token(shared: &Shared, place: u32, generation: u64, by: PostedBy) {
     let Some(held) = shared.jobs.place(place) else {
         return;
     };
     let command = place < shared.jobs.command_places;
     let shelf = shelf_of_place(shared, held, command);
-    if shelf.is_waited() {
+    if shelf.is_waited() || shelf == Shelf::PreparationWaited {
         // Never 0, which says « not dated »; read by the step that takes the token, after the
         // queue that carries it.
         held.waited_posted_at

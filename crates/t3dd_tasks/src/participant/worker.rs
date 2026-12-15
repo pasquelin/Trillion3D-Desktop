@@ -1439,7 +1439,11 @@ fn run_waited_turns(
         }
         if let Some(found) = found {
             let pooled = found.task.pool_slot().is_some();
+            // `SeqCst`: the count a helper reads before the shelf of the steps of preparation a
+            // person waits for (`preparation::helper_shelves`).
+            shared.waited_running.fetch_add(1, Ordering::SeqCst);
             run_found(shared, place, arena, stage, found);
+            shared.waited_running.fetch_sub(1, Ordering::SeqCst);
             if pooled {
                 shared.jobs.waited_task_ran();
             }

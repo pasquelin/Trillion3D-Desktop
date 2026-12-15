@@ -154,14 +154,9 @@ impl Seeker {
                         // The steps of preparation, by the same rule, within the bound of memory
                         // (amendment 72).
                         .or_else(|| {
-                            (crate::preparation::holds(shared)
-                                && if capped {
-                                    indivisible_open(shared)
-                                } else {
-                                    no_run_open(shared)
-                                })
-                            .then(|| preparation_step(shared))
-                            .flatten()
+                            (crate::preparation::holds(shared) && open_to_participant(shared, capped))
+                                .then(|| preparation_step(shared))
+                                .flatten()
                         })
                         .or_else(|| self.shelf(shared, Shelf::DeferredForFrame))
                         // What was posted for the workers of service before they went
@@ -632,12 +627,20 @@ pub(crate) fn waited_leaves(shared: &Shared, counted_free: bool) {
 /// off) takes every band of the service, workers of service or not, out of a run only.
 #[inline]
 fn shelf_open_to_participant(shared: &Shared, shelf: Shelf, capped: bool) -> bool {
-    !shared.globals.is_empty(shelf)
-        && if capped {
-            indivisible_open(shared)
-        } else {
-            no_run_open(shared)
-        }
+    !shared.globals.is_empty(shelf) && open_to_participant(shared, capped)
+}
+
+/// The rule of `shelf_open_to_participant` once a step waits — the indivisible steps, or the
+/// steps of preparation on either of their shelves —, written once: a thread that waits on the
+/// service (`capped` off) takes out of a run only; one capped, by the rule of the indivisible
+/// steps.
+#[inline]
+fn open_to_participant(shared: &Shared, capped: bool) -> bool {
+    if capped {
+        indivisible_open(shared)
+    } else {
+        no_run_open(shared)
+    }
 }
 
 /// A step of preparation for a worker of service or an attached thread, within the bound of

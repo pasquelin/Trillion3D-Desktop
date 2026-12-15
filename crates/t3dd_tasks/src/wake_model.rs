@@ -1800,3 +1800,133 @@ fn preparation_wakes_the_service_when_the_helpers_fall() {
 fn wake_protocol_targeted_a_fall_of_the_helpers_without_its_look_is_found() {
     lowered_scenario(false, false);
 }
+
+/// A step of preparation a person waits for, posted while the one waited worker, counted free,
+/// falls asleep, a helper awake beside it (amendment 76 point 2, round 5 points 1 and 9). The post
+/// pushes on the shelf `PreparationWaited`, passes a barrier and wakes the waited worker counted
+/// free (`wake_for_shelf`), no helper for that one step; the waited worker marks its sleep, passes
+/// a barrier and looks at that shelf last (`waited_has_work`); the helper leaves the shelf while a
+/// waited worker alive runs no step (`helper_shelves`). Three threads cross: the step is taken by
+/// the waited worker, never left to nobody, never by the helper.
+struct WaitedPreparation {
+    shelf: AtomicU32,
+    waited_free: AtomicU32,
+    waited_live: AtomicU32,
+    waited_running: AtomicU32,
+    asleep: AtomicBool,
+    stands: AtomicU32,
+    release: AtomicBool,
+    thread: OnceLock<Thread>,
+    taken_by_helper: AtomicBool,
+    /// The last look of the waited worker reads the shelf (fault planted: off).
+    looks: bool,
+}
+
+impl WaitedPreparation {
+    /// The post of the step (`wake_for_shelf`): a waited worker free woken, no helper.
+    fn post(&self) {
+        self.shelf.fetch_add(1, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.waited_free.load(Ordering::SeqCst) > 0
+            && self
+                .asleep
+                .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            && let Some(thread) = self.thread.get()
+        {
+            thread.unpark();
+        }
+    }
+
+    /// The helper awake: it takes the shelf only while every waited worker alive runs a step.
+    fn helper(&self) {
+        let running = self.waited_running.load(Ordering::SeqCst);
+        if self.waited_live.load(Ordering::SeqCst) <= running
+            && self
+                .shelf
+                .compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            self.taken_by_helper.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// One sleep of the waited worker, counted free; it ends when the main thread lets it.
+    fn sleep_once(&self) {
+        self.asleep.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
+        if self.looks && self.shelf.load(Ordering::SeqCst) > 0 {
+            self.asleep.store(false, Ordering::SeqCst);
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        } else {
+            self.stands.store(PARKED, Ordering::SeqCst);
+            while self.asleep.load(Ordering::SeqCst) && !self.release.load(Ordering::SeqCst) {
+                thread::park();
+            }
+            self.stands.store(AWAKE, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The scenario of the waited step of preparation; `looks` off reconstructs a waited worker whose
+/// last look never reads the shelf `PreparationWaited`.
+fn waited_preparation_scenario(looks: bool) {
+    crate::atomics::bounded_checker(TARGETED_BOUND).check(move || {
+        let world = Arc::new(WaitedPreparation {
+            shelf: AtomicU32::new(0),
+            waited_free: AtomicU32::new(1),
+            waited_live: AtomicU32::new(1),
+            waited_running: AtomicU32::new(0),
+            asleep: AtomicBool::new(false),
+            stands: AtomicU32::new(LOOKING),
+            release: AtomicBool::new(false),
+            thread: OnceLock::new(),
+            taken_by_helper: AtomicBool::new(false),
+            looks,
+        });
+        let sleeper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.sleep_once())
+        };
+        assert!(world.thread.set(sleeper.thread().clone()).is_ok());
+        let helper = {
+            let world = Arc::clone(&world);
+            thread::spawn(move || world.helper())
+        };
+        world.post();
+        assert!(helper.join().is_ok());
+        while world.stands.load(Ordering::SeqCst) == LOOKING {
+            thread::yield_now();
+        }
+        let lost = world.stands.load(Ordering::SeqCst) == PARKED
+            && world.asleep.load(Ordering::SeqCst)
+            && world.shelf.load(Ordering::SeqCst) > 0;
+        world.release.store(true, Ordering::SeqCst);
+        if let Some(thread) = world.thread.get() {
+            thread.unpark();
+        }
+        assert!(sleeper.join().is_ok());
+        assert!(
+            !world.taken_by_helper.load(Ordering::SeqCst),
+            "a helper took a step a person waits for beside a waited worker free"
+        );
+        assert!(
+            !lost,
+            "a step of preparation a person waits for was left to nobody"
+        );
+    });
+}
+
+/// A step a person waits for and the sleep of the waited worker cross: the waited worker takes
+/// it, no helper does (`waited_preparation_wakes_follow_the_model`).
+#[test]
+fn waited_preparation_wakes_follow_the_model() {
+    waited_preparation_scenario(true);
+}
+
+/// Fault planted: a last look of the waited worker that never reads the shelf `PreparationWaited`.
+#[test]
+#[should_panic(expected = "a step of preparation a person waits for was left to nobody")]
+fn wake_protocol_targeted_a_waited_worker_blind_to_its_preparation_is_found() {
+    waited_preparation_scenario(false);
+}

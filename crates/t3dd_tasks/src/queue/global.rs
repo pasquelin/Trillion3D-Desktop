@@ -133,9 +133,9 @@ pub(crate) struct GlobalQueues {
 
 impl GlobalQueues {
     /// Shelves of `slots` slots each, but the two shelves of the waited steps, of `waited_slots`
-    /// each, and the shelves of the indivisible steps and of the steps of preparation, of
-    /// `indivisible_slots` each — the places of the
-    /// table of the jobs: one token per place at a time —; all reserved now.
+    /// each, and the shelves of the indivisible steps and the two of the steps of preparation —
+    /// of no person, and a person waits for —, of `indivisible_slots` each: the places of the
+    /// table of the jobs, one token per place at a time; all reserved now.
     pub(crate) fn new(
         slots: NonZeroUsize,
         waited_slots: NonZeroUsize,
@@ -143,13 +143,15 @@ impl GlobalQueues {
     ) -> Self {
         Self {
             shelves: core::array::from_fn(|at| {
-                BoundedQueue::new(if at == INDIVISIBLE_AT || at == PREPARATION_AT {
-                    indivisible_slots
-                } else if at >= WAITED_AT {
-                    waited_slots
-                } else {
-                    slots
-                })
+                BoundedQueue::new(
+                    if at == INDIVISIBLE_AT || at == PREPARATION_AT || at == PREPARATION_WAITED_AT {
+                        indivisible_slots
+                    } else if at == WAITED_AT || at == WAITED_UNCAPPED_AT {
+                        waited_slots
+                    } else {
+                        slots
+                    },
+                )
             }),
         }
     }
@@ -247,6 +249,24 @@ mod tests {
             assert_eq!(queues.push(shelf, TaskRef::pooled(2)), Ok(()));
             assert!(queues.push(shelf, TaskRef::pooled(3)).is_err());
             assert_eq!(queues.len(shelf), 2);
+        }
+    }
+
+    /// The shelf of the steps of preparation a person waits for holds a token per place of the
+    /// table of the jobs, as the other shelves of preparation, never the room of the waited
+    /// shelves (amendment 76, round 5 point 10). Fault planted: its size taken from its rank,
+    /// after the waited shelves, two slots where four places post.
+    #[test]
+    fn the_waited_preparation_shelf_holds_a_token_per_place() {
+        let two = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
+        let four = NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN);
+        let queues = GlobalQueues::new(NonZeroUsize::MIN, two, four);
+        for slot in 0..4 {
+            assert_eq!(
+                queues.push(Shelf::PreparationWaited, TaskRef::pooled(slot)),
+                Ok(()),
+                "token {slot}"
+            );
         }
     }
 }

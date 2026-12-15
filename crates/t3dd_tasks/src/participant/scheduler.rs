@@ -1585,6 +1585,7 @@ impl Scheduler {
             waited_uncapped_pending: CacheAligned(core::sync::atomic::AtomicI64::new(0)),
             waited_blocking_first: CacheAligned(AtomicBool::new(false)),
             waited_live: AtomicU32::new(0),
+            waited_running: CacheAligned(AtomicU32::new(0)),
             waited_entered: AtomicU32::new(0),
             waited_absence: AtomicU8::new(WaitedAbsence::NoneAsked.byte()),
             applications: AtomicU64::new(0),
@@ -2431,6 +2432,10 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     core::sync::atomic::fence(Ordering::SeqCst);
     if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
+    }
+    // The end of the pass: a birth of helpers asked and not posted is posted now.
+    if before == Ok(1) {
+        crate::preparation::birth_at_run_end(shared);
     }
     // Without a worker of service, the indivisible steps posted during the run are an attached
     // participant's again (`core.md` amendment 88 point 1): after the same barrier, facing the

@@ -55,12 +55,17 @@ const TRACKS_REPORTED: u32 = 24;
 /// A report of the conductor: a stage that works 4 ms of an image of 16 ms.
 const IMAGE_WORK: NanoDuration = NanoDuration(4_000_000);
 const IMAGE_PERIOD: NanoDuration = NanoDuration(16_000_000);
+/// The stage of output late each round, past its period and the slack: the guard never climbs,
+/// `H` stays at 0, and every report — the first of each track included — reaches its trend
+/// « helpers off » (amendment 76, round 5 point 13).
+const LATE_WORK: NanoDuration = NanoDuration(40_000_000);
 
 #[test]
 fn preparation_window_allocates_nothing_per_step() {
     within(|| {
         // In play, the guard of the image judging: the reports of the conductor are counted too,
-        // and the first report of a track allocates nothing (amendment 76, round 4 G3).
+        // and the first report of a track, which takes its place of trend, allocates nothing
+        // (amendment 76, round 4 G3); `H` held at 0, the steps go to the worker of service.
         let mut config = SchedulerConfig::for_tests(1, 1);
         config.preparation.in_play_mode = InPlayMode::GuardedAll;
         let scheduler = Scheduler::start(&config, &one_level(4))?;
@@ -74,7 +79,7 @@ fn preparation_window_allocates_nothing_per_step() {
             .collect();
         let mut round = |done: u64| -> Result<(), TaskError> {
             // The output each round; a track of its own, first reported here, past the warm-up.
-            window.report_stage(GuardStage::Output, IMAGE_WORK, IMAGE_PERIOD);
+            window.report_stage(GuardStage::Output, LATE_WORK, IMAGE_PERIOD);
             if done >= WARM_ROUNDS {
                 let track = u8::try_from(done % u64::from(TRACKS_REPORTED)).unwrap_or(0);
                 window.report_stage(GuardStage::Track(track), IMAGE_WORK, IMAGE_PERIOD);
@@ -95,6 +100,7 @@ fn preparation_window_allocates_nothing_per_step() {
             round(done)?;
         }
         let allocated = counting.allocated_bytes();
+        assert_eq!(scheduler.preparation_width(), 1, "`H` left 0");
         drop(window);
         assert_eq!(allocated, 0, "the steps of preparation allocated");
         Ok::<(), TaskError>(())

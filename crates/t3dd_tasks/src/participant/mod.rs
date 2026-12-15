@@ -919,6 +919,10 @@ pub(crate) struct Shared {
     /// jobs of priority `Interactive`, the tasks posted `TaskTraits::waited`) goes to the shelf
     /// of the waited steps only while one is (amendment 42 point 5 (f), amendment 51).
     pub(crate) waited_live: AtomicU32,
+    /// The waited workers running a step now: while fewer than those alive, one is free or
+    /// searching — it takes a step a person waits for of preparation, and the helpers leave it
+    /// to it (ordonnanceur amendment 76, round 5 point 1). Written by the waited workers only.
+    pub(crate) waited_running: CacheAligned<AtomicU32>,
     /// The waited workers that came into their turns, counted once each when their first take
     /// ended — counted free again when it found nothing — and never taken back: what the start
     /// waits for (amendments 56 and 62), a count that only grows, whatever they take after.

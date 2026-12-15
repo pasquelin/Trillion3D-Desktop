@@ -32,7 +32,7 @@ pub(crate) struct HelperSetState {
     /// The number of its birth: a helper born under another leaves.
     generation: AtomicU32,
     /// Each helper asleep, by its index.
-    asleep: Box<[AtomicBool]>,
+    pub(super) asleep: Box<[AtomicBool]>,
     /// The helpers born and not left.
     alive: AtomicU32,
     /// Each place claimed by a birth or held by a helper, by its index: taken by one exchange.
@@ -112,7 +112,7 @@ fn allowed_now(shared: &Shared, set: HelperSet, index: usize) -> bool {
 /// Whether the helper `index` of `set` would take a step now: allowed, a step on the shelf and a
 /// place under the bound of memory.
 fn has_work(shared: &Shared, set: HelperSet, index: usize) -> bool {
-    allowed_now(shared, set, index) && super::holds(shared) && super::admits(shared)
+    allowed_now(shared, set, index) && super::helper_holds(shared) && super::admits(shared)
 }
 
 /// Wakes one helper asleep of the set whose rule applies, among those allowed: whether one was.
@@ -128,6 +128,8 @@ pub(super) fn wake_one(shared: &Shared) -> bool {
         // A load first: a mark already taken is not written again, its line left shared.
         let asleep = &held.asleep[index];
         if asleep.load(Ordering::Relaxed) && asleep.swap(false, Ordering::SeqCst) {
+            #[cfg(test)]
+            state.helper_wakes.fetch_add(1, Ordering::AcqRel);
             unpark_participant(shared, place);
             return true;
         }

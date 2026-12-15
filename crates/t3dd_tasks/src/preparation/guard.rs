@@ -77,6 +77,9 @@ struct Inner {
     /// index, given at its first report.
     trends: Box<[Trend]>,
     place_of: Box<[u8]>,
+    /// The places of trend given: the next one given, `TREND_PLACES` once all are — a report
+    /// past them reads one byte, never the places (amendment 76, round 5 point 3).
+    places_taken: u8,
     scratch: Vec<u32>,
     /// The stages that reported in the period of climb under way, one bit each.
     seen: [u64; STAGE_WORDS],
@@ -106,7 +109,19 @@ impl Inner {
     fn remake_trends(&mut self, length: usize) {
         self.trends = (0..TREND_PLACES).map(|_| Trend::empty(length)).collect();
         self.place_of.fill(NO_TREND);
+        self.places_taken = 0;
         self.scratch = Vec::with_capacity(length);
+    }
+
+    /// Every place of trend given back and every trend emptied, their room kept: a new window
+    /// learns its stages anew. Nothing allocated (amendment 76, round 5 point 14).
+    fn empty_trends(&mut self) {
+        for trend in &mut self.trends {
+            trend.next = 0;
+            trend.filled = 0;
+        }
+        self.place_of.fill(NO_TREND);
+        self.places_taken = 0;
     }
 
     /// The trend of `stage`, given a place at its first report while one is free; none past
@@ -114,15 +129,12 @@ impl Inner {
     fn trend_of(&mut self, stage: GuardStage) -> Option<&mut Trend> {
         let index = stage.index();
         if self.place_of[index] == NO_TREND {
-            let taken = self
-                .place_of
-                .iter()
-                .filter(|place| **place != NO_TREND)
-                .count();
-            if taken >= self.trends.len() {
+            let taken = self.places_taken;
+            if usize::from(taken) >= self.trends.len() {
                 return None;
             }
-            self.place_of[index] = u8::try_from(taken).unwrap_or(NO_TREND);
+            self.place_of[index] = taken;
+            self.places_taken = taken + 1;
         }
         self.trends.get_mut(usize::from(self.place_of[index]))
     }
@@ -145,10 +157,18 @@ impl Inner {
     /// The load of the period of climb under way; the period starts again.
     fn period_load(&mut self) -> Load {
         let load = self.load_now();
+        self.restart_period();
+        load
+    }
+
+    /// The period of climb starts again: its count of calm, and the load it saw — a load read
+    /// over a period cut by a late stage would show a change that is none (amendment 76, round 5
+    /// point 2).
+    fn restart_period(&mut self) {
+        self.calm = 0;
         self.seen = [0; STAGE_WORDS];
         self.output_sum_us = 0;
         self.output_reports = 0;
-        load
     }
 
     /// The load of the period of climb under way, the period kept.
@@ -166,13 +186,10 @@ impl Inner {
         self.fail = None;
         self.failed_at = None;
         self.safe = 0;
-        self.calm = 0;
         self.last_blame = None;
         self.fail_raised = None;
         self.mark = None;
-        self.seen = [0; STAGE_WORDS];
-        self.output_sum_us = 0;
-        self.output_reports = 0;
+        self.restart_period();
     }
 }
 
@@ -249,6 +266,7 @@ impl Guard {
                 // Made with their room by the first `configure`, off the image.
                 trends: Box::new([]),
                 place_of: vec![NO_TREND; GuardStage::COUNT].into_boxed_slice(),
+                places_taken: 0,
                 scratch: Vec::new(),
                 seen: [0; STAGE_WORDS],
                 output_sum_us: 0,
@@ -280,20 +298,26 @@ impl Guard {
         // the image, at that length (amendment 76, round 4 G3), waiting out a report that holds
         // the guard for its few comparisons: a report never makes one.
         let baseline = config.baseline_images.max(1);
-        if self.baseline.swap(baseline, Ordering::AcqRel) != baseline
-            || self
-                .inner
-                .try_borrow()
-                .is_ok_and(|inner| inner.trends.is_empty())
-        {
-            let length = usize::try_from(baseline).unwrap_or(1);
-            loop {
-                if let Ok(mut inner) = self.inner.try_borrow_mut() {
-                    inner.remake_trends(length);
-                    break;
-                }
-                std::thread::yield_now();
+        let new_length = self.baseline.swap(baseline, Ordering::AcqRel) != baseline;
+        let length = usize::try_from(baseline).unwrap_or(1);
+        // Whether the trends were made is read under the hold too: a report that holds the guard
+        // never makes this look fail (amendment 76, round 5 point 8).
+        self.with_inner(|inner| {
+            if new_length || inner.trends.is_empty() {
+                inner.remake_trends(length);
             }
+        });
+    }
+
+    /// `work` on what the guard keeps, waiting out a report that holds it for its few
+    /// comparisons. Off the image only.
+    fn with_inner(&self, work: impl FnOnce(&mut Inner)) {
+        loop {
+            if let Ok(mut inner) = self.inner.try_borrow_mut() {
+                work(&mut inner);
+                return;
+            }
+            std::thread::yield_now();
         }
     }
 
@@ -308,6 +332,9 @@ impl Guard {
     pub(crate) fn reset_for(&self, window: u64) {
         self.window.store(window, Ordering::SeqCst);
         self.reset();
+        // Off the image, at the first opening: the places of the stages given back, so that the
+        // stages of the new window find theirs (amendment 76, round 5 point 14).
+        self.with_inner(Inner::empty_trends);
     }
 
     /// Back to zero: no helper allowed, nothing learned of a level — a new window opens
@@ -498,7 +525,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
             inner.failed_at = Some(held);
             let below = inner.fail.map_or(0, |fail| fail.saturating_sub(1));
             inner.safe = inner.safe.min(below);
-            inner.calm = 0;
+            inner.restart_period();
             inner.last_blame = Some(report.now);
             inner.fail_raised = None;
             inner.blames += 1;
@@ -510,8 +537,8 @@ fn judge(guard: &Guard, report: Report) -> bool {
         }
     }
     if late {
-        // Late, the helpers not blamed: no calm measure, and no climb.
-        inner.calm = 0;
+        // Late, the helpers not blamed: no calm measure, and no climb; the period starts again.
+        inner.restart_period();
         return false;
     }
     inner.calm = inner.calm.saturating_add(1);
@@ -534,7 +561,6 @@ fn judge(guard: &Guard, report: Report) -> bool {
     if inner.calm < climb_images {
         return false;
     }
-    inner.calm = 0;
     inner.safe = inner.safe.max(held);
     let load = inner.period_load();
     let changed = match inner.mark {
@@ -908,5 +934,94 @@ mod tests {
         let most = 3 + at / memory_ms;
         assert!(misses <= most, "{misses} misses in {at} ms, at most {most}");
         assert!(guard.allows() < 5 && guard.allows() > 0);
+    }
+
+    /// After a blame cut a period of climb, the load stays the same: the guard never probes
+    /// above `H_safe` — the period cut by the blame is never read as a change (amendment 76,
+    /// round 5 point 2). Fault planted: the period kept through the blame, the images before it
+    /// marked with the calm ones, the next period read as a change and probed at each memory.
+    #[test]
+    fn a_steady_load_after_a_blame_is_never_probed() {
+        let guard = guard();
+        let memory_ms = config().memory.0 / MS;
+        let images = u64::from(config().climb_images);
+        let at = climb_to(&guard, 6, 0);
+        // Most of a period of heavier work, not late, then the blame cuts it.
+        let at = calm(&guard, images - 1, 14, at) + 16;
+        assert!(judge(&guard, report(GuardStage::Output, 40, 16, at)));
+        let safe = guard.status().safe;
+        let mut at = at;
+        let mut most = 0;
+        while at < 4 * memory_ms {
+            at = calm(&guard, images, 8, at);
+            most = most.max(guard.allows());
+        }
+        assert!(
+            most <= safe,
+            "{most} above `H_safe` {safe} under a steady load"
+        );
+    }
+
+    /// Thirty-three stages report: the first thirty-two have a trend of their own, the last
+    /// none, and no trend is shared (amendment 76, round 5 point 12). Fault planted: a place given
+    /// past the last by wrapping, the first stage's trend written by the thirty-third too.
+    #[test]
+    fn a_stage_past_the_places_has_no_trend() {
+        let guard = guard();
+        let stages = TREND_PLACES + 1;
+        for track in 0..stages {
+            let stage = GuardStage::Track(u8::try_from(track).unwrap_or(u8::MAX));
+            let _ = judge(&guard, report(stage, 20, 16, 16));
+        }
+        let inner = guard.inner.borrow();
+        for track in 0..TREND_PLACES {
+            let stage = GuardStage::Track(u8::try_from(track).unwrap_or(u8::MAX));
+            assert_eq!(
+                inner.trend(stage).map(|trend| trend.filled),
+                Some(1),
+                "track {track}"
+            );
+        }
+        let last = GuardStage::Track(u8::try_from(TREND_PLACES).unwrap_or(u8::MAX));
+        assert!(inner.trend(last).is_none(), "the last stage took a trend");
+        assert_eq!(usize::from(inner.places_taken), TREND_PLACES);
+    }
+
+    /// A first `configure` while a report holds the guard still makes the trends: it waits out
+    /// the hold (amendment 76, round 5 point 8). Fault planted: one try, the trends never made,
+    /// and the first report found none.
+    #[test]
+    fn configure_makes_the_trends_past_a_held_guard() {
+        let guard = std::sync::Arc::new(Guard::new());
+        let held = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let holder = {
+            let guard = std::sync::Arc::clone(&guard);
+            let held = std::sync::Arc::clone(&held);
+            std::thread::spawn(move || {
+                let _inner = guard.inner.borrow_mut();
+                held.wait();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            })
+        };
+        held.wait();
+        guard.configure(&config());
+        assert!(holder.join().is_ok());
+        assert_eq!(guard.inner.borrow().trends.len(), TREND_PLACES);
+    }
+
+    /// A new window gives back the places of the stages and empties their trends, their room
+    /// kept (amendment 76, round 5 point 14). Fault planted: the places kept from window to
+    /// window, the stages of the new one sharing the trends of the old.
+    #[test]
+    fn a_new_window_gives_the_places_back() {
+        let guard = guard();
+        let _ = judge(&guard, report(GuardStage::Track(3), 8, 16, 16));
+        let _ = judge(&guard, report(GuardStage::Track(7), 8, 16, 32));
+        guard.reset_for(1);
+        let inner = guard.inner.borrow();
+        assert_eq!(inner.places_taken, 0);
+        assert!(inner.place_of.iter().all(|place| *place == NO_TREND));
+        assert!(inner.trends.iter().all(|trend| trend.filled == 0));
+        assert_eq!(inner.trends.len(), TREND_PLACES);
     }
 }

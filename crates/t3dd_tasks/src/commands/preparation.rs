@@ -65,7 +65,8 @@ pub struct PreparationStatus {
     /// or `not_yet`.
     #[reflect(trusted)]
     pub in_play_priority: String,
-    /// The threaded group of `cpu.idle` under Linux: `joined`, `not_delegated`, `failed`, or
+    /// The threaded group of `cpu.idle` under Linux: `joined`, `not_delegated`, `failed`,
+    /// `domain_controllers` (its parent hands domain controllers to its children), or
     /// `not_asked`.
     #[reflect(trusted)]
     pub cgroup_idle: String,

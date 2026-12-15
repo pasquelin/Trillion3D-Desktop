@@ -47,6 +47,10 @@ static SYNC_PREPARATION: TaskKind = TaskKind {
 /// Fixed (structure): no window of preparation asked, in the word of node S3.
 const CLOSED: u8 = 0;
 
+/// Fixed (structure): no reading of the resident memory yet — the memory given all used, so the
+/// bound admits one creation at once until a first reading (amendment 76, round 5 point 15).
+const NEVER_READ: u64 = u64::MAX;
+
 /// The body of `SYNC_PREPARATION`: the window of preparation brought to what node S3 asked.
 fn sync_preparation_task(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let (out, scheduler) = {
@@ -129,7 +133,8 @@ pub(crate) struct PressureOut {
     /// A synchronisation of the window of preparation is due: set by each ask, lowered when its
     /// task is posted.
     sync_due: AtomicBool,
-    /// The resident memory read last for the window of preparation: what a reading missing gives.
+    /// The resident memory read last for the window of preparation: what a reading missing gives;
+    /// `NEVER_READ` before the first.
     last_resident: AtomicU64,
     /// Tests only: every reading of the resident memory missing.
     #[cfg(test)]
@@ -238,7 +243,9 @@ impl PressureOut {
             *held = kind.map(|kind| scheduler.open_preparation_window(kind));
         }
         // The pressure and the memory allowed always given; a reading of the resident memory
-        // missing gives the last one read, 0 before any (amendment 76, round 4 M3).
+        // missing gives the last one read (amendment 76, round 4 M3). Before any reading, the
+        // memory is given all used: no margin, one creation at once — a prudent `M` of 1 — until
+        // a first reading succeeds (round 5 point 15).
         if let Some(window) = held.as_ref() {
             if let Some(resident) = resident {
                 self.last_resident.store(resident, Ordering::Release);
@@ -322,7 +329,7 @@ impl PressureTimer {
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(CLOSED),
             sync_due: AtomicBool::new(false),
-            last_resident: AtomicU64::new(0),
+            last_resident: AtomicU64::new(NEVER_READ),
             #[cfg(test)]
             resident_missing: AtomicBool::new(false),
             #[cfg(test)]
@@ -512,7 +519,7 @@ mod tests {
             preparation: Mutex::new(None),
             preparation_wanted: AtomicU8::new(super::CLOSED),
             sync_due: AtomicBool::new(false),
-            last_resident: AtomicU64::new(0),
+            last_resident: AtomicU64::new(super::NEVER_READ),
             resident_missing: AtomicBool::new(false),
             refuse_posts: AtomicBool::new(false),
             hold_before_lock: AtomicBool::new(false),
@@ -520,6 +527,33 @@ mod tests {
             hold_after_post: AtomicBool::new(false),
             held_after_post: AtomicBool::new(false),
         }
+    }
+
+    /// Before a first reading of the resident memory, the bound admits one creation at once,
+    /// whatever the memory allowed (amendment 76, round 5 point 15). Fault planted: 0 given as the
+    /// resident memory, the whole memory allowed taken for a margin.
+    #[test]
+    fn no_resident_reading_yet_admits_one_creation() {
+        let scheduler = scheduler();
+        let out = out();
+        out.resident_missing.store(true, Ordering::Release);
+        out.allowed_bytes.store(64 << 30, Ordering::Release);
+        out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
+        out.sync_preparation(&scheduler);
+        assert_eq!(
+            scheduler.preparation_width(),
+            1,
+            "a margin before any reading"
+        );
+        // A first reading: the margin it leaves.
+        out.resident_missing.store(false, Ordering::Release);
+        out.sync_preparation(&scheduler);
+        assert!(
+            scheduler.preparation_width() > 1,
+            "the first reading not taken"
+        );
+        out.ask_preparation(None, &scheduler);
+        out.sync_preparation(&scheduler);
     }
 
     /// A reading of the resident memory missing leaves the pressure and the memory allowed given

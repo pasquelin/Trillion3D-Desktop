@@ -602,31 +602,20 @@ fn a_waited_step_keeps_its_waited_workers_while_no_helper_takes_it() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// A step that holds its thread until it is let go, counting itself running.
-struct Holding {
-    running: Arc<AtomicU64>,
-    release: Arc<AtomicBool>,
-    threads: Arc<Mutex<Vec<String>>>,
-}
+/// Rounds of the waited step beside free helpers: one taken by a helper fails the test.
+const WAITED_ROUNDS: u64 = 12;
+/// The time the waited worker is given to fall back asleep between two rounds.
+const SETTLE: Duration = Duration::from_millis(20);
+/// Steps of no person posted just before each waited step, for the helpers to look at.
+const UNWAITED_PER_ROUND: u64 = 6;
 
-impl SteppedJob for Holding {
-    fn step(&mut self, _ctx: &TaskContext<'_>) -> JobStep {
-        self.threads
-            .locked()
-            .push(std::thread::current().name().unwrap_or("").to_owned());
-        self.running.fetch_add(1, Ordering::AcqRel);
-        while !self.release.load(Ordering::Acquire) {
-            std::thread::yield_now();
-        }
-        JobStep::Done
-    }
-}
-
-/// While helpers may take them (`H > 0`), the steps a person waits for still go to the waited
-/// worker when it is free: the helpers add width, they take nothing from it (amendment 76 point
-/// 2, decision of the conducting agent). The worker of service held, every helper held by steps
-/// of preparation of no person: the waited step runs on the waited worker. Fault planted before
-/// it: the waited worker never took the shelf of preparation, and the step waited for a helper.
+/// While helpers may take them (`H > 0`), the steps a person waits for go to the waited worker
+/// when it is free, the helpers free beside it: the helpers add width, they take nothing from it,
+/// and a step a person waits for never runs at the lowest priority while a waited worker can
+/// take it (amendment 76 point 2, round 5 point 1). Its wait before its start is dated
+/// (`waited_start_delay_ns_max`, round 5 point 7). Fault planted before it: the helpers took the
+/// shelf of the waited steps first, and a woken helper raced the waited worker for it; the token
+/// of that shelf was not dated.
 #[test]
 fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
     within(|| {
@@ -636,42 +625,44 @@ fn a_waited_step_goes_to_its_waited_worker_beside_the_helpers() {
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let spawner = scheduler.job_spawner();
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        // The helpers born and free, every one of them asleep beside the waited worker.
+        assert!(until(|| helpers_of(&scheduler, HelperSet::LoadingScreen)
+            .len()
+            == 3));
         let release = Arc::new(AtomicBool::new(false));
         let released = Lift::releasing(&release);
         let busy = hold(&scheduler, Band::Service, &release)?;
-        // The three helpers held, each by a step of preparation of no person.
-        let running = Arc::new(AtomicU64::new(0));
-        let holders = Arc::new(Mutex::new(Vec::new()));
-        for _ in 0..3 {
-            spawner.spawn_job(
-                Box::new(Holding {
-                    running: Arc::clone(&running),
-                    release: Arc::clone(&release),
-                    threads: Arc::clone(&holders),
-                }),
-                preparation(),
-            )?;
-        }
-        assert!(until(|| running.load(Ordering::Acquire) == 3));
-        assert!(
-            holders.locked().iter().all(|name| name.starts_with(HELPER)),
-            "{:?}",
-            holders.locked()
-        );
         let notes = Notes::new();
-        spawner.spawn_job(
-            notes.job(Duration::ZERO),
-            JobTraits {
-                priority: JobPriority::Interactive,
-                ..preparation()
-            },
-        )?;
-        assert!(until(|| notes.ran() == 1), "the waited step waited");
+        let unwaited = Notes::new();
+        for round in 1..=WAITED_ROUNDS {
+            // Steps of no person first: the helpers wake and look, free, as the waited step comes.
+            for _ in 0..UNWAITED_PER_ROUND {
+                spawner.spawn_job(unwaited.job(Duration::ZERO), preparation())?;
+            }
+            spawner.spawn_job(
+                notes.job(Duration::ZERO),
+                JobTraits {
+                    priority: JobPriority::Interactive,
+                    ..preparation()
+                },
+            )?;
+            assert!(until(|| notes.ran() == round), "the waited step waited");
+            // The waited worker back to its sleep: the next step goes through its wake, the
+            // instant a helper awake could race it for the step.
+            std::thread::sleep(SETTLE);
+        }
         assert!(
             notes.threads().iter().all(|name| name.contains("-waited-")),
             "{:?}",
             notes.threads()
         );
+        assert!(
+            scheduler.status().jobs.waited_start_delay_ns_max > 0,
+            "the waited steps of preparation were not dated"
+        );
+        assert!(until(
+            || unwaited.ran() == WAITED_ROUNDS * UNWAITED_PER_ROUND
+        ));
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         window.close();

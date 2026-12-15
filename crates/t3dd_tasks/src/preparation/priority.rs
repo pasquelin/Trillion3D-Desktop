@@ -223,6 +223,7 @@ mod cgroup {
     //! the application is found not delegated.
 
     use std::sync::OnceLock;
+    use std::sync::atomic::AtomicBool;
 
     use super::CgroupState;
 
@@ -241,9 +242,6 @@ mod cgroup {
         Some(format!("{ROOT}{path}"))
     }
 
-    /// Fixed (format): what turns the controller `cpu` on for the children of a group.
-    const CPU_ON: &str = "+cpu";
-
     /// Makes the sub-group: threaded, its controller `cpu` turned on by its parent, of
     /// `cpu.idle = 1`; its file of threads. A parent that hands domain controllers to its
     /// children cannot host a threaded child — « Control Group v2 », thread mode: « When the
@@ -251,37 +249,21 @@ mod cgroup {
     /// never forced (amendment 76, round 4 M7).
     fn made() -> Result<String, CgroupState> {
         let group = own_group().ok_or(CgroupState::NotDelegated)?;
-        let control = std::fs::read_to_string(format!("{group}/cgroup.subtree_control"))
-            .map_err(|_| CgroupState::NotDelegated)?;
-        if super::domain_controllers_in(&control) {
-            return Err(CgroupState::DomainControllers);
-        }
-        let sub = format!("{group}/{SUBGROUP}");
-        if std::fs::create_dir(&sub).is_err() && !std::path::Path::new(&sub).is_dir() {
-            return Err(CgroupState::NotDelegated);
-        }
-        let steps = [
-            (format!("{sub}/cgroup.type"), "threaded"),
-            (format!("{group}/cgroup.subtree_control"), CPU_ON),
-            (format!("{sub}/cpu.idle"), "1"),
-        ];
-        for (file, value) in steps {
-            if std::fs::write(file, value).is_err() {
-                // A sub-group that cannot serve leaves no folder behind.
-                let _ = std::fs::remove_dir(&sub);
-                return Err(CgroupState::Failed);
-            }
-        }
-        Ok(format!("{sub}/cgroup.threads"))
+        super::make_subgroup(std::path::Path::new(&group), SUBGROUP, &CPU_ADDED)
+            .map(|threads| threads.to_string_lossy().into_owned())
     }
 
+    /// Whether this process turned `cpu` on for the children of its group: what the stop turns
+    /// off again.
+    static CPU_ADDED: AtomicBool = AtomicBool::new(false);
+
     /// The stop, once its helpers left: the sub-group, empty, is removed — a sub-group still held
-    /// by a thread refuses, and stays.
+    /// by a thread refuses, and stays —, and `cpu` turned off again if this process turned it on.
     pub(super) fn remove() {
         if let Some(Ok(threads)) = THREADS_FILE.get()
             && let Some(sub) = std::path::Path::new(threads).parent()
         {
-            let _ = std::fs::remove_dir(sub);
+            super::remove_subgroup(sub, &CPU_ADDED);
         }
     }
 
@@ -341,6 +323,78 @@ fn domain_controllers_in(control: &str) -> bool {
         .any(|controller| !THREADED_CONTROLLERS.contains(&controller))
 }
 
+/// Fixed (format): the file of a group that turns controllers on for its children.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const SUBTREE_CONTROL: &str = "cgroup.subtree_control";
+/// Fixed (format): the controller of the sub-group, and what turns it on and off.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const CPU: &str = "cpu";
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const CPU_ON: &str = "+cpu";
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+const CPU_OFF: &str = "-cpu";
+
+/// Makes the sub-group `name` of `group`: threaded, its controller `cpu` turned on by `group` —
+/// only when it was off, `cpu_added` then raised —, of `cpu.idle = 1`; its file of threads. A
+/// parent that hands domain controllers to its children cannot host a threaded child —
+/// « Control Group v2 », thread mode: « When the parent is an unthreaded domain, it must not have
+/// any domain controllers enabled » —: said, never forced (amendment 76, round 4 M7). A write
+/// refused leaves nothing behind: the sub-group removed, `cpu` turned off again if it was turned
+/// on here (round 5 point 6).
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn make_subgroup(
+    group: &std::path::Path,
+    name: &str,
+    cpu_added: &core::sync::atomic::AtomicBool,
+) -> Result<std::path::PathBuf, CgroupState> {
+    let control_file = group.join(SUBTREE_CONTROL);
+    let control = std::fs::read_to_string(&control_file).map_err(|_| CgroupState::NotDelegated)?;
+    if domain_controllers_in(&control) {
+        return Err(CgroupState::DomainControllers);
+    }
+    let cpu_on = control
+        .split_whitespace()
+        .any(|controller| controller == CPU);
+    let sub = group.join(name);
+    if std::fs::create_dir(&sub).is_err() && !sub.is_dir() {
+        return Err(CgroupState::NotDelegated);
+    }
+    let mut added_here = false;
+    let mut made = std::fs::write(sub.join("cgroup.type"), "threaded").is_ok();
+    if made && !cpu_on {
+        made = std::fs::write(&control_file, CPU_ON).is_ok();
+        added_here = made;
+        if made {
+            cpu_added.store(true, Ordering::Release);
+        }
+    }
+    made = made && std::fs::write(sub.join("cpu.idle"), "1").is_ok();
+    if !made {
+        // A sub-group that cannot serve leaves no folder behind, nor a controller turned on.
+        let _ = std::fs::remove_dir(&sub);
+        if added_here && std::fs::write(&control_file, CPU_OFF).is_ok() {
+            cpu_added.store(false, Ordering::Release);
+        }
+        return Err(CgroupState::Failed);
+    }
+    Ok(sub.join("cgroup.threads"))
+}
+
+/// Removes the sub-group `sub`, empty — one still held by a thread refuses, and stays —; removed,
+/// `cpu` is turned off again in its parent if this process turned it on (`cpu_added`).
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn remove_subgroup(sub: &std::path::Path, cpu_added: &core::sync::atomic::AtomicBool) {
+    if std::fs::remove_dir(sub).is_err() {
+        return;
+    }
+    if let Some(group) = sub.parent()
+        && cpu_added.load(Ordering::Acquire)
+        && std::fs::write(group.join(SUBTREE_CONTROL), CPU_OFF).is_ok()
+    {
+        cpu_added.store(false, Ordering::Release);
+    }
+}
+
 /// The stop, once the helpers left: the sub-group of `cpu.idle`, if one was made, removed.
 pub(super) fn after_stop() {
     cgroup::remove();
@@ -348,6 +402,8 @@ pub(super) fn after_stop() {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::AtomicBool;
+
     use super::*;
 
     /// A parent that hands a domain controller to its children cannot host the threaded sub-group:
@@ -386,6 +442,56 @@ mod tests {
         .join()
         .unwrap_or_else(|_| panic!("the thread of the test panicked"));
         assert_eq!(taken, InPlayPriority::IdlePolicy);
+    }
+
+    /// A scratch group of control in the folder of the system for temporary files: its
+    /// `cgroup.subtree_control` holding `control`.
+    fn scratch_group(name: &str, control: &str) -> std::path::PathBuf {
+        let group = std::env::temp_dir().join(format!("t3dd-cgroup-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&group);
+        assert!(std::fs::create_dir_all(&group).is_ok());
+        assert!(std::fs::write(group.join(SUBTREE_CONTROL), control).is_ok());
+        group
+    }
+
+    /// `cpu` turned on by the making of the sub-group is turned off again when a write fails, and
+    /// at the removal; already on, it is never written (amendment 76, round 5 point 6). Fault
+    /// planted: `+cpu` written and never taken back.
+    #[test]
+    fn the_cpu_controller_turned_on_is_turned_off_again() {
+        let control = |group: &std::path::Path| {
+            std::fs::read_to_string(group.join(SUBTREE_CONTROL)).unwrap_or_default()
+        };
+        // A write refused: `cpu.idle` a folder.
+        let failing = scratch_group("failing", "");
+        assert!(std::fs::create_dir_all(failing.join("sub").join("cpu.idle")).is_ok());
+        let added = AtomicBool::new(false);
+        assert_eq!(
+            make_subgroup(&failing, "sub", &added).err(),
+            Some(CgroupState::Failed)
+        );
+        assert_eq!(control(&failing), CPU_OFF, "`cpu` left on after a failure");
+        assert!(!added.load(Ordering::Acquire));
+        // Made, then removed.
+        let made = scratch_group("made", "");
+        let added = AtomicBool::new(false);
+        assert!(make_subgroup(&made, "sub", &added).is_ok());
+        assert_eq!(control(&made), CPU_ON);
+        assert!(added.load(Ordering::Acquire));
+        for file in ["cgroup.type", "cpu.idle"] {
+            assert!(std::fs::remove_file(made.join("sub").join(file)).is_ok());
+        }
+        remove_subgroup(&made.join("sub"), &added);
+        assert_eq!(control(&made), CPU_OFF, "`cpu` left on after the removal");
+        // Already on: never written, never turned off.
+        let on = scratch_group("on", "cpu pids");
+        let added = AtomicBool::new(false);
+        assert!(make_subgroup(&on, "sub", &added).is_ok());
+        assert!(!added.load(Ordering::Acquire));
+        assert_eq!(control(&on), "cpu pids");
+        for group in [failing, made, on] {
+            assert!(std::fs::remove_dir_all(group).is_ok());
+        }
     }
 
     /// Each state of the group of control is said by its own name (`blocked_idle_policy_is_said`,

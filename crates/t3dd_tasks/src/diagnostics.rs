@@ -978,7 +978,8 @@ pub struct StatusReport {
     /// waited workers played (`ordonnanceur.md` amendment 51 point 11).
     pub waited_tasks_run: u64,
     /// The longest time between the post of a step of such a job on a shelf of the waited steps
-    /// and its start, in nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
+    /// — the shelf of the steps of preparation a person waits for included — and its start, in
+    /// nanoseconds, whoever played it. The tasks posted `TaskTraits::waited`
     /// are not dated: they are not in it.
     pub waited_start_delay_ns_max: u64,
     /// The jobs sent back to the workers of service past `task.waited_job_budget_ms`.
