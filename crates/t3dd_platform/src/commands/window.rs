@@ -16,7 +16,7 @@ use crate::client::{
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
-use crate::settings::{WindowBaseSettings, WindowModeKind};
+use crate::settings::{TITLE_MAX_BYTES_MOST, WindowBaseSettings, WindowModeKind};
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <WindowState as Resource>::DECL.desc.stable_name;
@@ -649,46 +649,77 @@ pub(crate) fn spec_of(
     })
 }
 
-/// The changes `window.set` asks, in the order of its arguments.
-#[derive(Default)]
-pub(crate) struct SetAsked<'a> {
-    pub(crate) title: Option<&'a str>,
-    pub(crate) size_px: Option<&'a [u32]>,
-    pub(crate) position_px: Option<&'a [i32]>,
-    pub(crate) mode: Option<WindowMode>,
-    pub(crate) cursor: Option<&'a str>,
-    pub(crate) cursor_icon: Option<&'a str>,
-    pub(crate) ime: Option<bool>,
-    pub(crate) decorations: Option<bool>,
-    pub(crate) visible: Option<bool>,
-    pub(crate) minimized: Option<bool>,
-    pub(crate) maximized: Option<bool>,
-    pub(crate) focus: bool,
-    pub(crate) attention: Option<&'a str>,
+/// The arguments of `window.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "window.set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct SetArgs {
+    /// The window, as `window.list` writes it.
+    #[reflect(length(1..=ID_ARG_MAX_BYTES))]
+    pub id: String,
+    /// Its title, at most `window.title_max_bytes` bytes.
+    #[reflect(length(0..=TITLE_MAX_BYTES_MOST))]
+    pub title: Option<String>,
+    /// The size of its inner area, width then height, in pixels.
+    pub size_px: Option<Vec<u32>>,
+    /// The position of its outer frame, x then y, in pixels.
+    pub position_px: Option<Vec<i32>>,
+    /// `windowed`, `borderless` or `exclusive`.
+    #[reflect(pattern = "^(windowed|borderless|exclusive)$")]
+    pub mode: Option<String>,
+    /// The display of a mode that takes a whole display.
+    pub display: Option<u64>,
+    /// `visible`, `hidden`, `confined` or `locked`.
+    #[reflect(pattern = "^(visible|hidden|confined|locked)$")]
+    pub cursor: Option<String>,
+    /// The shape of the cursor: `default`, `pointer`, `text`, `crosshair`, `move`, `grab`,
+    /// `grabbing`, `wait`, `progress`, `not-allowed`, `help`, `ew-resize`, `ns-resize`,
+    /// `nesw-resize` or `nwse-resize`.
+    #[reflect(
+        pattern = "^(default|pointer|text|crosshair|move|grab|grabbing|wait|progress|not-allowed|help|ew-resize|ns-resize|nesw-resize|nwse-resize)$"
+    )]
+    pub cursor_icon: Option<String>,
+    /// Whether the method of input is open.
+    pub ime: Option<bool>,
+    /// Whether the system draws its frame.
+    pub decorations: Option<bool>,
+    /// Shown, or hidden.
+    pub visible: Option<bool>,
+    /// Minimised, or given back.
+    pub minimized: Option<bool>,
+    /// Maximised, or given back.
+    pub maximized: Option<bool>,
+    /// Asks the system to bring it to the front with the focus; the system may refuse.
+    pub focus: Option<bool>,
+    /// Asks the attention of the player: `informational` or `critical`.
+    #[reflect(pattern = "^(informational|critical)$")]
+    pub attention: Option<String>,
 }
 
-impl SetAsked<'_> {
-    /// Every change asked, checked before any is sent, the title against `state`.
+impl SetArgs {
+    /// Every change these arguments ask, in their order, checked before any is sent: the mode
+    /// and its display first, then the title against `state`, then the others.
     pub(crate) fn changes(&self, state: &WindowState) -> Result<Vec<WindowChange>, CommandError> {
+        let mode = mode_arg(self.mode.as_deref(), self.display)?;
         let mut out = Vec::new();
-        if let Some(title) = self.title {
+        if let Some(title) = self.title.as_deref() {
             out.push(WindowChange::Title(state.title(title)?));
         }
-        if let Some(size) = self.size_px {
+        if let Some(size) = self.size_px.as_deref() {
             out.push(WindowChange::Size(pair_of(size, "size_px")?));
         }
-        if let Some(position) = self.position_px {
+        if let Some(position) = self.position_px.as_deref() {
             out.push(WindowChange::Position(pair_of(position, "position_px")?));
         }
-        if let Some(mode) = self.mode {
+        if let Some(mode) = mode {
             out.push(WindowChange::Mode(mode));
         }
-        if let Some(cursor) = self.cursor {
+        if let Some(cursor) = self.cursor.as_deref() {
             out.push(WindowChange::Cursor(
                 CursorMode::of_name(cursor).ok_or_else(|| bad_argument("cursor"))?,
             ));
         }
-        if let Some(icon) = self.cursor_icon {
+        if let Some(icon) = self.cursor_icon.as_deref() {
             out.push(WindowChange::CursorIcon(
                 CursorIcon::of_name(icon).ok_or_else(|| bad_argument("cursor_icon"))?,
             ));
@@ -698,10 +729,10 @@ impl SetAsked<'_> {
         out.extend(self.visible.map(WindowChange::Visible));
         out.extend(self.minimized.map(WindowChange::Minimized));
         out.extend(self.maximized.map(WindowChange::Maximized));
-        if self.focus {
+        if self.focus == Some(true) {
             out.push(WindowChange::Focus);
         }
-        if let Some(attention) = self.attention {
+        if let Some(attention) = self.attention.as_deref() {
             out.push(WindowChange::Attention(match attention {
                 "informational" => AttentionKind::Informational,
                 "critical" => AttentionKind::Critical,
@@ -720,7 +751,7 @@ mod tests {
     use core::num::NonZeroUsize;
 
     use super::{
-        SAFE_AREA_UNREAD, SetAsked, SetValues, WindowEntry, WindowState, focus_given, mode_arg,
+        SAFE_AREA_UNREAD, SetArgs, SetValues, WindowEntry, WindowState, focus_given, mode_arg,
         spec_of, window_of,
     };
     use crate::client::{WindowChange, WindowId, WindowMode, WindowView};
@@ -768,7 +799,7 @@ mod tests {
     fn a_set_without_a_change_is_refused() {
         let state = state();
         assert_eq!(
-            SetAsked::default()
+            SetArgs::default()
                 .changes(&state)
                 .map_err(|error| error.0.code),
             Err(t3dd_command::codes::INVALID_ARGUMENTS)
@@ -778,17 +809,17 @@ mod tests {
     #[test]
     fn the_shape_of_the_cursor_is_asked_by_its_name() {
         let state = state();
-        let asked = SetAsked {
-            cursor_icon: Some("pointer"),
-            ..SetAsked::default()
+        let asked = SetArgs {
+            cursor_icon: Some("pointer".to_owned()),
+            ..SetArgs::default()
         };
         assert_eq!(
             asked.changes(&state).ok(),
             Some(vec![WindowChange::CursorIcon(CursorIcon::Pointer)])
         );
-        let wrong = SetAsked {
-            cursor_icon: Some("pointing"),
-            ..SetAsked::default()
+        let wrong = SetArgs {
+            cursor_icon: Some("pointing".to_owned()),
+            ..SetArgs::default()
         };
         assert!(wrong.changes(&state).is_err());
     }

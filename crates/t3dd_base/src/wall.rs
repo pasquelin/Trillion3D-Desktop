@@ -6,8 +6,8 @@ use core::fmt;
 
 use crate::error::BaseError;
 use crate::text::{
-    DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii,
-    write_padded,
+    CLOCK_FIELD_DIGITS, CLOCK_FIELD_STEP, DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword,
+    read_number, write_ascii, write_padded,
 };
 use crate::time::{self, MonotonicClock, NS_PER_SECOND_SIGNED, Nanos, signed};
 use crate::units;
@@ -77,10 +77,6 @@ pub const UTC_TIME_TEXT_BYTES: usize = 30;
 
 /// Fixed (format): the digits of the year of a date: four, from 1677 to 2262.
 const YEAR_DIGITS: usize = 4;
-/// Fixed (format): the digits of the other fields of a date, month to seconds.
-const FIELD_DIGITS: usize = 2;
-/// Fixed (format): a field of two digits and the separator after it.
-const FIELD_STEP: usize = FIELD_DIGITS + 1;
 /// Fixed (format): where the year of a date starts. Each field starts past the one before
 /// and its separator, `-`, `-`, `T`, `:`, `:`; then the fraction past `.`, and `Z` past
 /// the fraction.
@@ -88,16 +84,20 @@ const YEAR_AT: usize = 0;
 /// Fixed (format): where the month starts.
 const MONTH_AT: usize = YEAR_AT + YEAR_DIGITS + 1;
 /// Fixed (format): where the day starts.
-const DAY_AT: usize = MONTH_AT + FIELD_STEP;
+const DAY_AT: usize = MONTH_AT + CLOCK_FIELD_STEP;
 /// Fixed (format): where the hour starts.
-const HOUR_AT: usize = DAY_AT + FIELD_STEP;
+const HOUR_AT: usize = DAY_AT + CLOCK_FIELD_STEP;
+/// Fixed (format): the length of the calendar date at the head of the text of a `UtcTime`,
+/// `YYYY-MM-DD` (the full date of RFC 3339, the calendar date of ISO 8601): the bytes before
+/// the `T` that starts the time.
+pub const DATE_TEXT_BYTES: usize = HOUR_AT - 1;
 /// Fixed (format): where the minute starts.
-const MINUTE_AT: usize = HOUR_AT + FIELD_STEP;
+const MINUTE_AT: usize = HOUR_AT + CLOCK_FIELD_STEP;
 /// Fixed (format): where the second starts.
-const SECOND_AT: usize = MINUTE_AT + FIELD_STEP;
+const SECOND_AT: usize = MINUTE_AT + CLOCK_FIELD_STEP;
 /// Fixed (format): where the fraction, or the zone, may start when reading: past the
 /// seconds.
-const AFTER_SECONDS_AT: usize = SECOND_AT + FIELD_DIGITS;
+const AFTER_SECONDS_AT: usize = SECOND_AT + CLOCK_FIELD_DIGITS;
 /// Fixed (format): where the digits of the fraction start, past its point.
 const FRACTION_AT: usize = AFTER_SECONDS_AT + 1;
 /// Fixed (format): where the zone starts when written, past the fraction.
@@ -326,15 +326,15 @@ impl UtcTime {
         let fields = [
             // Within 64 bits of nanoseconds, the year has four digits.
             (YEAR_AT, YEAR_DIGITS, year),
-            (MONTH_AT, FIELD_DIGITS, month),
-            (DAY_AT, FIELD_DIGITS, day),
-            (HOUR_AT, FIELD_DIGITS, seconds / SECONDS_PER_HOUR),
+            (MONTH_AT, CLOCK_FIELD_DIGITS, month),
+            (DAY_AT, CLOCK_FIELD_DIGITS, day),
+            (HOUR_AT, CLOCK_FIELD_DIGITS, seconds / SECONDS_PER_HOUR),
             (
                 MINUTE_AT,
-                FIELD_DIGITS,
+                CLOCK_FIELD_DIGITS,
                 seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR,
             ),
-            (SECOND_AT, FIELD_DIGITS, seconds % SECONDS_PER_MINUTE),
+            (SECOND_AT, CLOCK_FIELD_DIGITS, seconds % SECONDS_PER_MINUTE),
             (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND_SIGNED),
         ];
         for (at, width, value) in fields {
@@ -373,13 +373,13 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
     };
     let (year, month, day) = (
         field(YEAR_AT, YEAR_DIGITS)?,
-        field(MONTH_AT, FIELD_DIGITS)?,
-        field(DAY_AT, FIELD_DIGITS)?,
+        field(MONTH_AT, CLOCK_FIELD_DIGITS)?,
+        field(DAY_AT, CLOCK_FIELD_DIGITS)?,
     );
     let (hour, minute, second) = (
-        field(HOUR_AT, FIELD_DIGITS)?,
-        field(MINUTE_AT, FIELD_DIGITS)?,
-        field(SECOND_AT, FIELD_DIGITS)?,
+        field(HOUR_AT, CLOCK_FIELD_DIGITS)?,
+        field(MINUTE_AT, CLOCK_FIELD_DIGITS)?,
+        field(SECOND_AT, CLOCK_FIELD_DIGITS)?,
     );
     if DATE_SEPARATORS
         .into_iter()

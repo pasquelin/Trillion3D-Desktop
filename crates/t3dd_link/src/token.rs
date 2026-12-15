@@ -6,6 +6,7 @@
 use std::fmt;
 
 use t3dd_base::{HEX_DIGITS_PER_BYTE, hex_digit_value, write_hex};
+use t3dd_collections::NoEntropy;
 
 /// Fixed (format): the length of the token, in bytes; a shorter one would be a defect (§9.4).
 pub const TOKEN_BYTES: usize = 32;
@@ -19,24 +20,13 @@ pub const TOKEN_TEXT_BYTES: usize = HEX_DIGITS_PER_BYTE * TOKEN_BYTES;
 #[derive(Clone)]
 pub struct SessionToken([u8; TOKEN_TEXT_BYTES]);
 
-/// The system gave no random bytes: the endpoint cannot open without a token.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoRandom;
-
-impl fmt::Display for NoRandom {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the system gave no random bytes")
-    }
-}
-
-impl std::error::Error for NoRandom {}
-
 impl SessionToken {
     /// A token drawn from the random bytes of the system (`t3dd_collections::fill_system_bytes`);
-    /// refused where the system gives none: a token guessed would open the host.
-    pub fn draw() -> Result<Self, NoRandom> {
+    /// refused where the system gives none (`NoEntropy`): a token guessed would open the host,
+    /// and the endpoint does not open without one.
+    pub fn draw() -> Result<Self, NoEntropy> {
         let mut bytes = [0_u8; TOKEN_BYTES];
-        t3dd_collections::fill_system_bytes(&mut bytes).map_err(|_| NoRandom)?;
+        t3dd_collections::fill_system_bytes(&mut bytes)?;
         Ok(Self::from_bytes(bytes))
     }
 
@@ -88,7 +78,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_reads_back_and_hides_in_debug() -> Result<(), NoRandom> {
+    fn a_token_reads_back_and_hides_in_debug() -> Result<(), NoEntropy> {
         let token = SessionToken::draw()?;
         let text = token.to_text();
         assert_eq!(text.len(), TOKEN_TEXT_BYTES);
@@ -124,7 +114,7 @@ mod tests {
     const DRAWS: usize = 16;
 
     #[test]
-    fn a_token_is_the_hex_of_its_bytes() -> Result<(), NoRandom> {
+    fn a_token_is_the_hex_of_its_bytes() -> Result<(), NoEntropy> {
         let token = SessionToken::from_bytes(KNOWN);
         assert_eq!(token.to_text(), KNOWN_TEXT);
         assert!(token.matches(KNOWN_TEXT.as_bytes()));
