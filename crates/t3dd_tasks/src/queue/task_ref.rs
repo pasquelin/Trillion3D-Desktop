@@ -90,12 +90,12 @@ pub(crate) struct TaskRef(u64);
 
 /// The word of a task of a graph of form `form`: slot, node, and the low 32 bits.
 #[inline]
-fn graph_word(form: u64, slot: u32, node: u32, low: u64) -> TaskRef {
+fn graph_word(form: u64, slot: u32, node: u32, low: u32) -> TaskRef {
     TaskRef(
         (form << FORM_SHIFT)
             | ((u64::from(slot) & SLOT_MASK) << SLOT_SHIFT)
             | ((u64::from(node) & HALF_MASK) << NODE_SHIFT)
-            | (low & u64::from(u32::MAX)),
+            | u64::from(low),
     )
 }
 
@@ -162,21 +162,14 @@ impl TaskRef {
                 node,
                 start,
                 end,
-            } => graph_word(FORM_NODE, slot, node, u64::from(mark_of_range(start, end))),
+            } => graph_word(FORM_NODE, slot, node, mark_of_range(start, end)),
             GraphWork::Release {
                 slot,
                 node,
                 start,
                 end,
-            } => graph_word(
-                FORM_RELEASE,
-                slot,
-                node,
-                u64::from(mark_of_range(start, end)),
-            ),
-            GraphWork::Child { slot, node, pooled } => {
-                graph_word(FORM_CHILD, slot, node, u64::from(pooled))
-            }
+            } => graph_word(FORM_RELEASE, slot, node, mark_of_range(start, end)),
+            GraphWork::Child { slot, node, pooled } => graph_word(FORM_CHILD, slot, node, pooled),
         }
     }
 
