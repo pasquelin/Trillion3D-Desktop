@@ -340,8 +340,7 @@ impl fmt::Display for ComposeError {
             Self::Scene(error) => return write!(f, "{error}"),
             _ => {}
         }
-        f.write_str(self.code().as_str())?;
-        f.write_str(t3dd_base::CODE_SEPARATOR)?;
+        t3dd_base::write_code_head(f, self.code())?;
         match self {
             Self::Cycle { document, length } => write!(
                 f,

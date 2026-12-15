@@ -129,8 +129,7 @@ impl HasErrorCode for DocumentError {
 
 impl fmt::Display for DocumentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.code().as_str())?;
-        f.write_str(t3dd_base::CODE_SEPARATOR)?;
+        t3dd_base::write_code_head(f, self.code())?;
         match self {
             Self::Stale => f.write_str("the object was removed from the document"),
             Self::IdTaken(id) => write!(f, "the identity {id} is already an object"),

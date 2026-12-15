@@ -189,7 +189,7 @@ impl GpuModule {
         EngineError::built(
             error.code(),
             &REFUSAL,
-            format!("{}; this binary holds: {held}; {advice}", text_of(&error)),
+            format!("{}; this binary holds: {held}; {advice}", error.text()),
             Vec::new(),
         )
     }
@@ -488,23 +488,41 @@ const PLATFORM_REALIZATION: &str = "the realization of its platform";
 /// refusal's.
 static REFUSAL: MessageTemplate = MessageTemplate::checked("{refusal}", &["refusal"], None, None);
 
-/// The text of `error`, without the code its form begins with.
-fn text_of(error: &(impl HasErrorCode + core::fmt::Display)) -> String {
-    let text = error.to_string();
-    let code = error.code();
-    text.strip_prefix(code.as_str())
-        .and_then(|rest| rest.strip_prefix(t3dd_base::CODE_SEPARATOR))
-        .map_or_else(|| text.clone(), str::to_owned)
+/// A refusal this module tells as an error of the engine: its code, and its text without the
+/// code, written once by the error itself, never formatted and cut again.
+trait RefusalText: HasErrorCode {
+    /// Its text, without its code.
+    fn text_of(&self) -> String;
 }
 
+impl RefusalText for GpuError {
+    fn text_of(&self) -> String {
+        self.text().to_string()
+    }
+}
+
+/// The refusals of other layers this module tells: their text is their whole `Display`, which
+/// writes no code.
+macro_rules! text_without_code {
+    ($($error:ty),+) => {$(
+        impl RefusalText for $error {
+            fn text_of(&self) -> String {
+                self.to_string()
+            }
+        }
+    )+};
+}
+
+text_without_code!(TaskError, t3dd_base::BaseError, t3dd_ecs::EcsError);
+
 /// `error` as an error of the engine, its code kept.
-fn refusal(error: &(impl HasErrorCode + core::fmt::Display)) -> EngineError {
-    EngineError::built(error.code(), &REFUSAL, text_of(error), Vec::new())
+fn refusal(error: &impl RefusalText) -> EngineError {
+    EngineError::built(error.code(), &REFUSAL, error.text_of(), Vec::new())
 }
 
 /// The message of `error`.
-fn refusal_message(error: &(impl HasErrorCode + core::fmt::Display)) -> ErrorMessage {
-    ErrorMessage::built(&REFUSAL, text_of(error), Vec::new())
+fn refusal_message(error: &impl RefusalText) -> ErrorMessage {
+    ErrorMessage::built(&REFUSAL, error.text_of(), Vec::new())
 }
 
 /// A refusal of the layer that fails the preparation.

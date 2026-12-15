@@ -623,11 +623,13 @@ fn a_blocked_module_says_what_every_realization_saw() -> Outcome {
             capability: ADAPTER_CAPABILITY
         })
     );
-    let reason = text_of(&GpuError::NoUsableAdapter {
+    let reason = GpuError::NoUsableAdapter {
         listed: 2,
         below_floor: 1,
         software_refused: 1,
-    });
+    }
+    .text()
+    .to_string();
     let said = format!("it misses {ADAPTER_CAPABILITY} ({reason}); asked on");
     assert_eq!(journal_lines_after(before, HOST_CHANNEL, &said)?, 1);
     let FloorVerdict::Below { missing, reason } = BELOW else {

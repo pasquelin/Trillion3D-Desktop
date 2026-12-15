@@ -7,7 +7,7 @@
 use core::fmt;
 
 use t3dd_alloc::AccountsFull;
-use t3dd_base::{CODE_SEPARATOR, ErrorCode, HasErrorCode};
+use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::NameError;
 
 use crate::model::handles::{AdapterAsked, AdapterId};
@@ -347,8 +347,29 @@ impl HasErrorCode for GpuError {
 impl fmt::Display for GpuError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Its code first, then its text after the separator of every code of the engine.
-        f.write_str(self.code().as_str())?;
-        f.write_str(CODE_SEPARATOR)?;
+        t3dd_base::write_code_head(f, self.code())?;
+        self.write_text(f)
+    }
+}
+
+/// The text of a refusal of the layer without its code, as a refusal told as an error of the
+/// engine carries it beside its code (`GpuError::text`).
+pub(crate) struct GpuErrorText<'a>(&'a GpuError);
+
+impl fmt::Display for GpuErrorText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.write_text(f)
+    }
+}
+
+impl GpuError {
+    /// Its text without its code: the words its `Display` writes after the head of the code.
+    pub(crate) const fn text(&self) -> GpuErrorText<'_> {
+        GpuErrorText(self)
+    }
+
+    /// Writes its text, without its code.
+    fn write_text(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AdapterBelowFloor {
                 adapter,

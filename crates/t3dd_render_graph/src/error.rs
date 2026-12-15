@@ -230,40 +230,46 @@ impl fmt::Display for RenderGraphError {
             Self::NameTaken { name }
             | Self::TooMany { name }
             | Self::NotExportable { name }
-            | Self::HistoryLayers { name } => write!(f, "{code}: {}", name.as_str()),
+            | Self::HistoryLayers { name } => {
+                t3dd_base::write_code_head(f, code)?;
+                f.write_str(name.as_str())
+            }
             Self::PassWithoutRecord { pass }
             | Self::WrongResourceKind { pass }
             | Self::ForeignToken { pass }
             | Self::Cycle { pass }
             | Self::UndeclaredPipeline { pass }
             | Self::NotOptional { pass }
-            | Self::RangeOnImport { pass } => write!(f, "{code}: pass {}", pass.as_str()),
+            | Self::RangeOnImport { pass } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "pass {}", pass.as_str())
+            }
             Self::ReadBeforeWrite { pass, resource }
             | Self::ConflictingUses { pass, resource }
             | Self::ImportMismatch { pass, resource }
             | Self::OptionalReachesOutput { pass, resource }
-            | Self::AliasedReadUninitialized { pass, resource } => write!(
-                f,
-                "{code}: pass {}, resource {}",
-                pass.as_str(),
-                resource.as_str()
-            ),
-            Self::UnknownAnchor { pass, anchor } => write!(
-                f,
-                "{code}: pass {}, anchor {}",
-                pass.as_str(),
-                anchor.as_str()
-            ),
-            Self::ExportNeverWritten { resource } | Self::AliasWithoutCut { resource } => {
-                write!(f, "{code}: resource {}", resource.as_str())
+            | Self::AliasedReadUninitialized { pass, resource } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "pass {}, resource {}", pass.as_str(), resource.as_str())
             }
-            Self::MemoryOverBudget { bytes } => write!(f, "{code}: {bytes} bytes"),
+            Self::UnknownAnchor { pass, anchor } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "pass {}, anchor {}", pass.as_str(), anchor.as_str())
+            }
+            Self::ExportNeverWritten { resource } | Self::AliasWithoutCut { resource } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "resource {}", resource.as_str())
+            }
+            Self::MemoryOverBudget { bytes } => {
+                t3dd_base::write_code_head(f, code)?;
+                write!(f, "{bytes} bytes")
+            }
             Self::UnknownResource
             | Self::OverLimits
             | Self::UnknownOutput
             | Self::ContributionQueueFull
             | Self::DeviceEnded
-            | Self::Refused { .. } => write!(f, "{code}"),
+            | Self::Refused { .. } => f.write_str(code.as_str()),
         }
     }
 }
