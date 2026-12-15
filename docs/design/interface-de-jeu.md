@@ -19,213 +19,32 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
+| [00-ix-resume-pour-le-mainteneur-une-pa.md](interface-de-jeu/00-ix-resume-pour-le-mainteneur-une-pa.md) | 198 | Résumé pour le mainteneur (une page) |
+| [14-ix-14-decoupage-en-lots.md](interface-de-jeu/14-ix-14-decoupage-en-lots.md) | 75 | 14. Découpage en lots |
 | [02-01-2-exigences-reprises-des-specs.md](interface-de-jeu/02-01-2-exigences-reprises-des-specs.md) | 109 | 2. Exigences reprises des specs … `editeur.md` (spec) §17 : l'éditeur comme application de bureau |
 | [03-01-3-architecture.md](interface-de-jeu/03-01-3-architecture.md) | 294 | 3. Architecture … 3.6 La mise en page |
-| [03-02-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-02-3-7-les-entrees-le-focus-la-navigation.md) | 693 | 3.7 Les entrées, le focus, la navigation |
-| [03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md) | 622 | 3.8 Le texte, les polices, les glyphes, les icônes, les messages … 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b) |
-| [03-04-3-15-ce-qu-il-faut-aux-grands-composan.md](interface-de-jeu/03-04-3-15-ce-qu-il-faut-aux-grands-composan.md) | 667 | 3.15 Ce qu'il faut aux grands composants |
-| [03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md) | 236 | 3.16 La frontière avec `editeur.md`, et le code de l'éditeur (l'aperçu d'alors) … 3.22 Ce qui se partage entre fils, sans verrou, sans `unsafe`, sans allocation |
+| [03-02-p1-3-7-les-entrees-le-focus-la-navigati.md](interface-de-jeu/03-02-p1-3-7-les-entrees-le-focus-la-navigati.md) | 89 | 3.7 Les entrées, le focus, la navigation |
+| [03-02-p2-suite-une-entree-apres-l-autre-la-ma.md](interface-de-jeu/03-02-p2-suite-une-entree-apres-l-autre-la-ma.md) | 345 | suite : Une entrée après l'autre, la main mise à jour entre deux (DEC-279 ; spec interface-en-jeu.md |
+| [03-02-p3-suite-la-capture-du-pointeur-par-l-a.md](interface-de-jeu/03-02-p3-suite-la-capture-du-pointeur-par-l-a.md) | 268 | suite : La capture du pointeur par l'application, et la caméra lue au plus tard (C-7 de presentation.md |
+| [03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md) | 335 | suite : Ce que cette reprise a gagné sur le brouillon, sans rouvrir de reste (C) : le passage ne s'arrête |
+| [03-03-p2-3-8-le-texte-les-polices-les-glyphes.md](interface-de-jeu/03-03-p2-3-8-le-texte-les-polices-les-glyphes.md) | 293 | 3.8 Le texte, les polices, les glyphes, les icônes, les messages … 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b) |
+| [03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md](interface-de-jeu/03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md) | 242 | 3.15 Ce qu'il faut aux grands composants … 3.15.4 Le glisser-déposer : entre panneaux, entre fenêtres, depuis le système et vers lui |
+| [03-04-p2-3-15-5-ce-qui-s-ouvre-par-dessus-le.md](interface-de-jeu/03-04-p2-3-15-5-ce-qui-s-ouvre-par-dessus-le.md) | 292 | 3.15.5 Ce qui s'ouvre par-dessus le contenu : une forme, deux hôtes (DEC-275) |
+| [03-04-p3-3-15-6-le-menu-de-l-application-est.md](interface-de-jeu/03-04-p3-3-15-6-le-menu-de-l-application-est.md) | 142 | 3.15.6 Le menu de l'application est celui du système ; l'en-tête des fenêtres de l'éditeur … 3.15.7 Les boîtes de fichiers du système : ouvrir, enregistrer, choisir un dossier |
+| [03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md) | 192 | 3.16 La frontière avec editeur.md, et le code de l'éditeur (l'aperçu d'alors) … 3.21 Les contrats déclarés en bas : aucune dépendance vers le haut (D14) |
+| [03-05-p2-3-22-ce-qui-se-partage-entre-fils-sa.md](interface-de-jeu/03-05-p2-3-22-ce-qui-se-partage-entre-fils-sa.md) | 50 | 3.22 Ce qui se partage entre fils, sans verrou, sans unsafe, sans allocation |
 | [04-01-4-api-publique.md](interface-de-jeu/04-01-4-api-publique.md) | 188 | 4. API publique |
-| [09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md) | 239 | 9. Surface de commande … Dans l'éditeur |
+| [09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md) | 103 | 9. Surface de commande |
+| [09-01-p2-reglages.md](interface-de-jeu/09-01-p2-reglages.md) | 142 | Réglages … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](interface-de-jeu/13-01-13-ecarts-risques-questions-ouvertes.md) | 246 | 13. Écarts, risques, questions ouvertes … 13.4 Questions pour le mainteneur |
-| [13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md) | 673 | 13.5 Ce que ce design demande aux autres designs … 13.10 Ce que la reprise d'accord avec `presentation.md` a changé (2026-11-30) |
+| [13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md) | 376 | 13.5 Ce que ce design demande aux autres designs |
+| [13-02-p2-suite-frame-md-suite-ses-demandes-11.md](interface-de-jeu/13-02-p2-suite-frame-md-suite-ses-demandes-11.md) | 122 | suite : frame.md, suite (ses demandes 11 et suivantes sont plus haut), sur la voie tranchée par DEC-279 : |
+| [13-02-p3-13-6-ce-qu-il-faudrait-verser-a-la-s.md](interface-de-jeu/13-02-p3-13-6-ce-qu-il-faudrait-verser-a-la-s.md) | 184 | 13.6 Ce qu'il faudrait verser à la spec interface-en-jeu.md … 13.10 Ce que la reprise d'accord avec presentation.md a changé (2026-11-30) |
 | [13-03-13-11-les-reponses-du-mainteneur-dec-2.md](interface-de-jeu/13-03-13-11-les-reponses-du-mainteneur-dec-2.md) | 291 | 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30 |
 
 ## Résumé pour le mainteneur (une page)
 
-**Ce que fait ce système.** C'est la boîte à outils dont toute l'interface est faite, celle de
-l'éditeur comme celle de ce que l'on fabrique avec le moteur, un jeu ou une autre application
-(menus, barres de vie, fenêtres de réglages). Il garde en mémoire
-l'arbre des éléments affichés (un bouton, un texte, une liste), calcule leur place, écrit le texte
-dans toutes les langues, reçoit la souris, le clavier, la manette et le toucher, et dessine le tout
-par la carte graphique. Sa règle de base : **quand rien ne change, il ne fait rien du tout**, ni
-calcul, ni dessin, ni image envoyée à l'écran ; quand une chose change, il ne refait que cette
-chose.
-
-**Ce que ça change pour l'éditeur.** Chaque champ, bouton, liste ou ligne n'est écrit **qu'une fois**
-(DEC-265), et le moteur le vérifie à chaque contrôle du dépôt : la liste des sortes de champs est
-fermée, seuls deux endroits du code ont le droit de dessiner, un panneau ne peut qu'assembler des
-champs existants, et un faux bouton fait d'un cadre et d'un texte ne peut pas réagir au clic. Le
-système fournit aussi ce dont les grands outils ont besoin : des listes et des arbres de cent mille
-lignes où seules les lignes visibles coûtent, et qui ne relisent que ce qui a changé ; une surface
-qu'on fait glisser et qu'on zoome (courbes, ligne de temps, graphe de nœuds) ; le texte sur plusieurs
-lignes, la saisie du chinois ou du japonais, l'écriture de droite à gauche ; le glisser-déposer entre
-panneaux, entre fenêtres, depuis le bureau et vers lui. La vue 3D placée dans l'éditeur ne fait jamais
-redessiner l'interface autour d'elle (DEC-039).
-
-**L'éditeur est une application de bureau, pas une page web** (DEC-275). Tout ce qui s'ouvre
-par-dessus le contenu suit votre règle, objet par objet (§3.15.5) : le menu du clic droit, les
-notifications, les alertes (« voulez-vous vraiment… ») et les boîtes « ouvrir / enregistrer » sont
-**ceux du système** ; une liste déroulante, la palette de commandes, le
-choix d'un asset du projet s'ouvrent dans **une vraie fenêtre du système, sans bordure**, avec notre
-contenu dedans, et peuvent dépasser de la fenêtre qui les ouvre ; le sélecteur de couleur, comme
-dans Unreal, est une petite fenêtre à notre en-tête qui reste ouverte quand on clique ailleurs, avec
-« valider » et « annuler » ; la fenêtre de réglages, un dialogue,
-une fenêtre flottante, un panneau détaché sont des **fenêtres du système avec notre en-tête** (pas de
-barre de titre du système), les boutons fermer, réduire et agrandir du système posés dedans, et l'on
-déplace la fenêtre en tirant cet en-tête. **Plus rien n'est dessiné flottant dans une fenêtre, et il
-n'y a plus de voile.** Les couleurs, les composants, la disposition et les libellés restent ceux de
-l'éditeur web. Pour que ce soit rapide : les fenêtres qui servent aux listes et aux menus sont créées
-d'avance et réemployées, une liste s'ouvre donc sans attendre la création d'une fenêtre (ce
-qu'Unreal fait à chaque ouverture). Tout ce qui touche aux fenêtres elles-mêmes (les créer, les
-garder en réserve, le menu du clic droit, les alertes, les notifications, les boîtes de fichiers)
-appartient au plan de la fenêtre (`presentation.md`) ; ce plan-ci dit ce qui s'ouvre et le remplit.
-Vos réponses du 30 novembre (DEC-276) : **les bulles d'aide sont celles du système** sur Mac et
-Windows (les nôtres seulement sous Linux, qui n'en a pas) ; **nos barres de défilement suivent le
-réglage de l'ordinateur** ; l'éditeur du moteur est dessiné par le processeur en attendant la carte
-graphique ; les bibliothèques se téléchargent lot par lot, chacune redemandée avant avec son nom, sa
-source et sa taille ; les sept sujets non lus dans Unreal ont été lus avant la validation (spec
-`interface-en-jeu.md` §17, versée au §13.11).
-
-**Une IA ne peut jamais approuver à la place d'une personne.** Quand une action fait perdre du travail
-(vider la corbeille), l'accord vient d'une personne, sur le moment (DEC-270, DEC-274). Le design le
-tient à la racine : chaque commande jouée par l'interface garde l'auteur et les droits de qui a
-donné l'entrée ; un « clic » envoyé par une commande, même au bon endroit, n'approuve jamais ; ce
-qu'une IA prépare (un avis à toucher, une boîte de fichiers qu'elle ouvre) joue sous ses droits à
-elle, même quand c'est vous qui touchez ; seuls un vrai appui (souris, clavier, manette, toucher), un
-lecteur d'écran passé par le système, ou votre réponse à l'alerte du système approuvent (§3.7,
-« L'origine d'une entrée »). Et même un vrai appui n'approuve pas par mégarde : dans une telle
-confirmation, la touche Entrée choisit toujours « Annuler », et le bouton qui approuve ne s'active
-qu'après un court délai. **Une limite, dite franchement** : un programme (une IA comprise) qui pilote
-l'ordinateur à votre place par les outils d'accessibilité du système, ou qui imite vos frappes auprès
-du système, passe pour vous ; aucun logiciel ne peut le distinguer, c'est la même limite que pour un
-programme qui taperait au clavier dans votre terminal.
-
-**Ce que ça change pour ce que l'on fabrique avec le moteur** (un jeu ou une autre application ; dans
-ce design, « un jeu » et l'hôte « jeu » désignent tout ce qui n'est pas l'éditeur, DEC-276). Le même
-système, sans rien de l'éditeur : un écran immobile ne coûte rien, une barre de vie qui bouge ne coûte
-que sa barre, et une application qui ne prend pas l'interface ne l'embarque pas. Ce que l'interface
-prend ne va jamais à la scène : faire glisser un curseur du menu ne fait pas tourner la caméra, un clic
-sur un bouton ne tire pas. La taille de l'interface suit celle de l'écran (un menu garde ses
-proportions en 4K comme en 1080p), et la personne règle la taille du texte, le contraste, les couleurs
-pour un daltonien et le mouvement. En plein écran, sur console, sur téléphone ou en casque, il n'y a
-pas de fenêtres du système : listes, menus et alertes se dessinent dans l'image, comme dans tous les
-jeux ; une application en fenêtre sur un bureau fait de même par défaut (table ci-dessous). La règle
-est écrite et réglable par écran, jamais devinée (§3.15.5).
-
-**Ce qui vient du système, jamais redessiné.** Le menu de l'application est celui du système (votre
-consigne : « le menu doit etre native ») ; « sur chaque système » est la lecture de l'agent qui conduit
-(DEC-272), à confirmer par vous. De même, ouvrir, enregistrer, importer et choisir un dossier passent
-par la boîte de fichiers du système. Ce qui reste à nous : choisir un fichier **dans le projet** (le
-navigateur de contenu), que la boîte du système ne sait pas montrer ; il s'ouvre dans une fenêtre du
-système. Où se place le menu de l'application sous Windows et Linux maintenant que l'en-tête est à
-nous (et, sous Linux avec GNOME, qui n'a pas de barre de menus du système), et qui dessine les boutons
-de fenêtre sous Windows et Linux, ce sont des questions du plan de la fenêtre (`presentation.md`, ses
-questions 12 et 13), posées une seule fois, là-bas.
-
-**Chaque touche et chaque clic vont à ce qui a la main au moment où on les tape, comme chez Unreal :
-c'est votre choix du 30 novembre** (DEC-279, « comme Unreal »). L'interface trie chaque entrée, une par
-une, dans l'ordre, dans un passage très court juste avant chaque pas de la simulation et chaque image,
-seulement quand une entrée qui compte est arrivée (la souris qui bouge sans rien changer à l'écran ne
-déclenche rien). Tab puis une lettre très vite : la lettre va au champ où Tab a mis le curseur ; deux
-Tab puis une lettre : au second champ ; un clic dans un champ puis une lettre : au champ ; un bouton
-qui ouvre une fenêtre, un double clic qui ouvre un éditeur, un raccourci qui ouvre la palette : les
-lettres qui suivent y vont ; un dialogue ouvert par une commande ou un minuteur pendant que l'on tape :
-les lettres tapées après y vont ; un dialogue qui refuse de se fermer : la lettre suivante y reste ;
-Échap qui ferme une liste puis une lettre : à ce qui retrouve la main (là, Unreal la perd) ; une partie
-lancée dans l'éditeur et mise en pause, ou une fenêtre réduite, ne bloque jamais un clic ni une touche.
-**Plus aucune touche ni aucun clic n'est perdu ni envoyé au mauvais endroit** : la promesse du plan de
-la fenêtre (« aucun appui perdu ») est tenue sans exception, même quand le module de l'interface
-s'arrête en route, pourvu que le code de chaque bouton et de chaque commande dise vrai sur ce qu'il
-peut faire (vous ne pouvez plus marquer vous-même « sans effet » un raccourci qui ouvre quelque chose :
-c'est refusé ; si le code d'un module se trompe, la touche qui suit peut aller au mauvais endroit,
-compté). **Une chose à trancher : la souris** (§13.11 (1)). Votre décision disait que, pour qu'il ne
-reste aucun cas, la souris attendrait aussi ; ce plan ne la fait pas attendre quand une partie la tient,
-pour que la caméra garde sa vitesse, et il en reste deux petits cas de mouvement, jamais un appui : un
-raccourci venu d'une manette ou d'un programme pendant qu'une partie tient la souris laisse la caméra
-tourner encore le temps de le lire (environ 8 millièmes de seconde pour une manette sous Windows sans
-la pièce récente de Microsoft pour les manettes, jusqu'à une image quand la simulation est en pause ;
-pour un programme, le temps de son appel plus l'heure passée qu'il donne ; Unreal ne fait pas mieux
-pour une manette) ; et au pointeur libre, une image peut montrer un mouvement qui ira à un bouton,
-reprise à l'image suivante. L'autre voie, la souris qui attend aussi, ne laisse aucun cas mais rend la
-caméra plus lente (de la durée de la préparation d'une image, et arrêtée derrière chaque entrée qui
-fait attendre) et coûte un tri à chaque pas et à chaque image tant que la souris bouge : la limite de
-latence de la caméra deviendrait une seconde exception. **Le prix, que
-vous avez accepté** : une touche pour l'application passe par ce tri (un court délai, pas encore
-mesuré) ; juste après un clic sur un bouton de l'interface, un raccourci ou Entrée dans un dialogue,
-elle attend que l'interface ait fini, au pire environ une image et demie, un peu plus que chez Unreal ;
-un clic attend la fin de la mise en page quand l'interface de sa fenêtre bouge (ce n'est pas moins
-bien : Unreal attend de toute façon l'image suivante, ce clic part plus tôt que chez lui) ; et la
-dernière relecture avant l'envoi de l'image ne rafraîchit plus une touche. Avec la voie
-recommandée, la souris qui tourne la caméra garde sa vitesse, souris tenue par la partie comme pointeur
-libre sur une vue immobile ; un raccourci de l'éditeur qui rend la souris pendant une partie lancée
-arrête la caméra à l'instant, comme Unreal (sous macOS, pourvu que le clavier et la souris arrivent par
-la même file, à vérifier au lot des chemins natifs). **Moins bien qu'Unreal** : un raccourci de
-l'éditeur qui pourrait rendre la souris et ne la rend finalement pas arrête la caméra un court instant
-(au pire environ une image et demie), puis elle rattrape tout ; un bouton de manette qui
-commence un raccourci à deux boutons peut aussi l'arrêter pour rien, de même (compté) ; si le lot des chemins
-natifs montre que le moteur ne sait pas, à l'arrivée d'une touche, si Ctrl ou une touche de ce genre est tenue,
-une touche seule qui sert aussi à un tel raccourci (W, quand Ctrl+W rend la souris) l'arrête aussi, à
-chaque appui, de même (compté) ; le point du prix dit « un peu plus que chez Unreal » ;
-et l'image du pointeur libre, moins juste que lui sur ce seul mouvement ; la liste complète est au
-§13.11 (1). **Ce que vous validez à la porte** sur ce sujet (la liste complète est au §13.11 (1)) : la
-règle ; le prix ; la caméra et son exception ; les restes nommés ; les promesses de deux autres plans qui
-changent : la simulation et l'image attendent ce court tri quand une entrée arrive, et le moteur fait
-le travail de l'interface sans dessiner d'image pour une fenêtre réduite qu'une entrée attend (plan de
-la boucle d'image, `frame.md`) ; une commande de l'interface prend effet en une image d'écran au lieu
-d'un pas, dans un moment neuf où une commande peut s'appliquer, `ui_stage` (plan des commandes,
-`commandes.md`) ; et le banc de la caméra qui gagne deux cas. Le menu de l'application et le menu du clic droit sont
-ceux du système : c'est le système qui traite la touche suivante.
-
-**Ce que devient le code de l'éditeur (l'aperçu d'alors).** *(Accord du 2026-12-03, §15 : l'aperçu n'est plus
-jetable, il est devenu l'éditeur du moteur, avec son design `editeur.md`.)* Le rapport entre ses composants et
-ceux de ce design se tranche dans `editeur.md` ; ce qui suit est ce que ce design proposait quand l'aperçu
-devait être remplacé, et le §3.16 en garde la table. Pour chaque petit composant de l'aperçu, ce qu'il fait (ce qu'il répond
-à un clic ou à une touche, ce qu'il retient, ses essais) passe tel quel ; **son dessin et sa place sont
-réécrits** : ici la carte graphique dessine, et seulement ce qui a changé. Le code de dessin de
-l'aperçu n'est pas jeté : il devient le dessin de référence qui sert aux essais et aux captures sans
-carte graphique (à la place de la bibliothèque de dessin que l'étude prévoyait pour ces captures : un
-écart dit au §13.1, parce qu'un seul dessin de référence sert à la fois de juge aux essais). La fenêtre
-de réglages, les dialogues et les fenêtres flottantes de l'aperçu, dessinés dans la fenêtre avec un
-voile, ne passent pas : ils deviennent des fenêtres du système. Les quinze langues de l'aperçu sont
-gardées et deviennent des fichiers de textes. Le menu du système de l'aperçu passe au plan de la
-fenêtre. La table complète, fichier par fichier, est au
-§3.16.
-
-**Ce qui n'est pas mesuré, ni lu.** Rien de ce design n'est mesuré : aucun banc n'a été écrit ni lancé
-(votre consigne). Chaque choix qui attend une mesure garde un défaut écrit, et la mesure le corrigera.
-Un chiffre de l'aperçu (environ 13 ms par image) n'est qu'un relevé de son journal, pas une mesure. Et
-la lecture d'Unreal n'a pas été complétée avant ce design (DEC-269 : « d'après ce qui est
-écrit ») : les menus, les fenêtres surgissantes et le glisser-déposer de son éditeur ont été lus le
-2026-11-30 (spec éditeur §17 et §18) ; les sept autres sujets (saisie de texte, copier-coller, qui
-reçoit la souris et le clavier, listes et arbres, styles, écritures de droite à gauche, accessibilité)
-ont été lus avant la validation, comme vous l'avez demandé (DEC-276 (5) ; spec `interface-en-jeu.md`
-§17) : le §13.11 dit, exigence par exigence et défaut par défaut, ce que ce design en fait.
-
-**Ce qui attend d'autres plans.** Le dessin par la carte graphique attend deux plans pas encore
-écrits (la compilation de nos programmes de carte graphique, et l'ordre des passes de dessin) ;
-d'ici là, l'éditeur se montre par le dessin de référence, dessiné par le processeur (votre réponse à
-la question 4, DEC-276 (1)).
-
-**Ce que le design promet, en chiffres à vérifier par les bancs** : au repos, zéro travail et zéro
-image ; un changement local coûte autant avec 1 000 éléments qu'avec 100 000 ; le nombre de dessins
-envoyés à la carte ne dépend ni du nombre d'éléments ni du nombre d'images ; aucun accroc quand un
-texte neuf apparaît ou quand la réserve des lettres est pleine.
-
-**Plus aucune question ouverte dans ce plan-ci** (§13.4) ; le petit cas de la souris de la version
-précédente est fermé comme chez Unreal (§13.11 (1)). Vous avez répondu aux questions 4, 12, 14 et 15, et aux téléchargements (DEC-276), puis au
-choix sur les entrées (DEC-279, « comme Unreal », ci-dessus) ; la question 5, que vous n'aviez pas
-comprise, est réglée par votre règle du 30 novembre (DEC-277 : en cas de doute, la logique d'Unreal, au
-moins aussi bien), après lecture d'Unreal : les
-boutons, champs et listes vivent dans **un paquet de code à part**, employé par l'éditeur et offert à
-ce que l'on fabrique avec le moteur, comme chez Unreal (un module que le projet choisit : non choisi,
-il n'est pas dans ce qui est livré). **Ce que vous validez à la porte** est listé au §13.11.
-
-**Ce que ce design retient sans question** (vous pouvez renverser chacun d'un mot ; le détail est au
-§13.4, sous le numéro dit) :
-
-| Sujet | Ce qui est retenu | Pourquoi sans question |
-|-------|-------------------|------------------------|
-| les mesures avant la validation (question 1) | valider sans elles, comme pour le cœur du moteur ; chaque choix garde un défaut écrit que les mesures corrigeront | vous avez déjà dit « sans étude ni banc neufs » pour ce plan |
-| deux gestes qui viennent d'Unreal (question 6) | garder le glisser sur un champ de nombre, geste courant ailleurs ; laisser au plan de l'éditeur le bouton « prendre le fichier choisi » | la règle demande de vous les signaler, pas de vous demander |
-| les bords des lettres et des ombres (question 7) | comme dans l'éditeur web ; le calcul plus juste existe en réglage | l'apparence de l'éditeur web est votre décision |
-| le repère du choix au clavier et à la manette (question 8) | un repère à la couleur d'accent, seulement quand on navigue au clavier ou à la manette, retiré au premier clic | l'accessibilité par défaut est votre décision |
-| le glisser-déposer (question 11) | celui du système sous Windows et Mac dès le premier éditeur pour glisser vers le bureau et recevoir des fichiers ; **sous condition** pour glisser un objet de l'éditeur d'une de nos fenêtres à une autre : la prochaine version de la bibliothèque de fenêtres (encore en essai) le fait sans code délicat ; si elle n'est pas sortie au début de ce travail, on vous redemandera avant d'écrire deux petits morceaux de code que le compilateur ne vérifie pas ; d'ici là, le nôtre entre nos fenêtres ; le nôtre sous Linux | votre règle : ce que le système sait faire vient du système |
-| les objets copiés (question 16) | par le presse-papiers du système, sous un format à nous et en texte : on les colle dans un autre éditeur ouvert | même règle |
-| choisir une police installée (question 17) | la fenêtre du système sur Mac et Windows, notre liste sous Linux ; seulement quand l'éditeur en aura besoin | même règle |
-| les menus de ce que l'on fabrique avec le moteur, en fenêtre (question 18) | dessinés dans son image, comme presque tous les jeux ; des fenêtres du système en réglage du projet | votre règle vise l'éditeur |
-| les polices livrées avec ce que l'on fabrique avec le moteur (question 9) | plus tard, au lot qui livrera une application faite avec le moteur | aucune police n'est livrée avant |
-| le délai avant qu'on puisse approuver une perte de travail | une seconde, dans notre dialogue (« Annuler » toujours choisi par Entrée) | un défaut de sûreté, réglable |
+[00-ix-resume-pour-le-mainteneur-une-pa.md](interface-de-jeu/00-ix-resume-pour-le-mainteneur-une-pa.md)
 
 ## 1. Objectifs et non-objectifs
 
@@ -311,37 +130,37 @@ qui en est la cause n'a pas été profilé.
 ### 3.6 La mise en page
 [03-01-3-architecture.md](interface-de-jeu/03-01-3-architecture.md)
 ### 3.7 Les entrées, le focus, la navigation
-[03-02-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-02-3-7-les-entrees-le-focus-la-navigation.md)
+[03-02-p1-3-7-les-entrees-le-focus-la-navigati.md](interface-de-jeu/03-02-p1-3-7-les-entrees-le-focus-la-navigati.md)
 ### 3.8 Le texte, les polices, les glyphes, les icônes, les messages
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.9 Les styles par jetons, les thèmes, les densités
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.10 Le dessin : des instances calculées dans le shader
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.11 La couche gardée : tuiles, couche vivante, composition
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.12 Le repos et le réveil
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.13 Module au choix ou socle (DEC-101)
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.14 L'interface dans le monde et le multijoueur : les points d'accroche (P6b)
-[03-03-3-7-les-entrees-le-focus-la-navigation.md](interface-de-jeu/03-03-3-7-les-entrees-le-focus-la-navigation.md)
+[03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md](interface-de-jeu/03-03-p1-suite-ce-que-cette-reprise-a-gagne-s.md)
 ### 3.15 Ce qu'il faut aux grands composants
-[03-04-3-15-ce-qu-il-faut-aux-grands-composan.md](interface-de-jeu/03-04-3-15-ce-qu-il-faut-aux-grands-composan.md)
+[03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md](interface-de-jeu/03-04-p1-3-15-ce-qu-il-faut-aux-grands-compos.md)
 ### 3.16 La frontière avec `editeur.md`, et le code de l'éditeur (l'aperçu d'alors)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.17 L'accessibilité d'origine
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.18 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.19 Table des chemins (DEC-142, DEC-148)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.20 Ce qui dépend de designs pas encore écrits
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.21 Les contrats déclarés en bas : aucune dépendance vers le haut (D14)
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ### 3.22 Ce qui se partage entre fils, sans verrou, sans `unsafe`, sans allocation
-[03-05-3-16-la-frontiere-avec-editeur-md-et-l.md](interface-de-jeu/03-05-3-16-la-frontiere-avec-editeur-md-et-l.md)
+[03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md](interface-de-jeu/03-05-p1-3-16-la-frontiere-avec-editeur-md-et.md)
 ## 4. API publique
 [04-01-4-api-publique.md](interface-de-jeu/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -548,11 +367,11 @@ du chantier, par un lecteur).
 | HDR, blanc de papier | réduite | selon le navigateur ; repli SDR dit |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](interface-de-jeu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](interface-de-jeu/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 Le brief et `04-stack-imposee.md` donnent la pile (DEC-192) : Taffy, Parley et sa famille,
@@ -762,91 +581,22 @@ entièrement pilotable par `ui.*` ; `examples/p3b-editeur` (de `editeur.md`) s'a
 ### 13.4 Questions pour le mainteneur
 [13-01-13-ecarts-risques-questions-ouvertes.md](interface-de-jeu/13-01-13-ecarts-risques-questions-ouvertes.md)
 ### 13.5 Ce que ce design demande aux autres designs
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.6 Ce qu'il faudrait verser à la spec `interface-en-jeu.md`
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.7 Ce qui n'a pas pu être vérifié
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.8 Ce que la conformité du 2026-11-30 a trouvé (seconde passe, 2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.9 Ce que la troisième passe a changé (2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.10 Ce que la reprise d'accord avec `presentation.md` a changé (2026-11-30)
-[13-02-13-5-ce-que-ce-design-demande-aux-autr.md](interface-de-jeu/13-02-13-5-ce-que-ce-design-demande-aux-autr.md)
+[13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md](interface-de-jeu/13-02-p1-13-5-ce-que-ce-design-demande-aux-au.md)
 ### 13.11 Les réponses du mainteneur (DEC-276, DEC-277) et la lecture d'Unreal (spec `interface-en-jeu.md` §17, `editeur.md` §18), versées le 2026-11-30
 [13-03-13-11-les-reponses-du-mainteneur-dec-2.md](interface-de-jeu/13-03-13-11-les-reponses-du-mainteneur-dec-2.md)
 ## 14. Découpage en lots
 
-**Règles de ce découpage.** Chaque lot vit dans son arbre de travail, sur sa branche (DEC-062). Deux
-lots ne possèdent jamais le même fichier, à une exception dite et déclarée au §13.1 :
-`crates/t3dd_ui/Cargo.toml`, `src/lib.rs` et `src/module.rs` appartiennent à `ui-modele` ; chaque lot
-suivant de `t3dd_ui` y **ajoute une ligne** (sa dépendance, sa déclaration de module, l'appel qui
-inscrit ses sous-étapes, ses points d'accroche, ses commandes et ses réglages), sans en changer aucune,
-et tous ces lots partent après la fusion de `ui-modele` (la manière de `presentation.md` §14 pour
-`src/module.rs`). **Les points d'accroche** : `ui-modele` écrit dans `src/stage.rs` une table fixe des
-sous-étapes du §5 et des points d'accroche du routage (modalité, ce qui s'ouvre, session de glisser,
-zones de fenêtre), chacun vide tant que son lot ne l'a pas rempli ; un lot remplit sa case depuis ses
-propres fichiers, par sa ligne d'inscription dans `src/module.rs`, et ne touche jamais `stage.rs`. Ainsi
-`ui-entrees` route la capture et le chemin sous le pointeur, et `ui-surfaces`, `ui-surfaces-systeme`,
-`ui-en-tete` et `ui-glisser-deposer` branchent leurs cases quand ils arrivent. Les champs de données
-d'`Interaction` (dont `window_part` et `person_only`) et le type de `RootInputs` (dont `raised_host`)
-sont écrits par `ui-modele` dès le départ, pour qu'aucun lot suivant n'ait à toucher ses fichiers. Les
-commandes et réglages d'un lot vivent dans ses fichiers à lui (`src/commands/<lot>.rs`,
-`src/settings/<lot>.rs`). Chaque consigne d'agent nomme la spec `interface-en-jeu.md`, l'étude
-`etude-interface-jeu.md`, la charte `trillion3d-interface.md` et ce design (DEC-260).
-
-**L'ordre est celui dont l'éditeur a besoin** : le modèle et le texte, la place, un premier dessin et
-les entrées (de quoi écrire les petits composants de `editeur.md`), puis ce qui s'ouvre et l'en-tête des
-fenêtres (DEC-275), puis les mécanismes des grands composants, puis le dessin par la carte dès que les
-shaders se compilent, puis le reste. **DEC-269** : les sept grands composants de l'éditeur (G1 à G7)
-attendent la validation de ce design et la fusion des lots de leurs mécanismes (`ui-rangees`,
-`ui-surface-libre`, `ui-saisie-texte`, `ui-glisser-deposer`, `ui-surfaces`, et `ui-surfaces-systeme`
-pour G2 et G3, qui s'ouvrent par-dessus le contenu dans l'éditeur) ; d'ici là, l'éditeur (l'aperçu d'alors)
-ne leur donne que leur emplacement. **Les lots de `presentation.md`** que ce design attend sont ceux de son point
-14.12, **retenus** (accord, 14.16 (8)) : `entrees-porte`, `fenetre-accessibilite`, `fenetre-systeme`,
-`win32-pont-L2`, `apple-pont-L2`, `fenetre-en-tete`, `fenetre-surfaces`, `fenetre-menu-natif`,
-`fenetre-alertes-notifications`, `fenetre-boites-fichiers`, `fenetre-glisser-systeme`,
-`fenetre-bulles-systeme` (ferme sous macOS et Windows, DEC-276 (2)) ; leurs fichiers
-sont les siens ; un lot d'ici qui en dépend ne part qu'après leur fusion.
-
-| Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
-|-----|---------|-------------------|-----------|----------------|
-| `ui-modele` | module `ui` (déclaration, préparation, installation, arrêt) ; monde d'interface, racines, éléments sur le lien ordonné, composants de l'ECS du §3.2, aspects (§3.3) ; contrat de composant, `ControlSpec`, registre des rôles, `Painter` prêté aux seules feuilles, `Composer` ; dérivation `#[derive(Control)]` ; écrans : compilation par empreinte, ouverture en un lot de création, fermeture ; alimentations (index par type, sources réglage, document, champ publié, requête, compte à rebours) ; jetons, palette côté processeur, `derive_accent` ; ossature de l'étape : la table fixe des sous-étapes du §5 et des points d'accroche du routage, chaque case vide jusqu'à son lot ; liste fermée des rôles (`src/control/roles.rs`) ; règle de l'échelle d'une racine (§3.2) ; réserve des brouillons des fermetures ; images par pixels (`UiImages`) ; les champs de données d'`Interaction` (`window_part`, `person_only` compris) et `RootInputs` (`raised_host` compris) ; `ControlSpec::raises` (la déclaration, vide jusqu'à `ui-surfaces`) ; refus des genres `game.*` dans un panneau de l'éditeur et des raccourcis locaux sur un genre primitif ; commandes `ui.status`, `ui.root.*` (ouvrir, fermer, poser et rendre les entrées), `ui.screen.*`, `ui.tree.get`, `ui.element.get`, `ui.element.prop.set`, `ui.control.list`, `ui.feed.list`, `ui.image.*` ; réglages des jetons, `ui.scale.*`, `ui.drafts.*`, `ui.image.keep_bytes` ; le contrôle `dev.ui.single_writing`, sa liste `tools/ui-leaf-crates.txt` à trois colonnes (crate, design, repère d'amendement) et le refus d'une ligne sans amendement validé ; la première écriture du fichier de la liste est faite par l'agent qui conduit, pas par le lot | `crates/t3dd_ui/{Cargo.toml,src/lib.rs,src/module.rs,src/world.rs,src/element.rs,src/aspects.rs,src/stage.rs,src/control/**,src/template/**,src/feed/**,src/theme/**,src/commands/model.rs,src/settings/model.rs,tests/model.rs}` ; `crates/t3dd_ui_macros/**` ; le fichier du contrôle `dev.ui.single_writing` dans l'outillage des contrôles (emplacement fixé au départ avec `workspace.md`) | ce design `VALIDÉ` ; la porte de P1 ; `ecs.md` (lien ordonné, `changed_rows`, création en masse), `scene.md` (`ui_screen`), `commandes.md`, `reglages.md`, `core.md` (modules) et `frame.md` (`frame-L4` : l'étape d'interface) fusionnés ; demandes 17, 18, 20, 21 du §13.5 tenues | `control_role_taken_refused`, `control_role_unknown_refused`, `game_role_refused_to_engine_crate`, `primitive_kinds_bind_no_intent`, `composite_gets_no_raw_pointer`, `painter_only_for_registered_leaves`, `screen_open_is_one_batch`, `screen_close_keeps_drafts_and_round_trips`, `root_scale_rule_by_size`, `dirty_after_its_substep_waits_next_image`, `ui_actions_have_commands`, `screen_open_does_no_name_lookup`, `ui_types_hold_no_shared_pointer`, `feed_reads_nothing_when_unchanged`, `theme_contrasts_meet_minimums`, `accent_derivation_keeps_contrast`, `theme_change_rewrites_palette_only`, `ui_intents_resolve_commands`, `ui_module_idle_costs_nothing`, `leaf_crate_line_without_amendment_refused`, `editor_panel_refuses_game_kind`, `primitive_kinds_take_no_shortcut`, `every_role_declares_semantics` ; `dev.ui.single_writing` passe sur le dépôt et échoue sur un doublon d'essai ; `tools/check.sh` passe |
-| `ui-texte` | crate `t3dd_ui_text` : module `ui_text` ; polices du système (Fontique) et livrées, chargement en tâche de fond, repli par écriture ; formage et mise en lignes (Parley), clé de forme, cache par contenu borné, formage immédiat sous budget, tâches de formage (un contexte par worker, résultats par une file, §3.22) ; mesure par emprunt partagé ; réserve de tampons de tracé ; tracé calé des glyphes en couverture vers des pages du processeur ; extraction des contours en quadratiques ; messages (clés, pluriels, quinze langues, chargement par langue), pseudo-langue ; commandes `ui.text.get`, `ui.locale.check` ; réglages `ui.text.*`, `ui.locale*` | `crates/t3dd_ui_text/**` | ce design `VALIDÉ` ; `core.md`, `ordonnanceur.md` (bande `Deferred`), `reglages.md` ; **départ : `fluent-bundle` et ce qui l'accompagne, `icu_plurals`, redemandés au mainteneur avant leur téléchargement, avec leur nom, leur source et leur taille (DEC-276 (4) ; Parley déjà là)** ; **parallèle à `ui-modele`** | `text_shaped_once_per_content`, `shape_cache_never_evicts_held`, `shaping_never_blocks`, `fifteen_languages_shape` (les langues de la charte, droite à gauche comprise), `glyph_raster_on_background`, `outline_to_quadratics_within_tolerance`, `pseudo_locale_grows_and_mirrors`, `message_plurals_per_locale`, `measures_share_text_service_read_only`, `raster_slabs_move_never_shared` |
-| `ui-mise-en-page` | adaptateur Taffy (traits de bas niveau sur nos colonnes, `Cache` par élément), conversion de `LayoutRules`, directions début et fin, ancrage libre, murs, nœuds par mur en parallèle, budget et report, arrondi au pixel, taille provisoire d'un texte pas encore formé ; réglages de mise en page | `crates/t3dd_ui/src/layout/**`, `src/settings/layout.rs`, `tests/layout.rs` | `ui-modele`, `ui-texte` ; **départ : `taffy` redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `layout_stops_at_wall`, `rtl_mirrors_without_touching_rules`, `layout_over_budget_reports_and_keeps_old_rects`, `root_resize_does_not_rebuild`, `ui_stage_parallel_walls`, `hover_dirties_paint_only` ; zéro allocation sur une mise en page de 10⁴ éléments à 1 % |
-| `ui-dessin-reference` | enregistrements d'instance, les huit genres, `Painter` complet, plages par élément, table des découpes, animations de peinture (table et évaluation de référence), régions abîmées, couches et tuiles côté processeur, répartition des instances par tuile, couche vivante (règle de passage), animations déclarées en données et jouées par commande, peinture parallèle par tranches disjointes, liste de composition ; **dessinateur de référence** (formes, ombres, glyphes de l'atlas et en courbes, images, traits) repris de `widgets/paint.rs` et de `text/glyphs.rs` de l'aperçu ; `ui.capture`, `ui.layer.get`, `ui.stats`, `ui.cache.trim`, `ui.animation.*` ; réglages `ui.layer.*`, `ui.tiles.*`, `ui.live.*`, `ui.blend_space`, `ui.instances.initial` | `crates/t3dd_ui/src/paint/**`, `src/commands/paint.rs`, `src/settings/paint.rs`, `tests/paint.rs`, `tests/golden/**` | `ui-mise-en-page` | `only_damaged_tiles_retraced`, `solid_tile_has_no_pixels`, `promote_and_demote_live`, `capture_headless_matches_golden`, `ui_at_rest_runs_nothing`, `ui_stage_allocates_nothing` (sans entrées), `paint_ranges_are_disjoint`, `animation_play_stop_round_trip`, `image_freed_after_last_image_in_flight`, `rtl_flips_directional_icons` |
-| `ui-entrees` | **le routeur** (DEC-279 ; `UiRouter`, la réalisation d'`InputRouter` de `t3dd_input`) : la main du moment (focus, historique, prises du pointeur, boutons tenus, mot du pointeur), l'attente derrière une entrée qui active un élément qui peut changer la main (les déclarations `changes_hand`, `activates_on`, `may_refuse_close`, `hand_neutral` des rôles et des raccourcis), la borne de l'image, « reste à router » et la relance, les demandes de main appliquées avant de router, la boîte d'arrivée et la question de choix, la zone du pointeur et le relevé de la relecture du curseur libre, la table des accords qui suspendent la capture et la baisse du mot par l'étape ; la main publiée au départ de l'étape ou à la fin de sa sous-étape 3, la géométrie à la fin de la sous-étape 7, sous numéro de séquence (§3.22) ; `moves` et `input_owner` ; `UiEvent` ; routage (capture, chemin sous le pointeur, focus, raccourcis ; la surcouche modale et la session de glisser par leurs points d'accroche) ; focus par joueur, portées, tabulation ; navigation à arêtes puis spatiale ; gestes (clic, double, long, glisser, molette, doigt avec inertie, pincement) ; table des raccourcis ; saisie de texte allumée par champ, zone du curseur ; service du presse-papiers (bureau, par `arboard`) ; curseur ; minuteries par demandes datées ; commandes `ui.element.activate`, `ui.element.set`, `ui.element.focus`, `ui.element.scroll`, `ui.focus.*`, `ui.input.simulate`, `ui.hit.get`, `ui.shortcut.*`, `ui.clipboard.*` ; réglages `ui.pointer.*`, `ui.caret.*`, `ui.scroll.*`, `ui.nav.*`, `ui.hit.*`, `ui.focus.map_slots`, `ui.route.*`, `ui.clipboard.max_bytes` | `crates/t3dd_ui/src/input/**`, `src/commands/input.rs`, `src/settings/input.rs`, `tests/input.rs` | `ui-dessin-reference` ; `presentation.md` amendé (demandes 1 à 4 et 7) et son lot **`entrees-porte`** fusionné (lui-même après `entrees-L1` et `fenetre-L1`) ; demande 11 de `frame.md`, et **sa demande 30 (le lot de routage) tenue par un lot de `frame.md` fusionné** ; demande 31 de `commandes.md` ; demande 19 de `commandes.md` (un appel interne au nom d'une session) ; **départ : `arboard` redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `router_routes_by_published_hits`, `pointer_over_dead_zone_requests_nothing`, `relayout_under_still_pointer_updates_hover_once`, `spatial_navigation_is_deterministic`, `two_players_have_two_focuses`, `shortcut_conflict_refused_at_load`, `paste_arrives_next_image`, `ime_preedit_then_commit`, `caret_stops_blinking_after_idle`, `injected_and_real_events_take_one_path`, `router_reads_snapshot_while_published`, `routing_allocates_nothing`, `release_follows_its_press`, `ui_drag_does_not_move_game_camera`, `hud_press_is_not_a_game_press`, `simulated_input_routes_like_real`, `surface_over_moves_reach_ui`, `grid_regrowth_seen_by_readers`, `ui_played_command_keeps_session_grants`, `real_press_approves_only_once`, `simulated_input_cannot_approve` (sur un élément `person_only` d'essai), `replay_runs_under_the_replaying_session`, `combo_text_stays_in_field` ; et ceux du §3.7 et du §3.22 (DEC-279) : `tab_then_letter_same_image_goes_to_field`, `two_tabs_then_letter_goes_to_the_second_field`, `click_in_field_then_letter_same_image_goes_to_field`, `tab_out_of_field_then_letter_goes_to_game`, `capture_end_then_click_goes_under_pointer`, `escape_closes_then_letter_goes_to_the_returning_focus`, `refused_close_then_letter_stays_in_dialog`, `button_opens_window_then_letter_goes_to_it`, `held_entries_wait_for_the_stage_never_misrouted`, `focus_map_overflow_holds_never_misroutes`, `command_opens_field_then_letter_goes_to_field`, `timer_opens_dialog_then_letter_goes_to_dialog`, `root_open_changes_hand_at_next_stage`, `key_nobody_takes_is_counted_never_twice`, `stats_report_unclaimed_entries`, `captured_motion_reaches_camera_before_routing`, `capture_given_and_taken_only_by_interface`, `app_key_and_click_keep_system_order`, `hand_requests_applied_before_routing`, `hand_request_waits_for_its_table`, `inbox_full_stops_routing_never_drops` ; et ceux de la reprise sur la conformité DEC-279 : `key_repeat_follows_its_press`, `release_activates_then_letter_goes_to_new_window`, `shortcut_opens_palette_then_letters_go_to_it`, `double_click_opens_editor_then_letter_goes_to_it`, `escape_on_refusing_surface_waits`, `long_press_menu_then_letter_goes_to_it`, `drop_then_letter_goes_to_the_opened_dialog`, `hand_neutral_shortcut_never_holds`, `undeclared_role_holds_on_press_and_release`, `role_hand_declaration_matches_its_intents`, `pass_during_stage_waits_for_its_publication`, `letter_before_close_is_read_before_the_close`, `bound_published_even_without_stage_work`, `hand_final_after_substep_3`, `hand_published_at_stage_start_when_nothing_can_change_it`, `click_waits_for_geometry_of_its_image`, `held_pass_resumes_without_new_arrival`, `held_entry_always_requests_an_image`, `exact_hit_question_answered_by_next_publication`, `answer_place_always_kept`, `nav_repeat_never_fires_past_a_pending_release`, `long_press_timer_waits_for_routed_until`, `paused_app_never_blocks_ui_routing`, `marked_motion_never_reaches_ui`, `break_chord_stops_camera_at_once`, `stage_lowers_capture_at_decision`, `captured_wheel_follows_capture_word`, `capture_lowered_by_producer_never_reposed_blindly`, `capture_after_break_counted`, `free_cursor_camera_rereads_what_a_pass_would_route`, `free_cursor_excursion_over_hud_never_reaches_camera`, `free_cursor_reread_disarmed_by_a_key`, `calm_motion_starts_no_routing_lot`, `calm_zone_exit_wakes_once`, `captured_look_starts_no_routing_lot`, `routing_allocates_nothing`, `stats_report_route_counters` ; et ceux de la seconde lecture : `stage_reads_inbox_up_to_its_start_mark`, `held_pass_resumes_only_on_its_answer`, `pending_set_after_publication_is_never_missed`, `captured_or_held_pointer_never_waits_for_geometry`, `keeps_capture_shortcut_never_stops_camera`, `keeps_capture_refused_on_capture_command`, `break_table_holds_every_chord`, `hand_neutral_refused_on_unlisted_command`, `hand_published_after_every_root`, `letter_routed_before_root_close_reaches_its_field`, `held_entry_with_hidden_window_is_answered`, `held_entry_without_output_is_answered`, `stage_only_lot_touches_no_output`, `router_removed_while_held_delivers_in_order` (ces trois derniers avec le lot de routage de `frame.md`, qui lance le lot d'étape sans image ; le dernier aussi avec `entrees-porte`, qui écrit la lecture de la frontière au retrait du routeur), `router_removed_when_ui_fails_while_held` (avec `entrees-porte`, qui retire le routeur à l'arrêt du module), `pad_chord_suspends_on_the_safe_side` (avec `entrees-porte` : le producteur des boutons lit la table), `no_routing_lot_between_bound_and_launch`, `publication_during_routing_lot_relaunches_at_its_end` et `stage_only_lot_never_overlaps_image_lot` (au lot de routage de `frame.md`) ; troisième lecture. Les essais qui ne demandent que `t3dd_input` (le passage, l'anneau routé, les sommes, le mot du pointeur, la zone et son relevé) sont au lot `entrees-porte` de `presentation.md` ; ceux qui demandent le conducteur, au lot de routage de `frame.md`. **La part « verrouillage et capture du pointeur » d'EX-19** n'est pas conçue : un amendement de ce design la conçoit (réglages `ui.pointer.lock_rule` et `ui.pointer.capture_rule`, commande `ui.pointer.set`, essais), relu en conformité et validé (DEC-233) avant tout code de cette part ; le reste du lot n'en dépend pas (§13.1, §13.11) |
-| `ui-surfaces` | **la forme unique de ce qui s'ouvre** (§3.15.5) : `RaisedSpec`, `RaisedAsk`, `ControlCtxMut::raise` et `lower`, les modèles (`MenuModel` avec libellé, raccourci, grisure et raison, marque « ne peut pas être annulée » lus du registre ; `AlertModel` ; `NoticeModel` ; `TipModel`), la règle par racine (`raised_host`, `ui.raised.game_host`), **l'hôte `layer`** (pile de couches par racine, placement par `place_raised` de `t3dd_platform`, fermeture légère, Échap, piège de focus et voile au choix du jeu, retour du focus, bulle unique avec délai, grâce et fermeture, pile d'avis), **l'hôte sans fenêtre** (racines hors écran, modèles lisibles par commande), les racines `RootTarget::Raised` (une racine par surface, sa racine propriétaire) ; la modalité dans le monde d'interface (racine « bloquée ») ; la boîte de confirmation de `commandes.md` §3.9.2 en contenu `alert`, son bouton `person_only`, « Annuler » par défaut et focalisé, l'armement après `ui.alert.arm_delay_ms` ; les avis et la session qui les pose ; la règle de la chaîne dans `CloseRules` ; `RaisedKeys::Shares` ; le menu de l'application résolu en `NativeMenuRows` dans la réserve de rangées et remis à la couche par différences (§3.15.6) ; les actions gardées pour les boîtes de fichiers, par identifiant de demande, jouées sous la session qui a ouvert (§3.15.7) ; le refus de l'hôte `system` à la configuration d'un jeu sans `system_ui` ; commandes `ui.raised.*`, `ui.menu.get`, `ui.menu.open`, `ui.menu.choose`, `ui.notice.*` ; réglages `ui.tooltip.*`, `ui.menu.*`, `ui.notice.*`, `ui.alert.arm_delay_ms`, `ui.raised.max_depth`, `ui.raised.max_work_share_permille`, `ui.raised.instances_initial`, `ui.raised.game_host` | `crates/t3dd_ui/src/raised/**` (hors `src/raised/system/**`), `src/commands/raised.rs`, `src/settings/raised.rs`, `tests/raised.rs` | `ui-entrees` ; pour le menu de l'application, les avis et les boîtes de fichiers : les types de `t3dd_platform` (lot `fenetre-systeme` de `presentation.md`, qui déclare les contrats) ; sans eux, le reste du lot part et ces parties attendent | `overlay_flips_when_no_room`, `overlay_scrolls_when_too_tall`, `escape_closes_topmost_overlay`, `modal_traps_focus_and_returns_it`, `refused_control_keeps_its_tooltip`, `tooltip_opens_after_delay_without_images_before`, `click_in_list_keeps_it_open`, `enter_never_approves_loses_work`, `approve_button_arms_after_delay`, `person_only_dialog_opens_on_cancel`, `notice_action_keeps_poster_session`, `task_end_notice_plays_under_launching_session`, `game_system_host_refused_without_system_ui`, `menu_model_reads_availability`, `app_menu_rows_resolve_commands`, `app_menu_sends_only_changed_rows`, `no_control_role_draws_a_menu_bar`, `edit_menu_row_follows_focus`, `no_way_back_mark_shown_before_acting`, `file_dialog_reply_plays_its_command`, `file_dialog_reply_keeps_caller_author`, `file_dialog_never_blocks_an_image`, `raised_host_follows_root_rule`, `same_component_two_hosts`, `simulated_input_cannot_approve` (sur la boîte de confirmation), `no_scrim_in_editor`, `list_outside_click_reaches_its_target`, `list_button_click_closes_without_choosing` ; zéro allocation à l'ouverture d'une surface déjà ouverte une fois |
-| `ui-surfaces-systeme` | **ce qui est à l'interface dans l'hôte `system` de l'éditeur** (§3.15.5 ; accord, `presentation.md` 14.16 (8)) : appeler les commandes `system_ui.popup.*`, `.context_menu.*`, `.alert.*`, `.notification.*` ; poser sa racine dans la fenêtre que la couche rend et la garder avec elle (instantané borné, `ui.raised.instances_initial`) ; la pile ; le clavier par la portée du propriétaire ; la fermeture sur les événements de la couche, avec la règle de la chaîne ; les replis que l'interface ouvre quand la couche rend `absent` (menu dans une fenêtre de la réserve, dialogue dans une fenêtre `Dialog`, sa réponse écrite d'origine `Person` sur la même demande) ; la réserve de rangées résolues (`ui.menu.resolved_bytes`) ; un pont d'essai qui joue la couche pour la CI. La réserve, le placement, la modalité du système et leurs réglages sont à `presentation.md` | `crates/t3dd_ui/src/raised/system/**`, `src/commands/raised_system.rs`, `src/settings/raised_system.rs`, `tests/raised_system.rs` | `ui-surfaces` ; lots `fenetre-surfaces`, `fenetre-menu-natif` et `fenetre-alertes-notifications` de `presentation.md` fusionnés (14.12) | `raised_open_creates_no_window_after_warmup`, `raised_root_lives_with_its_pool_window`, `ui_stage_allocates_nothing` (rejoué sur l'hôte `system`), `command_written_answer_is_session`, `fallback_answer_copies_event_origin`, `hidden_pool_window_presents_nothing`, `editor_root_never_falls_back_to_layer`, `system_context_menu_from_menu_model`, `list_opens_in_borderless_window_beyond_owner`, `notice_goes_to_system`, `alert_answer_is_a_person_record`, `raised_closes_on_app_deactivation`, `modal_keeps_engine_and_other_windows_running` ; à l'écran de la machine de mesure (macOS) : une liste qui dépasse de la fenêtre, un menu du clic droit du système, une alerte et une notification du système ; Windows et Linux par le pont d'essai et la CI |
-| `ui-en-tete` | les zones de fenêtre (§3.15.6) : la carte `WindowPartMap` de chaque fenêtre, tirée de `window_part` à la mise en page et **publiée** par `WindowPartWriter` seulement quand elle change, dans une des cartes recyclées (carte trop longue refusée et dite ; publication différée comptée quand toutes sont lues) ; le rectangle des boutons du système et l'ordre des boutons du bureau lus de la couche et offerts à la mise en page de l'en-tête ; le rôle `window.button` et ce qu'il déclare, son dessin (un composant de `editeur.md`) selon la question 12 de `presentation.md` | `crates/t3dd_ui/src/window_part/**`, `tests/window_part.rs` | `ui-mise-en-page`, `ui-entrees` ; lot `fenetre-en-tete` de `presentation.md` fusionné (14.3) | `header_map_published_only_on_change`, `window_header_drags_and_keeps_system_buttons` (par plateforme de bureau, avec la couche), `maximize_zone_declared_as_such`, `ui_stage_allocates_nothing` joué pendant un redimensionnement (l'en-tête republié à chaque image) |
-| `ui-rangees` | `RowWindow`, `CellWindow`, `RowSource`, réservoir de rangées recyclées par clé, hauteurs fixes et variables (arbre équilibré de blocs de hauteurs, §3.15.1 ; réglage `ui.rows.block`), ancre de défilement, sélection par clés et clavier, arbre aplati par clés dépliées, grille à colonnes et en-têtes figés, couche de défilement à tuiles, têtes collantes ; réglages `ui.rows.*` | `crates/t3dd_ui/src/rows/**`, `src/settings/rows.rs`, `tests/rows.rs` | `ui-entrees` | `rows_scroll_100k_allocates_nothing`, `variable_heights_find_row_in_log_n`, `insert_in_middle_is_log_n`, `estimated_heights_corrected_without_jump`, `selection_survives_sort_and_filter`, `select_all_100k_touches_no_row`, `tree_unfold_inserts_only_children`, `grid_virtualises_both_axes`, `scroll_traces_only_entering_tiles`, `row_source_change_reads_only_changed_rows`, `row_window_reads_nothing_without_change` |
-| `ui-saisie-texte` | `TextDraft` sur l'éditeur de Parley (une ligne, plusieurs lignes, sélection, mots, lignes, ordre visuel, préédition, collage, champ secret, annulation locale, un pas à la validation, réserve) ; `TextDocument` (paragraphes, mise en lignes virtualisée, plages de style du dehors, gouttière, sélection à travers les paragraphes) ; réglages `ui.edit.*` | `crates/t3dd_ui/src/edit/**`, `src/settings/edit.rs`, `tests/edit.rs` | `ui-entrees` ; `ui-texte` | essais d'acceptation de `edit.rs` de l'aperçu portés ; `rtl_caret_moves_visually`, `ime_preedit_then_commit`, `edit_session_is_one_undo_step`, `text_document_edit_relayouts_one_paragraph`, `secret_field_refuses_copy`, `edit_grow_counted_never_per_image`, `escape_in_field_then_surface`, `outside_text_waits_for_the_draft`, `multiline_paste_joins_and_says_so`, `outside_press_commits_the_field` |
-| `ui-dessin-carte` | crate `t3dd_ui_draw` : `UiDrawer` par la carte ; plages envoyées par `RangeBuffer` ; atlas en pages (étagères, éviction d'une page) et envoi des glyphes tracés ; magasin de courbes en bandes ; shaders (instances, courbes exactes avec dilatation dynamique, part de la passe finale) en Slang ; tracé des tuiles abîmées (un dessin par page touchée), bandes gardées ; couche vivante et animations évaluées dans le shader ; palette ; liste de composition remise à la passe finale ; genre `View` (avec une image de vue d'essai) | `crates/t3dd_ui_draw/**` (shaders compris) | `ui-dessin-reference` ; `gpu.md` (`gpu-L1` à `gpu-L4`, `metal-L1`, `metal-L2`) ; **`shaders-et-pipelines.md` validé et son lot de compilation** ; demande 8 tenue par `presentation.md` ; `render-graph.md` (sinon accès déclarés, §3.20) | `gpu_matches_reference_within_tolerance`, `draws_do_not_grow_with_elements`, `atlas_full_evicts_one_page`, `missing_glyph_drawn_as_curves_then_atlas`, `view_only_change_runs_no_ui_stage`, `no_pipeline_created_after_load` (C-3) ; une capture de `examples/p3b-interface` à l'écran de la machine de mesure |
-| `ui-glisser-deposer` | `DragSession`, charge typée (jeton, notre type, chemins), zones de dépôt et retours dans la cible (contour, filet), ouverture au survol, défilement au bord, dépôt en un pas, dépôt sur cible disparue refusé ; **dans l'éditeur, le glisser-déposer du système** (§3.15.4) : image de la source tracée par le dessinateur de référence (`ui.drag.image_max_px`), demande au pont, enregistrements d'entrée, survol, sortie, dépôt et fin sans cible lus par le passage de routage ; **dans un jeu et en repli**, le glisser simulé (fantôme dans la couche vivante d'un jeu, ou dans une fenêtre de la réserve dans l'éditeur ; entre fenêtres par les positions d'écran, bloqué sous Wayland) et les fichiers déposés par winit ; `ui.drag.simulate` ; réglages `ui.drag.*` | `crates/t3dd_ui/src/drag/**`, `src/commands/drag.rs`, `src/settings/drag.rs`, `tests/drag.rs` | `ui-surfaces`, `ui-rangees` ; demandes 4 et 7 de `presentation.md` (lot `entrees-porte`) ; pour le glisser du système : lot `fenetre-glisser-systeme` (demande 26 f), selon la réponse à la question 11 ; sans lui, la partie « jeu et repli » part seule | `drop_is_one_undo_step`, `drop_on_vanished_target_refused`, `drag_between_windows` (par le système, Wayland compris, avec le pont d'essai), `drag_to_desktop_offers_file_paths`, `os_files_drop_opens_session`, `simulated_drag_between_windows_by_screen_positions`, `cross_window_blocked_visibly_on_wayland_without_system_drag` |
-| `ui-surface-libre` | `FreeSurface` : transformation de vue (`f64`), zoom par axe, molette, pincement, touches, barre de zoom commune ; sous-arbres posés dans le contenu ; traits ; index spatial, choix, sélection par rectangle ; transformation en constante du shader pendant le geste, tuiles au repos ; mini-carte ; niveau de détail du texte ; réglages `ui.surface.*` | `crates/t3dd_ui/src/surface/**`, `src/settings/surface.rs`, `tests/surface.rs` | `ui-entrees`, `ui-dessin-reference` | `surface_pan_writes_one_constant`, `surface_draws_only_visible_items` (10⁴ objets), `rubber_band_selects_by_index`, `zoom_keeps_point_under_pointer`, `minimap_adds_no_memory`, `surface_strokes_only_through_painter` |
-| `ui-accessibilite` | crate `t3dd_ui_access` : module `ui_access` ; adaptateurs par `accesskit_winit` (crochet de création de fenêtre), arbre construit à la demande, mises à jour par aspect « sens », actions traduites en commandes `ui.*`, état « focus visible », lecture des faits `platform.a11y.*` vers la racine, échelle de texte, contraste, correction de la palette pour la vision des couleurs, réduction du mouvement, `ui.check.access`, `ui.a11y.tree.get` ; réglages `ui_access.*` (§9) | `crates/t3dd_ui_access/**` | `ui-entrees` ; demande 5 de `presentation.md` (lot `fenetre-accessibilite`) ; **départ : `accesskit`, `accesskit_winit` et `accesskit_unix` redemandés au mainteneur avant leur téléchargement, avec leur nom, leur source et leur taille (DEC-276 (4))** | `a11y_tree_built_only_on_client`, `ui_assistive_actions_are_commands`, `focus_visible_only_after_keys`, `access_check_every_example_screen`, `color_vision_rewrites_palette_only`, `text_scale_bounds_of_the_chart` |
-| `ui-debogage` | crate `t3dd_ui_debug` : module `ui_debug` (marque `test`) ; compteurs en mode immédiat (dans l'éditeur, dans une fenêtre du système à eux ; dans un jeu, dans la couche de débogage) ; teintes des régions abîmées, tuiles, couche vivante, murs, grille, peintes dans le contenu ; réglages `ui_debug.show.*` | `crates/t3dd_ui_debug/**` | `ui-dessin-reference` ; `ui-surfaces-systeme` (sa fenêtre dans l'éditeur) | `debug_module_absent_from_production`, `debug_views_read_commands_only`, `debug_counters_float_in_no_editor_window` |
-| `ui-exemple` | `examples/p3b-interface` (§12), avec et sans fenêtre, piloté par `ui.*` ; sa racine d'outil montre le menu du clic droit du système, une liste dont la fenêtre dépasse, une notification du système, un dialogue à notre en-tête | `examples/p3b-interface/**` | `ui-surfaces`, `ui-surfaces-systeme`, `ui-en-tete`, `ui-rangees`, `ui-saisie-texte`, `ui-surface-libre`, `ui-glisser-deposer` (et `ui-dessin-carte` pour la fenêtre par la carte) | l'exemple se lance, se pilote par le terminal, passe `pseudo_locale_every_screen` et `access_check_every_example_screen` ; à l'écran, rien n'y flotte dans une fenêtre et il n'y a aucun voile (comparaison faite par l'agent qui conduit, DEC-275) |
-| `ui-plateforme-saisie-mobile` | saisie de texte et méthode de saisie sous iOS (protocole de saisie d'UIKit) et Android (connexion de saisie de la vue) ; presse-papiers d'iOS et d'Android ; dossiers DEC-083 de chaque fonction native | fichiers neufs de `t3dd_apple_bridge` et `t3dd_android_bridge`, et de `t3dd_platform` pour leur branchement (noms fixés au départ avec `presentation.md`) | `ui-saisie-texte` ; les lots de frontière Apple et Android de `presentation.md` ; demande 9 ; **départ : chaque bibliothèque prise (`objc2-ui-kit`, `android-activity`, s'ils sont retenus) redemandée au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | `ime_preedit_then_commit` rejoué sous iOS et Android (simulateurs) ; capacité `[text]` passée de bloquée à prise |
-| `ui-plateforme-stylet` | pression, inclinaison, genre d'outil : messages de pointeur de Windows, evdev, Android, AppKit, UIKit ; enregistrements de stylet ; dossiers DEC-083 | fichiers neufs des trois crates-frontière et de `t3dd_input` | `ui-entrees` ; demande 9 | `pen_pressure_reaches_control` (injection), capacité `[pen]` prise là où le lot l'écrit |
-| `ui-plateforme-a11y-faits` | faits `platform.a11y.*` sous Linux (portail du bureau par D-Bus, Rust sûr) et Android | fichiers neufs de `t3dd_platform` et `t3dd_android_bridge` | `ui-accessibilite` ; demande 9 ; **départ : `zbus`, s'il n'est pas déjà pris, redemandé au mainteneur avant son téléchargement, avec son nom, sa source et sa taille (DEC-276 (4))** | faits lus et relus sur l'avis du système ; capacité `[accessibility]` prise |
-| `ui-ecrans-moteur` | l'écran de calibration du blanc de papier (écrit `present.hdr.paper_white_nits`), le menu de remappage (sur les commandes `input.*`) ; `ui.calibration.open`, `ui.remap.open` | les deux documents d'écran (emplacement fixé avec `editeur.md`) ; `crates/t3dd_ui/src/commands/screens.rs` | `ui-exemple` ; **aucune dépendance de code** vers la crate des composants : un document d'écran nomme ses genres par leur nom, résolus à l'ouverture par le registre ; ses essais attendent seulement que les composants de `editeur.md` (question 5) soient inscrits | les deux écrans s'ouvrent et se pilotent par commandes, sans fenêtre ; la calibration écrit le réglage |
-| `ui-bancs` (agent de mesures) | `bench/interface-au-repos`, `bench/interface-charge` (dont « ouvrir une liste cent fois »), `bench/cmp-interface`, scénarios « clic », « liste ouverte », « touche de l'application » (avec et sans le module `ui`), « touche après un clic d'interface », « caméra capturée », « caméra au curseur libre » et « caméra suspendue » de `bench/latence`, et « souris qui bouge » de `bench/editeur-au-repos` (avec `editeur.md`) ; les `prep-ui-*` gardent leur défaut écrit (question 1, défaut retenu : ils viennent après la validation) | `bench/interface-au-repos/**`, `bench/interface-charge/**`, `bench/cmp-interface/**`, `bench/prep-ui-*/**` | `ui-dessin-carte`, `ui-exemple` (les `prep-ui-*` de bibliothèques seules peuvent partir plus tôt) | fiches de banc, résultats JSON avec machine, commande et commit |
-
-**Parallélisme possible.** `ui-modele` et `ui-texte` ensemble ; après `ui-entrees`, `ui-surfaces`,
-`ui-en-tete`, `ui-rangees`, `ui-saisie-texte`, `ui-surface-libre`, `ui-accessibilite` ensemble ;
-`ui-surfaces-systeme` dès que `ui-surfaces` et les lots `fenetre-surfaces`, `fenetre-menu-natif`,
-`fenetre-alertes-notifications` de `presentation.md` sont fusionnés ;
-`ui-dessin-carte` dès que ses designs amont existent, en parallèle de tout ce qui suit
-`ui-dessin-reference`.
-**Le premier visible** : après `ui-dessin-reference` et `ui-entrees`, `editeur.md` peut écrire ses
-petits composants et les montrer (question 4).
-
-**Lots de P6b** (pour mémoire ; ils se découpent dans le design de P6b) : `ui-monde-texture`,
-`ui-monde-courbes`, `ui-monde-compositeur` (T-UI-11) ; `ui-jeu-liaisons` (alimentations typées sur
-l'état du jeu, avec `code-de-jeu.md`) ; `ui-lecteur-console` (T-UI-8) ; `ui-sous-titres` ;
-`ui-controles-xag` (contrôles automatiques sur chaque écran d'un jeu, sur `ui.check.access`).
-`ui-vecteurs` (module `ui_vector`) est à P8.
+[14-ix-14-decoupage-en-lots.md](interface-de-jeu/14-ix-14-decoupage-en-lots.md)
 
 ## 15. Amendements
 

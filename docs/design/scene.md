@@ -36,15 +36,19 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [02-01-2-exigences-reprises-des-specs.md](scene/02-01-2-exigences-reprises-des-specs.md) | 90 | 2. Exigences reprises des specs … Ce que les autres designs attendent de celui-ci |
-| [03-01-3-architecture.md](scene/03-01-3-architecture.md) | 627 | 3. Architecture … 3.10 Plusieurs documents |
-| [03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md) | 675 | 3.11 La projection … 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit |
+| [03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md) | 423 | 3. Architecture … 3.7 Les valeurs sont gravées, pas héritées |
+| [03-01-p2-3-8-les-identites.md](scene/03-01-p2-3-8-les-identites.md) | 210 | 3.8 Les identités … 3.10 Plusieurs documents |
+| [03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md) | 364 | 3.11 La projection … 3.13 L'enregistrement |
+| [03-02-p2-3-14-les-editions-et-l-annulation.md](scene/03-02-p2-3-14-les-editions-et-l-annulation.md) | 317 | 3.14 Les éditions et l'annulation … 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit |
 | [03-03-3-18-le-multijoueur-par-defaut-memes-i.md](scene/03-03-3-18-le-multijoueur-par-defaut-memes-i.md) | 433 | 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136) … 3.22 Troisième passe : cellules générées, écrans, pistes de son, effets, sauvegardes et rechargement (DEC-185 à DEC-206) |
 | [04-01-4-api-publique.md](scene/04-01-4-api-publique.md) | 157 | 4. API publique |
-| [09-01-9-surface-de-commande.md](scene/09-01-9-surface-de-commande.md) | 248 | 9. Surface de commande … Dans l'éditeur |
+| [09-01-p1-9-surface-de-commande.md](scene/09-01-p1-9-surface-de-commande.md) | 167 | 9. Surface de commande |
+| [09-01-p2-reglages.md](scene/09-01-p2-reglages.md) | 87 | Réglages … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](scene/12-01-12-plan-de-tests-et-de-mesures.md) | 282 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md) | 583 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 192 | 13. Écarts, risques, questions ouvertes … Troisième passe (2026-11-17) : la relecture de conformité de 35b7bf8 |
+| [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](scene/13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 397 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](scene/14-01-14-decoupage-en-lots.md) | 97 | 14. Découpage en lots |
-| [amendements-001-027.md](scene/amendements-001-027.md) | 352 | amendements 1-27 |
+| [amendements/README.md](scene/amendements/README.md) | 352 | amendements 1-27 : un fichier par amendement, une ligne chacun dans cet index (28 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -118,41 +122,41 @@ perdu.
 ### Ce que les autres designs attendent de celui-ci
 [02-01-2-exigences-reprises-des-specs.md](scene/02-01-2-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.1 La crate et sa place
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.3 Le document est la vérité : ce qui vit où
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.4 Le format source
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.5 Versions et migration
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.6 Ce que le code ne connaît pas
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.7 Les valeurs sont gravées, pas héritées
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.8 Les identités
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.9 Les compositions
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.10 Plusieurs documents
-[03-01-3-architecture.md](scene/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](scene/03-01-p1-3-architecture.md)
 ### 3.11 La projection
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.12 Le chargement
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.13 L'enregistrement
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.14 Les éditions et l'annulation
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.15 Un document, un écrivain ; plusieurs clients, plusieurs pistes
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.16 Les réglages de scène
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.17 Ce que ce design laisse au format cuit, et ce qu'il lui garantit
-[03-02-3-11-la-projection.md](scene/03-02-3-11-la-projection.md)
+[03-02-p1-3-11-la-projection.md](scene/03-02-p1-3-11-la-projection.md)
 ### 3.18 Le multijoueur par défaut : mêmes identités partout, un serveur sans fenêtre (DEC-136)
 [03-03-3-18-le-multijoueur-par-defaut-memes-i.md](scene/03-03-3-18-le-multijoueur-par-defaut-memes-i.md)
 ### 3.19 La fusion à trois voies, le diff sémantique et le pilote de git (DEC-143, T-DOC-5)
@@ -405,11 +409,11 @@ notre moteur entier tourne dans le navigateur avec WebGPU, et lit nos documents 
 | mêmes identités dans toute composition, modules sautés sur un serveur (DEC-136) | gardées : la page charge la scène comme un jeu ; aucun hôte serveur à l'export | gardées |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](scene/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](scene/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](scene/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](scene/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](scene/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](scene/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Le format des fichiers de scène**, pesé sur les trois critères de DEC-102. Capable : ce dont le
@@ -575,55 +579,55 @@ n'a d'interface sûre nulle part (§3.13) : elle n'est pas retenue, plutôt que 
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 [12-01-12-plan-de-tests-et-de-mesures.md](scene/12-01-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation à la validation (DEC-223, 2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### À trancher par la mesure (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Demandes nées de `prep-scene-formats` aux autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe (2026-11-17) : la relecture de conformité de `35b7bf8`
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Écarts au brief et aux règles
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses aux attendus des autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Tour de clôture (2026-11-17) : réponses reçues
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### `[à accorder]` qui restent : aucun
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu des designs à venir
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](scene/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](scene/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-027.md](scene/amendements-001-027.md) | 1-27 | 352 |
+| [amendements/README.md](scene/amendements/README.md) | 1-27 | 352 |
 
 Renvoi : le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est
-décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements-102-102.md](core/amendements-102-102.md)).
+décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements/102.md](core/amendements/102.md)).
 
 ## 16. Validation
 

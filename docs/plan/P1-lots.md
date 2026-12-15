@@ -95,35 +95,64 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md) | 418 | 1. Table des lots … 1.11 Lots nés d'un blocage |
+| [01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md) | 22 | 1. Table des lots |
+| [01-01-p2-1-1-core-md-14.md](P1-lots/01-01-p2-1-1-core-md-14.md) | 5 | 1.1 core.md (§14) |
+| [01-01-p3-lignes-de-tableau-id.md](P1-lots/01-01-p3-lignes-de-tableau-id.md) | 14 | lignes de tableau : Id … core-L6b |
+| [01-01-p4-lignes-de-tableau-modules-garde.md](P1-lots/01-01-p4-lignes-de-tableau-modules-garde.md) | 11 | lignes de tableau : modules-garde … core-L7a (core.md amendement 25, DEC-237 : la façade coupée, |
+| [01-01-p5-lignes-de-tableau-core-l7b-core-md-a.md](P1-lots/01-01-p5-lignes-de-tableau-core-l7b-core-md-a.md) | 11 | lignes de tableau : core-L7b (core.md amendement 25) … core-LT |
+| [01-01-p6-suite-passes-de-lt-core-md-14-worksp.md](P1-lots/01-01-p6-suite-passes-de-lt-core-md-14-worksp.md) | 15 | suite : Passes de LT (core.md §14, workspace.md §14, qui nomme les sept depuis la seconde passe ; LT7 née de DEC-136), jamais … |
+| [01-01-p7-1-2-commandes-md-14.md](P1-lots/01-01-p7-1-2-commandes-md-14.md) | 7 | 1.2 commandes.md (§14) |
+| [01-01-p8-lignes-de-tableau-id.md](P1-lots/01-01-p8-lignes-de-tableau-id.md) | 12 | lignes de tableau : Id … commandes-L4 |
+| [01-01-p9-lignes-de-tableau-commandes-l4d-comm.md](P1-lots/01-01-p9-lignes-de-tableau-commandes-l4d-comm.md) | 23 | lignes de tableau : commandes-L4d (commandes.md amendement 33, DEC-237) … commandes-L15 |
+| [01-01-p10-1-3-ordonnanceur-md-14.md](P1-lots/01-01-p10-1-3-ordonnanceur-md-14.md) | 17 | 1.3 ordonnanceur.md (§14) |
+| [01-01-p11-1-4-ecs-md-14.md](P1-lots/01-01-p11-1-4-ecs-md-14.md) | 5 | 1.4 ecs.md (§14) |
+| [01-01-p12-lignes-de-tableau-id.md](P1-lots/01-01-p12-lignes-de-tableau-id.md) | 21 | lignes de tableau : Id … mondes-graphe-de-pas (créé par le conducteur le 2026-12-10,  |
+| [01-01-p13-lignes-de-tableau-modules-ressources.md](P1-lots/01-01-p13-lignes-de-tableau-modules-ressources.md) | 23 | lignes de tableau : modules-ressources-rechargees (créé par le conducteur le 202 … ecs-L9 |
+| [01-01-p14-lignes-de-tableau-ecs-l10.md](P1-lots/01-01-p14-lignes-de-tableau-ecs-l10.md) | 9 | lignes de tableau : ecs-L10 … ecs-L12 (ecs.md amendement 28 point 1, 2026-11-27) |
+| [01-01-p15-suite-ecs-l3-et-core-l5-verifie-le-m.md](P1-lots/01-01-p15-suite-ecs-l3-et-core-l5-verifie-le-m.md) | 16 | suite : ecs-L3 et core-L5, vérifié : le manifeste de t3dd_ecs nomme t3dd_journal, crate neuve |
+| [01-01-p16-1-5-frame-md-14.md](P1-lots/01-01-p16-1-5-frame-md-14.md) | 7 | 1.5 frame.md (§14) |
+| [01-01-p17-lignes-de-tableau-id.md](P1-lots/01-01-p17-lignes-de-tableau-id.md) | 10 | lignes de tableau : Id … frame-L3b (frame.md amendement 12, 2026-11-27) |
+| [01-01-p18-lignes-de-tableau-frame-l4.md](P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md) | 13 | lignes de tableau : frame-L4 … frame-jeton-arret |
+| [01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md](P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md) | 15 | lignes de tableau : frame-L6b (frame.md amendement 14 points 121 à 139 ; frame.m … frame-regel (créé par le conducteur le 2026-12-09, demandes  |
+| [01-01-p20-1-6-reglages-md-14.md](P1-lots/01-01-p20-1-6-reglages-md-14.md) | 54 | 1.6 reglages.md (§14) … 1.7 scene.md (§14) |
+| [01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md](P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md) | 51 | 1.8 Bancs préparatoires ajoutés ou étendus par les seconde et troisième passes |
+| [01-01-p22-1-9-levee-des-valeurs-en-dur-dec-236.md](P1-lots/01-01-p22-1-9-levee-des-valeurs-en-dur-dec-236.md) | 34 | 1.9 Levée des valeurs en dur (DEC-236, 2026-11-26) |
+| [01-01-p23-lignes-de-tableau-id.md](P1-lots/01-01-p23-lignes-de-tableau-id.md) | 25 | lignes de tableau : Id … modules-amorcage (core.md amendement 25 point 54 ; sur le ch |
+| [01-01-p24-lignes-de-tableau-tasks-travaux-pani.md](P1-lots/01-01-p24-lignes-de-tableau-tasks-travaux-pani.md) | 8 | lignes de tableau : tasks-travaux-panique … commandes-reprise-une-place (neuf, 2026-12-01 ; commandes.md |
+| [01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md](P1-lots/01-01-p25-lignes-de-tableau-tasks-fin-sans-blo.md) | 11 | lignes de tableau : tasks-fin-sans-blocage (neuf, 2026-11-30 ; ordonnanceur.md a … tasks-fil-image (neuf, 2026-12-02 ; ordonnanceur.md amendeme |
+| [01-01-p26-lignes-de-tableau-ordonnanceur-banc.md](P1-lots/01-01-p26-lignes-de-tableau-ordonnanceur-banc.md) | 18 | lignes de tableau : ordonnanceur-banc-tir (neuf, 2026-12-02 ; validé par DEC-233 … build-aux-bornes |
+| [01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md](P1-lots/01-01-p27-lignes-de-tableau-reflect-motifs-a-l.md) | 11 | lignes de tableau : reflect-motifs-a-la-compilation (ecs.md amendement 31 point  … essais-communs (frame.md amendement 13 point 87, 2026-11-27) |
+| [01-01-p28-suite-commandes-l4c-les-evenements-e.md](P1-lots/01-01-p28-suite-commandes-l4c-les-evenements-e.md) | 17 | suite : commandes-L4c (les événements en ressources MCP) et commandes-L4d (l'hôte qui sert MCP lui-même) |
+| [01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md](P1-lots/01-01-p29-1-10-lots-inscrits-le-2026-11-30-apr.md) | 42 | 1.10 Lots inscrits le 2026-11-30, après les conformités des designs (DEC-270, DEC-271, DEC-274) … 1.11 Lots nés d'un blocage |
 | [02-01-2-ordre-de-lancement.md](P1-lots/02-01-2-ordre-de-lancement.md) | 181 | 2. Ordre de lancement … 2.3 Ce qui débloque le plus |
 | [04-01-4-incoherences-entre-les-14.md](P1-lots/04-01-4-incoherences-entre-les-14.md) | 145 | 4. Incohérences entre les §14 … 4.5 Ce que les seconde et troisième passes changent au découpage (2026-11-18) |
-| [05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md) | 257 | 5. Consignes de lancement … 5.8 Lots de levée des valeurs en dur (DEC-236) |
+| [05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md) | 119 | 5. Consignes de lancement … 5.3 ordonnanceur.md |
+| [05-01-p2-5-4-ecs-md.md](P1-lots/05-01-p2-5-4-ecs-md.md) | 144 | 5.4 ecs.md … 5.8 Lots de levée des valeurs en dur (DEC-236) |
 
 ## 1. Table des lots
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.1 `core.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.2 `commandes.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.3 `ordonnanceur.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.4 `ecs.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.5 `frame.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.6 `reglages.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.7 `scene.md` (§14)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.8 Bancs préparatoires ajoutés ou étendus par les seconde et troisième passes
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.9 Levée des valeurs en dur (DEC-236, 2026-11-26)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.10 Lots inscrits le 2026-11-30, après les conformités des designs (DEC-270, DEC-271, DEC-274)
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ### 1.11 Lots nés d'un blocage
-[01-01-1-table-des-lots.md](P1-lots/01-01-1-table-des-lots.md)
+[01-01-p1-1-table-des-lots.md](P1-lots/01-01-p1-1-table-des-lots.md)
 ## 2. Ordre de lancement
 [02-01-2-ordre-de-lancement.md](P1-lots/02-01-2-ordre-de-lancement.md)
 ### 2.1 Ce que chaque validation ouvre
@@ -225,23 +254,23 @@ seul lot : aucun conflit. `ecs-L8`, `frame-L7`, `frame-L9`, `scene-L7`, `reglage
 ### 4.5 Ce que les seconde et troisième passes changent au découpage (2026-11-18)
 [04-01-4-incoherences-entre-les-14.md](P1-lots/04-01-4-incoherences-entre-les-14.md)
 ## 5. Consignes de lancement
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.1 `core.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.2 `commandes.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.3 `ordonnanceur.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.4 `ecs.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.5 `frame.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.6 `reglages.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.7 `scene.md`
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ### 5.8 Lots de levée des valeurs en dur (DEC-236)
-[05-01-5-consignes-de-lancement.md](P1-lots/05-01-5-consignes-de-lancement.md)
+[05-01-p1-5-consignes-de-lancement.md](P1-lots/05-01-p1-5-consignes-de-lancement.md)
 ## 6. Ce qui coche « P1 terminé »
 
 `P1-coeur.md:378-384`.

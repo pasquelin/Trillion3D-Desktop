@@ -33,17 +33,18 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [02-01-2-exigences-reprises-des-specs.md](reglages/02-01-2-exigences-reprises-des-specs.md) | 90 | 2. Exigences reprises des specs … Étude `trillion3d-niveaux-de-rendu.md` |
-| [03-01-3-architecture.md](reglages/03-01-3-architecture.md) | 656 | 3. Architecture … 3.8 Écrire : validation, droits, réponses |
-| [03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md) | 631 | 3.9 Lire sans coût … 3.16 Ce que ce design fournit aux autres, et ce qu'il leur laisse |
+| [03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md) | 385 | 3. Architecture … 3.5 Profils et sélecteurs |
+| [03-01-p2-3-6-faits-machines-inconnues-et-limi.md](reglages/03-01-p2-3-6-faits-machines-inconnues-et-limi.md) | 277 | 3.6 Faits, machines inconnues et limites (DEC-105) … 3.8 Écrire : validation, droits, réponses |
+| [03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md) | 182 | 3.9 Lire sans coût … 3.10 Changer : un écrivain, des versions, chaque monde à son pas |
+| [03-02-p2-3-11-les-fichiers.md](reglages/03-02-p2-3-11-les-fichiers.md) | 455 | 3.11 Les fichiers … 3.16 Ce que ce design fournit aux autres, et ce qu'il leur laisse |
 | [03-03-3-17-le-multijoueur-par-defaut-reglage.md](reglages/03-03-3-17-le-multijoueur-par-defaut-reglage.md) | 206 | 3.17 Le multijoueur par défaut : réglages imposés, empreinte, secrets (DEC-136) … 3.20 Troisième passe : la portée de la personne, les familles neuves, l'éditeur (DEC-185 à DEC-210) |
 | [04-01-4-api-publique.md](reglages/04-01-4-api-publique.md) | 120 | 4. API publique |
 | [09-01-9-surface-de-commande.md](reglages/09-01-9-surface-de-commande.md) | 189 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](reglages/12-01-12-plan-de-tests-et-de-mesures.md) | 191 | 12. Plan de tests et de mesures … Question ouverte de la fiche de banc : réponse (seconde passe) |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md) | 606 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 232 | 13. Écarts, risques, questions ouvertes … Risques |
+| [13-01-p2-reponses-aux-attendu-de-reglages-md.md](reglages/13-01-p2-reponses-aux-attendu-de-reglages-md.md) | 380 | Réponses aux « Attendu de reglages.md » des autres designs … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md) | 82 | 14. Découpage en lots |
-| [amendements-002-051.md](reglages/amendements-002-051.md) | 649 | amendements 2-40, 42-51 |
-| [amendements-052-064.md](reglages/amendements-052-064.md) | 544 | amendements 52-64 |
-| [amendements-065-065.md](reglages/amendements-065-065.md) | 11 | amendements 65-65 |
+| [amendements/README.md](reglages/amendements/README.md) | 1204 | amendements 2-40, 42-51, 52-65 : un fichier par amendement, une ligne chacun dans cet index (70 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -114,39 +115,39 @@ images par seconde et beauté de l'image, sans qu'un niveau coûte quoi que ce s
 ### Étude `trillion3d-niveaux-de-rendu.md`
 [02-01-2-exigences-reprises-des-specs.md](reglages/02-01-2-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.3 La déclaration
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.4 Les six sources
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.5 Profils et sélecteurs
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.6 Faits, machines inconnues et limites (DEC-105)
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.7 Résolution et provenance
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.8 Écrire : validation, droits, réponses
-[03-01-3-architecture.md](reglages/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](reglages/03-01-p1-3-architecture.md)
 ### 3.9 Lire sans coût
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.10 Changer : un écrivain, des versions, chaque monde à son pas
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.11 Les fichiers
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.12 La ligne de commande
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.13 Les réglages de build
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.14 Le schéma : formulaires de l'éditeur, vocabulaire des agents
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.15 Aucune valeur de comportement en dur
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.16 Ce que ce design fournit aux autres, et ce qu'il leur laisse
-[03-02-3-9-lire-sans-cout.md](reglages/03-02-3-9-lire-sans-cout.md)
+[03-02-p1-3-9-lire-sans-cout.md](reglages/03-02-p1-3-9-lire-sans-cout.md)
 ### 3.17 Le multijoueur par défaut : réglages imposés, empreinte, secrets (DEC-136)
 [03-03-3-17-le-multijoueur-par-defaut-reglage.md](reglages/03-03-3-17-le-multijoueur-par-defaut-reglage.md)
 ### 3.18 Les familles réservées, et les règles qu'elles tiennent (seconde passe)
@@ -464,56 +465,54 @@ chaque système, faits du socle par les interfaces que fournissent `core.md` et
 ### Question ouverte de la fiche de banc : réponse (seconde passe)
 [12-01-12-plan-de-tests-et-de-mesures.md](reglages/12-01-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation de la validation (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Écarts
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses aux « Attendu de `reglages.md` » des autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `core.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `commandes.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `ecs.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `frame.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `ordonnanceur.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Attendu de `scene.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce que ce design laisse à `niveaux-de-rendu.md` (P3)
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Points ouverts, à traiter par amendement après la porte
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-002-051.md](reglages/amendements-002-051.md) | 2-40, 42-51 | 649 |
-| [amendements-052-064.md](reglages/amendements-052-064.md) | 52-64 | 544 |
-| [amendements-065-065.md](reglages/amendements-065-065.md) | 65-65 | 11 |
+| [amendements/README.md](reglages/amendements/README.md) | 2-40, 42-51, 52-65 | 1204 |
 
 ## 16. Validation
 

@@ -21,25 +21,50 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 
 | Partie | Lignes | Contenu |
 |---|---|---|
-| [03-01-3-architecture.md](gpu/03-01-3-architecture.md) | 447 | 3. Architecture … 3.7 Le modèle de liaison unique (T-GPU-1, R1, EX-6, Q-4, Q-11) |
-| [03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md](gpu/03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md) | 659 | 3.8 Mémoire GPU : genres, tas, sous-allocation, alias, mémoire séparée … 3.9 Files, compteurs, coupures de synchronisation (T-GPU-3, T-GPU-9, R2, R3, EX-4, EX-5, EX-15) |
+| [03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md) | 221 | 3. Architecture … 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148) |
+| [03-01-p2-3-5-table-des-chemins-dec-142-dec-14.md](gpu/03-01-p2-3-5-table-des-chemins-dec-142-dec-14.md) | 232 | 3.5 Table des chemins (DEC-142, DEC-148, T-EFX-28) … 3.7 Le modèle de liaison unique (T-GPU-1, R1, EX-6, Q-4, Q-11) |
+| [03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md](gpu/03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md) | 274 | 3.8 Mémoire GPU : genres, tas, sous-allocation, alias, mémoire séparée |
+| [03-02-p2-3-9-files-compteurs-coupures-de-sync.md](gpu/03-02-p2-3-9-files-compteurs-coupures-de-sync.md) | 391 | 3.9 Files, compteurs, coupures de synchronisation (T-GPU-3, T-GPU-9, R2, R3, EX-4, EX-5, EX-15) |
 | [03-03-3-10-bandes-de-commandes-enregistrer-e.md](gpu/03-03-3-10-bandes-de-commandes-enregistrer-e.md) | 441 | 3.10 Bandes de commandes : enregistrer, encoder, garder (EX-2, Q-1, Q-2, RHI-F1, RHI-F3, RHI-F7) |
-| [03-04-3-11-soumission-fil-de-veille-attentes.md](gpu/03-04-3-11-soumission-fil-de-veille-attentes.md) | 572 | 3.11 Soumission, fil de veille, attentes bornées (EX-1, EX-18, RHI-F4, RHI-F9, RHI-F20) … 3.12 Durée de vie : rendre après le compteur (EX-3, Q-12, RHI-F12, RHI-F16, CL-14) |
-| [03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md) | 579 | 3.13 Lectures GPU vers processeur (EX-8, T-GPU-6, RHI-F4, CL-13) … 3.19 Plusieurs GPU, allocations exportables, surfaces partagées entre processus (T-GPU-15, T-EDI-1, R8) |
-| [03-06-3-20-surfaces-de-presentation-la-part.md](gpu/03-06-3-20-surfaces-de-presentation-la-part.md) | 833 | 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15) |
+| [03-04-p1-3-11-soumission-fil-de-veille-attent.md](gpu/03-04-p1-3-11-soumission-fil-de-veille-attent.md) | 305 | 3.11 Soumission, fil de veille, attentes bornées (EX-1, EX-18, RHI-F4, RHI-F9, RHI-F20) |
+| [03-04-p2-3-12-duree-de-vie-rendre-apres-le-co.md](gpu/03-04-p2-3-12-duree-de-vie-rendre-apres-le-co.md) | 273 | 3.12 Durée de vie : rendre après le compteur (EX-3, Q-12, RHI-F12, RHI-F16, CL-14) |
+| [03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md) | 437 | 3.13 Lectures GPU vers processeur (EX-8, T-GPU-6, RHI-F4, CL-13) … 3.17 Éparse, retour d'échantillonnage, lecture directe vers la carte (T-IO-8, T-IO-9) |
+| [03-05-p2-3-18-rayons-t-gpu-17-p-11.md](gpu/03-05-p2-3-18-rayons-t-gpu-17-p-11.md) | 148 | 3.18 Rayons (T-GPU-17, P-11) … 3.19 Plusieurs GPU, allocations exportables, surfaces partagées entre processus (T-GPU-15, T-EDI-1, R8) |
+| [03-06-p1-3-20-surfaces-de-presentation-la-par.md](gpu/03-06-p1-3-20-surfaces-de-presentation-la-par.md) | 11 | 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15) |
+| [03-06-p2-suite-la-surface-ne-peut-pas-survivr.md](gpu/03-06-p2-suite-la-surface-ne-peut-pas-survivr.md) | 384 | suite : La surface ne peut pas survivre à sa fenêtre, par construction. create_surface ne prend |
+| [03-06-p3-suite-regler-le-lien-sans-preter-la.md](gpu/03-06-p3-suite-regler-le-lien-sans-preter-la.md) | 269 | suite : Régler le lien sans prêter la surface (demande de presentation.md, dépendance ferme de |
+| [03-06-p4-suite-la-session-d-un-casque-openxr.md](gpu/03-06-p4-suite-la-session-d-un-casque-openxr.md) | 181 | suite : La session d'un casque (OpenXR ; amendement 7, DEC-251). Le module xr de presentation.md |
 | [03-07-3-21-temps-gpu-marqueurs-diagnostic-en.md](gpu/03-07-3-21-temps-gpu-marqueurs-diagnostic-en.md) | 179 | 3.21 Temps GPU, marqueurs, diagnostic en trois étages, appareil perdu (T-GPU-16, T-GPU-7, T-EFX-24, EX-10, EX-11, EX-17, Q-7, Q-8) … 3.24 Le contrat d'une réalisation WebGPU (chemin 2 de l'export, T-WEB-12 à T-WEB-14) |
 | [04-01-4-api-publique.md](gpu/04-01-4-api-publique.md) | 263 | 4. API publique |
-| [09-01-9-surface-de-commande.md](gpu/09-01-9-surface-de-commande.md) | 254 | 9. Surface de commande … Dans l'éditeur |
-| [10-01-frontieres-non-rust.md](gpu/10-01-frontieres-non-rust.md) | 521 | Frontières non Rust … Les `unsafe` de structure (amendement 1, lignes 25 à 27) |
-| [10-02-annexe-du-10-la-surface-des-crates-fro.md](gpu/10-02-annexe-du-10-la-surface-des-crates-fro.md) | 445 | Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif et de chaque `unsafe` de structure (dossier DEC-086) |
-| [12-01-12-plan-de-tests-et-de-mesures.md](gpu/12-01-12-plan-de-tests-et-de-mesures.md) | 178 | 12. Plan de tests et de mesures |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md) | 523 | 13. Écarts, risques, questions ouvertes … 13.5 Questions pour le lecteur de specs |
+| [09-01-p1-9-surface-de-commande.md](gpu/09-01-p1-9-surface-de-commande.md) | 116 | 9. Surface de commande |
+| [09-01-p2-reglages.md](gpu/09-01-p2-reglages.md) | 114 | Réglages |
+| [09-01-p3-suite-constantes-gardees-en-dur-et-p.md](gpu/09-01-p3-suite-constantes-gardees-en-dur-et-p.md) | 25 | suite : Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage. |
+| [09-01-p4-dans-l-editeur.md](gpu/09-01-p4-dans-l-editeur.md) | 11 | Dans l'éditeur |
+| [10-01-p1-frontieres-non-rust.md](gpu/10-01-p1-frontieres-non-rust.md) | 311 | Frontières non Rust |
+| [10-01-p2-suite-toute-maniere-dont-un-appelant.md](gpu/10-01-p2-suite-toute-maniere-dont-un-appelant.md) | 78 | suite : Toute manière dont un appelant en Rust sûr pourrait provoquer un appel natif invalide, et ce |
+| [10-01-p3-les-unsafe-de-structure-amendement-1.md](gpu/10-01-p3-les-unsafe-de-structure-amendement-1.md) | 141 | Les unsafe de structure (amendement 1, lignes 25 à 27) |
+| [10-02-p1-annexe-du-10-la-surface-des-crates-f.md](gpu/10-02-p1-annexe-du-10-la-surface-des-crates-f.md) | 144 | Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif et de chaque unsafe de structure (dossier DEC-086) |
+| [10-02-p2-suite-l-audit-une-ligne-par-precondi.md](gpu/10-02-p2-suite-l-audit-une-ligne-par-precondi.md) | 14 | suite : L'audit. Une ligne par précondition de l'appel natif que fait la fonction et, depuis |
+| [10-02-p3-suite-p1-f2-l-adaptateur-existe-et-n.md](gpu/10-02-p3-suite-p1-f2-l-adaptateur-existe-et-n.md) | 94 | suite : P1 / F2 / l'adaptateur existe et n'a pas été retiré (D, V, M ; non vérifiée pour le retrait à chaud, lot *-L1) / … |
+| [10-02-p4-suite-p90-f22-etiquette-et-capture-c.md](gpu/10-02-p4-suite-p90-f22-etiquette-et-capture-c.md) | 73 | suite : P90 / F22 / étiquette et capture : chaînes valides, capture permise au lancement (M : gestionnaire de captures) / … |
+| [10-02-p5-suite-p158-f21-present-a-une-heure-m.md](gpu/10-02-p5-suite-p158-f21-present-a-une-heure-m.md) | 41 | suite : P158 / F21 present à une heure (M) / présentation à une heure, ou après une durée minimale, offerte au command buffer … |
+| [10-02-p6-suite-p194-f3-et-surfaces-amendement.md](gpu/10-02-p6-suite-p194-f3-et-surfaces-amendement.md) | 24 | suite : P194 / F3 et surfaces (amendement 5, ligne 6) / l'appareil natif n'est détruit qu'après ses enfants (V : une chaîne … |
+| [10-02-p7-suite-les-comptes-apres-la-relecture.md](gpu/10-02-p7-suite-les-comptes-apres-la-relecture.md) | 82 | suite : Les comptes (après la relecture contre la table de recoupement, refaits par l'amendement 5, |
+| [12-01-p1-12-plan-de-tests-et-de-mesures.md](gpu/12-01-p1-12-plan-de-tests-et-de-mesures.md) | 41 | 12. Plan de tests et de mesures |
+| [12-01-p2-suite-essais-unitaires-dans-chaque-c.md](gpu/12-01-p2-suite-essais-unitaires-dans-chaque-c.md) | 7 | suite : Essais. Unitaires dans chaque crate ; le jeu de conformité (§3.23) joué par chaque |
+| [12-01-p3-suite-essai-ce-qu-il-prouve.md](gpu/12-01-p3-suite-essai-ce-qu-il-prouve.md) | 93 | suite : Essai / Ce qu'il prouve / |
+| [12-01-p4-suite-ring-ranks-do-not-follow-the-o.md](gpu/12-01-p4-suite-ring-ranks-do-not-follow-the-o.md) | 16 | suite : ring_ranks_do_not_follow_the_object_table, service_point_reads_one_word_without_dropped_slots, … |
+| [12-01-p5-suite-exemple-examples-p2-image-d-es.md](gpu/12-01-p5-suite-exemple-examples-p2-image-d-es.md) | 38 | suite : Exemple. examples/p2-image-d-essai : ouvre l'appareil hors écran (gpu.headless = |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 241 | 13. Écarts, risques, questions ouvertes … 13.3 Ce qui n'a pas pu être vérifié dans la documentation des plateformes |
+| [13-01-p2-13-4-questions-pour-le-mainteneur.md](gpu/13-01-p2-13-4-questions-pour-le-mainteneur.md) | 288 | 13.4 Questions pour le mainteneur … 13.5 Questions pour le lecteur de specs |
 | [13-02-13-6-ce-que-ce-design-demande-aux-autr.md](gpu/13-02-13-6-ce-que-ce-design-demande-aux-autr.md) | 276 | 13.6 Ce que ce design demande aux autres designs |
-| [14-01-14-decoupage-en-lots.md](gpu/14-01-14-decoupage-en-lots.md) | 165 | 14. Découpage en lots |
-| [amendements-001-009.md](gpu/amendements-001-009.md) | 382 | amendements 1-9 |
-| [amendements-010-015.md](gpu/amendements-010-015.md) | 659 | amendements 10-15 |
-| [amendements-016-070.md](gpu/amendements-016-070.md) | 813 | amendements 16-39, 41-70 |
-| [amendements-071-071.md](gpu/amendements-071-071.md) | 12 | amendements 71-71 |
+| [14-01-p1-14-decoupage-en-lots.md](gpu/14-01-p1-14-decoupage-en-lots.md) | 32 | 14. Découpage en lots |
+| [14-01-p2-suite-ce-que-les-lots-emploient-de-p.md](gpu/14-01-p2-suite-ce-que-les-lots-emploient-de-p.md) | 25 | suite : Ce que les lots emploient de P1, et où c'en est le 2026-11-27. Les crates-frontière |
+| [14-01-p3-suite-lot-contenu-fichiers-possedes.md](gpu/14-01-p3-suite-lot-contenu-fichiers-possedes.md) | 9 | suite : Lot / Contenu / Fichiers possédés / Dépend de / Critère de fin / |
+| [14-01-p4-suite-metal-pont-l1-frontiere-metal.md](gpu/14-01-p4-suite-metal-pont-l1-frontiere-metal.md) | 19 | suite : metal-pont-L1 frontière Metal, premier jeu / appareil, files Metal 4 et Metal 3, événements partagés et leurs … |
+| [14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md](gpu/14-01-p5-suite-gpu-l8-diagnostic-anneau-de-ma.md) | 28 | suite : gpu-L8 diagnostic / anneau de marqueurs, rapport de panne, détection de blocage, politique d'appareil perdu et … |
+| [14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md](gpu/14-01-p6-suite-t3dd-gpu-kernels-n-a-pas-de-sc.md) | 74 | suite : t3dd_gpu_kernels n'a pas de script de build (DEC-094) : ses noyaux sont compilés par |
+| [amendements/README.md](gpu/amendements/README.md) | 1866 | amendements 1-9, 10-15, 16-39, 41-71 : un fichier par amendement, une ligne chacun dans cet index (116 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -170,47 +195,47 @@ DEC-174, DEC-182, DEC-184, DEC-207 et DEC-215 sont reprises là où elles s'appl
 
 
 ## 3. Architecture
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.2 Ce que la documentation des plateformes établit (étape 2 du déroulé)
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.3 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.4 Très petite et très grosse machine (DEC-105, DEC-141, DEC-148)
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.5 Table des chemins (DEC-142, DEC-148, T-EFX-28)
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.6 Appareils, adaptateurs, capacités, faits
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.7 Le modèle de liaison unique (T-GPU-1, R1, EX-6, Q-4, Q-11)
-[03-01-3-architecture.md](gpu/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](gpu/03-01-p1-3-architecture.md)
 ### 3.8 Mémoire GPU : genres, tas, sous-allocation, alias, mémoire séparée
-[03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md](gpu/03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md)
+[03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md](gpu/03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md)
 ### 3.9 Files, compteurs, coupures de synchronisation (T-GPU-3, T-GPU-9, R2, R3, EX-4, EX-5, EX-15)
-[03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md](gpu/03-02-3-8-memoire-gpu-genres-tas-sous-alloca.md)
+[03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md](gpu/03-02-p1-3-8-memoire-gpu-genres-tas-sous-allo.md)
 ### 3.10 Bandes de commandes : enregistrer, encoder, garder (EX-2, Q-1, Q-2, RHI-F1, RHI-F3, RHI-F7)
 [03-03-3-10-bandes-de-commandes-enregistrer-e.md](gpu/03-03-3-10-bandes-de-commandes-enregistrer-e.md)
 ### 3.11 Soumission, fil de veille, attentes bornées (EX-1, EX-18, RHI-F4, RHI-F9, RHI-F20)
-[03-04-3-11-soumission-fil-de-veille-attentes.md](gpu/03-04-3-11-soumission-fil-de-veille-attentes.md)
+[03-04-p1-3-11-soumission-fil-de-veille-attent.md](gpu/03-04-p1-3-11-soumission-fil-de-veille-attent.md)
 ### 3.12 Durée de vie : rendre après le compteur (EX-3, Q-12, RHI-F12, RHI-F16, CL-14)
-[03-04-3-11-soumission-fil-de-veille-attentes.md](gpu/03-04-3-11-soumission-fil-de-veille-attentes.md)
+[03-04-p1-3-11-soumission-fil-de-veille-attent.md](gpu/03-04-p1-3-11-soumission-fil-de-veille-attent.md)
 ### 3.13 Lectures GPU vers processeur (EX-8, T-GPU-6, RHI-F4, CL-13)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.14 Pipelines natifs (EX-7, EX-14, D6, C-3, RHI-F10)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.15 Pilotage par le GPU, mesh, noyaux communs (D7, T-GPU-11, T-GPU-12, EX-12, T-EFX-1)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.16 Mémoire de tuile (T-GPU-8, Q-10, P-4, P-5, RHI-F21)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.17 Éparse, retour d'échantillonnage, lecture directe vers la carte (T-IO-8, T-IO-9)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.18 Rayons (T-GPU-17, P-11)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.19 Plusieurs GPU, allocations exportables, surfaces partagées entre processus (T-GPU-15, T-EDI-1, R8)
-[03-05-3-13-lectures-gpu-vers-processeur-ex-8.md](gpu/03-05-3-13-lectures-gpu-vers-processeur-ex-8.md)
+[03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md](gpu/03-05-p1-3-13-lectures-gpu-vers-processeur-ex.md)
 ### 3.20 Surfaces de présentation : la part de la carte graphique (Q-6, CL-5, EX-5, EX-15)
-[03-06-3-20-surfaces-de-presentation-la-part.md](gpu/03-06-3-20-surfaces-de-presentation-la-part.md)
+[03-06-p1-3-20-surfaces-de-presentation-la-par.md](gpu/03-06-p1-3-20-surfaces-de-presentation-la-par.md)
 ### 3.21 Temps GPU, marqueurs, diagnostic en trois étages, appareil perdu (T-GPU-16, T-GPU-7, T-EFX-24, EX-10, EX-11, EX-17, Q-7, Q-8)
 [03-07-3-21-temps-gpu-marqueurs-diagnostic-en.md](gpu/03-07-3-21-temps-gpu-marqueurs-diagnostic-en.md)
 ### 3.22 Le répartiteur processeur et carte graphique (module `offload`, DEC-173, DEC-174)
@@ -497,11 +522,11 @@ quelques notions, sans plafond ni architecture.
 
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](gpu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](gpu/09-01-p1-9-surface-de-commande.md)
 ### Réglages
-[09-01-9-surface-de-commande.md](gpu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](gpu/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](gpu/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](gpu/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 **Choix des liaisons, sur les trois critères de DEC-102.** Toutes les sources de ce paragraphe
@@ -620,20 +645,20 @@ pas Cargo) : le premier lot qui les ajoute publie leur temps de compilation (`ca
 | `arc-swap` 1.9.5 (MIT OR Apache-2.0 ; amendement 1, ligne 25), dans `t3dd_metal_bridge` et `t3dd_d3d12_bridge` | une seule dépendance obligatoire, `rustversion` (sa licence et sa chaîne sont à relire par `cargo deny` au premier lot) | une case `UnsafeCell` et un `unsafe impl Sync` à nous (écartée : une voie sûre existe, DEC-083) ; `sharded-slab`, `boxcar`, `crossbeam-epoch`, `once_cell`, `papaya` (raisons au §10, « les `unsafe` de structure ») | la seule voie trouvée qui range un objet compté, le lit sans verrou ni compteur partagé dans le cas courant, le retire et reprend la case, avec une API sûre |
 
 ### Frontières non Rust
-[10-01-frontieres-non-rust.md](gpu/10-01-frontieres-non-rust.md)
+[10-01-p1-frontieres-non-rust.md](gpu/10-01-p1-frontieres-non-rust.md)
 
 Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le texte intact est dans la partie ci-dessus) :
 
 | `wgpu` 30.0.2 (MIT OR Apache-2.0), interface sûre au-dessus des trois API | https://crates.io/crates/wgpu ; https://docs.rs/wgpu/30.0.2/wgpu/ | sûre, mûre, multiplateforme | **sur les capacités seules** : elle suit chaque ressource et choisit pour nous ce que ce design doit choisir : pas de Metal 4 (tables d'arguments, ensembles de résidence posés sur la file, barrières de file), pas de tas de descripteurs Vulkan, pas de files multiples à compteurs exposées, pas d'alias placés, pas de tampon indirect encodé par le GPU ; la stack la réserve à l'export (« jamais comme socle »). L'écart de vitesse que l'étude Blade lui mesure (enregistrement 1,3 à 5,9 fois plus coûteux sur six charges, B1, étude GPU §2.11) n'est qu'un appoint : un gain de vitesse ne justifie un `unsafe` qu'en dernier recours et par **notre** banc (DEC-086), et le rejet tient sans lui |
 | `ash` et ses dérivées, `vulkanalia`, `windows` | https://crates.io/crates/ash ; https://crates.io/crates/vulkanalia ; https://crates.io/crates/windows ; https://microsoft.github.io/windows-docs-rs/ | liaisons complètes | toutes leurs fonctions de l'API sont non sûres |
 ### Les `unsafe` de structure (amendement 1, lignes 25 à 27)
-[10-01-frontieres-non-rust.md](gpu/10-01-frontieres-non-rust.md)
+[10-01-p1-frontieres-non-rust.md](gpu/10-01-p1-frontieres-non-rust.md)
 
 Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le texte intact est dans la partie ci-dessus) :
 
 | `boxcar` (fiche non ouverte aujourd'hui : ce qui suit est sa description courante, non vérifiée) | un vecteur concurrent où l'on ajoute | une lecture | écartée : on n'y retire rien ; une case ne serait jamais reprise |
 ### Annexe du §10 : la surface des crates-frontière, et l'audit de chaque appel natif et de chaque `unsafe` de structure (dossier DEC-086)
-[10-02-annexe-du-10-la-surface-des-crates-fro.md](gpu/10-02-annexe-du-10-la-surface-des-crates-fro.md)
+[10-02-p1-annexe-du-10-la-surface-des-crates-f.md](gpu/10-02-p1-annexe-du-10-la-surface-des-crates-f.md)
 ## 11. Alternatives rejetées
 
 | Alternative | Pourquoi elle était envisageable | Pourquoi elle est rejetée |
@@ -676,33 +701,30 @@ Lignes de tableau citant une dépendance, copiées ici pour les contrôles (le t
 | **Agrandir le tableau de soumission à chaque création de réserve** (l'état des lignes 5 et 22 de l'amendement 8), ou **un tableau neuf préparé par la création et pris par l'envoi suivant**, ou **un tableau fourni par l'appelant** de `submit` | la mémoire suit exactement le nombre de réserves ; aucun réglage | agrandir sort le jeton : un envoi fait au même moment est refusé `gpu.queue_busy`, et une réserve créée pendant un envoi fait refuser l'envoi qui porte son lot (`gpu.invalid_description`) ; le tableau neuf coûte une prise de plus à chaque envoi et un vieux tableau à rendre hors image ; le tableau de l'appelant déplace la même borne chez lui. Réserver une fois à l'ouverture coûte 8 octets par place et ne coûte rien par image (amendement 8, ligne 36) |
 
 ## 12. Plan de tests et de mesures
-[12-01-12-plan-de-tests-et-de-mesures.md](gpu/12-01-12-plan-de-tests-et-de-mesures.md)
+[12-01-p1-12-plan-de-tests-et-de-mesures.md](gpu/12-01-p1-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.1 Écarts au brief ou aux règles, et faits déjà décidés
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.2 Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.3 Ce qui n'a pas pu être vérifié dans la documentation des plateformes
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.4 Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.5 Questions pour le lecteur de specs
-[13-01-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](gpu/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### 13.6 Ce que ce design demande aux autres designs
 [13-02-13-6-ce-que-ce-design-demande-aux-autr.md](gpu/13-02-13-6-ce-que-ce-design-demande-aux-autr.md)
 ## 14. Découpage en lots
-[14-01-14-decoupage-en-lots.md](gpu/14-01-14-decoupage-en-lots.md)
+[14-01-p1-14-decoupage-en-lots.md](gpu/14-01-p1-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-009.md](gpu/amendements-001-009.md) | 1-9 | 382 |
-| [amendements-010-015.md](gpu/amendements-010-015.md) | 10-15 | 659 |
-| [amendements-016-070.md](gpu/amendements-016-070.md) | 16-39, 41-70 | 813 |
-| [amendements-071-071.md](gpu/amendements-071-071.md) | 71-71 | 12 |
+| [amendements/README.md](gpu/amendements/README.md) | 1-9, 10-15, 16-39, 41-71 | 1866 |
 
 ## 16. Validation
 

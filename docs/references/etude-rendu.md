@@ -14,7 +14,8 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [03-01-2-l-etat-de-l-art.md](etude-rendu/03-01-2-l-etat-de-l-art.md) | 381 | 2. L'état de l'art … 2.1 La lumière |
-| [03-02-2-2-la-geometrie.md](etude-rendu/03-02-2-2-la-geometrie.md) | 746 | 2.2 La géométrie … 2.4 Les tables de chemins (DEC-142) |
+| [03-02-p1-2-2-la-geometrie.md](etude-rendu/03-02-p1-2-2-la-geometrie.md) | 351 | 2.2 La géométrie … 2.2.13 Comment la géométrie monte sur une machine plus puissante (DEC-141) |
+| [03-02-p2-2-3-le-ciel-l-atmosphere-et-la-meteo.md](etude-rendu/03-02-p2-2-3-le-ciel-l-atmosphere-et-la-meteo.md) | 401 | 2.3 Le ciel, l'atmosphère et la météo … 2.4 Les tables de chemins (DEC-142) |
 | [04-01-3-ce-qui-fera-de-nous-les-meilleurs.md](etude-rendu/04-01-3-ce-qui-fera-de-nous-les-meilleurs.md) | 83 | 3. Ce qui fera de nous les meilleurs … 3.3 Techniques à la mode qui ne conviennent pas, et pourquoi |
 
 ## Comment lire ce document
@@ -77,11 +78,11 @@ règle de montée vers les machines de pointe.**
 ### 2.1 La lumière
 [03-01-2-l-etat-de-l-art.md](etude-rendu/03-01-2-l-etat-de-l-art.md)
 ### 2.2 La géométrie
-[03-02-2-2-la-geometrie.md](etude-rendu/03-02-2-2-la-geometrie.md)
+[03-02-p1-2-2-la-geometrie.md](etude-rendu/03-02-p1-2-2-la-geometrie.md)
 ### 2.3 Le ciel, l'atmosphère et la météo
-[03-02-2-2-la-geometrie.md](etude-rendu/03-02-2-2-la-geometrie.md)
+[03-02-p1-2-2-la-geometrie.md](etude-rendu/03-02-p1-2-2-la-geometrie.md)
 ### 2.4 Les tables de chemins (DEC-142)
-[03-02-2-2-la-geometrie.md](etude-rendu/03-02-2-2-la-geometrie.md)
+[03-02-p1-2-2-la-geometrie.md](etude-rendu/03-02-p1-2-2-la-geometrie.md)
 ## 3. Ce qui fera de nous les meilleurs
 [04-01-3-ce-qui-fera-de-nous-les-meilleurs.md](etude-rendu/04-01-3-ce-qui-fera-de-nous-les-meilleurs.md)
 ### 3.1 La combinaison d'ensemble
