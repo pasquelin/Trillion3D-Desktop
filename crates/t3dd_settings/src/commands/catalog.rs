@@ -18,7 +18,7 @@
 
 use serde_json::{Map, Value, json};
 use t3dd_collections::ContentHash;
-use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, schema_of};
+use t3dd_command::{SCHEMA_DIALECT, SchemaStyle, VALUE_KIND_MARK, schema_of};
 
 use crate::commands::answer::{
     BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RESTART_TEXT, reload_effect_text,
@@ -36,7 +36,7 @@ use crate::source::{EntryValue, SourceEntry, SourceSnapshot, ValueOrigin};
 use crate::value::SettingValue;
 
 /// The texts a schema keeps from the form it replaces: its description and its unit.
-const KEPT_TEXTS: &[&str] = &["description", "x-t3dd-unit"];
+const KEPT_TEXTS: &[&str] = &["description", schema_words::UNIT];
 
 /// The schema of the settings, in its two forms, made once.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -102,7 +102,9 @@ impl SettingsCatalog {
     /// its address `@…` aside); none for another. A lookup in the frozen index: no lock, no
     /// allocation.
     pub(crate) fn marked_name(&self, name: &str) -> Option<&str> {
-        let bare = name.split_once('@').map_or(name, |(bare, _)| bare);
+        let bare = name
+            .split_once(crate::address::ADDRESS_MARK)
+            .map_or(name, |(bare, _)| bare);
         match self.index.lookup(bare) {
             crate::index::Lookup::Found { key, .. } => self
                 .index
@@ -469,9 +471,9 @@ fn schema_document(
         },
         "required": ["format"],
         "additionalProperties": false,
-        "x-t3dd-format": FORMAT,
-        "x-t3dd-domains": domains,
-        "x-t3dd-selectors": selector_list,
+        schema_words::FORMAT: FORMAT,
+        schema_words::DOMAINS: domains,
+        schema_words::SELECTORS: selector_list,
         "$defs": defs
     })
 }
@@ -558,14 +560,15 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
         }
         return;
     };
-    if scalar == ScalarKind::Rate && map.get("x-t3dd-kind").and_then(Value::as_str) == Some("rate")
+    if scalar == ScalarKind::Rate
+        && map.get(VALUE_KIND_MARK).and_then(Value::as_str) == Some("rate")
     {
         let mut rate = json!({
             "anyOf": [
                 {"type": "integer", "minimum": 1, "maximum": t3dd_base::Rate::WHOLE_MAX},
                 {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
             ],
-            "x-t3dd-kind": "rate"
+            VALUE_KIND_MARK: "rate"
         });
         keep_texts(schema, &mut rate);
         *schema = rate;
@@ -621,9 +624,9 @@ fn annotate(
         DefaultRule::Derived { .. } => Value::from(AUTO),
         DefaultRule::Fixed | DefaultRule::ByHost => default.cloned().unwrap_or(Value::Null),
     };
-    map.insert("x-t3dd-default".to_owned(), default);
+    map.insert(schema_words::DEFAULT.to_owned(), default);
     if let DefaultRule::Derived { reads, .. } = decl.default {
-        map.insert("x-t3dd-default-reads".to_owned(), json!(reads));
+        map.insert(schema_words::DEFAULT_READS.to_owned(), json!(reads));
     }
     // Why the default is what it is, for a person, and the kind of its origin, for a tool:
     // never a path of a document of work, which the project of the author has not. A key
@@ -633,75 +636,84 @@ fn annotate(
         Some(given) => (String::from(given.text), key_default_kind(given.text)),
         None => (origin_phrase(decl.origin), origin_kind(decl.origin)),
     };
-    map.insert("x-t3dd-default-origin".to_owned(), Value::from(origin));
-    map.insert("x-t3dd-default-origin-kind".to_owned(), Value::from(kind));
+    map.insert(schema_words::DEFAULT_ORIGIN.to_owned(), Value::from(origin));
     map.insert(
-        "x-t3dd-machine".to_owned(),
+        schema_words::DEFAULT_ORIGIN_KIND.to_owned(),
+        Value::from(kind),
+    );
+    map.insert(
+        schema_words::MACHINE.to_owned(),
         Value::from(match decl.machine {
             MachineRule::None => "none",
             MachineRule::Unstated => "derived",
         }),
     );
     let sources: Vec<&str> = decl.sources.members().map(Source::as_str).collect();
-    map.insert("x-t3dd-sources".to_owned(), json!(sources));
+    map.insert(schema_words::SOURCES.to_owned(), json!(sources));
     map.insert(
-        "x-t3dd-writer".to_owned(),
+        schema_words::WRITER.to_owned(),
         Value::from(match decl.writer {
             Writer::Author => "author",
             Writer::Player => "player",
         }),
     );
-    map.insert("x-t3dd-scope".to_owned(), Value::from(decl.scope.as_str()));
     map.insert(
-        "x-t3dd-takes-effect".to_owned(),
+        schema_words::SCOPE.to_owned(),
+        Value::from(decl.scope.as_str()),
+    );
+    map.insert(
+        schema_words::TAKES_EFFECT.to_owned(),
         takes_effect(decl.takes_effect),
     );
     let group = registry
         .info(key)
         .map_or(GroupName::None, |info| info.group);
     map.insert(
-        "x-t3dd-group".to_owned(),
+        schema_words::GROUP.to_owned(),
         Value::from(match group {
             GroupName::None => "none",
             GroupName::Named(group) => group,
         }),
     );
     if let Some(module) = index.module(key) {
-        map.insert("x-t3dd-module".to_owned(), Value::from(module.0));
+        map.insert(schema_words::MODULE.to_owned(), Value::from(module.0));
     }
     if decl.simulation {
-        map.insert("x-t3dd-simulation".to_owned(), Value::from(true));
+        map.insert(schema_words::SIMULATION.to_owned(), Value::from(true));
     }
     if decl.admin {
-        map.insert("x-t3dd-admin".to_owned(), Value::from(true));
+        map.insert(schema_words::ADMIN.to_owned(), Value::from(true));
     }
     if !decl.rebuilds.is_empty() {
-        map.insert("x-t3dd-rebuilds".to_owned(), json!(decl.rebuilds));
+        map.insert(schema_words::REBUILDS.to_owned(), json!(decl.rebuilds));
     }
     if let Some(since) = decl.since {
-        map.insert("x-t3dd-since".to_owned(), Value::from(since));
+        map.insert(schema_words::SINCE.to_owned(), Value::from(since));
     }
     if !decl.renamed_from.is_empty() {
-        map.insert("x-t3dd-renamed-from".to_owned(), json!(decl.renamed_from));
+        map.insert(
+            schema_words::RENAMED_FROM.to_owned(),
+            json!(decl.renamed_from),
+        );
     }
     if let Some(deprecated) = decl.deprecated {
         map.insert(
-            "x-t3dd-deprecated".to_owned(),
+            schema_words::DEPRECATED.to_owned(),
             json!({"replaced_by": deprecated.replaced_by, "removed_in": deprecated.removed_in}),
         );
     }
     match decl.only_in {
         OnlyIn::All => {}
         OnlyIn::Development => {
-            map.insert("x-t3dd-only-in".to_owned(), Value::from("development"));
+            map.insert(schema_words::ONLY_IN.to_owned(), Value::from("development"));
         }
         OnlyIn::Test => {
-            map.insert("x-t3dd-only-in".to_owned(), Value::from("test"));
+            map.insert(schema_words::ONLY_IN.to_owned(), Value::from("test"));
         }
     }
     if let Some(selects) = decl.selects {
         map.insert(
-            "x-t3dd-selects".to_owned(),
+            schema_words::SELECTS.to_owned(),
             match selects {
                 Selects::Group(group) => json!({"group": group}),
                 Selects::Free(name) => json!({"free": name}),
@@ -749,39 +761,120 @@ fn origin_kind(origin: DefaultOrigin) -> &'static str {
     }
 }
 
-/// Fixed (format): the word of the schema for a value that takes effect at the next step.
-const NEXT_BOUNDARY_WORD: &str = "next_boundary";
+/// Fixed (format): the words of the schema of the settings, written here and read back by the
+/// manual, the answers and the tools that read the schema: the keys `x-t3dd-*` of a setting and
+/// of the document, and the words of the moment a value takes effect
+/// (`"next_boundary"`, `{"reload": …, "reason": …}`, `{"build": …}`).
+pub mod schema_words {
+    /// The key of the unit of a value (kept from the form the schema of the commands writes).
+    pub const UNIT: &str = "x-t3dd-unit";
 
-/// Fixed (format): the key of the schema that names what reloads for a value to take effect.
-const RELOAD_KEY: &str = "reload";
+    /// The key of the format of the document.
+    pub const FORMAT: &str = "x-t3dd-format";
 
-/// Fixed (format): the key of the schema that says why a value is fixed by the build.
-const BUILD_KEY: &str = "build";
+    /// The key of the settings of each domain.
+    pub const DOMAINS: &str = "x-t3dd-domains";
 
-/// Fixed (format): the words of the schema for what reloads: the scene, the module, the host.
-const SCENE_WORD: &str = "scene";
-const MODULE_WORD: &str = "module";
-const HOST_WORD: &str = "host";
+    /// The key of the list of the selectors of profiles.
+    pub const SELECTORS: &str = "x-t3dd-selectors";
 
-/// Fixed (format): what encloses the name of a resource that reloads, in the schema:
-/// `resource(<name>)`.
-const RESOURCE_OPEN: &str = "resource(";
-const RESOURCE_CLOSE: char = ')';
+    /// The key of the default of a setting.
+    pub const DEFAULT: &str = "x-t3dd-default";
+
+    /// The key of what a derived default reads.
+    pub const DEFAULT_READS: &str = "x-t3dd-default-reads";
+
+    /// The key of why this default.
+    pub const DEFAULT_ORIGIN: &str = "x-t3dd-default-origin";
+
+    /// The key of the kind of the origin of the default.
+    pub const DEFAULT_ORIGIN_KIND: &str = "x-t3dd-default-origin-kind";
+
+    /// The key of the rule of the machine side of a setting.
+    pub const MACHINE: &str = "x-t3dd-machine";
+
+    /// The key of the sources a setting takes a value from.
+    pub const SOURCES: &str = "x-t3dd-sources";
+
+    /// The key of who writes a setting.
+    pub const WRITER: &str = "x-t3dd-writer";
+
+    /// The key of the scope of a setting.
+    pub const SCOPE: &str = "x-t3dd-scope";
+
+    /// The key of the moment a new value takes effect.
+    pub const TAKES_EFFECT: &str = "x-t3dd-takes-effect";
+
+    /// The key of the group of a setting.
+    pub const GROUP: &str = "x-t3dd-group";
+
+    /// The key of the module of a setting.
+    pub const MODULE: &str = "x-t3dd-module";
+
+    /// The key of a setting of the simulation.
+    pub const SIMULATION: &str = "x-t3dd-simulation";
+
+    /// The key of a setting marked `admin`.
+    pub const ADMIN: &str = "x-t3dd-admin";
+
+    /// The key of what a new value redoes.
+    pub const REBUILDS: &str = "x-t3dd-rebuilds";
+
+    /// The key of the version a setting came in.
+    pub const SINCE: &str = "x-t3dd-since";
+
+    /// The key of the former names of a setting.
+    pub const RENAMED_FROM: &str = "x-t3dd-renamed-from";
+
+    /// The key of a setting on its way out.
+    pub const DEPRECATED: &str = "x-t3dd-deprecated";
+
+    /// The key of the only build a setting is in.
+    pub const ONLY_IN: &str = "x-t3dd-only-in";
+
+    /// The key of what a selector of profiles selects.
+    pub const SELECTS: &str = "x-t3dd-selects";
+
+    /// The word of a value that takes effect at the next step.
+    pub const NEXT_BOUNDARY: &str = "next_boundary";
+    /// The key that names what reloads for a value to take effect.
+    pub const RELOAD: &str = "reload";
+    /// The key that says why a value takes effect at a reload.
+    pub const REASON: &str = "reason";
+    /// The key that says why a value is fixed by the build.
+    pub const BUILD: &str = "build";
+    /// What reloads: the scene.
+    pub const RELOAD_SCENE: &str = "scene";
+    /// What reloads: the module.
+    pub const RELOAD_MODULE: &str = "module";
+    /// What reloads: the host.
+    pub const RELOAD_HOST: &str = "host";
+    /// What opens the name of a resource that reloads: `resource(<name>)`.
+    pub const RESOURCE_OPEN: &str = "resource(";
+    /// What closes the name of a resource that reloads.
+    pub const RESOURCE_CLOSE: char = ')';
+}
 
 /// The moment a value takes effect, as the schema says it.
 fn takes_effect(effect: TakesEffect) -> Value {
     match effect {
-        TakesEffect::NextBoundary => Value::from(NEXT_BOUNDARY_WORD),
+        TakesEffect::NextBoundary => Value::from(schema_words::NEXT_BOUNDARY),
         TakesEffect::Reload { target, reason } => {
             let target = match target {
-                ReloadTarget::Resource(name) => format!("{RESOURCE_OPEN}{name}{RESOURCE_CLOSE}"),
-                ReloadTarget::Scene => String::from(SCENE_WORD),
-                ReloadTarget::Module => String::from(MODULE_WORD),
-                ReloadTarget::Host => String::from(HOST_WORD),
+                ReloadTarget::Resource(name) => {
+                    format!(
+                        "{}{name}{}",
+                        schema_words::RESOURCE_OPEN,
+                        schema_words::RESOURCE_CLOSE
+                    )
+                }
+                ReloadTarget::Scene => String::from(schema_words::RELOAD_SCENE),
+                ReloadTarget::Module => String::from(schema_words::RELOAD_MODULE),
+                ReloadTarget::Host => String::from(schema_words::RELOAD_HOST),
             };
-            json!({RELOAD_KEY: target, "reason": reason})
+            json!({schema_words::RELOAD: target, schema_words::REASON: reason})
         }
-        TakesEffect::Build { reason } => json!({BUILD_KEY: reason}),
+        TakesEffect::Build { reason } => json!({schema_words::BUILD: reason}),
     }
 }
 
@@ -892,7 +985,7 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let domains = document
-        .get("x-t3dd-domains")
+        .get(schema_words::DOMAINS)
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let mut names: Vec<&String> = domains.keys().collect();
@@ -919,35 +1012,39 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
             let plain = plain_schema(schema);
             let field = |key: &str| schema.get(key).or_else(|| plain.get(key));
             let text = |key: &str| field(key).and_then(Value::as_str).unwrap_or("—");
-            let effect = field("x-t3dd-takes-effect");
+            let effect = field(schema_words::TAKES_EFFECT);
             // A setting of the build is in no file: it has no source a person writes.
-            let built = effect.and_then(|effect| effect.get(BUILD_KEY)).is_some();
+            let built = effect
+                .and_then(|effect| effect.get(schema_words::BUILD))
+                .is_some();
             out.push_str(&format!(
                 "| `{name}` | {} | {} | {} | {} | {} | {} | {} |\n",
                 type_text(plain),
-                match field("x-t3dd-default").and_then(Value::as_str) {
-                    Some(AUTO) =>
-                        format!("rule on {}", list_text(field("x-t3dd-default-reads"), "`")),
-                    _ => code(field("x-t3dd-default")),
+                match field(schema_words::DEFAULT).and_then(Value::as_str) {
+                    Some(AUTO) => format!(
+                        "rule on {}",
+                        list_text(field(schema_words::DEFAULT_READS), "`")
+                    ),
+                    _ => code(field(schema_words::DEFAULT)),
                 },
-                unit_text(text("x-t3dd-unit")),
-                text("x-t3dd-scope"),
+                unit_text(text(schema_words::UNIT)),
+                text(schema_words::SCOPE),
                 if built {
                     String::from("build only")
                 } else {
-                    list_text(field("x-t3dd-sources"), "")
+                    list_text(field(schema_words::SOURCES), "")
                 },
-                text("x-t3dd-writer"),
+                text(schema_words::WRITER),
                 effect_text(effect),
             ));
             let description = field("description")
                 .and_then(Value::as_str)
                 .unwrap_or("No description.");
-            let marked = field("x-t3dd-admin").and_then(Value::as_bool) == Some(true);
+            let marked = field(schema_words::ADMIN).and_then(Value::as_bool) == Some(true);
             notes.push_str(&format!(
                 "- `{name}`: {} Why this default: {}{}\n",
                 description.split_whitespace().collect::<Vec<_>>().join(" "),
-                text("x-t3dd-default-origin"),
+                text(schema_words::DEFAULT_ORIGIN),
                 if marked { ADMIN_SENTENCE } else { "" }
             ));
         }
@@ -1125,14 +1222,21 @@ fn list_text(value: Option<&Value>, mark: &str) -> String {
 /// The moment a value takes effect, for a person.
 fn effect_text(value: Option<&Value>) -> String {
     match value {
-        Some(Value::String(moment)) if moment == NEXT_BOUNDARY_WORD => String::from(NEXT_STEP_TEXT),
-        Some(Value::Object(effect)) => match (effect.get(RELOAD_KEY), effect.get(BUILD_KEY)) {
+        Some(Value::String(moment)) if moment == schema_words::NEXT_BOUNDARY => {
+            String::from(NEXT_STEP_TEXT)
+        }
+        Some(Value::Object(effect)) => match (
+            effect.get(schema_words::RELOAD),
+            effect.get(schema_words::BUILD),
+        ) {
             (Some(target), _) => match target.as_str().unwrap_or_default() {
-                HOST_WORD => String::from(RESTART_TEXT),
-                word @ (SCENE_WORD | MODULE_WORD) => reload_effect_text(word),
+                schema_words::RELOAD_HOST => String::from(RESTART_TEXT),
+                word @ (schema_words::RELOAD_SCENE | schema_words::RELOAD_MODULE) => {
+                    reload_effect_text(word)
+                }
                 other => match other
-                    .strip_prefix(RESOURCE_OPEN)
-                    .and_then(|rest| rest.strip_suffix(RESOURCE_CLOSE))
+                    .strip_prefix(schema_words::RESOURCE_OPEN)
+                    .and_then(|rest| rest.strip_suffix(schema_words::RESOURCE_CLOSE))
                 {
                     Some(resource) => reload_effect_text(resource),
                     None => format!("reload of {other}"),

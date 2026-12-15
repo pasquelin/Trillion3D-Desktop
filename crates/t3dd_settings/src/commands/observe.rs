@@ -14,7 +14,7 @@ use crate::commands::answer::{
     ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
     target_text,
 };
-use crate::commands::catalog::SettingsCatalog;
+use crate::commands::catalog::{SettingsCatalog, schema_words};
 use crate::commands::forms::{
     CandidateRow, CheckResult, Description, DiffResult, Difference, FactList, FactRow, FileList,
     FileRow, FileState, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs,
@@ -679,10 +679,10 @@ pub(crate) fn describe(
         kind: kind_text(info.kind),
         schema: String::from(catalog.schema_of(key)),
         default: schema
-            .get("x-t3dd-default")
+            .get(schema_words::DEFAULT)
             .map(ToString::to_string)
             .unwrap_or_default(),
-        default_origin: text("x-t3dd-default-origin"),
+        default_origin: text(schema_words::DEFAULT_ORIGIN),
         default_reads: match decl.default {
             crate::decl::DefaultRule::Derived { reads, .. } => {
                 reads.iter().map(|read| String::from(*read)).collect()

@@ -16,6 +16,7 @@ use t3dd_command::settings::SearchSettings;
 use t3dd_command::{FIELDS, SearchIndex};
 use t3dd_reflect::{Reflect, ReflectError, check_bounds, resolve, value_as};
 
+use crate::commands::catalog::schema_words;
 use crate::commands::catalog::{SettingsCatalog, first_sentence};
 use crate::commands::declared::FileSettings;
 use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResult};
@@ -118,9 +119,9 @@ impl SettingsSearch {
                 .to_owned();
             let others = format!(
                 "{} {} {}",
-                text("x-t3dd-unit"),
-                text("x-t3dd-group"),
-                text("x-t3dd-module")
+                text(schema_words::UNIT),
+                text(schema_words::GROUP),
+                text(schema_words::MODULE)
             );
             words.push([name.replace(['.', '_'], " "), summary.clone(), rest, others]);
             entries.push(Entry {

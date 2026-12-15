@@ -17,7 +17,7 @@ use crate::codes;
 use crate::commands::admin_writes::MarkedTargets;
 use crate::commands::answer::{
     ValueTexts, argument_failure, failure, named_keys, nothing_named, position_text, read_value,
-    refusal_error, reload_text, target_text,
+    refusal_error, reload_target_effect_text, reload_text, target_text,
 };
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
@@ -209,8 +209,8 @@ pub(crate) fn write_plan(
         );
         if let TakesEffect::Reload { target, .. } = info.decl.takes_effect {
             changes.push(format!(
-                "waits for the reload of the {}",
-                reload_text(target)
+                "waits for the {}",
+                reload_target_effect_text(target)
             ));
         }
     }
@@ -799,7 +799,9 @@ pub(crate) fn clear_requests(
         // caller checks the others.
         let covered = |request: &ClearRequest| match &request.what {
             ClearWhat::One(SettingTarget::Name(name)) => {
-                let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
+                let bare = name
+                    .split_once(crate::address::ADDRESS_MARK)
+                    .map_or(&**name, |(bare, _)| bare);
                 bare.starts_with(prefix.as_str())
             }
             _ => false,

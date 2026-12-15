@@ -221,7 +221,7 @@ fn writable_key(
     name: &str,
     source: Source,
 ) -> Result<SettingKey, CommandError> {
-    if name.contains('@') {
+    if name.contains(crate::address::ADDRESS_MARK) {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             format!(

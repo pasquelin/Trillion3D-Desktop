@@ -1299,7 +1299,7 @@ pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopi
             if inner != Ctx::Common
                 && let Some(value) = registry.running_at(*key, inner)
             {
-                // A resolved value is of the kind of its setting: the write cannot miss.
+                // A running value is of the kind of its setting: the write cannot miss.
                 let written = write_at(&mut *copy, info.field, info.key_slot, value);
                 debug_assert!(written.is_ok(), "{RUNNING_VALUE_FITS}");
             }

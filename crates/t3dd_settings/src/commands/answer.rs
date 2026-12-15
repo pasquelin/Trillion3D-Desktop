@@ -14,7 +14,7 @@ use t3dd_reflect::{Admitted, NumericRange};
 
 use crate::address::{Address, TrackName};
 use crate::codes;
-use crate::commands::catalog::SettingsCatalog;
+use crate::commands::catalog::{SettingsCatalog, schema_words};
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{ReloadTarget, Source, TakesEffect};
@@ -337,13 +337,14 @@ pub(crate) fn target_text(target: Option<PublishTarget>) -> String {
     address.to_string()
 }
 
-/// The text of what reloads.
+/// The text of what reloads, in the words of the schema: `resource <name>`, `scene`, `module`,
+/// `host`.
 pub(crate) fn reload_text(target: ReloadTarget) -> String {
     match target {
         ReloadTarget::Resource(name) => format!("resource {name}"),
-        ReloadTarget::Scene => String::from("scene"),
-        ReloadTarget::Module => String::from("module"),
-        ReloadTarget::Host => String::from("host"),
+        ReloadTarget::Scene => String::from(schema_words::RELOAD_SCENE),
+        ReloadTarget::Module => String::from(schema_words::RELOAD_MODULE),
+        ReloadTarget::Host => String::from(schema_words::RELOAD_HOST),
     }
 }
 
@@ -359,30 +360,39 @@ pub(crate) const BUILD_TEXT: &str = "build";
 
 /// The words of a value that takes effect when `what` reloads, in the answers and the manual:
 /// `what` is the scene, the module, or the name of a resource, its underscores said as spaces.
+///
+/// One allocation, of the final length; the pieces between the underscores are copied whole,
+/// a space between two.
 pub(crate) fn reload_effect_text(what: &str) -> String {
     const RELOAD_OF_THE: &str = "reload of the ";
     let mut text = String::with_capacity(RELOAD_OF_THE.len() + what.len());
     text.push_str(RELOAD_OF_THE);
-    text.extend(
-        what.chars()
-            .map(|letter| if letter == '_' { ' ' } else { letter }),
-    );
+    for (at, piece) in what.split('_').enumerate() {
+        if at > 0 {
+            text.push(' ');
+        }
+        text.push_str(piece);
+    }
     text
+}
+
+/// The words of a value that takes effect when `target` reloads, in the answers, the manual and
+/// the plan of a session: the restart of the program for the host, the reload of the scene, of
+/// the module or of a named resource otherwise.
+pub(crate) fn reload_target_effect_text(target: ReloadTarget) -> String {
+    match target {
+        ReloadTarget::Host => String::from(RESTART_TEXT),
+        ReloadTarget::Resource(name) => reload_effect_text(name),
+        ReloadTarget::Scene => reload_effect_text(schema_words::RELOAD_SCENE),
+        ReloadTarget::Module => reload_effect_text(schema_words::RELOAD_MODULE),
+    }
 }
 
 /// When a new value takes effect, in the words of the manual of the settings.
 pub(crate) fn effect_text(effect: TakesEffect) -> String {
     match effect {
         TakesEffect::NextBoundary => String::from(NEXT_STEP_TEXT),
-        TakesEffect::Reload {
-            target: ReloadTarget::Host,
-            ..
-        } => String::from(RESTART_TEXT),
-        TakesEffect::Reload {
-            target: ReloadTarget::Resource(name),
-            ..
-        } => reload_effect_text(name),
-        TakesEffect::Reload { target, .. } => reload_effect_text(&reload_text(target)),
+        TakesEffect::Reload { target, .. } => reload_target_effect_text(target),
         TakesEffect::Build { .. } => String::from(BUILD_TEXT),
     }
 }
@@ -421,7 +431,7 @@ pub(crate) fn named_keys(
 ) -> Result<Vec<SettingKey>, CommandError> {
     let mut keys = Vec::with_capacity(names.len());
     for name in names {
-        if name.contains('@') {
+        if name.contains(crate::address::ADDRESS_MARK) {
             return Err(failure(
                 codes::ADDRESS_INVALID,
                 format!(

@@ -54,7 +54,7 @@ mod words;
 mod workspace;
 
 use std::env;
-use std::io::{self, Write};
+use std::io;
 use std::process::ExitCode;
 
 use t3dd_base::exit_status;
@@ -65,13 +65,10 @@ fn main() -> ExitCode {
         match argument.into_string() {
             Ok(argument) => arguments.push(argument),
             Err(argument) => {
-                // Nothing more can be done if the error stream itself is closed.
-                let _written = writeln!(
-                    io::stderr(),
-                    "error: the argument `{}` is not UTF-8 text",
-                    argument.display()
-                )
-                .is_ok();
+                commands::say_error(
+                    &mut io::stderr(),
+                    format_args!("the argument `{}` is not UTF-8 text", argument.display()),
+                );
                 return ExitCode::from(exit_status::USAGE);
             }
         }

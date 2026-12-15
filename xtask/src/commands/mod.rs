@@ -614,7 +614,7 @@ fn entry(arguments: &[String]) -> Result<Entry, String> {
 
 /// Says on `errors` that the call does not end well, `error: <message>`: the one form of every
 /// such line. Nothing more can be done if the error stream itself is closed.
-fn say_error(errors: &mut dyn Write, message: impl std::fmt::Display) {
+pub(crate) fn say_error(errors: &mut dyn Write, message: impl std::fmt::Display) {
     let _written = writeln!(errors, "error: {message}").is_ok();
 }
 

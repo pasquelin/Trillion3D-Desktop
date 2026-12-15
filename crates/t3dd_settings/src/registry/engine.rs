@@ -424,7 +424,7 @@ impl SettingsRegistry {
     /// For a target whose address is badly written: when the name before its `@` is that of
     /// a setting, the refusal names the address, not the name.
     pub(crate) fn address_refusal(&self, text: &str) -> Option<Refusal> {
-        let (name, _) = text.split_once('@')?;
+        let (name, _) = text.split_once(crate::address::ADDRESS_MARK)?;
         match self.index.lookup(name) {
             Lookup::Found { .. } => Some(Refusal::AddressInvalid),
             // The name is that of a module the project does not take: say so first.
@@ -436,7 +436,9 @@ impl SettingsRegistry {
     /// The refusal of a name no setting has, with the names close to it; an address badly
     /// written proposes the names close to what comes before its `@`.
     pub(crate) fn unknown(&self, text: &str) -> Refusal {
-        let name = text.split_once('@').map_or(text, |(name, _)| name);
+        let name = text
+            .split_once(crate::address::ADDRESS_MARK)
+            .map_or(text, |(name, _)| name);
         Refusal::Unknown {
             suggestions: self.index.suggest(
                 name,

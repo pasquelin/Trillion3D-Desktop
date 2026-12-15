@@ -33,7 +33,7 @@ pub(crate) use t3dd_project::IGNORE_FILE;
 pub(crate) const IGNORE_TEXT: &str = "*\n";
 
 /// File of the build directory that a run holds locked for as long as it runs.
-const LOCK_FILE: &str = ".xtask-build-time.lock";
+const RUN_LOCK_FILE: &str = ".xtask-build-time.lock";
 
 /// What is added to the name of the directory of a measure that is being deleted: the
 /// directory is first renamed, so that an interrupted deletion leaves a directory under
@@ -192,7 +192,7 @@ fn check_existing(directory: &Path, shown: &Path, options: &Options) -> Result<(
     refuse_listed(&["ls-files", "--cached", "-z"])?;
     let measure = options.measure.name();
     let written = [
-        LOCK_FILE.to_owned(),
+        RUN_LOCK_FILE.to_owned(),
         format!("{measure}/{MARKER_FILE}"),
         format!("{measure}{DELETION_SUFFIX}/{MARKER_FILE}"),
     ];
@@ -437,7 +437,7 @@ impl Layout {
     /// The lock is released when it is dropped, and by the system when the process ends,
     /// however it ends.
     pub(super) fn lock(&self) -> Result<BuildDirectoryLock> {
-        let path = self.resolved_build.join(LOCK_FILE);
+        let path = self.resolved_build.join(RUN_LOCK_FILE);
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -688,7 +688,7 @@ mod tests {
         match Layout::locate(&workspace, root, &options) {
             Err(error @ Error::BuildDirectoryNotIgnored { .. }) => {
                 let message = error.to_string();
-                assert!(message.contains(LOCK_FILE), "{message}");
+                assert!(message.contains(RUN_LOCK_FILE), "{message}");
                 assert!(message.contains("holds `*`"), "{message}");
             }
             other => panic!("expected a refusal, got {other:?}"),
@@ -798,7 +798,7 @@ mod tests {
         match layout.lock() {
             Err(error @ Error::BuildDirectoryInUse { .. }) => {
                 if let Error::BuildDirectoryInUse { lock } = &error {
-                    assert!(lock.ends_with(LOCK_FILE), "{}", lock.display());
+                    assert!(lock.ends_with(RUN_LOCK_FILE), "{}", lock.display());
                 }
                 // A refusal (3), its reason at the end of the message.
                 assert_eq!(error.exit_status(), t3dd_base::exit_status::REFUSED);
@@ -831,7 +831,7 @@ mod tests {
         let shared = held
             .file
             .try_clone()
-            .map_err(Error::io("share", LOCK_FILE))?;
+            .map_err(Error::io("share", RUN_LOCK_FILE))?;
         // A process whose output is the open file of the lock, and which runs until its input
         // is closed: it shares the file for as long as the test needs.
         let mut sharer = Command::new("cat")
