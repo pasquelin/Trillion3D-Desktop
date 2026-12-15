@@ -2010,6 +2010,9 @@ const WRITTEN_UNKNOWN: &str = "unknown";
 
 /// The commands of the federation (amendment 87 point B12).
 pub use declared::SET as FEDERATION_SET;
+/// The markers of the commands that inscribe and withdraw a provider, which the tests call.
+#[cfg(test)]
+pub(crate) use declared::{ProviderDisableCommand, ProviderEnableCommand};
 
 #[crate::command_set]
 mod declared {
@@ -2148,7 +2151,7 @@ mod declared {
         ),
         checked_by = check_enable,
     )]
-    fn provider_enable(
+    pub(crate) fn provider_enable(
         args: &ProviderArgs,
         out: &mut ProviderInscribed,
         ctx: &mut JobCtx<'_>,
@@ -2300,7 +2303,7 @@ mod declared {
         example(args = "{\"provider\":\"dev\"}"),
         errors(codes::NOT_FOUND),
     )]
-    fn provider_disable(
+    pub(crate) fn provider_disable(
         args: &ProviderArgs,
         out: &mut ProviderWithdrawn,
         ctx: &mut ControlCtx<'_>,

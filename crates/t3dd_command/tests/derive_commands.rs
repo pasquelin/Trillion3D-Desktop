@@ -14,7 +14,6 @@ use t3dd_command::{command_args, command_result, command_set};
 
 use demo::{SumCommand, WalkCommand};
 use files::{ReadCommand, SaveCommand};
-use quiet::RenameCommand;
 use t3dd_base::test_support::Outcome;
 
 /// The arguments of the walk of a player: two numbers, `Copy`, a game action's.
@@ -160,7 +159,7 @@ mod quiet {
 
     /// Rename the quiet document.
     #[command(name = "quiet.name.set", effect = edit, undo = step, example(args = "{}"))]
-    pub fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
+    fn rename(_args: &NoArgs, _ctx: &mut EditCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }
 
@@ -293,11 +292,10 @@ fn prepared_commands_enter_the_registry() -> Outcome {
 fn private_set_enters_the_registry() -> Outcome {
     let registry = test_registry_after(DIRECTORY, &[&quiet::SET], None)?;
     let rename = registry
-        .decl(
-            registry
-                .find(RenameCommand::NAME)
-                .ok_or(RenameCommand::NAME)?,
-        )
+        .decl(registry
+                // Its marker stays in its private set: the command is found by its text.
+                .find("quiet.name.set")
+                .ok_or("quiet.name.set")?)
         .ok_or("decl")?;
     assert!(matches!(rename.entry, Entry::Edit(_)));
     assert_eq!(rename.undo, UndoKind::Step);

@@ -140,6 +140,31 @@ impl Grants {
     pub const fn approve(self) -> bool {
         self.granted & APPROVE_BIT != 0
     }
+
+    /// The scope a launch grants by the word `word` (`--grant`): a class of effect by its name,
+    /// or `admin` ([`Self::ADMIN_SCOPE`]), alone; `None` for any other word, `approve`
+    /// included. The one reading of such a word: the facade grants it, the tool checks that
+    /// the caller of `host.launch` holds it.
+    pub fn launch_scope(word: &str) -> Option<Self> {
+        match Effect::parse(word) {
+            Some(effect) => Some(Self::NONE.grant(effect)),
+            None if word == Self::ADMIN_SCOPE => Some(Self::NONE.grant_admin()),
+            None => None,
+        }
+    }
+
+    /// With every scope `scope` grants granted too, a class out of confirmation.
+    pub const fn with(self, scope: Self) -> Self {
+        Self {
+            granted: self.granted | scope.granted,
+            confirm: self.confirm & !scope.granted,
+        }
+    }
+
+    /// Whether every scope `scope` grants is granted here.
+    pub const fn holds(self, scope: Self) -> bool {
+        self.granted & scope.granted == scope.granted
+    }
 }
 
 /// A journal of the arguments of one source: canonical JSON, written by the thread that
