@@ -57,7 +57,7 @@ impl FootprintSource for Generous {
 }
 
 /// A builder of a contribution and its window, `imported`, drawn into then sampled.
-fn into_window(imported: ImportedTexture) -> (PassSetBuilder, DeclaredTexture) {
+pub(crate) fn into_window(imported: ImportedTexture) -> (PassSetBuilder, DeclaredTexture) {
     let mut builder = PassSetBuilder::new(ContributionId(1), 0);
     let out = builder.import_texture(
         name_key("window"),

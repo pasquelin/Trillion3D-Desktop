@@ -26,7 +26,9 @@ use crate::compile::{
 use crate::declare::{
     ContributionId, ImageBlockId, ImportedTexture, PassSetBuilder, ReadStage, Use,
 };
+use crate::graphs_tests::into_window;
 use crate::image::PlanSwitches;
+use crate::image_tests::small_input;
 use crate::nodes::{OutputImage, OutputImageParts, image_graph};
 use crate::output::{OutputExtent, OutputHooks};
 use crate::record::{ImageFacts, NeutralObjects, PassContext, PassRecord, RecordFault, Stamp};
@@ -170,7 +172,7 @@ pub(crate) fn target(device: &GpuDevice) -> (TextureId, BindIndex) {
 pub(crate) fn reference() -> (Scheduler, Arc<GpuDevice>) {
     let Ok(Some(pair)) = watched_device(
         &SchedulerConfig::for_tests(1, 1),
-        &one_level_machine(t3dd_module::test_support::TEST_CORES),
+        &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         &|| open_reference().map(Some),
     ) else {
         panic!("the device of the reference");
@@ -216,16 +218,10 @@ impl Rig {
         let (texture, index) = target(&device);
         let log: Log = Arc::default();
         let stamp = Arc::new(AtomicU64::new(1));
-        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-        let out = builder.import_texture(
-            name_key("window"),
-            ImportedTexture::Fixed {
-                texture,
-                version: VersionCell::new(),
-            },
-            Use::Undefined,
-            Use::Sampled(ReadStage::Fragment),
-        );
+        let (mut builder, out) = into_window(ImportedTexture::Fixed {
+            texture,
+            version: VersionCell::new(),
+        });
         let camera = builder.image_block(name_key("camera"), 64);
         let seen = Arc::new(AtomicU64::new(u64::MAX));
         let mut pass = builder.pass(name_key("clear"));
@@ -241,20 +237,10 @@ impl Rig {
         let form = compile(
             &[set],
             &CompileInput {
-                api: ApiFamily::WebGpu,
                 order: OrderMode::Memory,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: crate::policy::ArenaScope::Device,
                 capacity: [SIDE, SIDE],
                 images_in_flight: 1,
-                regions: 2,
-                budget_bytes: u64::MAX,
-                warn_permille: 250,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 4,
-                block_align: 256,
+                ..small_input(ApiFamily::WebGpu)
             },
             &Flat,
         )
@@ -398,20 +384,12 @@ fn output_image_of(
     let form = compile(
         &[set],
         &CompileInput {
-            api: device.capabilities().profile().column,
             order: OrderMode::Memory,
             cuts,
-            alias: true,
-            arena: crate::policy::ArenaScope::Device,
             capacity: [SIDE, SIDE],
             images_in_flight: 1,
-            regions: 2,
-            budget_bytes: u64::MAX,
-            warn_permille: 250,
-            limit_passes: 64,
-            limit_resources: 64,
             max_units,
-            block_align: 256,
+            ..small_input(device.capabilities().profile().column)
         },
         &Flat,
     )
@@ -471,16 +449,10 @@ impl PassRecord for FirstReads {
 /// unit, and the window's object.
 fn long_pass(device: &GpuDevice, items: u32) -> (crate::declare::PassSet, Vec<Vec<CardObject>>) {
     let (texture, index) = target(device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     let block = builder.image_block(name_key("camera"), 64);
     let mut pass = builder.pass(name_key("long"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
@@ -580,16 +552,10 @@ fn a_block_read_by_any_unit_keeps_no_tape() {
 fn a_lost_image_gives_its_claim_back() {
     let (_scheduler, device) = reference();
     let (texture, index) = target(&device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     // A block past what a region of the ring holds: the head of the image is refused.
     let too_large = u32::MAX / 2;
     builder.image_block(name_key("huge"), too_large);
@@ -661,16 +627,10 @@ impl PassRecord for Quiet {
 fn image_graph_allocates_nothing_once_warm() {
     let (_scheduler, device) = reference();
     let (texture, index) = target(&device);
-    let mut builder = PassSetBuilder::new(ContributionId(1), 0);
-    let out = builder.import_texture(
-        name_key("window"),
-        ImportedTexture::Fixed {
-            texture,
-            version: VersionCell::new(),
-        },
-        Use::Undefined,
-        Use::Sampled(ReadStage::Fragment),
-    );
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: VersionCell::new(),
+    });
     // Passes that write no log: what the author does in `record` is its own (§6).
     let mut pass = builder.pass(name_key("clear"));
     pass.color(out, LoadAction::Clear([0.0; 4]), StoreAction::Store);
