@@ -260,18 +260,26 @@ mod cgroup {
 
     /// Joins the sub-group, made the first time.
     pub(super) fn join() -> CgroupState {
-        let threads = match THREADS_FILE.get_or_init(made) {
+        let kept = match THREADS_FILE.get_or_init(made) {
             Ok(threads) => threads,
             Err(refused) => return *refused,
         };
-        // Removed by the stop of a scheduler before, in this process: made again, at the same
-        // path (amendment 76, round 2 point 7).
-        let missing = std::path::Path::new(threads)
+        // Removed by the stop of a scheduler before, in this process: made again, and the path
+        // it gives taken — the group of the process may have moved since (amendment 76, round 3
+        // point 6).
+        let missing = std::path::Path::new(kept)
             .parent()
             .is_some_and(|sub| !sub.is_dir());
-        if missing && let Err(refused) = made() {
-            return refused;
-        }
+        let remade;
+        let threads = if missing {
+            remade = match made() {
+                Ok(threads) => threads,
+                Err(refused) => return refused,
+            };
+            &remade
+        } else {
+            kept
+        };
         let tid = rustix::thread::gettid().as_raw_nonzero().get();
         if std::fs::write(threads, tid.to_string()).is_err() {
             return CgroupState::Failed;

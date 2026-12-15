@@ -136,6 +136,12 @@ pub(crate) struct PressureOut {
     /// saying it holds.
     #[cfg(test)]
     hold_before_lock: AtomicBool,
+    /// Tests only: a post of the synchronisation holds after the post, before what it writes,
+    /// while this is set, `held_after_post` saying it holds.
+    #[cfg(test)]
+    hold_after_post: AtomicBool,
+    #[cfg(test)]
+    held_after_post: AtomicBool,
     #[cfg(test)]
     held_before_lock: AtomicBool,
 }
@@ -159,8 +165,10 @@ impl PressureOut {
 
     /// Node S3 asks the window of preparation `kind` open, or closed (`None`): one atomic word,
     /// then a task of service posted, which opens or closes it (`sync_preparation`); refused — the
-    /// reserve full —, the next reading of the pressure does it. Nothing waits here: no lock, no
-    /// reading of the system, no thread made (amendment 76 point 3).
+    /// reserve full —, the synchronisation stays due, posted again by the next ask or the next
+    /// `PressureTimer::follow` (`post_sync`), and the next reading of the pressure does it too.
+    /// Nothing waits here: no lock, no reading of the system, no thread made (amendment 76
+    /// point 3).
     pub(crate) fn ask_preparation(&self, kind: Option<WindowKind>, scheduler: &Scheduler) {
         let wanted = kind.map_or(CLOSED, |kind| kind.byte() + 1);
         self.preparation_wanted.store(wanted, Ordering::Release);
@@ -173,29 +181,39 @@ impl PressureOut {
     /// or the next `PressureTimer::follow`, whatever the reading of the pressure does (amendment
     /// 76, round 2 point 2). Lock-free.
     fn post_sync(&self, scheduler: &Scheduler) {
-        if !self.sync_due.load(Ordering::Acquire) {
+        // Taken by one exchange before the post: an ask of node S3 meanwhile raises it again and
+        // posts on its own, never erased by this one (amendment 76, round 3 point 1).
+        if !self.sync_due.swap(false, Ordering::AcqRel) {
             return;
         }
         #[cfg(test)]
-        if self.refuse_posts.load(Ordering::Acquire) {
-            return;
+        let refused = self.refuse_posts.load(Ordering::Acquire);
+        #[cfg(not(test))]
+        let refused = false;
+        let posted = !refused
+            && scheduler
+                .spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service)
+                .is_ok();
+        #[cfg(test)]
+        while posted && self.hold_after_post.load(Ordering::Acquire) {
+            self.held_after_post.store(true, Ordering::Release);
+            std::thread::yield_now();
         }
-        if scheduler
-            .spawn_fixed(&SYNC_PREPARATION, TaskPayload::default(), Band::Service)
-            .is_ok()
-        {
-            self.sync_due.store(false, Ordering::Release);
+        if !posted {
+            self.sync_due.store(true, Ordering::Release);
         }
     }
 
     /// Brings the window of preparation to what node S3 asked last, on `scheduler`, and gives it
-    /// the memory: the resident memory read first, out of the lock, and only while a window is
-    /// asked. A task of service.
+    /// the memory. What node S3 asked is read under the lock of the window, so that two
+    /// synchronisations apply in the order they take it and none opens after the stop (amendment
+    /// 76, round 2 point 1); the resident memory is read before it, out of the lock, and only
+    /// while a window is asked (DEC-080, round 3 point 2). A task of service.
     fn sync_preparation(&self, scheduler: &Scheduler) {
-        // The resident memory out of the lock; what node S3 asked read under it, so that two
-        // synchronisations apply in the order they took it, and none opens after the stop
-        // (amendment 76, round 2 point 1).
-        let resident = t3dd_alloc::resident_bytes();
+        // A first look: no window asked, no reading of the system.
+        let resident = (self.preparation_wanted.load(Ordering::Acquire) != CLOSED)
+            .then(t3dd_alloc::resident_bytes)
+            .flatten();
         #[cfg(test)]
         while self.hold_before_lock.load(Ordering::Acquire) {
             self.held_before_lock.store(true, Ordering::Release);
@@ -288,6 +306,10 @@ impl PressureTimer {
             refuse_posts: AtomicBool::new(false),
             #[cfg(test)]
             hold_before_lock: AtomicBool::new(false),
+            #[cfg(test)]
+            hold_after_post: AtomicBool::new(false),
+            #[cfg(test)]
+            held_after_post: AtomicBool::new(false),
             #[cfg(test)]
             held_before_lock: AtomicBool::new(false),
         });
@@ -470,7 +492,35 @@ mod tests {
             refuse_posts: AtomicBool::new(false),
             hold_before_lock: AtomicBool::new(false),
             held_before_lock: AtomicBool::new(false),
+            hold_after_post: AtomicBool::new(false),
+            held_after_post: AtomicBool::new(false),
         }
+    }
+
+    /// An ask of node S3 refused while a post of `follow` holds between its post and what it
+    /// writes: the ask stays due, never erased by that post (amendment 76, round 3 point 1). Fault
+    /// planted before it: the post read the flag, posted, then wrote `false` over the ask.
+    #[test]
+    fn an_ask_refused_during_a_post_stays_due() {
+        let scheduler = scheduler();
+        let out = Arc::new(out());
+        out.sync_due.store(true, Ordering::Release);
+        out.hold_after_post.store(true, Ordering::Release);
+        let follow = {
+            let (out, scheduler) = (Arc::clone(&out), Arc::clone(&scheduler));
+            std::thread::spawn(move || out.post_sync(&scheduler))
+        };
+        while !out.held_after_post.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        out.refuse_posts.store(true, Ordering::Release);
+        out.ask_preparation(Some(WindowKind::LoadingScreen), &scheduler);
+        out.hold_after_post.store(false, Ordering::Release);
+        assert!(follow.join().is_ok());
+        assert!(
+            out.sync_due.load(Ordering::Acquire),
+            "the post of `follow` erased the ask refused meanwhile"
+        );
     }
 
     /// Node S3 asks the window of preparation and waits for nothing: with the lock of the window

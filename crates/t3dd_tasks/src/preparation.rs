@@ -918,6 +918,9 @@ impl PreparationWindow {
             std::thread::yield_now();
         }
         if last {
+            // The window closed: no helper of play allowed by its guard. What a report of it would
+            // write later is refused by its number (amendment 76, round 3 point 3).
+            state.guard.close();
             memory::disarm_sampler(shared);
         }
         refresh(shared);
@@ -1341,6 +1344,8 @@ mod tests {
             .hold_at_birth
             .store(true, Ordering::Release);
         let window = scheduler.open_preparation_window(WindowKind::LoadingScreen);
+        // The three helpers of the set came to their birth, held there.
+        assert!(crate::participant::until(|| set.births() == 3));
         let born = set.births();
         set.renew();
         shared

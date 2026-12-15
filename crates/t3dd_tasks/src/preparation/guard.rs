@@ -183,6 +183,12 @@ impl Guard {
         }
     }
 
+    /// The window closed: no helper allowed. What it learned stays with its number, which the next
+    /// window replaces (`reset_for`); a report of it written later is refused by that number.
+    pub(crate) fn close(&self) {
+        self.allows.store(0, Ordering::SeqCst);
+    }
+
     /// A new window, numbered `window`: back to zero, and what a report of an older one would
     /// write is refused (amendment 76 point 8).
     pub(crate) fn reset_for(&self, window: u64) {
@@ -190,9 +196,10 @@ impl Guard {
         self.reset();
     }
 
-    /// Back to zero: no helper allowed, nothing learned of a level — the last value of the window
-    /// fell, or the mode of play changed (amendment 76 point 8 (b)). A report that holds the guard
-    /// meanwhile leaves the forgetting to the next one.
+    /// Back to zero: no helper allowed, nothing learned of a level — a new window opens
+    /// (`reset_for`), or the mode of play changed (amendment 76 point 8 (b)). A report that holds
+    /// the guard meanwhile writes zero over what it judged (`write_allows`), and the next one
+    /// forgets.
     pub(crate) fn reset(&self) {
         self.reset_asked.store(true, Ordering::SeqCst);
         self.allows.store(0, Ordering::SeqCst);
@@ -440,8 +447,7 @@ fn judge(guard: &Guard, report: Report) -> bool {
     if target == held {
         return false;
     }
-    write_allows(guard, inner, report.window, target);
-    true
+    write_allows(guard, inner, report.window, target)
 }
 
 /// The p95 of the trend of `stage`, when it has one: read only for a late stage, in the scratch
