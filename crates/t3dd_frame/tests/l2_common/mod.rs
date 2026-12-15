@@ -15,8 +15,7 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::{TEST_WAIT_LIMIT, held_while};
+use t3dd_base::test_support::{TEST_MODULE, TEST_WAIT_LIMIT, held_while};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};

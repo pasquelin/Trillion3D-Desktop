@@ -7511,8 +7511,7 @@ impl Drop for FrameConductor {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_base::test_support::{Lift, Outcome};
+    use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT};
 
     use super::*;
     use crate::conductor::{NoServices, ParkWaiter, StageState};
