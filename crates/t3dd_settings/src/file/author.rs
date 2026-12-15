@@ -33,8 +33,7 @@ use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
     FileOrigin, InlineWriting, KeptEntry, ParsedSettingsFile, ProfileDef,
 };
-use crate::value::EXACT_FLOAT_INTEGER;
-use crate::value::SettingValue;
+use crate::value::{EXACT_FLOAT_INTEGER, SettingValue};
 
 /// The key of the identifier of the format.
 pub(crate) const FORMAT_KEY: &str = "format";

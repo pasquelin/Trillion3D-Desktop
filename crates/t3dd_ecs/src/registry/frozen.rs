@@ -185,12 +185,7 @@ impl TypeRegistry {
         let mut resources = Vec::new();
         let mut events = Vec::new();
         for set in &self.resource_sets {
-            if !is_name_segment(set.module) {
-                return Err(EcsError::DeclarationRefused {
-                    ty: set.module,
-                    reason: t3dd_base::MODULE_NAME_RULE,
-                });
-            }
+            check_module_name(set.module)?;
             let names = set
                 .resources
                 .iter()
@@ -229,12 +224,7 @@ impl TypeRegistry {
         let mut modules: Vec<&'static str> = Vec::new();
         let mut owners: FastMap<&'static str, &'static str> = FastMap::default();
         for set in &self.sets {
-            if !is_name_segment(set.module) {
-                return Err(EcsError::DeclarationRefused {
-                    ty: set.module,
-                    reason: t3dd_base::MODULE_NAME_RULE,
-                });
-            }
+            check_module_name(set.module)?;
             if !modules.contains(&set.module) {
                 modules.push(set.module);
             }
@@ -743,6 +733,19 @@ pub(crate) fn match_by_name(
         }
     }
     Ok(KeyTable { to, from })
+}
+
+/// Refuses a module whose name is not one segment (`t3dd_base::MODULE_NAME_RULE`): the check
+/// of the resources and of the types alike.
+fn check_module_name(module: &'static str) -> Result<(), EcsError> {
+    if is_name_segment(module) {
+        Ok(())
+    } else {
+        Err(EcsError::DeclarationRefused {
+            ty: module,
+            reason: t3dd_base::MODULE_NAME_RULE,
+        })
+    }
 }
 
 /// Checks the bounds of every field of `value`, nested composites included. An infinity a

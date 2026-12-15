@@ -221,8 +221,9 @@ fn copy_fields(
 }
 
 /// The current variant of `value`, an enumeration: its descriptor, by `variant_rank`; none for
-/// a value of another kind, or whose rank names no variant. The one reading of that variant,
-/// for the walks, the checks of the bounds and every caller that names a variant.
+/// a value of another kind, or whose rank names no variant. The one reading of that variant
+/// for a caller that does not need the rank as well (the fields of a value, the writing of
+/// serde); the walk, `visit_composite`, reads the rank and the variant together.
 pub fn current_variant(value: &dyn Reflect) -> Option<&'static VariantDesc> {
     value
         .variant_rank()

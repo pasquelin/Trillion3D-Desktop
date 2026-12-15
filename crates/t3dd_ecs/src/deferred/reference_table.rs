@@ -25,7 +25,9 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
-use super::values::{Reach, entity_in, fields_of, is_reference, step_bytes, write_mapped};
+use super::values::{
+    Reach, entity_in, fields_of_every_variant, is_reference, step_bytes, write_mapped,
+};
 
 /// Fixed (structure): the mark of a type, in `roots`, that holds no reference.
 const HOLDS_NONE: u32 = u32::MAX;
@@ -120,7 +122,7 @@ impl Reached {
             DESCRIPTIONS_WALKED.set(DESCRIPTIONS_WALKED.get().saturating_add(1));
             ranks.insert(desc.identity, rank_of(met.len()));
             met.push(desc);
-            ahead.extend(fields_of(desc).map(FieldDesc::type_desc));
+            ahead.extend(fields_of_every_variant(desc).map(FieldDesc::type_desc));
         }
         // Whether each may hold one: a reference among its parts, or a part that may. The
         // last met first, their parts mostly answered before them.
@@ -137,7 +139,7 @@ impl Reached {
                     continue;
                 };
                 if reached.holds.get(rank).copied().unwrap_or(true)
-                    || !fields_of(desc).any(|field| reached.holds(field.type_desc()))
+                    || !fields_of_every_variant(desc).any(|field| reached.holds(field.type_desc()))
                 {
                     continue;
                 }

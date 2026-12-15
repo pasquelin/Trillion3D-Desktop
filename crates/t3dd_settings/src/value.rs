@@ -165,9 +165,10 @@ fn compare_rates(a: Rate, b: Rate) -> core::cmp::Ordering {
 }
 
 /// Fixed (standard): the greatest integer a float of 64 bits holds exactly, 2⁵³ (IEEE 754
-/// binary64): an integer past it is refused where a float would hold it. The one place of that
-/// bound in the settings, for the values and for the facts of a file.
-pub(crate) const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;
+/// binary64): an integer past it is refused where a float would hold it. The bound of the
+/// reflection, `t3dd_reflect::EXACT_JSON_INTEGER`, unsigned: the settings read it here, for
+/// the values and for the facts of a file.
+pub(crate) const EXACT_FLOAT_INTEGER: u64 = t3dd_reflect::EXACT_JSON_INTEGER.unsigned_abs();
 
 /// `value` as a float, when the float holds it exactly.
 fn exact_float_of_signed(value: i64) -> Option<f64> {
