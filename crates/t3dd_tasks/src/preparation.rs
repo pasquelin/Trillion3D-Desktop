@@ -1003,6 +1003,11 @@ pub(crate) fn at_run_end(shared: &Shared) {
     {
         return;
     }
+    // The mark taken, a barrier before the shelf is read: either the poster's barrier comes first,
+    // and its step is seen here, or this one does, and the poster sees the mark down and raises it
+    // again (amendment 81 point 2); the read-modify-write alone does not order the later reads on
+    // every machine.
+    std::sync::atomic::fence(Ordering::SeqCst);
     if shared.family_size(Family::Service) == 0 || !holds(shared) || !admits(shared) {
         return;
     }
