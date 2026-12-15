@@ -29,7 +29,7 @@ static PRESENT: PresentModule = PresentModule::new(
 /// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
 /// blocked the module on the capability of the card, no adapter of the machine at the floor.
 fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
-    let scheduler = test_scheduler(&one_level_machine(t3dd_module::test_support::TEST_CORES))
+    let scheduler = test_scheduler(&one_level_machine(t3dd_topology::test_support::TEST_CORES))
         .unwrap_or_else(|error| panic!("{error}"));
     let clock = MonotonicClock::start();
     let mut host = ModuleHost::declare(
