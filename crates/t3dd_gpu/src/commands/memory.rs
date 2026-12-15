@@ -1364,3 +1364,29 @@ pub(crate) use set::{
 };
 #[cfg(test)]
 pub(crate) use set::{GpuMemoryStatusCommand, GpuMemoryTrimCommand, GpuResourceGetCommand};
+
+/// The public names of the commands of the memory and the queues of the module `gpu`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 5] = [
+        "gpu.memory.status",
+        "gpu.memory.trim",
+        "gpu.queue.list",
+        "gpu.resource.get",
+        "gpu.resource.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
+}
