@@ -137,7 +137,7 @@ fn service_point(
 
 #[test]
 fn readiness_requests_the_next_image() {
-    let topology = one_level_machine(t3dd_module::test_support::TEST_CORES);
+    let topology = one_level_machine(t3dd_topology::test_support::TEST_CORES);
     let scheduler = Scheduler::start(&t3dd_tasks::test_support::test_config(), &topology)
         .unwrap_or_else(|error| panic!("the scheduler: {error}"));
     let attached = scheduler

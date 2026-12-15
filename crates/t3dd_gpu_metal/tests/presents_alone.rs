@@ -32,9 +32,7 @@ mod apple {
 
     use t3dd_base::NO_MODULES;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_base::{
-        FrameIndex, HostKind, HostSet, ModuleName, MonotonicClock, NanoDuration, TrackId,
-    };
+    use t3dd_base::{FrameIndex, HostKind, HostSet, ModuleName, MonotonicClock};
     use t3dd_command::test_support::test_registry_builder;
     use t3dd_command::{Capabilities, HostFacts};
     use t3dd_ecs::World;
@@ -83,11 +81,7 @@ mod apple {
         let wanted = host.board().wanted_generation();
         host.graphs_in_force(wanted);
         host.serve(
-            &mut ServiceContext {
-                track: TrackId::MAIN,
-                world,
-                output: None,
-            },
+            &mut ServiceContext::main(world),
             ServeLent {
                 settings: None,
                 budget: None,
@@ -122,7 +116,7 @@ mod apple {
     fn run_on_main(event_loop: &ActiveEventLoop) -> Ran {
         let scheduler = Scheduler::start(
             &t3dd_tasks::test_support::test_config(),
-            &one_level_machine(t3dd_module::test_support::TEST_CORES),
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
         )
         .map_err(|error| format!("the scheduler: {error}"))?;
         // The background reservoir at one reserve, which never grows.
@@ -223,7 +217,7 @@ mod apple {
             // locked) skips the test: nothing of the reserves is read yet. Once it gave one, an
             // image refused is a failure.
             let Some(image) = surface
-                .acquire(&device, NanoDuration::from_duration(TEST_WAIT_LIMIT))
+                .acquire(&device, t3dd_gpu::test_support::TEST_DEVICE_WAIT)
                 .map_err(|error| format!("an acquisition: {error:?}"))?
             else {
                 if frame == 0 {
