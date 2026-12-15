@@ -38,7 +38,6 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::Thread;
 use std::time::Instant;
 
-use t3dd_base::NO_MODULES;
 use t3dd_base::sync::MutexThroughPoison;
 
 use p2_image_d_essai::{
@@ -48,7 +47,7 @@ use p2_image_d_essai::{
 use t3dd_alloc::AccountsFull;
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName,
-    MonotonicClock, NanoDuration, Nanos,
+    MonotonicClock, NO_MODULES, NanoDuration, Nanos,
 };
 use t3dd_collections::NameError;
 #[cfg(feature = "module-window")]

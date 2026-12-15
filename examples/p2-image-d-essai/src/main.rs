@@ -40,8 +40,9 @@ use p2_image_d_essai::{
     Extent, GPU, Outcome, TestPatternSettings, size_fits_device, submit_test_pattern,
     test_pattern_in,
 };
-use t3dd_base::NO_MODULES;
-use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, NanoDuration};
+use t3dd_base::{
+    EngineError, HostKind, HostProfile, HostSet, ModuleName, NO_MODULES, NanoDuration,
+};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Grants, Registry, Status};
 use t3dd_engine::settings::foundation::{
     DEFAULT_PREPARE_WARN_MS, EngineSettings, PREPARE_WARN_MS_HIGHEST, PREPARE_WARN_MS_LOWEST,
