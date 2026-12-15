@@ -89,49 +89,46 @@ fn gap_by(rule: &NoiseRule, first: (f64, f64), second: (f64, f64), clock_gap: Op
     }
 }
 
-/// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds: no conversion
-/// that truncates in silence; the one writing of it. A constant function, which `TryFrom` is not
-/// yet (its constant form is unstable in the standard library), so that a constant takes it too.
-#[must_use]
-#[inline]
-pub const fn saturated_u32(count: usize) -> u32 {
-    // Widening cast: exact; compared in the wider width first.
-    if count > u32::MAX as usize {
-        u32::MAX
-    } else {
-        // Checked above: the cast is exact.
-        count as u32
-    }
+/// Writes the saturated narrowing of a whole number to a `u32` for one source width: the one
+/// writing of "compared in the wider width, then converted", `u32::MAX` past what a `u32` holds,
+/// never a conversion that truncates in silence. A constant function, which `TryFrom` is not yet
+/// (its constant form is unstable in the standard library), so that a constant takes it too.
+/// `$from` is at least as wide as `u32` on every target: the bound is compared in it.
+macro_rules! saturated_narrowing {
+    ($(#[$doc:meta])* $name:ident, $from:ty) => {
+        $(#[$doc])*
+        #[must_use]
+        #[inline]
+        pub const fn $name(value: $from) -> u32 {
+            // Widening cast: exact; compared in the wider width first.
+            if value > u32::MAX as $from {
+                u32::MAX
+            } else {
+                // Checked above: the cast is exact.
+                value as u32
+            }
+        }
+    };
 }
 
-/// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as
-/// [`saturated_u32`], for a value held on 64 bits.
-#[must_use]
-#[inline]
-pub const fn saturated_u32_of(value: u64) -> u32 {
-    // Widening cast: exact; compared in the wider width first.
-    if value > u32::MAX as u64 {
-        u32::MAX
-    } else {
-        // Checked above: the cast is exact.
-        value as u32
-    }
-}
-
-/// A very wide value (a count of milliseconds or of microseconds of a duration) as a `u32`,
-/// `u32::MAX` past what a `u32` holds: the same rule as [`saturated_u32`], for a value held on
-/// 128 bits.
-#[must_use]
-#[inline]
-pub const fn saturated_u32_of_u128(value: u128) -> u32 {
-    // Widening cast: exact; compared in the wider width first.
-    if value > u32::MAX as u128 {
-        u32::MAX
-    } else {
-        // Checked above: the cast is exact.
-        value as u32
-    }
-}
+saturated_narrowing!(
+    /// A count (a length, a rank) as a `u32`, `u32::MAX` past what a `u32` holds.
+    saturated_u32,
+    usize
+);
+saturated_narrowing!(
+    /// A wide value as a `u32`, `u32::MAX` past what a `u32` holds: the same rule as
+    /// [`saturated_u32`], for a value held on 64 bits.
+    saturated_u32_of,
+    u64
+);
+saturated_narrowing!(
+    /// A very wide value (a count of milliseconds or of microseconds of a duration) as a `u32`,
+    /// `u32::MAX` past what a `u32` holds: the same rule as [`saturated_u32`], for a value held
+    /// on 128 bits.
+    saturated_u32_of_u128,
+    u128
+);
 
 /// A whole count as a real: exact up to 2⁵³, rounded to the nearest real beyond (a real
 /// holds 53 bits of a number); no conversion that truncates in silence.
