@@ -63,10 +63,10 @@ pub(crate) use take::Seeker;
 #[cfg(test)]
 pub(crate) use take::indivisible_takeable_by;
 pub(crate) use take::{SleeperWork, release_blocking_place, sleeper_work};
-#[cfg(test)]
-pub(crate) use test_waits::until;
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use test_waits::wait_let_go;
+#[cfg(test)]
+pub(crate) use test_waits::{service_asleep, until};
 pub(crate) use throttle::Throttle;
 #[cfg(test)]
 pub(crate) use throttle::{NO_MEASURE, epoch_to_close};

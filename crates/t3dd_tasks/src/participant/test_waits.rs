@@ -51,3 +51,42 @@ pub(crate) fn wait_let_go(hold: Option<&AtomicBool>, stopping: &AtomicBool) {
         std::thread::sleep(TEST_POLL);
     }
 }
+
+/// The workers occupied by `occupant` that stay and are parked: past the last look of their
+/// sleep, which a bit in the mask of the sleepers does not say — the bit is posed before that
+/// look, which may still find work and take it.
+#[cfg(test)]
+pub(crate) fn parked_of(
+    scheduler: &crate::Scheduler,
+    occupant: crate::participant::Occupant,
+) -> u32 {
+    let shared = &scheduler.shared;
+    let parked = shared.slots[..shared.worker_places]
+        .iter()
+        .filter(|slot| {
+            slot.occupant() == occupant
+                && !slot.state.departure_asked()
+                && slot.state.parked.load(Ordering::Acquire)
+        })
+        .count();
+    t3dd_base::saturated_u32(parked)
+}
+
+/// Every worker occupied by `occupant` that stays is parked.
+#[cfg(test)]
+pub(crate) fn staying_parked(
+    scheduler: &crate::Scheduler,
+    occupant: crate::participant::Occupant,
+) -> bool {
+    parked_of(scheduler, occupant) == scheduler.shared.occupants_staying(occupant)
+}
+
+/// Every worker of service of `scheduler` is asleep: its bit posed, and parked.
+#[cfg(test)]
+pub(crate) fn service_asleep(scheduler: &crate::Scheduler) -> bool {
+    let shared = &scheduler.shared;
+    let service = crate::participant::Occupant::ServiceWorker;
+    shared.sleep.sleepers[crate::participant::Family::Service.rank()].count()
+        == shared.occupants_staying(service)
+        && staying_parked(scheduler, service)
+}
