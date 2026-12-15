@@ -645,7 +645,7 @@ fn propagation_costs_are_taken_back_under_two_frame_workers() {
             rig.scheduler.wake_cost().is_some()
         });
         let refused = "the costs of the propagation were refused by a world";
-        let refused_before = journal_lines_after(0, "frame", refused);
+        let refused_before = journal_lines_after(0, t3dd_frame::CHANNEL, refused);
         rig.conductor.set_propagation_costs(PropagationCosts {
             dirty_trees_ns: 1.0,
             levels_ns: 1.0,
@@ -682,7 +682,7 @@ fn propagation_costs_are_taken_back_under_two_frame_workers() {
             }
         }
         assert_eq!(
-            journal_lines_after(0, "frame", refused),
+            journal_lines_after(0, t3dd_frame::CHANNEL, refused),
             refused_before,
             "no world refused its costs"
         );
@@ -739,7 +739,7 @@ fn noted_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 fn a_note_is_written_once_per_series() {
     within(|| {
         let noted = "trial.noted_settings";
-        let said = journal_lines_after(0, "setting", noted);
+        let said = journal_lines_after(0, t3dd_settings::CHANNEL, noted);
         // Less memory: the base its rule gives passes the top, and no line can leave; no answer
         // takes the refusal, so the series that takes the fact leaves a note.
         let sets: [(&'static str, &'static SettingSetDecl); 2] =
@@ -758,7 +758,10 @@ fn a_note_is_written_once_per_series() {
         let start = rig.conductor.time();
         // The lot that closes the series writes its note; the lots after it write none.
         served(&mut rig, &[main, other], start, 0..8);
-        assert_eq!(journal_lines_after(0, "setting", noted), said + 1);
+        assert_eq!(
+            journal_lines_after(0, t3dd_settings::CHANNEL, noted),
+            said + 1
+        );
     });
 }
 

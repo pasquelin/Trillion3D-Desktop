@@ -135,7 +135,7 @@ impl ModuleHost {
             None => self.graphs_of_recipe_refused(generation, Some(recipe), code),
             Some(track) => t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 code = codes::WORLD_GRAPHS_REFUSED,
                 "the graph of steps of the world of the track {} was refused ({}); the values that wait for it, and the common values, keep waiting until a wait of that world, or a common value it reads, moves and builds it again",
                 track.to_raw(),
@@ -342,7 +342,7 @@ fn push_reloaded(service: &mut SettingsService, track: TrackId) -> bool {
 fn say_not_held(track: TrackId, begins: bool) {
     t3dd_journal::journal!(
         warn,
-        "module",
+        crate::CHANNEL,
         code = codes::WORLD_GRAPH_NOT_HELD,
         "a value of the world of the track {} waits for its graph of steps ({}), which the host of the modules does not hold: it keeps waiting",
         track.to_raw(),

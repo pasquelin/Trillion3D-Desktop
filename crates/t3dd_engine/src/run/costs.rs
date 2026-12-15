@@ -228,7 +228,7 @@ impl PropagationMeasure {
             if !self.shared.wait_said.swap(true, Ordering::SeqCst) {
                 t3dd_journal::journal!(
                     info,
-                    "engine",
+                    crate::CHANNEL,
                     "the costs of the propagation are not measured: fewer than two workers of the frame, or no cost of a wake"
                 );
             }
@@ -256,7 +256,7 @@ impl PropagationMeasure {
             }
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the measure of the costs of the propagation was not posted: {}",
                 refused.to_string()
             );
@@ -318,7 +318,7 @@ fn measure_body(shared: &MeasureShared) {
         }
         Err(refused) => t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the costs of the propagation were not measured: {}",
             refused.to_string()
         ),

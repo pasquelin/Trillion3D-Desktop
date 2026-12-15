@@ -28,6 +28,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize
 use std::sync::{Arc, Mutex, OnceLock};
 
 use arc_swap::ArcSwapOption;
+use t3dd_base::{pair_of_word, word_of_pair};
 use t3dd_gpu::{
     BufferUsage, EXTENT_AXES, GpuError, MemoryKind, NativeSlot, TextureFormat, TextureUsage,
 };
@@ -171,19 +172,6 @@ impl ObjectCell {
 /// below it.
 const NO_RANK: u32 = u32::MAX;
 
-/// The word of the free stack: a tag against reuse in its high half, the rank of its top in its
-/// low half.
-fn stack_word(tag: u32, rank: u32) -> u64 {
-    (u64::from(tag) << u32::BITS) | u64::from(rank)
-}
-
-/// The tag and the rank of a word of the free stack.
-fn stack_halves(word: u64) -> (u32, u32) {
-    let tag = t3dd_base::saturated_u32_of(word >> u32::BITS);
-    let rank = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(NO_RANK);
-    (tag, rank)
-}
-
 /// How a rank finds its chunk and its place in it without a division on the path of an image:
 /// `rank / cells` is `⌊rank × ⌈2^64 / cells⌉ / 2^64⌋` for every rank of 32 bits and every count of
 /// cells from 1 to 2^32 inclusive (Lemire, Kaser and Kurz, « Faster remainder by direct
@@ -274,7 +262,7 @@ impl ObjectTable {
                 .map(|_| OnceLock::new())
                 .collect(),
             chunks_taken: AtomicUsize::new(0),
-            free: AtomicU64::new(stack_word(0, NO_RANK)),
+            free: AtomicU64::new(word_of_pair([0, NO_RANK])),
         };
         // The first chunk, its first rank given back to the stack: the table opens with every
         // cell of its first chunk free.
@@ -306,7 +294,7 @@ impl ObjectTable {
         let taking = self
             .chunks_taken
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
-                let stack_empty = stack_halves(self.free.load(Ordering::Relaxed)).1 == NO_RANK;
+                let stack_empty = pair_of_word(self.free.load(Ordering::Relaxed))[1] == NO_RANK;
                 (taken < count && stack_empty).then_some(taken + 1)
             });
         let index = match taking {
@@ -354,14 +342,14 @@ impl ObjectTable {
     pub(crate) fn reserve(&self) -> Option<u32> {
         let mut top = self.free.load(Ordering::Acquire);
         loop {
-            let (tag, rank) = stack_halves(top);
+            let [tag, rank] = pair_of_word(top);
             if rank == NO_RANK {
                 match self.make_chunk() {
                     Making::Made(first) => return Some(first),
                     Making::StackRefilled => top = self.free.load(Ordering::Acquire),
                     Making::NoneLeft => {
                         top = self.free.load(Ordering::Acquire);
-                        if stack_halves(top).1 == NO_RANK {
+                        if pair_of_word(top)[1] == NO_RANK {
                             return None;
                         }
                     }
@@ -373,7 +361,7 @@ impl ObjectTable {
                 .map_or(NO_RANK, |cell| cell.next_free.load(Ordering::Relaxed));
             match self.free.compare_exchange_weak(
                 top,
-                stack_word(tag.wrapping_add(1), next),
+                word_of_pair([tag.wrapping_add(1), next]),
                 Ordering::Acquire,
                 Ordering::Acquire,
             ) {
@@ -402,11 +390,11 @@ impl ObjectTable {
         };
         let mut top = self.free.load(Ordering::Relaxed);
         loop {
-            let (tag, below) = stack_halves(top);
+            let [tag, below] = pair_of_word(top);
             tail.next_free.store(below, Ordering::Relaxed);
             match self.free.compare_exchange_weak(
                 top,
-                stack_word(tag.wrapping_add(1), head),
+                word_of_pair([tag.wrapping_add(1), head]),
                 Ordering::Release,
                 Ordering::Relaxed,
             ) {

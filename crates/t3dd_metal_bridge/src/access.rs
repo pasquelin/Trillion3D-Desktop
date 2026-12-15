@@ -58,6 +58,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{zeroed_atomics_u32, zeroed_atomics_u64};
+use t3dd_base::{high_half, low_half, word_of_halves};
 use t3dd_collections::RankStock;
 
 pub use t3dd_gpu_words::{AccessMask, QueueRole, StageMask};
@@ -209,21 +210,6 @@ const OWNER: usize = 3;
 /// stages read (low half) and, on the line of the queue of the writer, the stages the writer's own
 /// pass read (high half).
 const READERS: usize = 4;
-
-/// The low half of `word`.
-const fn low_half(word: u64) -> u32 {
-    word as u32
-}
-
-/// The high half of `word`.
-const fn high_half(word: u64) -> u32 {
-    (word >> u32::BITS) as u32
-}
-
-/// The word whose low half is `low` and high half `high`.
-const fn halves(low: u32, high: u32) -> u64 {
-    (high as u64) << u32::BITS | low as u64
-}
 
 /// Fixed (format): a writer is known.
 const HAS_WRITER: u64 = 1;
@@ -457,15 +443,15 @@ impl AccessTable {
             self.pass_word(record, PASS_OWNER)
                 .store(owner, Ordering::Relaxed);
             writes.store(0, Ordering::Relaxed);
-            reads.store(halves(0, touched), Ordering::Relaxed);
+            reads.store(word_of_halves(0, touched), Ordering::Relaxed);
             record
         };
         let (stages, accesses) = (access.stages.0, access.access.0);
         // The holder of the token alone writes them: a read and a write, no exchange.
         let (word, added) = if access.write {
-            (writes, halves(stages, accesses))
+            (writes, word_of_halves(stages, accesses))
         } else {
-            (reads, halves(stages, 0))
+            (reads, word_of_halves(stages, 0))
         };
         word.store(word.load(Ordering::Relaxed) | added, Ordering::Relaxed);
         head
@@ -550,7 +536,7 @@ impl AccessTable {
             self.word(record, reader_word(queue))
                 .store(value, Ordering::Relaxed);
             self.word(record, reader_word(queue) + 1)
-                .store(halves(stages, writer_reads), Ordering::Relaxed);
+                .store(word_of_halves(stages, writer_reads), Ordering::Relaxed);
         };
         match only_reader {
             Some(queue) => write_reader(queue),
@@ -558,8 +544,10 @@ impl AccessTable {
                 if let Some(writer) = state.writer {
                     self.word(record, WRITER_VALUE)
                         .store(writer.value, Ordering::Relaxed);
-                    self.word(record, WRITER_BITS)
-                        .store(halves(writer.stages, writer.access), Ordering::Relaxed);
+                    self.word(record, WRITER_BITS).store(
+                        word_of_halves(writer.stages, writer.access),
+                        Ordering::Relaxed,
+                    );
                 }
                 (0..QueueRole::COUNT).for_each(&mut write_reader);
                 self.word(record, OWNER).store(owner, Ordering::Relaxed);

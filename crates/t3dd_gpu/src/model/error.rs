@@ -494,7 +494,8 @@ impl GpuError {
             Self::ProcessorMemoryRefused { what, bytes } => write!(
                 f,
                 "the system refused {bytes} bytes of processor memory for {what}; its \
-                 error is in the journal, channel gpu"
+                 error is in the journal, channel {channel}",
+                channel = crate::module::GPU_CHANNEL
             ),
             Self::SettingOutOfRange {
                 key,

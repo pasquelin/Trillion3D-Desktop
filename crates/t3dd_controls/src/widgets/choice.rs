@@ -95,6 +95,38 @@ impl Choice {
     }
 }
 
+impl Choice {
+    /// Takes `event` as [`Self::event_under`] does, for answers in a row that the keys walk round:
+    /// `next` and `back` move to the next answer, going round from the last to the first (and
+    /// back), Home and End to the first and the last. Gives [`Intent::Chosen`] for a new answer.
+    pub(crate) fn event_walking(
+        &mut self,
+        event: Event<'_>,
+        (count, under): (usize, impl Fn((f32, f32)) -> Option<usize>),
+        chosen: usize,
+        (next, back): (Key, Key),
+    ) -> Intent {
+        let Event::Key(key, _) = event else {
+            return self.event_under(event, (count, under), chosen, (next, back));
+        };
+        if count == 0 {
+            return Intent::None;
+        }
+        // The answer chosen taken into the row, so that a step from it stays in the row.
+        let at = chosen.min(count - 1);
+        let target = match key {
+            Key::Home => Some(0),
+            Key::End => Some(count - 1),
+            _ if key == next => Some((at + 1) % count),
+            _ if key == back => Some((at + count - 1) % count),
+            _ => None,
+        };
+        target
+            .filter(|at| *at != chosen)
+            .map_or(Intent::None, Intent::Chosen)
+    }
+}
+
 /// An answer: a glyph, a word, or both.
 pub type Answer<'a> = (Option<Icon>, &'a str);
 
@@ -271,6 +303,28 @@ mod tests {
             choice.event(gone, (1, place), 0, keys);
             assert_eq!(choice.hover(), None, "{gone:?}");
         }
+    }
+
+    /// The fault: a row walked by the keys stopping at its end; Home and End missing.
+    #[test]
+    fn a_row_walked_by_the_keys_goes_round() {
+        let nowhere = |_| None;
+        let mut choice = Choice::default();
+        let mut key = |key, chosen| {
+            choice.event_walking(
+                Event::Key(key, NONE),
+                (4, nowhere),
+                chosen,
+                (Key::Right, Key::Left),
+            )
+        };
+        assert_eq!(key(Key::Right, 0), Intent::Chosen(1));
+        assert_eq!(key(Key::Right, 3), Intent::Chosen(0), "round from the end");
+        assert_eq!(key(Key::Left, 0), Intent::Chosen(3), "round from the start");
+        assert_eq!(key(Key::Home, 3), Intent::Chosen(0));
+        assert_eq!(key(Key::End, 0), Intent::Chosen(3));
+        assert_eq!(key(Key::Home, 0), Intent::None, "already there");
+        assert_eq!(key(Key::Up, 0), Intent::None, "not a key of the row");
     }
 
     #[test]

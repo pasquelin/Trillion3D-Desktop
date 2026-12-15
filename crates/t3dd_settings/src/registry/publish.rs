@@ -277,7 +277,7 @@ impl PublishedCopies {
             let mut said = |at: crate::source::FilePosition, message: &str| {
                 t3dd_journal::journal!(
                     warn,
-                    "setting",
+                    crate::CHANNEL,
                     "{}: {}:{}:{}: {}",
                     refused.code.as_str(),
                     &**path,

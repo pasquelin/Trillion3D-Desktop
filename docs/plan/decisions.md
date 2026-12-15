@@ -21,7 +21,7 @@ Les décisions numérotées sont rangées par époque dans `docs/plan/decisions/
 | [02-a-la-porte-des-designs-de-p1-202.md](decisions/02-a-la-porte-des-designs-de-p1-202.md) | 47 | DEC-107 à DEC-147, 41 décisions | À la porte des designs de P1 (2026-11-17) |
 | [03-regle-d-or-et-revue-de-recherche.md](decisions/03-regle-d-or-et-revue-de-recherche.md) | 77 | DEC-148 à DEC-218, 71 décisions | Règle d'or et revue de recherche (2026-11-18) |
 | [04-le-2026-11-19-au-2026-11-30-p1-p.md](decisions/04-le-2026-11-19-au-2026-11-30-p1-p.md) | 71 | DEC-219 à DEC-283, 65 décisions | Le 2026-11-19 au 2026-11-30 : P1, premiers lots |
-| [05-decembre-2026.md](decisions/05-decembre-2026.md) | 43 | DEC-284 à DEC-320, 37 décisions | Décembre 2026 |
+| [05-decembre-2026.md](decisions/05-decembre-2026.md) | 44 | DEC-284 à DEC-321, 38 décisions | Décembre 2026 |
 
 ## Décisions de préparation
 

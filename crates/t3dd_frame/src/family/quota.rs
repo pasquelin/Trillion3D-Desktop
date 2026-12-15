@@ -413,7 +413,7 @@ impl FamilySteps {
             None => {}
             Some(None) => t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "the passes of the family {} could not be read from the copy of its setting: the passes before stay",
                 state.family.name.as_str()
             ),
@@ -426,7 +426,7 @@ impl FamilySteps {
                 }
                 _ => t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the passes of the family {}, {}, are out of the 1 to {} the step was compiled for: the passes before stay",
                     state.family.name.as_str(),
                     value,
@@ -446,7 +446,7 @@ impl FamilySteps {
         if !FAMILY_BUDGET_PERMILLE.contains(&budget) {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 "the budget of the family {}, {} thousandths of a step, is out of its range: the budget before stays",
                 state.family.name.as_str(),
                 budget

@@ -69,7 +69,7 @@ use crate::system::{AdapterChoice, GpuSystem};
 pub const MODULE_NAME: ModuleName = ModuleName("gpu");
 /// Fixed (format): the journal channel of the module: another name than `MODULE_NAME`, a channel
 /// of the journal, that happens to be the same word; one may change without the other.
-pub(crate) const GPU_CHANNEL: &str = "gpu";
+pub const GPU_CHANNEL: &str = "gpu";
 
 // The settings, under this module, name it as the provider of its facts without seeing this
 // declaration: the two names held equal (docs/design/reglages.md, amendment 61).

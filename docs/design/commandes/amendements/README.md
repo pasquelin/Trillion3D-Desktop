@@ -132,3 +132,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [101.md](101.md) | 13 | Amendement 101, « Un sujet nommé par le chemin de sa constante (note jumelle) » — Validé par la session des doublons le 2026-12-14, pendant l'absence … |
 | [102.md](102.md) | 15 | Amendement 102, « Le dossier du moteur chez l'utilisateur et les statuts de sortie du terminal, écrits une fois plus bas » — Validé par la session … |
 | [103.md](103.md) | 14 | Amendement 103, « Le nom de l'outil écrit une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du mainteneur (DEC-090, … |
+| [104.md](104.md) | 12 | Amendement 104, « Le canal du journal des commandes nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |

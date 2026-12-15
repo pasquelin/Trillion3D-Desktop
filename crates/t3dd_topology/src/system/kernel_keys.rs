@@ -42,7 +42,7 @@ fn read_level(rank: u64) -> Option<LevelDescription> {
         .unwrap_or(1)
         .max(1);
     let label = kernel_text(&level_key(rank, "name")).map_or_else(
-        || LevelLabel::ranked(u8::try_from(rank).unwrap_or(u8::MAX)),
+        || LevelLabel::ranked(t3dd_base::saturated_u8_of(rank)),
         |name| LevelLabel::from_system_name(&name),
     );
     let units_per_l2 = at("cpusperl2")

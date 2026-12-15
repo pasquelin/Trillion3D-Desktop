@@ -79,7 +79,7 @@ pub(crate) fn unexpected_refusal(walked: Result<(), EcsError>) {
     if let Err(error) = walked {
         t3dd_journal::journal!(
             error,
-            "scene",
+            crate::CHANNEL,
             "scene.internal_fault: a walk of the references of a value of a document was refused ({}); the references past it were left as they were",
             t3dd_base::HasErrorCode::code(&error).as_str()
         );

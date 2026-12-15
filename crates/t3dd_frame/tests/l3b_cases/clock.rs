@@ -1298,7 +1298,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
             (limits(&rig, track), backlog(&mut rig), slots(&rig));
         assert!(limits_before.is_some_and(|limits| limits.max_backlog_ticks != wanted));
         let refusal = "its world refused the facts of its step";
-        let said = journal_lines_after(0, "frame", refusal);
+        let said = journal_lines_after(0, t3dd_frame::CHANNEL, refusal);
         // The lot of service of the main track reads the steps tolerated late that wait for
         // the reload; the lot of service of the track that takes it finds its world inside a
         // step at node S6.
@@ -1311,7 +1311,10 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
         assert_eq!(limits(&rig, track), limits_before);
         assert_eq!(backlog(&mut rig), backlog_before);
         assert_eq!(slots(&rig), slots_before);
-        assert_eq!(journal_lines_after(0, "frame", refusal), said + 1);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, refusal),
+            said + 1
+        );
         // The next lot of service takes it.
         open.store(false, Ordering::Release);
         rig.ask_service(track);

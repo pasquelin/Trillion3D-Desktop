@@ -81,3 +81,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [057-2.md](057-2.md) | 20 | suite : 1 / Ce qui est retenu, et pourquoi la proposition change. (a) Ce qui manquait (amendement 56 point 1) : un paramètre ne connaît pas les blocs que … |
 | [057-3.md](057-3.md) | 9 | suite : 16 / État de l'art (DEC-313), vérifié sur internet le 2026-12-14 et revérifié après chaque conformité (journal de changements par type de composant, … |
 | [058.md](058.md) | 33 | Amendement 58, « Ce que l'écriture de frame-canaux-modules a précisé » — validé par l'agent qui conduit le 2026-12-14 (DEC-233), après quatre tours … |
+| [059.md](059.md) | 11 | Amendement 59, « Le canal du journal de la boucle des images nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence … |

@@ -101,8 +101,7 @@ impl RuleId {
     /// its halves. The same on every machine and in every build.
     pub const fn of_name(name: &str) -> Self {
         let hash = Fnv::start().bytes(name.as_bytes()).value();
-        // The halves folded: the high one shifted down, the low one cut on purpose.
-        Self(((hash >> 32) as u32) ^ (hash as u32))
+        Self(t3dd_base::high_half(hash) ^ t3dd_base::low_half(hash))
     }
 }
 

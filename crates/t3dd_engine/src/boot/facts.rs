@@ -200,9 +200,9 @@ pub fn given_topology(
     let described: Vec<LevelDescription> = levels
         .iter()
         .map(|level| LevelDescription {
-            cores: u16::try_from(level.available).unwrap_or(u16::MAX),
-            cores_max: u16::try_from(level.max).unwrap_or(u16::MAX),
-            cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
+            cores: t3dd_base::saturated_u16_of_u32(level.available),
+            cores_max: t3dd_base::saturated_u16_of_u32(level.max),
+            cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
             l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
             l2_bytes: level.l2_bytes,
             ..LevelDescription::cores(level.name.as_str(), u16::MAX)

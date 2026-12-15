@@ -49,7 +49,7 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
             .iter()
             .find(|(_, k, _)| *k == kind)
             .map_or(0, |(rank, ..)| *rank);
-        u8::try_from(rank).unwrap_or(u8::MAX)
+        t3dd_base::saturated_u8(rank)
     };
     let units: Vec<UnitDescription> = info
         .lps
@@ -72,7 +72,7 @@ pub(crate) fn describe(info: &CpuInfo, line_bytes: u32, page_bytes: u32) -> Topo
         let unit_count = cores.len();
         cores.sort_unstable();
         cores.dedup();
-        let core_count = u16::try_from(cores.len()).unwrap_or(u16::MAX);
+        let core_count = t3dd_base::saturated_u16(cores.len());
         let threads = u8::try_from(unit_count.div_ceil(cores.len().max(1)))
             .unwrap_or(1)
             .max(1);

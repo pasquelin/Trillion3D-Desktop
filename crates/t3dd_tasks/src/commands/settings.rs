@@ -59,14 +59,14 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     let described = levels
         .iter()
         .map(|level| {
-            let max = u16::try_from(level.max).unwrap_or(u16::MAX);
+            let max = t3dd_base::saturated_u16_of_u32(level.max);
             LevelDescription {
                 label: LevelLabel::from_system_name(level.name.as_str()),
                 capacity: None,
-                cores: u16::try_from(level.units_in_use()).unwrap_or(u16::MAX),
+                cores: t3dd_base::saturated_u16_of_u32(level.units_in_use()),
                 cores_max: max,
                 threads_per_core: 1,
-                cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
+                cores_per_l2: t3dd_base::saturated_u16_of_u32(level.cores_per_l2),
                 l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
             }

@@ -607,7 +607,7 @@ impl Side {
             let mut keyed = Keyed {
                 group: group_of(table.kind, merge_conflict),
                 sub: u8::from(is_child(table.kind)),
-                prefix: u8::try_from(prefix_of(table.kind)).unwrap_or(u8::MAX),
+                prefix: t3dd_base::saturated_u8(prefix_of(table.kind)),
                 names: [Span32::EMPTY; NAME_PARTS],
                 owner: NONE,
                 occurrence: 0,

@@ -423,8 +423,7 @@ impl SurfaceTable {
         counters: &SurfaceCounters,
     ) {
         self.write(id.rank, |record| {
-            let word =
-                (u64::from(output.generation().get()) << u32::BITS) | u64::from(output.index());
+            let word = t3dd_base::word_of_halves(output.index(), output.generation().get());
             record.output.store(word, Ordering::Relaxed);
             record.frame.store(frame.0, Ordering::Relaxed);
             for (word, value) in record.counters.iter().zip(counter_words(counters)) {
@@ -536,15 +535,8 @@ fn snapshot_of(rank: u32, record: &SurfaceRecord) -> Option<SurfaceSnapshot> {
         mode: PresentMode::from_byte(byte(&record.mode))?,
         acquire_bound,
         // A generation is never zero: a word of zero, none yet.
-        output: u32::try_from(output >> u32::BITS)
-            .ok()
-            .and_then(NonZeroU32::new)
-            .map(|generation| {
-                RawHandle::new(
-                    u32::try_from(output & u64::from(u32::MAX)).unwrap_or(0),
-                    generation,
-                )
-            }),
+        output: NonZeroU32::new(t3dd_base::high_half(output))
+            .map(|generation| RawHandle::new(t3dd_base::low_half(output), generation)),
         frame: FrameIndex(record.frame.load(Ordering::Relaxed)),
         counters: counters_of(words),
     })

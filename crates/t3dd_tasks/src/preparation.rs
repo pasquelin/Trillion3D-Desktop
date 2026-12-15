@@ -1416,7 +1416,7 @@ mod tests {
         // at `idle` may not run for a long while on a loaded machine (amendment 63), and the test
         // would wait for it. The policies outside the classes (`SCHED_IDLE`) are posed for real.
         shared.class_test.refuse_above.store(
-            u8::try_from(ThreadClass::ALL.len()).unwrap_or(u8::MAX),
+            t3dd_base::saturated_u8(ThreadClass::ALL.len()),
             Ordering::Release,
         );
         let window = scheduler.open_preparation_window(WindowKind::InPlay);

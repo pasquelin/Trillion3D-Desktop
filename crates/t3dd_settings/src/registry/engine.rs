@@ -1689,7 +1689,7 @@ impl SettingsRegistry {
                 .iter()
                 .position(|held| *held == selector)
                 .unwrap_or(order.len());
-            u16::try_from(at).unwrap_or(u16::MAX)
+            t3dd_base::saturated_u16(at)
         };
         let rank = match position {
             // The last platform of the order of the project is the strongest.
@@ -3714,7 +3714,7 @@ impl SettingsRegistry {
                 let name = self.name(key);
                 t3dd_journal::journal!(
                     error,
-                    "setting",
+                    crate::CHANNEL,
                     "the rule of {} gave a value out of its bounds",
                     name
                 );
@@ -4132,7 +4132,7 @@ impl SettingsRegistry {
             if delta.len() > capacity {
                 t3dd_journal::journal!(
                     info,
-                    "setting",
+                    crate::CHANNEL,
                     t3dd_base::joined_text!(
                         "a version held {} fields for one target, past ",
                         crate::RegistrySettings::DELTA_CAPACITY_NAME

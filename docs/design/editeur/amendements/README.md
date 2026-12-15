@@ -30,4 +30,6 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [020.md](020.md) | 116 | Amendement 20 — la page « Développement » dans la file, les fils du transport, ce que l'éditeur lie pour elle (2026-12-13) |
 | [021.md](021.md) | 29 | Amendement 21 — le pas 4b : l'auto-essai hors du livré, ce que --open garde, les fichiers qu'il touche (2026-12-13) |
 | [022.md](022.md) | 12 | Amendement 22, « Les tables des panneaux, des zones, des fenêtres et des langues, écrites une fois » (2026-12-13 ; écrit par l'implémenteur de … |
+| [023.md](023.md) | 31 | Amendement 23 — le calibreur, temps 0, 1 et 2 : ce que le lot a fixé, et ce qui attend (2026-12-14) |
+| [024.md](024.md) | 28 | Amendement 24 — deux composants pour le calibreur : la tête d'un volet choisi, et les segments (2026-12-14) |
 | [025.md](025.md) | 12 | Amendement 25 (2026-12-14 ; Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète … |

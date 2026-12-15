@@ -76,9 +76,7 @@ fn state_from(state: u64, error: impl FnOnce() -> Option<GpuError>) -> PipelineS
 
 /// The generation in `word`.
 fn generation_of(word: u64) -> u32 {
-    u32::try_from(word & u64::from(u32::MAX))
-        .unwrap_or(u32::MAX)
-        .wrapping_add(1)
+    t3dd_base::low_half(word).wrapping_add(1)
 }
 
 /// What the commands and the graph of rendering read of a pipeline, written at its request and at
@@ -256,8 +254,8 @@ impl PipelineTable {
         // Acquire: written before the word said it ready (release), read after it.
         let packed = self.natives[widen(raw.index())].load(Ordering::Acquire);
         Some(NativeSlot::new(
-            u32::try_from(packed & u64::from(u32::MAX)).unwrap_or(0),
-            u32::try_from(packed >> u32::BITS).unwrap_or(0),
+            t3dd_base::low_half(packed),
+            t3dd_base::high_half(packed),
             self.device.load(Ordering::Relaxed),
         ))
     }
@@ -343,7 +341,7 @@ impl PipelineTable {
                 // Relaxed: published by the release of the word below.
                 self.device.store(native.device(), Ordering::Relaxed);
                 self.natives[slot].store(
-                    u64::from(native.generation()) << u32::BITS | u64::from(native.rank()),
+                    t3dd_base::word_of_halves(native.rank(), native.generation()),
                     Ordering::Release,
                 );
                 self.words[slot].store(word_of(generation, READY), Ordering::Release);

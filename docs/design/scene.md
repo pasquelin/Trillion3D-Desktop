@@ -626,6 +626,9 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 |---|---|---|
 | [amendements/README.md](scene/amendements/README.md) | 1-27 | 352 |
 
+Renvoi : le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est
+décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements/102.md](core/amendements/102.md)).
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

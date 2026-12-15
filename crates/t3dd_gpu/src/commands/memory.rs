@@ -255,7 +255,7 @@ impl GpuDevice {
             return None;
         }
         let first = usize::try_from(cursor >> CURSOR_SORT_SHIFT).unwrap_or(usize::MAX);
-        let mut index = u32::try_from(cursor & u64::from(u32::MAX)).unwrap_or(0);
+        let mut index = t3dd_base::low_half(cursor);
         for walked in ResourceSort::ALL.into_iter().skip(first) {
             if sort.is_some_and(|sort| sort != walked) {
                 index = 0;
@@ -531,7 +531,7 @@ impl MemoryGroup {
             Self::Account(account, _) => u64::from(account.raw()),
             Self::Heap(heap, _) => {
                 let raw = heap.raw();
-                u64::from(raw.index()) << u32::BITS | u64::from(raw.generation().get())
+                t3dd_base::word_of_halves(raw.generation().get(), raw.index())
             }
         }
     }

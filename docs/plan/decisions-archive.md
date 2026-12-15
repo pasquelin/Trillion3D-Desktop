@@ -38,4 +38,4 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [10-lignes-de-tableau-dec-234.md](decisions-archive/10-lignes-de-tableau-dec-234.md) | 31 | lignes de tableau : DEC-234 … DEC-259 |
 | [11-lignes-de-tableau-dec-260.md](decisions-archive/11-lignes-de-tableau-dec-260.md) | 29 | lignes de tableau : DEC-260 … DEC-283 |
 | [12-lignes-de-tableau-dec-284.md](decisions-archive/12-lignes-de-tableau-dec-284.md) | 34 | lignes de tableau : DEC-284 … DEC-311 |
-| [13-dec-319-le-second-questionnaire-du-2.md](decisions-archive/13-dec-319-le-second-questionnaire-du-2.md) | 109 | DEC-319 — le second questionnaire du 2026-12-14 (2026-12-14) … DEC-318 — le matin du 2026-12-14 (2026-12-14) |
+| [13-dec-319-le-second-questionnaire-du-2.md](decisions-archive/13-dec-319-le-second-questionnaire-du-2.md) | 114 | DEC-319 — le second questionnaire du 2026-12-14 (2026-12-14) … DEC-321 — les vrais fichiers dans l'éditeur, avancés (2026-12-15) |

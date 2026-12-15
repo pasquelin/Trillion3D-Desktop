@@ -131,3 +131,6 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [098.md](098.md) | 10 | Amendement 98, « Des mots simples à zéro : zeroed_u64 à côté des atomiques à zéro » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), après … |
 | [099.md](099.md) | 18 | Amendement 99, « Les conversions écrites à la main : une seule écriture par sens, au socle ; la table d'un choix en mot de 64 bits ; la tête d'une … |
 | [100.md](100.md) | 23 | Amendement 100, « Annuler un travail de fond seulement s'il est au repos ; lire son ticket » — validé par l'agent qui conduit le 2026-12-15 … |
+| [101.md](101.md) | 18 | Amendement 101, « Les deux moitiés d'un mot de 64 bits, écrites une fois au socle » — Validé par la session des doublons le 2026-12-15, pendant … |
+| [102.md](102.md) | 16 | Amendement 102, « Le canal du journal de la façade et celui de l'hôte des modules nommés une fois » — Validé par la session des doublons le … |
+| [103.md](103.md) | 11 | Amendement 103, « Les saturations vers 16 et 8 bits, écrites une fois au socle » — Validé par la session des doublons le 2026-12-15, pendant … |

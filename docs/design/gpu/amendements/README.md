@@ -121,3 +121,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [068.md](068.md) | 27 | Amendement 68, « Les mots du GPU écrits une fois : la crate t3dd_gpu_words, sous la couche et sous le pont de Metal » — Validé par la session des … |
 | [069.md](069.md) | 27 | Amendement 69, « Ce que le lot gpu-L6 a trouvé en codant les pipelines natifs : la pose des créations par le module, la preuve d'un paquet, le … |
 | [070.md](070.md) | 22 | Amendement 70, « Les ensembles de ressources déclarées demandés à zéro, et l'essai du coût d'ouverture mesuré par tour » — validé par l'agent qui … |
+| [071.md](071.md) | 12 | Amendement 71, « Le canal du journal du module `gpu` cité par sa constante hors de sa crate » — Validé par la session des doublons le 2026-12-15, … |

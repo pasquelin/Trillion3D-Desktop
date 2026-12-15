@@ -102,7 +102,7 @@ impl CallStream {
         if self.cut_lines == 1 {
             t3dd_journal::journal!(
                 warn,
-                "command",
+                t3dd_command::codes::CHANNEL,
                 "a line of the error stream of a provider was longer than {} bytes: it is not passed as an event, its start is kept in the end of its errors",
                 line_bytes
             );
