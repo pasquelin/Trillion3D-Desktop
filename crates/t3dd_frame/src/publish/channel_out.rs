@@ -716,7 +716,7 @@ fn say_idle(host: Option<&ChannelHost>, system: (&'static str, u32)) -> bool {
     }
     t3dd_journal::journal!(
         info,
-        "frame",
+        crate::CHANNEL,
         code = super::codes::CHANNEL_OUT_IDLE,
         "a system writes a channel in a graph without the publication of its world or without the board of the outputs (StepTemplate::with_channels): it rests, and never runs"
     );

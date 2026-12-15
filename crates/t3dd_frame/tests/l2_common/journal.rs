@@ -18,7 +18,7 @@ pub fn journal_lines_after(after: u64, channel: &str, text: &str) -> usize {
 /// Whether the channel `frame` of the journal holds `text` in a record numbered past `after`,
 /// as `journal_lines_after` finds it.
 pub fn journal_holds_after(after: u64, text: &str) -> bool {
-    journal_lines_after(after, "frame", text) > 0
+    journal_lines_after(after, t3dd_frame::CHANNEL, text) > 0
 }
 
 /// Whether the channel `frame` of the journal holds `text`, as `journal_holds_after` finds it.

@@ -283,7 +283,7 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     let (word, name) = source.word_and_name();
     t3dd_journal::journal!(
         error,
-        "engine",
+        crate::CHANNEL,
         "a panic stops the engine in order, from the {}: {}, place {}, origin {}",
         name,
         words[0],

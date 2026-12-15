@@ -1201,7 +1201,7 @@ impl OutputActivity {
         if !said {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 code = codes::ACTIVITY_HOLDERS_FULL,
                 "every place of activity of the output stage {} is taken ({}); the module {} draws by its requests",
                 self.stage,

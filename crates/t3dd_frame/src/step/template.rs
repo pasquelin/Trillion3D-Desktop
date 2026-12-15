@@ -571,7 +571,7 @@ fn passes_of(
         _ if foundation => {
             t3dd_journal::journal!(
                 info,
-                "frame",
+                crate::CHANNEL,
                 "frame.passes_without_settings: the system `{}`, which every world brings, is compiled in one pass: the graph of the step is compiled without `{}` among the settings of the build",
                 decl.name,
                 setting

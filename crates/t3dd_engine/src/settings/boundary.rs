@@ -59,7 +59,7 @@ pub fn read_boundary(
             Err(_) => {
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     t3dd_base::joined_text!(
                         CommandPlaySettings::LATE_POLICY_NAME,
                         " is not a choice of its own: the main track keeps its declared default"

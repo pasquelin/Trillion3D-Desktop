@@ -1001,7 +1001,7 @@ pub(crate) fn say_channel_losses(board: &OutputBoard) {
     board.channels().say_losses(&mut |channel, lost| {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "the writers of the channel {} (rank {}, module {}) lost {} values for want of room: the next step is a complete publication, in cases grown by what they missed",
             channel.name.as_str(),
             channel.rank,

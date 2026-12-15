@@ -245,7 +245,7 @@ impl Drop for ConductorOnRefusal {
         if let Err(refused) = conductor.close(&self.scheduler, &mut NoServices) {
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the conductor of a refused start did not give back all it held: {}",
                 refused.to_string()
             );

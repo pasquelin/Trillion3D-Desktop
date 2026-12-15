@@ -839,7 +839,7 @@ impl SettingsService {
         {
             t3dd_journal::journal!(
                 warn,
-                "setting",
+                crate::CHANNEL,
                 "the settings of the player are not kept: this system gives no folder of \
                  configuration"
             );
@@ -847,7 +847,7 @@ impl SettingsService {
         }
         t3dd_journal::journal!(
             warn,
-            "setting",
+            crate::CHANNEL,
             "the files of the player are not written, and not tried again until they change: \
              the place of the files of the player is not published"
         );

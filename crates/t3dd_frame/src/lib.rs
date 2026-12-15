@@ -41,3 +41,8 @@ pub mod test_support;
 pub mod track;
 
 pub use settings::{FAMILY_KEYS, SETTING_SETS};
+
+/// Fixed (format): the channel of the journal of the frame loop, which its crate writes and the
+/// facade lists with its owner: another name than `step::FRAME_MODULE`, a channel of the journal,
+/// that happens to be the same word; one may change without the other.
+pub const CHANNEL: &str = "frame";

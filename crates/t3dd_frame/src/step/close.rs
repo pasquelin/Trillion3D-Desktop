@@ -111,7 +111,7 @@ fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     if matches!(outcome, RunOutcome::Ended { .. }) {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "a lot of steps ended inside the open step {}: the step is left, and the track pauses",
             lot.plan.first.0
         );

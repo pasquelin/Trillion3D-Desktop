@@ -630,7 +630,7 @@ pub(crate) fn say_cases_short(cases: NonZeroU32, places: u32) -> bool {
     if short {
         t3dd_journal::journal!(
             info,
-            "frame",
+            crate::CHANNEL,
             code = super::codes::PUBLISH_CASES_SHORT,
             "the publication of a graph of steps holds {} cases for {} places of participants: it runs in {} parts at most",
             cases.get(),
@@ -1170,7 +1170,7 @@ impl Publication {
         ) else {
             t3dd_journal::journal!(
                 info,
-                "frame",
+                crate::CHANNEL,
                 code = super::codes::PUBLISH_ABSENT,
                 "a world without the placement or the display sets publishes nothing: its graph of steps holds no publication"
             );
@@ -1179,7 +1179,7 @@ impl Publication {
         let (query, complete) = make(types).inspect_err(|error| {
             t3dd_journal::journal!(
                 error,
-                "frame",
+                crate::CHANNEL,
                 "the publication of a world could not be made: its query was refused ({})",
                 error.code().as_str()
             );
