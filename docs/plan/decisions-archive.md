@@ -534,5 +534,9 @@ Le mainteneur : « fais moi un questionnaire si tu att des reponse de ma part »
 3. `shaders-et-pipelines.md` : « Je délègue » — l'agent qui conduit le valide lui-même après trois relectures de conformité, chaque choix consigné, comme `renderer.md` (DEC-317).
 4. `--open` et `--snapshot` de l'éditeur (`editeur.md` amendement 21) : « Oui, utiles à tous » — elles restent dans l'éditeur livré.
 
+## DEC-321 — les vrais fichiers dans l'éditeur, avancés (2026-12-15)
 
+Question du mainteneur : « coté editor la parti gestion de fichiers, save ..... on en est ou en gros on va pouvoir commencer quand a pouvoir travailler avec l'app ? meme si le moteur avance en parallele ? ». Constat : l'éditeur n'ouvre ni n'enregistre aucun fichier (documents d'exemple, `sample_data`) ; le moteur enregistre et recharge une scène (`scene-L7`, `save_reload_gives_same_world`) ; le pas 11 d'`editeur.md` (document de scène) venait après les pas 3 à 10, le pas 10 attendant le rendu (P3). Questionnaire du 2026-12-15, réponse : « Avancer les fichiers maintenant (Recommandé) ».
+
+Effet : la partie « document de scène » du pas 11 (ouvrir un projet du disque, lister et ouvrir ses scènes, éditer, enregistrer avec l'état modifié, recharger) passe devant les pas 3 à 10, sur la vue provisoire ; elle part comme lot de l'éditeur dès la grille fusionnée (un seul agent sur l'éditeur). La sélection par la carte, les manipulateurs et l'inspecteur tiré de la réflexion gardent leur place au pas 11. Le lot suit la spec `editeur.md` (19.9 le document de scène, 20.5) et le design `editeur.md` ; un amendement dit ce qu'il avance, sans retirer de promesse (DEC-264).
 

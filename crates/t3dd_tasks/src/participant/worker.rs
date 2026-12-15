@@ -624,7 +624,7 @@ fn waited_class_refused(shared: &Shared, place: usize, application: u64) {
     }
     t3dd_journal::journal!(
         warn,
-        "task",
+        crate::CHANNEL,
         "the waited worker {} read back a class not above that of the workers of service: it leaves, and the work a person waits for goes to the workers of service",
         place
     );
@@ -1063,7 +1063,7 @@ impl Frontier {
             match (taken_up, source) {
                 (true, _) => t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     "the worker {} ({}) caught a panic of the application and goes on: {}",
                     place,
                     role,
@@ -1071,7 +1071,7 @@ impl Frontier {
                 ),
                 (false, crate::diagnostics::PanicSource::Application) => t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     t3dd_base::joined_text!(
                         "the worker {} ({}) caught a panic of the application, not taken up under `",
                         crate::TaskPanicSettings::ON_SYSTEM_NAME,
@@ -1083,7 +1083,7 @@ impl Frontier {
                 ),
                 (false, crate::diagnostics::PanicSource::Engine) => t3dd_journal::journal!(
                     error,
-                    "task",
+                    crate::CHANNEL,
                     "the worker {} ({}) caught a panic of the engine, or of a site no guard covers: not taken up, it gives its place back and leaves: {}",
                     place,
                     role,
@@ -1740,7 +1740,7 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
             .update(thread_place, |record| record.slack_refused = true);
         t3dd_journal::journal!(
             warn,
-            "task",
+            crate::CHANNEL,
             "the timer slack of {} us asked for a worker of service was refused: it keeps the system's",
             micros
         );
@@ -3030,7 +3030,7 @@ pub(super) mod tests {
             t3dd_journal::test_support::settle();
             t3dd_journal::test_support::count_after(
                 after,
-                Some("task"),
+                Some(crate::CHANNEL),
                 "did not wait longer for its workers of service",
             )
             .0
@@ -3059,7 +3059,7 @@ pub(super) mod tests {
     /// written before is in the history.
     fn said_after(after: u64, text: &str) -> usize {
         t3dd_journal::test_support::settle();
-        t3dd_journal::test_support::count_after(after, Some("task"), text).0
+        t3dd_journal::test_support::count_after(after, Some(crate::CHANNEL), text).0
     }
 
     /// What a start says as it stops waiting for its one waited worker, bounded by `bound`: only
@@ -5398,7 +5398,7 @@ mod waited_tests {
         let line = "1 waited worker(s) more wait for an application of task.* from a thread at the class standard or above";
         let said = || {
             t3dd_journal::test_support::settle();
-            t3dd_journal::test_support::count_after(after, Some("task"), line).0
+            t3dd_journal::test_support::count_after(after, Some(crate::CHANNEL), line).0
         };
         assert!(until(|| said() > 0), "the growth left waiting was not said");
         // Once: no other test of the crate applies from a thread under `standard` raised to it.

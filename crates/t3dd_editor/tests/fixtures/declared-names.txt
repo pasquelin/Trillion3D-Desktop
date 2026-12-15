@@ -196,6 +196,7 @@ setting controls.look.panel_head_rule_height
 setting controls.look.panel_head_rule_margin
 setting controls.look.panel_search
 setting controls.look.panel_search_least
+setting controls.look.panel_title_least_share
 setting controls.look.parting_length
 setting controls.look.parting_space
 setting controls.look.picker_hues
@@ -233,6 +234,7 @@ setting controls.look.scroll_thumb_least
 setting controls.look.scroll_thumb_width
 setting controls.look.search_inset
 setting controls.look.section_foot
+setting controls.look.segment_inset
 setting controls.look.setting_control_most
 setting controls.look.setting_field
 setting controls.look.setting_padding
@@ -375,6 +377,8 @@ setting ecs.spatial.level_pass_margin
 setting ecs.spatial.page_merge_fill
 setting ecs.spatial.shear_tolerance
 setting ecs.spatial.spare_pages
+setting editor.calibrator.list_column_share
+setting editor.calibrator.said_bytes
 setting editor.camera.travel_most_m
 setting editor.chart.about_window_height
 setting editor.chart.about_window_least_height

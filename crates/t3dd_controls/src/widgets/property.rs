@@ -478,6 +478,15 @@ pub struct ActionLine {
 }
 
 impl ActionLine {
+    /// A line whose host notes its button as the piece it plays ([`Self::button_at`]) and says
+    /// whether the pointer is over it, and whether it cannot be played now (greyed, its host
+    /// saying why in its bubble).
+    pub fn lit(over: bool, disabled: bool) -> Self {
+        let mut button = ButtonState::hovering(over && !disabled);
+        button.set_disabled(disabled);
+        Self { button }
+    }
+
     /// The words and the button of the line at `row` saying `line`: the room of its words (from
     /// the top of the row, as high as they run), the button at its end (empty at the end of the
     /// row when it has none). For laying only: it measures the words, wrapped; drawing, events and

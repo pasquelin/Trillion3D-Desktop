@@ -442,7 +442,7 @@ impl SchedulerControl {
         if wanted > have && refused_meanwhile {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "{} waited worker(s) more wait for the next application of task.*: a waited worker refused the classes of this one",
                 wanted - have
             );
@@ -467,7 +467,7 @@ impl SchedulerControl {
         if waits && !shared.waited_growth_said.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "{} waited worker(s) more wait for an application of task.* from a thread at the class {} or above: this one ran under it",
                 wanted - have,
                 tunables.waited_class().name()
@@ -492,7 +492,7 @@ impl SchedulerControl {
             if let Err((started, error)) = self.grow_waited(wanted - have) {
                 t3dd_journal::journal!(
                     info,
-                    "task",
+                    crate::CHANNEL,
                     "a waited worker was not made ({}): the work a person waits for goes to the workers of service",
                     t3dd_base::HasErrorCode::code(&error).as_str()
                 );
@@ -1278,7 +1278,7 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     }
     t3dd_journal::journal!(
         warn,
-        "task",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within ",
             crate::TaskServiceSettings::START_WAIT_MS_NAME,
@@ -1306,7 +1306,7 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     }
     t3dd_journal::journal!(
         warn,
-        "task",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within ",
             crate::TaskServiceSettings::START_WAIT_MS_NAME,
@@ -1752,7 +1752,7 @@ impl Scheduler {
         if (!calibrating || may_wait) && shared.sleep.wake_cost().0 == 0 {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the wake is not calibrated (a start that may not wait, no thread to calibrate on, a calibration that measured nothing, or a configuration made by hand with no round trip): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
             );
         }
@@ -1770,7 +1770,7 @@ impl Scheduler {
         if refused {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning and the loop of the probe are calibrated and the ratio of the levels measured later, at rest"
             );
         }
@@ -2335,7 +2335,7 @@ impl Scheduler {
         if first && refused {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the scheduler stops from one of its threads or from a task: it waits for no worker, {} still in place",
                 report.workers_left
             );

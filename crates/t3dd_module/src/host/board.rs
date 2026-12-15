@@ -1076,7 +1076,7 @@ impl ModuleBoard {
         if self.recipe_back.push(recipe).is_err() {
             t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 "a recipe of graphs given back found no place: the host made only {}",
                 RECIPES_MADE.get()
             );
@@ -1967,7 +1967,7 @@ impl ModuleBoard {
         let epoch = self.loading.open_next(kind, now).map_err(already_open)?;
         t3dd_journal::journal!(
             info,
-            "module",
+            crate::CHANNEL,
             "the window of loading {} opens: {}",
             epoch,
             reason

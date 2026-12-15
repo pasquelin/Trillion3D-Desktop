@@ -51,6 +51,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [amendements-002-042.md](commandes/amendements-002-042.md) | 612 | amendements 2-42 |
 | [amendements-043-086.md](commandes/amendements-043-086.md) | 640 | amendements 43-52, 55-67, 69, 71-76, 78-86 |
 | [amendements-087-103.md](commandes/amendements-087-103.md) | 613 | amendements 87-103 |
+| [amendements-104-104.md](commandes/amendements-104-104.md) | 12 | amendements 104-104 |
 
 ## 1. Objectifs et non-objectifs
 
@@ -562,6 +563,7 @@ Les amendements sont rangés par tranches (texte intact) :
 | [amendements-002-042.md](commandes/amendements-002-042.md) | 2-42 | 612 |
 | [amendements-043-086.md](commandes/amendements-043-086.md) | 43-52, 55-67, 69, 71-76, 78-86 | 640 |
 | [amendements-087-103.md](commandes/amendements-087-103.md) | 87-103 | 613 |
+| [amendements-104-104.md](commandes/amendements-104-104.md) | 104-104 | 12 |
 
 ## 16. Validation
 

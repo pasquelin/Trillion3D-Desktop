@@ -123,7 +123,7 @@ impl SteppedJob for FillJob {
             Err(error) => {
                 t3dd_journal::journal!(
                     error,
-                    "scene",
+                    crate::CHANNEL,
                     "{}: the filling of a projection for the track {} failed",
                     error.code(),
                     self.track

@@ -62,3 +62,8 @@ pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_i
 #[cfg(unix)]
 pub use signals::stop_signals_listened;
 pub use stop::StopReport;
+
+/// Fixed (format): the channel of the journal of the facade, which it writes and lists with its
+/// owner: another name than `settings::FACADE_MODULE`, a channel of the journal, that happens to
+/// be the same word; one may change without the other.
+pub const CHANNEL: &str = "engine";

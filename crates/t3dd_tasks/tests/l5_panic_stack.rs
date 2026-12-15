@@ -58,7 +58,7 @@ fn panic_nobody_reports() {
 /// Every message of the channel `task` written so far, once the journal drained them.
 fn journal() -> Vec<String> {
     settle();
-    t3dd_journal::test_support::messages_after(0, Some("task")).0
+    t3dd_journal::test_support::messages_after(0, Some(t3dd_tasks::CHANNEL)).0
 }
 
 /// The lines of the stacks of `NODE` in the journal.

@@ -1108,7 +1108,7 @@ impl Registry {
                 // A cut past the newest record of its own ring: a defect, said.
                 t3dd_journal::journal!(
                     error,
-                    "command",
+                    crate::codes::CHANNEL,
                     "the start of the invocation {} names a record its ring never wrote: a defect of the engine; the export leaves it aside",
                     start.invocation(source.id()).to_string()
                 );

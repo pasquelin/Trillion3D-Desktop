@@ -155,7 +155,7 @@ fn set_up_the_process() -> ProcessSignals {
         if ignored_at_launch(signal) {
             t3dd_journal::journal!(
                 info,
-                "engine",
+                crate::CHANNEL,
                 "{} is ignored by the launcher of the program: the engine listens to it, and leaves it ignored once it stops",
                 name(signal)
             );
@@ -167,7 +167,7 @@ fn set_up_the_process() -> ProcessSignals {
         if ignored_at_launch(signal) {
             t3dd_journal::journal!(
                 info,
-                "engine",
+                crate::CHANNEL,
                 "{} is ignored by the launcher of the program: it stays ignored",
                 name(signal)
             );
@@ -187,7 +187,7 @@ fn set_up_the_process() -> ProcessSignals {
                 }
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     "the default of {} is not given back once the host stops: {}",
                     name(signal),
                     refused.to_string()
@@ -211,7 +211,7 @@ fn ignored_at_launch(signal: i32) -> bool {
     t3dd_unix_signal_disposition::is_ignored(signal).unwrap_or_else(|refused| {
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the disposition of {} is not read, the engine listens to it: {}",
             name(signal),
             refused.to_string()

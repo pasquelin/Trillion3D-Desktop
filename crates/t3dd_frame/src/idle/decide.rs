@@ -193,7 +193,7 @@ impl SleepRule {
             self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     FrameIdleSettings::VERIFY_NAME,
                     ": the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step"
@@ -232,7 +232,7 @@ impl SleepRule {
                 if !self.refusal_said.swap(true, Ordering::Relaxed) {
                     t3dd_journal::journal!(
                         warn,
-                        "frame",
+                        crate::CHANNEL,
                         "the closing node could not read frame.idle.* in the copy of its world ({}): the switches read before stay, read again at the next step",
                         t3dd_base::HasErrorCode::code(&error).as_str()
                     );

@@ -38,6 +38,7 @@ pub(crate) const SETTING_SETS: &[(&SettingSetDecl, &TypeDesc)] = &[
     (ChartLightValues::DECL, ChartLightValues::TYPE_DESC),
     (ChartCompactValues::DECL, ChartCompactValues::TYPE_DESC),
     (EngineHostSettings::DECL, EngineHostSettings::TYPE_DESC),
+    (CalibratorSettings::DECL, CalibratorSettings::TYPE_DESC),
     (
         SettingsWindowSettings::DECL,
         SettingsWindowSettings::TYPE_DESC,
@@ -376,6 +377,34 @@ pub(crate) struct ProjectSettings {
               scope = user, sources = "user, session", writer = player,
               takes_effect = reload(host, reason = "the files of the project are read at the opening"))]
     pub(crate) path: String,
+}
+
+/// The calibrator of the test scenes (`editor.calibrator.*`, docs/design/editeur.md, amendments
+/// 23 and 24).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "editor.calibrator_settings",
+    version = 1,
+    default,
+    editor(title = "Calibrator of the test scenes", category = "debug")
+)]
+#[settings(domain = "editor.calibrator", group = none)]
+pub(crate) struct CalibratorSettings {
+    /// The share of the width of the list of the test scenes each column but the name takes (its
+    /// family, what it waits for): the name takes what they leave.
+    #[reflect(range(0.05..=0.45), unit = "ratio", editor(title = "Share of a column of the list", category = "debug"))]
+    #[setting(default = 0.25, machine = none,
+              origin = "reasoning: a quarter each for the family and what it waits for, the half they leave to the name, the longest words",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) list_column_share: f64,
+
+    /// The most bytes of the end of what the program of a test image said that its pane shows when
+    /// it fails: only that end of its file is read.
+    #[reflect(range(64..=65_536), unit = "count(bytes)", editor(title = "Words of a program that failed", category = "debug"))]
+    #[setting(default = 600, machine = none,
+              origin = "reasoning: a few lines of an error, the last ones, which say why; enough for a pane, never a whole journal",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) said_bytes: u32,
 }
 
 /// The host of the engine the editor opens (`editor.engine_host.*`, docs/design/editeur-reglages.md,

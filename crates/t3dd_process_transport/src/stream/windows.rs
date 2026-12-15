@@ -171,7 +171,7 @@ impl ReaderKeeper {
             self.left_said = true;
             t3dd_journal::journal!(
                 warn,
-                "command",
+                t3dd_command::codes::CHANNEL,
                 "{}: the next calls of the provider are refused until it ends",
                 LEFT_REASON
             );

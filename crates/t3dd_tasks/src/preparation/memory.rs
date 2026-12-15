@@ -269,7 +269,7 @@ pub(super) fn burst_begins(shared: &Shared) {
         Ok(timer) => *held = Some(timer),
         Err(refused) => t3dd_journal::journal!(
             warn,
-            "task",
+            crate::CHANNEL,
             "the samples of memory of the window of preparation were not armed: {}",
             refused.to_string()
         ),

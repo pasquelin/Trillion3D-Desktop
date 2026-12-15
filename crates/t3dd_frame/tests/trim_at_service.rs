@@ -253,7 +253,7 @@ fn trim_nodes_plan_nothing_without_trim() {
         // without the trim walks no store, and the world keeps its room.
         empty_chunks(&mut rig, track);
         rig.home_lot(track).world.set_trim_requested(true);
-        let said = journal_lines_after(0, "frame", STORES_GAVE);
+        let said = journal_lines_after(0, t3dd_frame::CHANNEL, STORES_GAVE);
         let lots = l2_common::service_lots(&rig, track);
         serve_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 1);
@@ -263,7 +263,10 @@ fn trim_nodes_plan_nothing_without_trim() {
             "the graph holds the nodes of the stores"
         );
         assert!(batches.iter().all(|ran| *ran == 0), "{batches:?}");
-        assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said);
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, STORES_GAVE),
+            said
+        );
         assert_eq!(rig.home_lot(track).world.take_trimmed_by_nodes(), 0);
         assert!(
             stores_given_back(&mut rig, track) > 0,
@@ -272,14 +275,17 @@ fn trim_nodes_plan_nothing_without_trim() {
         // A lot with the trim: the nodes of the stores gave the chunks back, the world nothing
         // left.
         empty_chunks(&mut rig, track);
-        let nothing = journal_lines_after(0, "frame", STORES_GAVE_NOTHING);
+        let nothing = journal_lines_after(0, t3dd_frame::CHANNEL, STORES_GAVE_NOTHING);
         trim_once(&mut rig, track, start);
         assert_eq!(l2_common::service_lots(&rig, track), lots + 2);
         let batches = store_batches(&rig, track);
         assert!(batches.iter().any(|ran| *ran > 0), "{batches:?}");
-        assert_eq!(journal_lines_after(0, "frame", STORES_GAVE), said + 1);
         assert_eq!(
-            journal_lines_after(0, "frame", STORES_GAVE_NOTHING),
+            journal_lines_after(0, t3dd_frame::CHANNEL, STORES_GAVE),
+            said + 1
+        );
+        assert_eq!(
+            journal_lines_after(0, t3dd_frame::CHANNEL, STORES_GAVE_NOTHING),
             nothing,
             "the nodes of the stores gave something back"
         );

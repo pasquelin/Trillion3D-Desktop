@@ -456,7 +456,7 @@ fn said_ignored_once() {
     SAID.call_once(|| {
         t3dd_journal::journal!(
             warn,
-            "command",
+            t3dd_command::codes::CHANNEL,
             code = LAUNCHER_IGNORES_SIGCHLD_CODE,
             "the system may reap each program launched before its end is read: such a launch that ends by itself ends not launched, and a grandchild it left behind is not stopped"
         );
@@ -470,7 +470,7 @@ fn said_alone_once(why: &io::Error) {
         let why = why.to_string();
         t3dd_journal::journal!(
             warn,
-            "command",
+            t3dd_command::codes::CHANNEL,
             "the one-shot launches wait for each end by a thread of its own: {}",
             why
         );

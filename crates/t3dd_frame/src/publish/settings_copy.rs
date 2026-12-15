@@ -241,7 +241,7 @@ impl SettingsExtraction {
 fn say_refused(refused: CopyRefused) {
     t3dd_journal::journal!(
         warn,
-        "frame",
+        crate::CHANNEL,
         "the copy of the set of settings {} for the render refused its field {}",
         refused.set,
         refused.field

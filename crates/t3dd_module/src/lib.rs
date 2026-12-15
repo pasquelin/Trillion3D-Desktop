@@ -99,3 +99,8 @@ pub use t3dd_tasks::JobTraits;
 
 // The shapes of the foundation the generated list of a game names through this crate.
 pub use t3dd_base::{FINGERPRINT_PART_BYTES, InitialState, LoadFingerprint};
+
+/// Fixed (format): the channel of the journal of the host of the modules, which its crate writes
+/// and the facade lists with its owner: a channel of the journal, another name than the owner of
+/// the nodes of the modules, that happens to be the same word; one may change without the other.
+pub const CHANNEL: &str = "module";
