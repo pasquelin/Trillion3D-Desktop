@@ -44,7 +44,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p1-13-ecarts-risques-questions-ouvertes.md](reglages/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 232 | 13. Écarts, risques, questions ouvertes … Risques |
 | [13-01-p2-reponses-aux-attendu-de-reglages-md.md](reglages/13-01-p2-reponses-aux-attendu-de-reglages-md.md) | 380 | Réponses aux « Attendu de reglages.md » des autres designs … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](reglages/14-01-14-decoupage-en-lots.md) | 82 | 14. Découpage en lots |
-| [amendements/README.md](reglages/amendements/README.md) | 1204 | amendements 2-40, 42-51, 52-65 : un fichier par amendement, une ligne chacun dans cet index (70 fichiers) |
+| [amendements/README.md](reglages/amendements/README.md) | 1205 | amendements 2-40, 42-51, 52-66 : un fichier par amendement, une ligne chacun dans cet index (71 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -512,7 +512,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](reglages/amendements/README.md) | 2-40, 42-51, 52-65 | 1204 |
+| [amendements/README.md](reglages/amendements/README.md) | 2-40, 42-51, 52-66 | 1205 |
 
 ## 16. Validation
 

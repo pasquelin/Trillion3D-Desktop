@@ -373,3 +373,13 @@ fn low_of_half(view: &FactView<'_>) -> SettingValue {
             .unwrap_or_default(),
     )
 }
+
+/// The frees a measure of the allocations counted: the `count_total` allocations it made, less
+/// the `count_current` it still holds (a count past what `i64` holds saturates). The one writing
+/// of the frees the tests of the settings prove absent (reglages.md amendment 66).
+#[must_use]
+pub fn frees_counted(count_total: u64, count_current: i64) -> i64 {
+    i64::try_from(count_total)
+        .unwrap_or(i64::MAX)
+        .saturating_sub(count_current)
+}

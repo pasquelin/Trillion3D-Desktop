@@ -10,6 +10,8 @@ use t3dd_settings::{
     Source, SourceSnapshot, VersionOut, WriteRequest, WriteStatus, codes, prepare_source,
 };
 
+use t3dd_settings::test_support::frees_counted;
+
 use crate::{builder, dry_runs, file, freeze, key, prepared, run, set, value, write, write_in};
 use t3dd_base::test_support::name_key;
 
@@ -839,7 +841,7 @@ fn former_values_leave_to_be_freed_off_the_frame() {
         let counted = allocation_counter::measure(|| {
             version = registry.apply_batch(&mut batch, &mut out);
         });
-        let freed = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+        let freed = frees_counted(counted.count_total, counted.count_current);
         if step >= 4 {
             assert_eq!(freed, 0, "batch {step}: the settings task frees nothing");
         }

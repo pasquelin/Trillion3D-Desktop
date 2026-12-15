@@ -12,7 +12,7 @@ use t3dd_base::test_support::name_key;
 use t3dd_base::{ColorSpace, HostKind, HostProfile, ModuleName, NameKey, Rate, TrackId};
 use t3dd_math::Vec3;
 use t3dd_reflect::{Reflect, Reflected};
-use t3dd_settings::test_support::{atlas_edge_rule, memory_facts};
+use t3dd_settings::test_support::{atlas_edge_rule, frees_counted, memory_facts};
 use t3dd_settings::{
     BoundTexts, DeclaredKey, DefaultContext, DefaultRule, FactSet, FieldIndex, GroupName,
     KeyedSetting, Lookup, MachineRule, OnlyIn, Scope, SettingList, SettingSetValue, SettingType,
@@ -496,7 +496,7 @@ fn derived_set_applies_a_value_without_allocation() {
             set.write_keyed(FieldIndex(9), 1, &key),
         ];
     });
-    let frees = i64::try_from(counted.count_total).unwrap_or(i64::MAX) - counted.count_current;
+    let frees = frees_counted(counted.count_total, counted.count_current);
     assert_eq!(results, [Ok(()); 4]);
     assert_eq!((counted.count_total, frees), (0, 0), "allocations, frees");
     assert_eq!((set.cascades, set.label.as_str()), (6, "lit"));

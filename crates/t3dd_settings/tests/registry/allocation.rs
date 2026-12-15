@@ -17,7 +17,7 @@ use t3dd_settings::{
 use crate::sets::{FRAME_SET, LEVEL_SET, SHADOW_SET, THROTTLE_SET};
 use crate::{builder, entry, file, file_origin, freeze, key, names, position, under};
 use t3dd_base::test_support::name_key;
-use t3dd_settings::test_support::{ChainSettings, interned, session_write};
+use t3dd_settings::test_support::{ChainSettings, frees_counted, interned, session_write};
 
 /// A stride an authority imposes on a world, under a cap: a set with a check that the value
 /// imposed passes each round.
@@ -567,8 +567,7 @@ fn a_dry_run_of_a_text_copies_only_what_it_resolves_and_frees_nothing_in_the_tas
             other => panic!("one dry run: {other:?}"),
         };
         out.free_released();
-        // What is freed: the allocations made, less those still held.
-        let freed = i128::from(task.count_total) - i128::from(task.count_current);
+        let freed = frees_counted(task.count_total, task.count_current);
         (task.count_total, freed, refused)
     };
     // The first rounds make the buffers; the later ones reuse them.
@@ -644,7 +643,7 @@ fn a_rule_of_another_kind_frees_nothing_in_the_task() {
         });
         out.free_released();
         if round > 2 {
-            let freed = i128::from(task.count_total) - i128::from(task.count_current);
+            let freed = frees_counted(task.count_total, task.count_current);
             assert_eq!(freed, 0, "round {round}: nothing freed in the task");
         }
     }
