@@ -319,9 +319,9 @@ struct FloorSample {
 /// A line of the floor laid along a row: its place across its way in metres, the share of a pixel
 /// it covers, and how it looks at the two edges of its piece.
 #[derive(Debug, Clone, Copy)]
-struct FloorLine<'c> {
+struct FloorLine {
     at: f32,
-    cover: &'c Cover,
+    cover: Cover,
     looks: [Look; SPAN_ENDS],
 }
 
@@ -577,11 +577,43 @@ impl FloorGrid {
         }
     }
 
+    /// The row of pixels `row` and its columns within `columns` where the floor is seen; none past
+    /// the rows of the floor.
+    fn seen_row(&self, row: i64, columns: (i64, i64)) -> Option<(FloorRow, (i64, i64))> {
+        if !(self.rows.0..self.rows.1).contains(&row) {
+            return None;
+        }
+        let line = self.row(row as f32 + HALF);
+        self.seen(&line, columns).map(|span| (line, span))
+    }
+
+    /// Walks the columns `first` to the one before `end` of `row` in pieces of [`FLOOR_PIECE`]
+    /// columns counted from `origin` (a band walks the same pieces as the whole view), each edge
+    /// sampled once: `each` is given the columns of each piece and what the floor shows at its
+    /// two edges.
+    fn pieces(
+        &self,
+        row: &FloorRow,
+        (first, end): (i64, i64),
+        origin: i64,
+        mut each: impl FnMut((i64, i64), [FloorSample; SPAN_ENDS]),
+    ) {
+        let mut from = first;
+        let mut start = self.sample(row, from as f32);
+        while from < end {
+            let past = origin + ((from - origin).div_euclid(FLOOR_PIECE) + 1) * FLOOR_PIECE;
+            let to = past.min(end);
+            let stop = self.sample(row, to as f32);
+            each((from, to), [start, stop]);
+            (from, start) = (to, stop);
+        }
+    }
+
     /// Lays the ground of the columns `first` to the one before `end` of `row` into `pixels`
     /// (those columns): the sky `sky` under the average tint of the faded lines, read at the edges
-    /// of the pieces of [`FLOOR_PIECE`] columns counted from `origin` (as the lines read them),
-    /// and laid [`FLOOR_GROUP`] columns at a time, each at the tint between the edges at its
-    /// middle: no pixel costs more than the sky alone.
+    /// of the pieces the lines read ([`FloorGrid::pieces`]), and laid [`FLOOR_GROUP`] columns at a
+    /// time, each at the tint between the edges at its middle: no pixel costs more than the sky
+    /// alone.
     fn tint_row(
         &self,
         pixels: &mut [Pixel],
@@ -589,12 +621,11 @@ impl FloorGrid {
         origin: i64,
         sky: [f32; RGB_CHANNELS],
     ) {
-        let mut from = first;
-        let mut start = self.tint(&self.sample(row, from as f32));
-        while from < end {
-            let past = origin + ((from - origin).div_euclid(FLOOR_PIECE) + 1) * FLOOR_PIECE;
-            let to = past.min(end);
-            let stop = self.tint(&self.sample(row, to as f32));
+        // The tint at the edge a piece shares with the one before, read once.
+        let mut carried: Option<Tint> = None;
+        self.pieces(row, (first, end), origin, |(from, to), ends| {
+            let start = carried.unwrap_or_else(|| self.tint(&ends[0]));
+            let stop = self.tint(&ends[1]);
             let per_length = 1.0 / (to - from) as f32;
             let mut column = from;
             while column < to {
@@ -612,8 +643,8 @@ impl FloorGrid {
                 }
                 column = next;
             }
-            (from, start) = (to, stop);
-        }
+            carried = Some(stop);
+        });
     }
 
     /// What a pixel at the column `column` of `row` spans across the line at `at` metres of the
@@ -749,11 +780,6 @@ const FINGERPRINT_STRIDE: usize = 5;
 
 /// Fixed (math): the depth of the background: as far as can be (the depth is reversed, nearer is larger).
 pub(crate) const FAR: f32 = 0.0;
-
-/// Sets every depth of `depth` to [`FAR`]: nothing drawn in front.
-pub(crate) fn clear_depth(depth: &mut [f32]) {
-    depth.fill(FAR);
-}
 
 /// Fixed (math): a triangle whose area on the screen is less than this, in square pixels, covers
 /// nothing.
@@ -1383,7 +1409,7 @@ impl FloorPiece<'_> {
         };
         let (spread, per_metre) = grid.spread_on(row, way, (laid.at, self.from as f32 + along));
         // The middles within this of the line, in metres across it, are the ones it covers.
-        let cover = laid.cover;
+        let cover = &laid.cover;
         let reach = spread * cover.reach;
         let count = self.pixels.len() as i64;
         let (first, end) = if change == 0.0 {
@@ -1535,8 +1561,7 @@ impl<'a> Target<'a> {
 
     /// Paints the ground of the rows drawn, the sky of the view; where `floor` is seen, under the
     /// average tint of its faded lines when it leaves it. Their depths are left as they are: at
-    /// [`FAR`], nothing in front, unless something was drawn there since they were cleared
-    /// ([`clear_depth`]).
+    /// [`FAR`], nothing in front, unless something was drawn there since they were cleared.
     pub(crate) fn ground(&mut self, floor: Option<&FloorGrid>) {
         let sky = Sky::of(self.viewport);
         let (within, width) = (self.within, self.within.w as usize);
@@ -1545,30 +1570,26 @@ impl<'a> Target<'a> {
         for row in self.rows.0..self.rows.1 {
             let sky_at = sky.at(row as f32 + HALF);
             let ground = to_pixel(sky_at);
-            // The columns of the row where the floor is seen, if it is tinted.
-            let floor = tinted.and_then(|grid| {
-                let line = grid.row(row as f32 + HALF);
-                let seen = (grid.rows.0..grid.rows.1).contains(&row);
-                seen.then(|| grid.seen(&line, columns))
-                    .flatten()
-                    .map(|span| (grid, line, span))
-            });
-            let (from, to) = floor.map_or((width, width), |(_, _, (first, end))| {
-                ((first - within.x) as usize, (end - within.x) as usize)
-            });
             let at = self.pixel_at.at(within.x, row);
-            if let Some(pixels) = self.pixels.get_mut(at..at + width) {
-                if let Some(part) = pixels.get_mut(..from) {
-                    part.fill(ground);
-                }
-                if let Some(part) = pixels.get_mut(to..) {
-                    part.fill(ground);
-                }
-                if let (Some((grid, line, (first, end))), Some(part)) =
-                    (floor, pixels.get_mut(from..to))
-                {
-                    grid.tint_row(part, (&line, first, end), self.viewport.x, sky_at);
-                }
+            let Some(pixels) = self.pixels.get_mut(at..at + width) else {
+                continue;
+            };
+            // The columns of the row where the floor is seen, if it is tinted.
+            let Some((grid, (line, (first, end)))) =
+                tinted.and_then(|grid| grid.seen_row(row, columns).map(|seen| (grid, seen)))
+            else {
+                pixels.fill(ground);
+                continue;
+            };
+            let (from, to) = ((first - within.x) as usize, (end - within.x) as usize);
+            if let Some(part) = pixels.get_mut(..from) {
+                part.fill(ground);
+            }
+            if let Some(part) = pixels.get_mut(to..) {
+                part.fill(ground);
+            }
+            if let Some(part) = pixels.get_mut(from..to) {
+                grid.tint_row(part, (&line, first, end), self.viewport.x, sky_at);
             }
         }
     }
@@ -1615,21 +1636,14 @@ impl<'a> Target<'a> {
     /// pixels it covers; then the axes. A pixel far from every line costs nothing.
     fn floor(&mut self, grid: &FloorGrid) {
         let columns = (self.within.x, self.within.right());
+        let origin = self.viewport.x;
         for row in self.rows.0.max(grid.rows.0)..self.rows.1.min(grid.rows.1) {
-            let line = grid.row(row as f32 + HALF);
-            let Some((first, end)) = grid.seen(&line, columns) else {
+            let Some((line, span)) = grid.seen_row(row, columns) else {
                 continue;
             };
-            let mut from = first;
-            let mut start = grid.sample(&line, from as f32);
-            while from < end {
-                let past = self.viewport.x
-                    + ((from - self.viewport.x).div_euclid(FLOOR_PIECE) + 1) * FLOOR_PIECE;
-                let to = past.min(end);
-                let stop = grid.sample(&line, to as f32);
-                self.floor_piece(grid, (&line, row), (from, to), [start, stop]);
-                (from, start) = (to, stop);
-            }
+            grid.pieces(&line, span, origin, |piece, ends| {
+                self.floor_piece(grid, (&line, row), piece, ends);
+            });
         }
     }
 
@@ -1693,9 +1707,9 @@ impl<'a> Target<'a> {
                 *look = looks_of(LineKind::Grid { size });
             }
             let step = grid.steps[finest];
-            let cover = &grid.covers[0];
+            let cover = grid.covers[0];
             for (way, (low, high)) in bounds.into_iter().enumerate() {
-                let reach = reach(cover, way);
+                let reach = reach(&cover, way);
                 let (first, last) = (
                     ((low - reach) / step).ceil() as i64,
                     ((high + reach) / step).floor() as i64,
@@ -1727,9 +1741,9 @@ impl<'a> Target<'a> {
         // The axes over the grid: the line across x through the origin, then the one across z;
         // each where it reaches the piece.
         for (way, (_, ink)) in grid.axes.into_iter().enumerate() {
-            let cover = &grid.covers[1];
+            let cover = grid.covers[1];
             let (low, high) = bounds[way];
-            let reach = reach(cover, way);
+            let reach = reach(&cover, way);
             if low - reach > 0.0 || high + reach < 0.0 {
                 continue;
             }
@@ -2035,6 +2049,7 @@ impl Scene {
         };
         let (line, axis) = (width(grid_points()), width(axis_points()));
         let faintest = grid_faintest();
+        let softness = grid_softness();
         let sizes = usize::try_from(grid_sizes())
             .unwrap_or(GRID_SIZES_MOST)
             .clamp(1, GRID_SIZES_MOST);
@@ -2053,7 +2068,7 @@ impl Scene {
                 (floor_far().0 * height) as f32,
                 (floor_far().1 * height) as f32,
             ),
-            covers: [line.0, axis.0].map(|width| Cover::of(width, grid_softness())),
+            covers: [line.0, axis.0].map(|width| Cover::of(width, softness)),
             shares: (grid_ink_share() * line.1, AXIS_INK_SHARE * axis.1),
             fade: (
                 (floor_fade().0 * scale) as f32,
@@ -3107,12 +3122,7 @@ mod tests {
         (x - reach..=x + reach)
             .flat_map(|x| (y - reach..=y + reach).map(move |y| (x, y)))
             .filter_map(|(x, y)| image.pixel(x, y))
-            .any(|pixel| {
-                (0..3)
-                    .map(|k| u32::from(pixel[k].abs_diff(ink[k])))
-                    .sum::<u32>()
-                    <= off
-            })
+            .any(|pixel| ink_of(Some(pixel), Some(ink)) <= off as f32)
     }
 
     /// How far, its three channels summed, a pixel at the middle of an axis of the floor may be

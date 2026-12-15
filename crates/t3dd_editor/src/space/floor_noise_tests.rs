@@ -83,11 +83,9 @@ fn ink(camera: &Camera, view: Rect, scale: f64) -> Vec<Ink> {
         let Some(mut target) = Target::new(&mut image, &mut depth, view) else {
             panic!("the view is within the image");
         };
+        target.ground(floor.then_some(&grid));
         if floor {
-            target.ground(Some(&grid));
             target.floor(&grid);
-        } else {
-            target.ground(None);
         }
         image
     };
@@ -149,12 +147,15 @@ fn reference(camera: &Camera) -> Vec<Ink> {
     filter(&across, (VIEW.w, fine_view.h), false)
 }
 
-/// The band of distance of each row of [`VIEW`] seen by `camera`; none for a row of the sky, or
-/// past where the floor is gone.
-fn bands_of_rows(camera: &Camera) -> Vec<Option<usize>> {
-    let grid = Scene::new(camera, VIEW, None).floor_grid(SCALE, theme::chart().grid_step);
-    let height = f64::from((camera.eye().y - axis_lift()).abs()).max(floor_far_least()) as f32;
-    let (fading, gone) = (floor_far().0 as f32 * height, floor_far().1 as f32 * height);
+/// The floor of [`VIEW`] seen by `camera`.
+fn grid_of(camera: &Camera) -> FloorGrid {
+    Scene::new(camera, VIEW, None).floor_grid(SCALE, theme::chart().grid_step)
+}
+
+/// The band of distance of each row of [`VIEW`] on the floor `grid`; none for a row of the sky,
+/// or past where the floor is gone.
+fn bands_of_rows(grid: &FloorGrid) -> Vec<Option<usize>> {
+    let (fading, gone) = grid.haze;
     (VIEW.y..VIEW.bottom())
         .map(|y| {
             let at = grid
@@ -196,7 +197,7 @@ fn noise_in_space(camera: &Camera) -> [Option<f64>; BANDS] {
         .zip(reference(camera))
         .map(|(a, b)| std::array::from_fn::<_, RGB_CHANNELS, _>(|k| a[k] - b[k]))
         .collect::<Vec<_>>();
-    let bands = bands_of_rows(camera);
+    let bands = bands_of_rows(&grid_of(camera));
     std::array::from_fn(|band| {
         let (mut sum, mut count) = (0.0_f64, 0_u32);
         for (x, y) in measured(&bands, band) {
@@ -219,11 +220,11 @@ fn noise_in_space(camera: &Camera) -> [Option<f64>; BANDS] {
 /// its pixels of the energy of the second difference of each from one position to the next,
 /// summed over the channels; none for a band with no pixel.
 fn flicker(camera: &Camera, band: usize) -> Option<f64> {
-    let bands = bands_of_rows(camera);
+    let grid = grid_of(camera);
+    let bands = bands_of_rows(&grid);
     let nearest = (0..bands.len()).rfind(|row| bands[*row] == Some(band))? as f32 + HALF;
     // How far the point of the floor under the middle of that row slides on the screen for a
     // short trial walk: the walk that slides it by the share of a pixel.
-    let grid = Scene::new(camera, VIEW, None).floor_grid(SCALE, theme::chart().grid_step);
     let under = grid
         .row(nearest + VIEW.y as f32)
         .on_floor((VIEW.x + VIEW.w / 2) as f32 + HALF);
@@ -259,15 +260,24 @@ fn flicker(camera: &Camera, band: usize) -> Option<f64> {
     (count > 0).then(|| sum / (f64::from(count) * (STEPS - 1) as f64))
 }
 
-/// The mean of the measures of each band over the cameras that see it.
-fn means(measures: &[[Option<f64>; BANDS]]) -> [f64; BANDS] {
-    std::array::from_fn(|band| {
-        let seen = measures
+/// Asserts that the mean of the measures of each band over the cameras that see it is no more
+/// than its bound in `most`.
+fn assert_means_within(measures: &[[Option<f64>; BANDS]], most: [f64; BANDS]) {
+    for band in 0..BANDS {
+        let (sum, count) = measures
             .iter()
             .filter_map(|of_camera| of_camera[band])
-            .collect::<Vec<_>>();
-        seen.iter().sum::<f64>() / seen.len().max(1) as f64
-    })
+            .fold((0.0, 0_u32), |(sum, count), measure| {
+                (sum + measure, count + 1)
+            });
+        let mean = sum / f64::from(count.max(1));
+        assert!(
+            mean <= most[band],
+            "{}: {mean} over {} ({measures:?})",
+            BAND_NAMES[band],
+            most[band]
+        );
+    }
 }
 
 #[test]
@@ -277,16 +287,7 @@ fn the_lines_of_the_floor_have_little_noise_in_space_at_every_distance() {
         println!("{name}: noise in space {noise:?}");
         noise
     });
-    let means = means(&measures);
-    for band in 0..BANDS {
-        assert!(
-            means[band] <= SPACE_MOST[band],
-            "{}: {} over {} ({measures:?})",
-            BAND_NAMES[band],
-            means[band],
-            SPACE_MOST[band]
-        );
-    }
+    assert_means_within(&measures, SPACE_MOST);
 }
 
 #[test]
@@ -296,14 +297,5 @@ fn the_lines_of_the_floor_flicker_little_as_the_camera_walks() {
         println!("{name}: flicker {walked:?}");
         walked
     });
-    let means = means(&measures);
-    for band in 0..BANDS {
-        assert!(
-            means[band] <= TIME_MOST[band],
-            "{}: {} over {} ({measures:?})",
-            BAND_NAMES[band],
-            means[band],
-            TIME_MOST[band]
-        );
-    }
+    assert_means_within(&measures, TIME_MOST);
 }

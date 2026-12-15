@@ -17,7 +17,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use crate::space::{Draw, FAR, FloorGrid, Mark, ScreenPoint, Target, clear_depth};
+use crate::space::{Draw, FAR, FloorGrid, Mark, ScreenPoint, Target};
 use crate::theme;
 use crate::ui::Rect;
 use t3dd_controls::canvas::{Canvas, Pixel};
@@ -212,7 +212,7 @@ impl Band {
             self.depth.resize(pixels, FAR);
         }
         if self.depth_written {
-            clear_depth(&mut self.depth);
+            self.depth.fill(FAR);
             self.depth_written = false;
         }
         let rows = split.band(band);
