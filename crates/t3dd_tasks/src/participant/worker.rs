@@ -3601,12 +3601,6 @@ pub(super) mod tests {
     }
 }
 
-/// The waited workers (`ordonnanceur.md` amendment 42 point 13, tests (a) to (j), (m) to (r)):
-/// the steps of the jobs of the commands declared `interactive` run on them, at their class,
-/// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
-/// step is ever left. Every wait is bounded by `test_waits::until`, never by a duration of the
-/// clock.
-
 /// A waited worker counted running a step (`Shared::waited_running`) while it lives: the count
 /// is lowered by its drop, so that a panic taken up at the bound of the worker never leaves it
 /// raised — the helpers of preparation would then take the steps a person waits for at the lowest
@@ -3627,6 +3621,12 @@ impl Drop for WaitedRunning<'_> {
         self.0.fetch_sub(1, Ordering::SeqCst);
     }
 }
+
+/// The waited workers (`ordonnanceur.md` amendment 42 point 13, tests (a) to (j), (m) to (r)):
+/// the steps of the jobs of the commands declared `interactive` run on them, at their class,
+/// within the cap of the blocking tasks and their budget; nobody is woken for nothing, and no
+/// step is ever left. Every wait is bounded by `test_waits::until`, never by a duration of the
+/// clock.
 #[cfg(test)]
 mod waited_tests {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
