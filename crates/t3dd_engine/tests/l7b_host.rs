@@ -29,6 +29,24 @@ use t3dd_module::{
 
 use self::common::{Project, alone};
 use self::service::service_classes_requested;
+use t3dd_command::{COMMAND_LIST, EVENT_READ, SESSION_INFO};
+use t3dd_engine::{
+    EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
+    ErrorListCommand, JournalChannelListCommand, JournalClearCommand, JournalReadCommand,
+    MemoryInfoCommand, MemoryPressureGetCommand, MemoryStatusCommand, MemoryTagListCommand,
+    NameGetCommand, NameStatusCommand, ProfilingStatusCommand,
+};
+use t3dd_frame::commands::FrameStatusCommand;
+use t3dd_module::commands::{
+    ModuleDisableCommand, ModuleEnableCommand, ModuleListCommand, ModuleStatusCommand,
+};
+use t3dd_settings::commands::commands::{
+    FactSimulateCommand, GetCommand, ProjectSetCommand, SetCommand,
+};
+use t3dd_tasks::{
+    TaskStatusCommand, TaskThreadListCommand, TaskTimerListCommand, TaskTopologyGetCommand,
+    TaskTopologyRereadCommand, TaskWorkerListCommand,
+};
 
 /// The registry of a host started on a folder of the project named by the test says that name,
 /// and `session.info`, called through it, says it too.
@@ -38,7 +56,7 @@ fn the_registry_names_the_project_of_the_host() {
     let project = Project::named("the-named-game", None);
     let host = project.launch(&[], &[]);
     assert_eq!(host.commands().project(), "the-named-game");
-    let value = answer(host.commands(), "session.info", "{}")
+    let value = answer(host.commands(), SESSION_INFO, "{}")
         .unwrap_or_else(|| panic!("session.info answers at once"));
     assert_eq!(value["result"]["project"], "the-named-game", "{value}");
 }
@@ -309,18 +327,18 @@ fn answer(registry: &Registry, name: &str, args: &str) -> Option<serde_json::Val
 
 /// The commands of the foundation that answer at once, with their arguments.
 const AT_ONCE: [(&str, &str); 12] = [
-    ("journal.read", r#"{"limit": 4}"#),
-    ("journal.channel.list", "{}"),
-    ("journal.clear", "{}"),
-    ("memory.status", "{}"),
-    ("memory.info", "{}"),
-    ("memory.tag.list", "{}"),
-    ("memory.pressure.get", "{}"),
-    ("error.list", r#"{"domain": "engine"}"#),
-    ("name.status", "{}"),
-    ("name.get", r#"{"texts": ["main"]}"#),
-    ("profiling.status", "{}"),
-    ("engine.info", "{}"),
+    (JournalReadCommand::NAME, r#"{"limit": 4}"#),
+    (JournalChannelListCommand::NAME, "{}"),
+    (JournalClearCommand::NAME, "{}"),
+    (MemoryStatusCommand::NAME, "{}"),
+    (MemoryInfoCommand::NAME, "{}"),
+    (MemoryTagListCommand::NAME, "{}"),
+    (MemoryPressureGetCommand::NAME, "{}"),
+    (ErrorListCommand::NAME, r#"{"domain": "engine"}"#),
+    (NameStatusCommand::NAME, "{}"),
+    (NameGetCommand::NAME, r#"{"texts": ["main"]}"#),
+    (ProfilingStatusCommand::NAME, "{}"),
+    (EngineInfoCommand::NAME, "{}"),
 ];
 
 /// Each command of the foundation that answers at once answers in `registry`, without a
@@ -335,7 +353,7 @@ fn foundation_answers(registry: &Registry, host: &str) {
         );
     }
     // `memory.status` names each fact of the machine by the name the facts declare.
-    let value = answer(registry, "memory.status", "{}")
+    let value = answer(registry, MemoryStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("memory.status answers at once in {host}"));
     let facts = value["result"]["facts"]
         .as_array()
@@ -360,7 +378,7 @@ fn the_foundation_commands_answer_in_every_host() {
     let mut host = project.launch(&[], &[]);
     foundation_answers(host.commands(), "a host without a track");
     // No module runs there: no window of loading.
-    let status = answer(host.commands(), "engine.loading.status", "{}")
+    let status = answer(host.commands(), EngineLoadingStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("engine.loading.status answers at once"));
     assert_eq!(
         status["error"]["code"], "command.unavailable",
@@ -371,7 +389,7 @@ fn the_foundation_commands_answer_in_every_host() {
         "the refusal says what to do: {status}"
     );
     assert!(
-        answer(host.commands(), "engine.stop", "{}").is_none(),
+        answer(host.commands(), EngineStopCommand::NAME, "{}").is_none(),
         "engine.stop waits for the boundary"
     );
     // Returns by the stop asked, or once its patience is spent, which fails.
@@ -391,7 +409,7 @@ fn the_foundation_commands_answer_in_every_host() {
     drop(host);
     let (mut engine, lent, _declared) = watched(&project, &[]);
     foundation_answers(&lent, "a host with a conductor");
-    assert!(answer(&lent, "engine.stop", "{}").is_none());
+    assert!(answer(&lent, EngineStopCommand::NAME, "{}").is_none());
     drop(lent);
     let run = engine
         .run()
@@ -409,7 +427,7 @@ fn engine_info_says_the_role_the_composition_and_the_options() {
     let project = Project::new(None);
     let info = |more: &[&str]| {
         let (engine, lent, _declared) = watched(&project, more);
-        let value = answer(&lent, "engine.info", "{}")
+        let value = answer(&lent, EngineInfoCommand::NAME, "{}")
             .unwrap_or_else(|| panic!("engine.info answers at once"));
         drop(lent);
         drop(engine);
@@ -445,8 +463,8 @@ fn engine_role_needs_what_it_needs() {
     let _alone = alone();
     let project = Project::new(None);
     let (engine, lent, _declared) = watched(&project, &["--set=engine.role=solo"]);
-    let info =
-        answer(&lent, "engine.info", "{}").unwrap_or_else(|| panic!("engine.info answers at once"));
+    let info = answer(&lent, EngineInfoCommand::NAME, "{}")
+        .unwrap_or_else(|| panic!("engine.info answers at once"));
     assert_eq!(info["result"]["role"], "solo", "{info}");
     drop(lent);
     drop(engine);
@@ -537,7 +555,7 @@ static CODED_LIST: [&PresentModule; 1] = [&CODED];
 /// The codes of the table `registry` serves, by `error.list`: each code, its description, its
 /// owner; and the version of the list.
 fn error_list(registry: &Registry) -> (Vec<(String, String, String)>, String) {
-    let value = answer(registry, "error.list", "{}")
+    let value = answer(registry, ErrorListCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("error.list answers at once"));
     let result = &value["result"];
     let codes = result["codes"]
@@ -776,7 +794,10 @@ fn answers_of_a_run(
         }
     }
     assert!(matches!(
-        registry.call(&mut source, CallRequest::json("engine.stop", "{}")),
+        registry.call(
+            &mut source,
+            CallRequest::json(EngineStopCommand::NAME, "{}")
+        ),
         CallTicket::Queued(_)
     ));
     let run = engine
@@ -852,7 +873,7 @@ fn family_budget_default_comes_from_its_module() {
         engine,
         &lent,
         &[(
-            "setting.get",
+            GetCommand::NAME,
             r#"{"names":["frame.family.budgeted_family.budget_permille"]}"#,
         )],
     );
@@ -877,7 +898,7 @@ fn core_settings_take_one_path() {
         engine,
         &lent,
         &[(
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"command.list_limit","value":"2"}"#,
         )],
     );
@@ -888,8 +909,8 @@ fn core_settings_take_one_path() {
         "{}",
         answers[0]
     );
-    let page = answer(&lent, "command.list", "{}")
-        .unwrap_or_else(|| panic!("command.list answers at once"));
+    let page =
+        answer(&lent, COMMAND_LIST, "{}").unwrap_or_else(|| panic!("command.list answers at once"));
     assert_eq!(
         page["result"]["commands"].as_array().map(Vec::len),
         Some(2),
@@ -899,7 +920,7 @@ fn core_settings_take_one_path() {
 
 /// The generations of the modules, as `module.status` says them: wanted, and in force.
 fn generations(registry: &Registry) -> (u64, u64) {
-    let status = answer(registry, "module.status", "{}")
+    let status = answer(registry, ModuleStatusCommand::NAME, "{}")
         .unwrap_or_else(|| panic!("module.status answers at once"));
     let count = |field: &str| {
         count_of(&status["result"][field])
@@ -1019,7 +1040,7 @@ impl Drop for RuledStopOnDrop {
         if !RULED_DONE.swap(true, Ordering::Relaxed) {
             let _stop = self.0.call(
                 &mut interface_person(),
-                CallRequest::json("engine.stop", "{}"),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
             );
         }
     }
@@ -1081,7 +1102,7 @@ impl RunningModule for RuledRunning {
             RULED_DONE.store(true, Ordering::Relaxed);
             let _stop = self.commands.call(
                 &mut interface_person(),
-                CallRequest::json("engine.stop", "{}"),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
             );
         }
     }
@@ -1119,7 +1140,7 @@ fn ecs_rules_reach_every_world() {
     let _written = lent.call(
         &mut interface_person(),
         CallRequest::json(
-            "setting.project.set",
+            ProjectSetCommand::NAME,
             &format!(r#"{{"name":"ecs.apply.batch_budget_fraction","value":"{RULED_FRACTION}"}}"#),
         ),
     );
@@ -1231,8 +1252,12 @@ impl Patience {
 /// for a host that published none). A worker gone or leaving is not counted. Any other answer
 /// fails the test: a wait that could not read the rest would fall back on the clock unseen.
 fn engine_rests(registry: &Registry) -> bool {
-    let list = answer(registry, "task.worker.list", r#"{"family":"service"}"#)
-        .unwrap_or_else(|| panic!("task.worker.list answers at once"));
+    let list = answer(
+        registry,
+        TaskWorkerListCommand::NAME,
+        r#"{"family":"service"}"#,
+    )
+    .unwrap_or_else(|| panic!("task.worker.list answers at once"));
     let Some(workers) = list["result"]["workers"].as_array() else {
         let code = &list["error"]["code"];
         if code == "task.stopping" || code == "command.unavailable" {
@@ -1295,7 +1320,7 @@ fn run_driven<T: Send + 'static>(
             .unwrap_or_else(|_| Err(String::from("the driver failed")));
         let _stop = lent.call(
             &mut interface_person(),
-            CallRequest::json("engine.stop", "{}"),
+            CallRequest::json(EngineStopCommand::NAME, "{}"),
         );
         found
     });
@@ -1330,7 +1355,7 @@ fn main_asleep(status: &serde_json::Value) -> bool {
 
 /// Whether the main track of the engine of `registry` sleeps, as `frame.status` says it.
 fn main_track_asleep(registry: &Registry) -> bool {
-    answer(registry, "frame.status", "{}")
+    answer(registry, FrameStatusCommand::NAME, "{}")
         .is_some_and(|status| status["status"] == "done" && main_asleep(&status))
 }
 
@@ -1460,7 +1485,7 @@ fn switched_off_then_on(
     let (_, first) = generations(registry);
     call_asleep(
         registry,
-        "module.disable",
+        ModuleDisableCommand::NAME,
         &format!(r#"{{"name":"{module}","cascade":false}}"#),
     )?;
     wait_until(registry, "the module is switched off", |registry| {
@@ -1470,7 +1495,7 @@ fn switched_off_then_on(
     let (_, off) = generations(registry);
     call_asleep(
         registry,
-        "module.enable",
+        ModuleEnableCommand::NAME,
         &format!(r#"{{"name":"{module}"}}"#),
     )?;
     wait_until(registry, "the switch on is decided", |registry| {
@@ -1485,8 +1510,8 @@ fn switched_off_then_on(
             "{said}: the last slow preparation began at {} ns and ended at {} ns; {} {}",
             SLOW_BEGAN.load(Ordering::Relaxed),
             SLOW_ENDED.load(Ordering::Relaxed),
-            answer(registry, "module.status", "{}").unwrap_or_default(),
-            answer(registry, "frame.status", "{}").unwrap_or_default()["result"]
+            answer(registry, ModuleStatusCommand::NAME, "{}").unwrap_or_default(),
+            answer(registry, FrameStatusCommand::NAME, "{}").unwrap_or_default()["result"]
         )
     })
 }
@@ -1679,7 +1704,7 @@ fn nothing_written((after, since): (u64, t3dd_base::Nanos), what: &str) -> Resul
 /// The waits the conductor of `registry` ended, and its lots of service that did nothing, as
 /// `frame.status` says them; and whether its main track sleeps. None before its first cycle.
 fn loop_counts(registry: &Registry) -> Option<(u64, u64, bool)> {
-    let status = answer(registry, "frame.status", "{}")?;
+    let status = answer(registry, FrameStatusCommand::NAME, "{}")?;
     if status["status"] != "done" {
         return None;
     }
@@ -1723,7 +1748,7 @@ fn at_rest(registry: &Registry) -> Result<u64, String> {
 
 /// The state of the module `module` as `module.list` says it.
 fn module_state(registry: &Registry, module: &str) -> String {
-    answer(registry, "module.list", "{}")
+    answer(registry, ModuleListCommand::NAME, "{}")
         .and_then(|list| {
             list["result"]["modules"].as_array().and_then(|modules| {
                 modules
@@ -1849,17 +1874,17 @@ fn calls_of(
 ) -> Vec<(&'static str, &'static str, Effect)> {
     vec![
         (
-            "setting.project.set",
+            ProjectSetCommand::NAME,
             r#"{"name":"journal.history_records","value":"2048"}"#,
             Effect::Answer,
         ),
         (
-            "setting.project.set",
+            ProjectSetCommand::NAME,
             r#"{"name":"ecs.apply.batch_budget_fraction","value":"0.25"}"#,
             Effect::Answer,
         ),
-        ("module.disable", off, Effect::Off(module)),
-        ("module.enable", on, Effect::On(module)),
+        (ModuleDisableCommand::NAME, off, Effect::Off(module)),
+        (ModuleEnableCommand::NAME, on, Effect::On(module)),
     ]
 }
 
@@ -2073,7 +2098,7 @@ fn counts_after_a_service(registry: &Registry) -> Result<((u64, u64, bool), u32)
     loop {
         let ticks = TICKS.load(Ordering::Acquire);
         let served_at = TICK_SERVED_AT.load(Ordering::Relaxed);
-        let status = answer(registry, "frame.status", "{}")
+        let status = answer(registry, FrameStatusCommand::NAME, "{}")
             .ok_or_else(|| String::from("frame.status answers"))?;
         let conductor = &status["result"]["conductor"];
         let count = |name: &str| count_of(&conductor[name]);
@@ -2132,13 +2157,13 @@ fn every_clock_of_the_host_reads_one_origin() {
             let _counted = waits_of_a_call(
                 lent,
                 (
-                    "setting.project.set",
+                    ProjectSetCommand::NAME,
                     r#"{"name":"journal.history_records","value":"2048"}"#,
                     Effect::Answer,
                 ),
                 false,
             )?;
-            let status = answer(lent, "frame.status", "{}")
+            let status = answer(lent, FrameStatusCommand::NAME, "{}")
                 .ok_or_else(|| String::from("frame.status waits"))?;
             let after = journal.now();
             let cycle = count_of(&status["result"]["conductor"]["now_ns"])
@@ -2164,7 +2189,7 @@ fn engine_stop_ends_a_host_without_a_track_in_success() {
         let commands = served.commands();
         let asked = commands.call(
             &mut interface_person(),
-            CallRequest::json("engine.stop", "{}"),
+            CallRequest::json(EngineStopCommand::NAME, "{}"),
         );
         // The stop asked, once its lot answered it: the loop takes it at the end of that lot.
         if let CallTicket::Queued(invocation) = asked {
@@ -2189,12 +2214,12 @@ fn a_switch_with_graphs_costs_its_named_waits() {
     let (engine, lent) = started_with(builder(&project, &QUIET), &BUDGETED_LIST);
     let calls = vec![
         (
-            "module.disable",
+            ModuleDisableCommand::NAME,
             r#"{"name":"budgeted","cascade":false}"#,
             Effect::Off("budgeted"),
         ),
         (
-            "module.enable",
+            ModuleEnableCommand::NAME,
             r#"{"name":"budgeted"}"#,
             Effect::On("budgeted"),
         ),
@@ -2291,7 +2316,7 @@ fn a_rest_with_its_sources(registry: &Registry) -> Result<(u64, u64), String> {
         if armed != 1 {
             return Err(format!(
                 "{armed} timers armed at the opening of the rest: only the reading of the pressure is waited: {}",
-                answer(registry, "task.timer.list", "{}").unwrap_or_default()
+                answer(registry, TaskTimerListCommand::NAME, "{}").unwrap_or_default()
             ));
         }
         let (opened, _, _) = ran_counts(registry)?;
@@ -2390,8 +2415,8 @@ fn a_rest_with_its_sources_costs_at_most_two_waits_at_idle() {
 
 /// The timers armed and those fired of the scheduler of `registry`, as `task.status` says them.
 fn timers(registry: &Registry) -> Result<(u64, u64), String> {
-    let status =
-        answer(registry, "task.status", "{}").ok_or_else(|| String::from("task.status waits"))?;
+    let status = answer(registry, TaskStatusCommand::NAME, "{}")
+        .ok_or_else(|| String::from("task.status waits"))?;
     let read = |name: &str| {
         count_of(&status["result"][name])
             .ok_or_else(|| format!("task.status says {name}: {status}"))
@@ -2402,8 +2427,8 @@ fn timers(registry: &Registry) -> Result<(u64, u64), String> {
 /// The work a person waits for that the waited workers of the scheduler of `registry` played,
 /// as `task.status` says it.
 fn waited_tasks_run(registry: &Registry) -> Result<u64, String> {
-    let status =
-        answer(registry, "task.status", "{}").ok_or_else(|| String::from("task.status waits"))?;
+    let status = answer(registry, TaskStatusCommand::NAME, "{}")
+        .ok_or_else(|| String::from("task.status waits"))?;
     count_of(&status["result"]["waited_tasks_run"])
         .ok_or_else(|| format!("task.status says waited_tasks_run: {status}"))
 }
@@ -2426,7 +2451,7 @@ fn a_project_setting_saved_with(waited: u32) -> u64 {
         let _waits = waits_of_a_call(
             lent,
             (
-                "setting.project.set",
+                ProjectSetCommand::NAME,
                 r#"{"name":"journal.history_records","value":"2048"}"#,
                 Effect::Answer,
             ),
@@ -2527,8 +2552,8 @@ fn service_held(registry: &Registry) -> Result<Lift<'static>, String> {
 /// `None` before the first cycle of the loop, when it answers `command.unavailable` (`core.md`),
 /// any other failure an error.
 fn main_track_count_yet(registry: &Registry, field: &str) -> Result<Option<u64>, String> {
-    let status =
-        answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    let status = answer(registry, FrameStatusCommand::NAME, "{}")
+        .ok_or_else(|| String::from("frame.status waits"))?;
     if status["status"] != "done" {
         if status["error"]["code"] == "command.unavailable" {
             return Ok(None);
@@ -2635,13 +2660,13 @@ fn a_module_switched_on_in_play_is_prepared_by_the_waited_worker() {
         NOTED_ON.locked().clear();
         written_in_play(
             lent,
-            "module.disable",
+            ModuleDisableCommand::NAME,
             r#"{"name":"noting","cascade":false}"#,
         )?;
         wait_until(lent, "the module is off", |lent| {
             Effect::Off("noting").seen(lent)
         })?;
-        written_in_play(lent, "module.enable", r#"{"name":"noting"}"#)?;
+        written_in_play(lent, ModuleEnableCommand::NAME, r#"{"name":"noting"}"#)?;
         wait_until(lent, "the module is on again", |lent| {
             Effect::On("noting").seen(lent)
         })?;
@@ -2706,11 +2731,11 @@ fn a_value_of_the_scheduler_set_in_play_is_taken_past_the_worker_of_service_held
     held_service_in_play(|lent| {
         written_in_play(
             lent,
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"task.service_workers","value":"2"}"#,
         )?;
         wait_until(lent, "the scheduler takes the value", |lent| {
-            answer(lent, "task.status", "{}")
+            answer(lent, TaskStatusCommand::NAME, "{}")
                 .and_then(|status| count_of(&status["result"]["service_workers"]))
                 == Some(2)
         })
@@ -2719,7 +2744,7 @@ fn a_value_of_the_scheduler_set_in_play_is_taken_past_the_worker_of_service_held
 
 /// Whether the scheduler of `registry` says its background paused for the low power mode.
 fn paused_for_low_power(registry: &Registry) -> bool {
-    answer(registry, "task.status", "{}").is_some_and(|status| {
+    answer(registry, TaskStatusCommand::NAME, "{}").is_some_and(|status| {
         status["result"]["background_paused_for"]
             .as_array()
             .is_some_and(|reasons| reasons.iter().any(|reason| reason == "low_power"))
@@ -2743,7 +2768,7 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
         }
         call_asleep(
             lent,
-            "setting.fact.simulate",
+            FactSimulateCommand::NAME,
             &format!(
                 r#"{{"facts":[{{"name":"{}","value":"true"}}]}}"#,
                 t3dd_settings::fact_names::POWER_LOW_POWER_MODE
@@ -2761,7 +2786,7 @@ fn energy_follows_simulated_power_facts_with_a_conductor() {
 /// The source of the topology the scheduler of `registry` runs on, as `task.topology.get`
 /// says it.
 fn topology_source(registry: &Registry) -> Option<String> {
-    answer(registry, "task.topology.get", "{}")
+    answer(registry, TaskTopologyGetCommand::NAME, "{}")
         .and_then(|said| said["result"]["source"].as_str().map(str::to_owned))
 }
 
@@ -2771,7 +2796,7 @@ fn topology_source(registry: &Registry) -> Option<String> {
 fn journal_says(registry: &Registry, text: &str, after: u64) -> bool {
     answer(
         registry,
-        "journal.read",
+        JournalReadCommand::NAME,
         &format!(
             r#"{{"channel": "{channel}", "after": "{after}"}}"#,
             channel = t3dd_engine::CHANNEL
@@ -2815,7 +2840,7 @@ fn a_topology_reread_reaches_the_scheduler_with_a_conductor() {
             return Err(format!("the topology is given at the start: {before:?}"));
         }
         let asked = std::time::Instant::now();
-        let reread = answer(lent, "task.topology.reread", "{}");
+        let reread = answer(lent, TaskTopologyRereadCommand::NAME, "{}");
         if reread.as_ref().is_none_or(|said| said["status"] != "done") {
             return Err(format!("the rereading is asked: {reread:?}"));
         }
@@ -2852,7 +2877,7 @@ fn a_topology_reread_ends_at_rest_with_a_conductor() {
                 "a topology read again was taken before the rereading",
             ));
         }
-        let reread = answer(lent, "task.topology.reread", "{}");
+        let reread = answer(lent, TaskTopologyRereadCommand::NAME, "{}");
         if reread.as_ref().is_none_or(|said| said["status"] != "done") {
             return Err(format!("the rereading is asked: {reread:?}"));
         }
@@ -2885,7 +2910,7 @@ fn the_scheduler_topics_are_served_with_a_conductor() {
         for workers in ["1", "2"].into_iter().cycle() {
             written_asleep(
                 lent,
-                "setting.set",
+                SetCommand::NAME,
                 &format!(r#"{{"name":"task.service_workers","value":"{workers}"}}"#),
             )?;
             if !heard.all(lent, EVENTS_READ_AT_MOST).is_empty() {
@@ -2936,7 +2961,7 @@ fn run_held(registry: &Registry, driven: &AtomicBool, ended: &AtomicBool) -> boo
                 while registry.take_outbound().is_some() {}
                 let _stop = registry.call(
                     &mut interface_person(),
-                    CallRequest::json("engine.stop", "{}"),
+                    CallRequest::json(EngineStopCommand::NAME, "{}"),
                 );
                 std::thread::sleep(DRIVER_LOOK);
             }
@@ -2998,7 +3023,7 @@ fn list_limit_write(write: u32) -> String {
 fn a_driver_writing_past_the_queues_still_stops_the_run() {
     let (found, held, cause) = driven_on_tight_queues(|lent| {
         (0..WRITES_PAST_THE_QUEUES)
-            .try_for_each(|write| written_asleep(lent, "setting.set", &list_limit_write(write)))
+            .try_for_each(|write| written_asleep(lent, SetCommand::NAME, &list_limit_write(write)))
     });
     found.unwrap_or_else(|said| panic!("{said}"));
     assert_eq!(cause, t3dd_engine::ExitCause::Asked);
@@ -3013,7 +3038,7 @@ fn a_driver_writing_past_the_queues_still_stops_the_run() {
 fn write_taken(registry: &Registry, write: u32) -> Result<bool, String> {
     match registry.call(
         &mut interface_person(),
-        CallRequest::json("setting.set", &list_limit_write(write)),
+        CallRequest::json(SetCommand::NAME, &list_limit_write(write)),
     ) {
         CallTicket::Queued(_) => Ok(true),
         CallTicket::Ready(refused) if refused.error_code() == Some(t3dd_command::codes::BUSY) => {
@@ -3184,7 +3209,7 @@ fn a_worker_panic_stops(registry: &Registry, ears: &mut Heard) -> Result<(), Str
     a_worker_panics(registry)?;
     let lot = asked(
         registry,
-        "setting.set",
+        SetCommand::NAME,
         r#"{"name":"command.list_limit","value":"2"}"#,
     );
     wait_until(registry, "engine.stopped_on_panic is told", |registry| {
@@ -3339,7 +3364,7 @@ fn a_panic_stop_ends_a_host_without_a_track_in_failure() {
         let _lot = commands.call(
             &mut interface_person(),
             CallRequest::json(
-                "setting.set",
+                SetCommand::NAME,
                 r#"{"name":"command.list_limit","value":"2"}"#,
             ),
         );
@@ -3410,11 +3435,11 @@ fn a_panic_under_suspend_read_after_a_change_to_stop_stops_nothing() {
         }
         let invocation = asked(
             &commands,
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"command.list_limit","value":"2"}"#,
         )
         .map_err(std::io::Error::other)?;
-        answered(&commands, "setting.set", invocation).map_err(std::io::Error::other)?;
+        answered(&commands, SetCommand::NAME, invocation).map_err(std::io::Error::other)?;
         scheduler_of(&commands)
             .map(drop)
             .map_err(std::io::Error::other)
@@ -3438,8 +3463,8 @@ fn a_panic_first_read_by_the_lot_of_stop(
                patience: &mut Patience|
      -> Result<Option<t3dd_base::TickIndex>, String> {
         let args = format!(r#"{{"name":"{name}","value":"{value}"}}"#);
-        let invocation = asked(registry, "setting.set", &args)?;
-        answered_within(registry, "setting.set", invocation, patience)
+        let invocation = asked(registry, SetCommand::NAME, &args)?;
+        answered_within(registry, SetCommand::NAME, invocation, patience)
     };
     if try_number > 0 {
         set(
@@ -3660,7 +3685,7 @@ fn run_to_a_stop_on_panic(
             if patience.spent(&watched) {
                 let _stop = watched.call(
                     &mut interface_person(),
-                    CallRequest::json("engine.stop", "{}"),
+                    CallRequest::json(EngineStopCommand::NAME, "{}"),
                 );
                 return;
             }
@@ -3772,7 +3797,7 @@ impl Drop for PlacedStopOnDrop {
         if !PLACED_DONE.swap(true, Ordering::Relaxed) {
             let _stop = self.0.call(
                 &mut interface_person(),
-                CallRequest::json("engine.stop", "{}"),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
             );
         }
     }
@@ -3858,7 +3883,7 @@ impl RunningModule for PlacerRunning {
             PLACED_DONE.store(true, Ordering::Relaxed);
             let _stop = self.commands.call(
                 &mut interface_person(),
-                CallRequest::json("engine.stop", "{}"),
+                CallRequest::json(EngineStopCommand::NAME, "{}"),
             );
         }
     }
@@ -3945,7 +3970,7 @@ fn a_host_world_publishes_its_first_step() {
 /// The classes the workers of service of the engine of `registry` asked, as `task.thread.list`
 /// says them.
 fn service_classes_of(registry: &Registry) -> Result<Vec<String>, String> {
-    let listed = answer(registry, "task.thread.list", "{}")
+    let listed = answer(registry, TaskThreadListCommand::NAME, "{}")
         .ok_or_else(|| String::from("task.thread.list waits"))?;
     let service = service_classes_requested(&listed)?;
     if service.is_empty() {
@@ -3986,7 +4011,7 @@ fn a_host_that_plays_images_puts_no_worker_of_service_at_the_held_class() {
 fn events_read(registry: &Registry, topic: &str) -> Option<usize> {
     let read = answer(
         registry,
-        "event.read",
+        EVENT_READ,
         &format!(r#"{{"topics":["{topic}"],"after":0}}"#),
     )?;
     read["result"]["events"].as_array().map(Vec::len)
@@ -4006,7 +4031,7 @@ fn a_host_with_a_conductor_sees_setting_changed_through_event_read() {
         let _kept = Heard::sorted_by_the_host(lent, &["setting.changed"])?;
         written_asleep(
             lent,
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"command.list_limit","value":"2"}"#,
         )?;
         wait_until(lent, "event.read gives setting.changed", |lent| {
@@ -4036,7 +4061,7 @@ fn a_read_waits(
         EVENT_WAIT.as_millis()
     );
     let waiting = registry
-        .call(&mut reader, CallRequest::json("event.read", &read))
+        .call(&mut reader, CallRequest::json(EVENT_READ, &read))
         .ready();
     if !waiting.is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending) {
         return Err(String::from("the read does not wait"));
@@ -4094,7 +4119,7 @@ fn served_with_the_write(
                 EVENT_WAIT.as_millis()
             );
             answered = registry
-                .call(reader, CallRequest::json("event.read", &read))
+                .call(reader, CallRequest::json(EVENT_READ, &read))
                 .ready()
                 .filter(|envelope| envelope.status != t3dd_command::Status::Pending)
                 .map(|envelope| envelope_json(registry, &envelope));
@@ -4151,7 +4176,7 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
         emitted_out_of_a_lot(lent, "setting.changed")?;
         written_asleep(
             lent,
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"command.list_limit","value":"2"}"#,
         )?;
         served_with_the_write(lent, (&mut reader, asked)).map(drop)
@@ -4161,8 +4186,8 @@ fn a_waiting_event_read_is_served_before_its_deadline_with_a_conductor() {
 
 /// The waits of the conductor of `registry` that a wake ended, as `frame.status` says them.
 fn wakes_woken(registry: &Registry) -> Result<u64, String> {
-    let status =
-        answer(registry, "frame.status", "{}").ok_or_else(|| String::from("frame.status waits"))?;
+    let status = answer(registry, FrameStatusCommand::NAME, "{}")
+        .ok_or_else(|| String::from("frame.status waits"))?;
     count_of(&status["result"]["conductor"]["wakes_woken"])
         .ok_or_else(|| format!("frame.status says its wakes: {status}"))
 }
@@ -4322,7 +4347,7 @@ fn loading_opened(
     args: &str,
     dry_run: bool,
 ) -> Result<serde_json::Value, String> {
-    let request = CallRequest::json("engine.loading.open", args);
+    let request = CallRequest::json(EngineLoadingOpenCommand::NAME, args);
     let request = if dry_run { request.dry_run() } else { request };
     let invocation = match registry.call(&mut interface_person(), request) {
         CallTicket::Ready(envelope) => return Ok(envelope_json(registry, &envelope)),
@@ -4346,7 +4371,7 @@ fn loading_opened(
 
 /// The window of loading as `engine.loading.status` says it: its number, and whether it is open.
 fn loading_window(registry: &Registry) -> Option<(u64, bool)> {
-    let status = answer(registry, "engine.loading.status", "{}")?;
+    let status = answer(registry, EngineLoadingStatusCommand::NAME, "{}")?;
     Some((
         // A number of 64 bits is written as text in an answer.
         status["result"]["epoch"].as_str()?.parse().ok()?,

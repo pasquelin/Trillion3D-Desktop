@@ -48,6 +48,13 @@ use self::common::{
     counts_at_rest, look_for, started, text, wait_for, wait_for_line,
 };
 use self::service::service_classes_requested;
+use program::counter_commands::AddCommand;
+use t3dd_command::COMMAND_LIST;
+use t3dd_engine::EngineStopCommand;
+use t3dd_settings::commands::commands::{
+    GetCommand, PendingListCommand, ProjectSetCommand, SetCommand, UserSetCommand,
+};
+use t3dd_tasks::TaskThreadListCommand;
 
 /// The values of `set` the registry of `host` resolved.
 fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl) -> T {
@@ -63,7 +70,11 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
 
 /// The value of `name` as `setting.get` answers it, and its position.
 fn get(host: &mut RunningHost, name: &str) -> (String, String) {
-    let envelope = call(host, "setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let envelope = call(
+        host,
+        GetCommand::NAME,
+        &format!(r#"{{"names":["{name}"]}}"#),
+    );
     let value = json(host, &envelope);
     let state = &value["result"]["states"][0];
     (
@@ -76,7 +87,7 @@ fn get(host: &mut RunningHost, name: &str) -> (String, String) {
 fn set(host: &mut RunningHost, name: &str, value: &str) -> Envelope {
     call(
         host,
-        "setting.set",
+        SetCommand::NAME,
         &format!(r#"{{"name":"{name}","value":{value:?}}}"#),
     )
 }
@@ -246,7 +257,7 @@ fn p1_settings_host_is_unchanged() {
     // Launched with `ProgramCommands::NONE` (`docs/design/core.md` amendment 68): no command of a
     // program inscribed, and the main track served by the facade, without a wake of its own.
     let mut host = host;
-    let envelope = call(&mut host, "command.list", r#"{"domain":"test"}"#);
+    let envelope = call(&mut host, COMMAND_LIST, r#"{"domain":"test"}"#);
     let page = json(&host, &envelope);
     assert_eq!(
         page["result"]["commands"].as_array().map(Vec::len),
@@ -471,7 +482,7 @@ fn foundation_settings_take_effect_at_the_next_lot() {
     // Commands: the page of a list.
     let written = set(&mut host, CommandSettings::LIST_LIMIT_NAME, "1");
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let listed = call(&mut host, "command.list", "{}");
+    let listed = call(&mut host, COMMAND_LIST, "{}");
     let answer = json(&host, &listed);
     assert_eq!(
         answer["result"]["commands"].as_array().map(Vec::len),
@@ -492,11 +503,11 @@ fn reload_host_setting_waits_for_the_next_launch() {
     // Written into the file of the project: what a next launch reads.
     let written = call(
         &mut host,
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"journal.history_records","value":"2048"}"#,
     );
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
-    let pending = call(&mut host, "setting.pending.list", "{}");
+    let pending = call(&mut host, PendingListCommand::NAME, "{}");
     let listed = json(&host, &pending).to_string();
     assert!(
         listed.contains(JournalSettings::HISTORY_RECORDS_NAME),
@@ -625,7 +636,7 @@ fn a_host_without_frames_lifts_a_written_idle_to_the_floor() {
         "format = \"t3dd.settings.v1\"\n[values]\n\"task.service_class\" = \"idle\"\n",
     ));
     let mut host = project.launch(&[], &[]);
-    let listed = call(&mut host, "task.thread.list", "{}");
+    let listed = call(&mut host, TaskThreadListCommand::NAME, "{}");
     let listed = json(&host, &listed);
     let service = service_classes_requested(&listed).unwrap_or_else(|said| panic!("{said}"));
     assert!(
@@ -658,7 +669,7 @@ fn a_class_written_below_its_floor_names_the_floor() {
     let mut write = |name: &str, value: &str| {
         let written = call(
             &mut host,
-            "setting.project.set",
+            ProjectSetCommand::NAME,
             &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
         );
         assert_eq!(written.status, Status::Done, "{:?}", written.error);
@@ -1022,7 +1033,7 @@ fn no_deposit_is_missed_by_the_loop_asleep() {
         // A global read is queued.
         let invocation = t3dd_command::test_support::queued(commands.call(
             &mut source,
-            CallRequest::json("setting.get", r#"{"names":["name.max_bytes"]}"#),
+            CallRequest::json(GetCommand::NAME, r#"{"names":["name.max_bytes"]}"#),
         ));
         wait_for("the answer of a deposit that wakes the loop asleep", || {
             answers.take_final(&commands, invocation).is_some()
@@ -1176,7 +1187,7 @@ fn a_program_deposit_wakes_no_lot_of_the_service() {
         for _ in 0..PROGRAM_DEPOSITS {
             let invocation = t3dd_command::test_support::queued(registry.call(
                 &mut source,
-                CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+                CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
             ));
             program::answer_of(&registry, &mut answers, invocation)?;
         }
@@ -1231,7 +1242,7 @@ fn hold_the_stop(
     let mut fill = || {
         while let t3dd_command::CallTicket::Queued(_) = registry.call(
             &mut source,
-            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
         ) {}
     };
     let mut rounds = 0;
@@ -1248,7 +1259,7 @@ fn hold_the_stop(
     fill();
     let t3dd_command::CallTicket::Queued(_stop) = registry.call(
         &mut interface_person(),
-        CallRequest::json("engine.stop", "{}"),
+        CallRequest::json(EngineStopCommand::NAME, "{}"),
     ) else {
         return Err(String::from("the stop takes its own place"));
     };
@@ -1451,7 +1462,7 @@ fn a_lowered_stop_wait_wakes_the_track_at_the_new_due() {
         // One call at a time, each played, until the tables are full: one call left in the queue.
         let mut rounds = 0;
         loop {
-            queued("test.counter.add", add)?;
+            queued(AddCommand::NAME, add)?;
             if window.play()?.applied == 0 {
                 break;
             }
@@ -1463,11 +1474,11 @@ fn a_lowered_stop_wait_wakes_the_track_at_the_new_due() {
         let lowered = format!(
             r#"{{"name":"command.stop_wait_max_ms","value":"{STOP_WAIT_OF_THE_TEST_MS}"}}"#
         );
-        queued("setting.set", &lowered)?;
+        queued(SetCommand::NAME, &lowered)?;
         for _ in 0..CALLS_AFTER_THE_LOWERING {
-            queued("test.counter.add", add)?;
+            queued(AddCommand::NAME, add)?;
         }
-        queued("engine.stop", "{}")?;
+        queued(EngineStopCommand::NAME, "{}")?;
         // The stop held, its long due armed.
         window.play()?;
         let first = registry
@@ -1979,7 +1990,7 @@ fn stop_after_a_value_of_the_player(project: &Project, more: &[&str]) -> StopRep
     let mut host = project.launch(&arguments, &[]);
     let set = call(
         &mut host,
-        "setting.user.set",
+        UserSetCommand::NAME,
         r#"{"name":"setting.list_page_size","value":"42"}"#,
     );
     assert_eq!(set.status, Status::Done, "{:?}", set.error);
@@ -2172,7 +2183,7 @@ fn pressure_thresholds_inverted_are_refused_at_the_write() {
     // A factor of the project, written into its file.
     let written = call(
         &mut host,
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         &format!(
             r#"{{"name":"{}","value":"{}"}}"#,
             MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
@@ -2520,14 +2531,14 @@ fn the_places_of_a_topic_lowered_alone_are_written() {
     // Its source is the project alone: tried by a dry run of the command of its file.
     let tried = call_request(
         &mut host,
-        CallRequest::json("setting.project.set", lower).dry_run(),
+        CallRequest::json(ProjectSetCommand::NAME, lower).dry_run(),
     );
     assert_eq!(tried.status, Status::Done, "{:?}", tried.error);
-    let written = call(&mut host, "setting.project.set", lower);
+    let written = call(&mut host, ProjectSetCommand::NAME, lower);
     assert_eq!(written.status, Status::Done, "{:?}", written.error);
     let above = call(
         &mut host,
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"event.max_source_subscriptions","value":"9"}"#,
     );
     let said = json(&host, &above).to_string();

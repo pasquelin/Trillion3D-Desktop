@@ -23,6 +23,7 @@ use crate::registry::ServiceWaker;
 use crate::test_support::{
     Heard, HeldJobs, KeptAnswers, answered_now, envelope_json, local_person,
 };
+use crate::{CALL_BY_NAME, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, RUN_BATCH};
 
 // --- The stand-in of the transport ----------------------------------------------------------
 
@@ -375,13 +376,13 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
     // On every surface: the list, the search, the description, the catalogue.
     let list = crate::test_support::result_now::<crate::commands::ListResult>(
         &registry,
-        "command.list",
+        COMMAND_LIST,
         "{\"domain\":\"dev\"}",
     )?;
     assert_eq!(list.commands.len(), 2, "{list:?}");
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
-        "command.search",
+        COMMAND_SEARCH,
         "{\"query\":\"check run\"}",
     )?;
     assert!(
@@ -397,7 +398,7 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
         .iter()
         .filter_map(|command| command["name"].as_str())
         .collect();
-    assert!(names.contains(&"dev.check.run") && names.contains(&"command.list"));
+    assert!(names.contains(&"dev.check.run") && names.contains(&COMMAND_LIST));
     let catalog = crate::test_support::result_now::<crate::commands::CatalogResult>(
         &registry,
         "command.get_catalog",
@@ -441,7 +442,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
     let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
-        "command.search",
+        COMMAND_SEARCH,
         "{\"query\":\"plays the tooling again\"}",
     )?;
     let found = search
@@ -478,7 +479,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         // finds no command of the provider.
         let first = crate::test_support::result_now::<crate::commands::SearchResult>(
             &registry,
-            "command.search",
+            COMMAND_SEARCH,
             "{\"query\":\"tooling\"}",
         )?;
         assert!(
@@ -494,18 +495,18 @@ fn a_name_outside_the_provider_s_domains_is_skipped() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     let read = catalogue(&[
-        entry("command.list", "observe", "a name of the host"),
+        entry(COMMAND_LIST, "observe", "a name of the host"),
         entry("cli.run", "control", "a name of the tool"),
         entry("dev.check.run", "observe", "how many steps"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
     let result = result_json(&registry, &answer);
     assert_eq!(result["commands"], json!(["dev.check.run"]));
-    assert_eq!(result["skipped"], json!(["command.list", "cli.run"]));
+    assert_eq!(result["skipped"], json!([COMMAND_LIST, "cli.run"]));
     // `command.list` stays the command of the host.
-    let described: Value = serde_json::from_slice(&registry.describe("command.list")?)?;
+    let described: Value = serde_json::from_slice(&registry.describe(COMMAND_LIST)?)?;
     assert_eq!(described["phase"], "immediate");
-    let list = call_as_person(&registry, "command.list", "{\"domain\":\"command\"}")?;
+    let list = call_as_person(&registry, COMMAND_LIST, "{\"domain\":\"command\"}")?;
     assert_eq!(list.status, Status::Done, "{list:?}");
     assert!(registry.describe("cli.run").is_err());
     Ok(())
@@ -1081,7 +1082,7 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
 
 /// `source` sees the catalogue as it stands: its first call.
 fn sees_the_catalogue(registry: &Registry, source: &mut CallSource) -> Outcome {
-    let seen = answered_now(registry, source, CallRequest::json("command.list", "{}"))?;
+    let seen = answered_now(registry, source, CallRequest::json(COMMAND_LIST, "{}"))?;
     assert_eq!(seen.status, Status::Done, "{seen:?}");
     Ok(())
 }
@@ -1538,7 +1539,7 @@ fn a_federated_command_is_never_a_step_of_a_batch() -> Outcome {
     enable(&registry, &jobs, &script, tooling())?;
     let refused = call_as_person(
         &registry,
-        "command.run_batch",
+        RUN_BATCH,
         "{\"steps\":[{\"name\":\"dev.check.run\",\"args\":{}}],\"atomic\":false}",
     )?;
     assert_eq!(
@@ -1788,7 +1789,7 @@ fn a_person_asked_to_confirm_sees_the_name_of_the_federated_command() -> Outcome
         Some(codes::NEEDS_CONFIRMATION),
         "{asked:?}"
     );
-    let list = call_as_person(&registry, "confirmation.list", "{}")?;
+    let list = call_as_person(&registry, CONFIRMATION_LIST, "{}")?;
     assert_eq!(
         result_json(&registry, &list)["confirmations"][0]["command"],
         "dev.check.run"
@@ -1847,7 +1848,7 @@ fn command_call_reaches_a_federated_command() -> Outcome {
     enable(&registry, &jobs, &script, tooling())?;
     let pending = call_as_person(
         &registry,
-        "command.call",
+        CALL_BY_NAME,
         "{\"name\":\"dev.check.run\",\"args\":{\"steps\":2}}",
     )?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");

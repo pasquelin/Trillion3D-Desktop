@@ -30,6 +30,9 @@ pub use set::{
     ModuleList, NameArgs, OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER,
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
+/// The marker of each command `module.*` whose name is cited outside it: its name (`NAME`)
+/// and its reference (`REF`).
+pub use set::{ModuleDisableCommand, ModuleEnableCommand, ModuleListCommand, ModuleStatusCommand};
 
 // The name of `module.list` that the crates below this one cite, held once by
 // `t3dd_command::grammar::cited_below`: it is the name declared here.
@@ -712,10 +715,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    pub(crate) fn module_list(
-        _args: &NoArgs,
-        ctx: &ObserveCtx<'_>,
-    ) -> Result<ModuleList, CommandError> {
+    pub fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
         let board = board_of(ctx.registry())?;
         let present = board.entries.iter().map(|entry| {
             // The state and the capability read once, together.
@@ -1096,7 +1096,7 @@ mod set {
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
     )]
-    fn module_enable(
+    pub fn module_enable(
         args: &NameArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
@@ -1154,7 +1154,7 @@ mod set {
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
     )]
-    fn module_disable(
+    pub fn module_disable(
         args: &DisableArgs,
         result: &mut Switched,
         ctx: &mut ControlCtx<'_>,
@@ -1592,7 +1592,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
+    pub fn module_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<HostStatus, CommandError> {
         let registry = ctx.registry();
         Ok(super::status_of(board_of(registry)?, registry))
     }

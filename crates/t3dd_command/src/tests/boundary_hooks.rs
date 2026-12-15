@@ -8,6 +8,7 @@ use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{NanoDuration, StableId};
 
 use super::*;
+use crate::RUN_BATCH;
 use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
 use crate::codes;
 use crate::decl::{CommandId, PlayArgs};
@@ -316,7 +317,7 @@ fn batch_refuses_a_change_of_players() -> Outcome {
                 &registry,
                 &mut track,
                 &mut source,
-                CallRequest::json("command.run_batch", &batch),
+                CallRequest::json(RUN_BATCH, &batch),
             )?;
             assert_eq!(
                 envelope.error_code(),

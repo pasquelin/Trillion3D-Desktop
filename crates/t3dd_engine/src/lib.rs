@@ -53,9 +53,15 @@ pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
     start_declaring,
 };
-/// The command that stops the engine, `engine.stop`: what a tool calls on a host it launched
-/// (its name, `EngineStopCommand::NAME`).
-pub use engine_commands::EngineStopCommand;
+/// The marker of each command of the foundation whose name is cited outside it (`engine.stop`,
+/// which a tool calls on a host it launched, and those its tests call): its name (`NAME`) and
+/// its reference (`REF`).
+pub use engine_commands::{
+    EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
+    ErrorListCommand, JournalChannelListCommand, JournalClearCommand, JournalReadCommand,
+    MemoryInfoCommand, MemoryPressureGetCommand, MemoryStatusCommand, MemoryTagListCommand,
+    NameGetCommand, NameStatusCommand, ProfilingStatusCommand,
+};
 pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
     ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,

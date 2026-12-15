@@ -29,6 +29,9 @@ use t3dd_tasks::ThreadKind;
 
 use self::calls::{call, json};
 use self::common::{Project, alone, started};
+use lane_commands::StatusCommand;
+use t3dd_module::commands::ModuleListCommand;
+use t3dd_settings::commands::commands::ListCommand;
 
 /// The settings of the module of the tests: one setting per key.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -49,7 +52,7 @@ mod lane_commands {
 
     /// Answer nothing.
     #[command(name = "lanes.status", effect = observe, scope = global, example(args = "{}"))]
-    fn status(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn status(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }
 }
@@ -176,7 +179,11 @@ fn answer(host: &mut RunningHost, name: &str, args: &str) -> serde_json::Value {
 
 /// The names `setting.list` gives under `prefix`.
 fn listed(host: &mut RunningHost, prefix: &str) -> Vec<String> {
-    let page = answer(host, "setting.list", &format!(r#"{{"prefix":"{prefix}"}}"#));
+    let page = answer(
+        host,
+        ListCommand::NAME,
+        &format!(r#"{{"prefix":"{prefix}"}}"#),
+    );
     page["result"]["rows"]
         .as_array()
         .unwrap_or_else(|| panic!("setting.list gives its rows: {page}"))
@@ -254,7 +261,7 @@ fn a_declared_module_has_no_thread_and_no_command() {
         "a module only declared is never prepared"
     );
     let unknown = t3dd_command::codes::UNKNOWN_COMMAND.as_str();
-    for name in ["module.list", "lanes.status"] {
+    for name in [ModuleListCommand::NAME, StatusCommand::NAME] {
         let said = answer(&mut declaring, name, "{}");
         assert_eq!(said["error"]["code"], unknown, "{name}: {said}");
     }

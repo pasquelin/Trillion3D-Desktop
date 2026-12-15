@@ -28,6 +28,10 @@ use self::common::{Project, alone, look_for, started};
 use self::program::{
     PROGRAM, Plays, WindowEnd, answer_of, open_window, program_host, program_launch, serve_program,
 };
+use program::counter_commands::{AddCommand, FillCommand, GetCommand, RunCommand};
+use t3dd_command::COMMAND_LIST;
+use t3dd_engine::{EngineStopCommand, ErrorListCommand};
+use t3dd_settings::commands::commands::SetCommand;
 
 /// Calls `name` with `args` as a person, through the outbound queue, and waits for its final
 /// answer: its status and its code of error, if any.
@@ -58,7 +62,7 @@ fn a_program_track_serves_the_commands_of_the_program_on_its_thread() {
     let (code, _report) = serve_program(host, move |served| {
         let window = open_window(&served, boundary, Plays::OfItself)?;
         let registry = served.commands();
-        let (status, error) = called(&registry, "test.counter.add", r#"{"by": 3}"#)?;
+        let (status, error) = called(&registry, AddCommand::NAME, r#"{"by": 3}"#)?;
         if status != Status::Done {
             return Err(format!("test.counter.add answers {status:?}, {error:?}"));
         }
@@ -87,7 +91,7 @@ fn one_registry_holds_the_program_and_the_host_commands() {
         .flat_map(|domain| {
             let envelope = call(
                 &mut host,
-                "command.list",
+                COMMAND_LIST,
                 &format!(r#"{{"domain":"{domain}"}}"#),
             );
             let page = json(&host, &envelope);
@@ -99,7 +103,7 @@ fn one_registry_holds_the_program_and_the_host_commands() {
                 .collect::<Vec<_>>()
         })
         .collect();
-    for name in ["test.counter.add", "setting.set"] {
+    for name in [AddCommand::NAME, SetCommand::NAME] {
         assert!(names.iter().any(|held| held == name), "{name} in {names:?}");
     }
 }
@@ -132,7 +136,7 @@ fn a_program_command_named_like_a_host_command_is_refused() {
     };
     assert_eq!(refused.code.as_str(), "engine.freeze_refused");
     let text = t3dd_engine::error_text(&refused);
-    for said in ["setting.set", "the foundation", "the program (editor)"] {
+    for said in [SetCommand::NAME, "the foundation", "the program (editor)"] {
         assert!(text.contains(said), "{said} in {text}");
     }
 }
@@ -159,7 +163,7 @@ fn the_program_track_is_open_before_any_server() {
             .spawn_dedicated(
                 "t3dd-test-server",
                 Box::new(move || {
-                    let _said = said.send(called(&registry, "test.counter.add", r#"{"by": 1}"#));
+                    let _said = said.send(called(&registry, AddCommand::NAME, r#"{"by": 1}"#));
                 }),
             )
             .map_err(|refused| t3dd_engine::error_text(&refused))?;
@@ -196,7 +200,7 @@ fn a_setting_call_crosses_the_program_track_to_the_service() {
         let began = Instant::now();
         let (status, error) = called(
             &registry,
-            "setting.set",
+            SetCommand::NAME,
             r#"{"name":"name.max_bytes","value":"200"}"#,
         )?;
         let took = began.elapsed();
@@ -232,7 +236,7 @@ fn a_stop_after_the_program_track_closed_passes() {
                     "the track is still ready after the window ended {how:?}"
                 ));
             }
-            let (status, error) = called(&registry, "engine.stop", "{}")?;
+            let (status, error) = called(&registry, EngineStopCommand::NAME, "{}")?;
             if status != Status::Done {
                 return Err(format!("engine.stop answers {status:?}, {error:?}"));
             }
@@ -251,7 +255,7 @@ fn a_program_code_is_in_the_code_table() {
     let _alone = alone();
     let project = Project::new(None);
     let mut host = program_host(&project, &[]);
-    let envelope = call(&mut host, "error.list", r#"{"domain":"test"}"#);
+    let envelope = call(&mut host, ErrorListCommand::NAME, r#"{"domain":"test"}"#);
     let page = envelope_json(host.commands(), &envelope);
     let owner = page["result"]["codes"]
         .as_array()
@@ -328,7 +332,7 @@ fn a_program_track_whose_thread_panicked_is_closed_and_answered() {
         let mut fill = |calls: &mut Vec<_>| {
             while let CallTicket::Queued(invocation) = registry.call(
                 &mut source,
-                CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+                CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
             ) {
                 calls.push(invocation);
             }
@@ -348,9 +352,10 @@ fn a_program_track_whose_thread_panicked_is_closed_and_answered() {
         }
         // Calls in its queue, then the stop behind them, held: no boundary reads them.
         fill(&mut calls);
-        let CallTicket::Queued(stop) =
-            registry.call(&mut source, CallRequest::json("engine.stop", "{}"))
-        else {
+        let CallTicket::Queued(stop) = registry.call(
+            &mut source,
+            CallRequest::json(EngineStopCommand::NAME, "{}"),
+        ) else {
             return Err(String::from("the stop is refused"));
         };
         if !window.end(WindowEnd::Panic)? {
@@ -416,7 +421,7 @@ fn the_window_s_own_deposit_wakes_nothing() {
         answer_of(&registry, &mut answers, own)?;
         let CallTicket::Queued(other) = registry.call(
             &mut interface_person(),
-            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
         ) else {
             return Err(String::from("the call of another thread is queued"));
         };
@@ -449,7 +454,7 @@ fn a_program_track_left_open_is_closed_at_the_stop() {
         let registry = served.commands();
         let CallTicket::Queued(invocation) = registry.call(
             &mut interface_person(),
-            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
         ) else {
             return Err(String::from("the call is queued"));
         };
@@ -490,7 +495,7 @@ fn a_program_boundary_allocates_nothing_when_nothing_comes() {
         let registry = served.commands();
         let CallTicket::Queued(invocation) = registry.call(
             &mut interface_person(),
-            CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+            CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
         ) else {
             return Err(String::from("the call is queued"));
         };
@@ -740,10 +745,7 @@ fn a_call_run_again_is_answered_by_the_holder_alone() {
         let window = open_window(&served, boundary, Plays::WhenTold)?;
         let registry = served.commands();
         let args = format!(r#"{{"by": {SLICES}}}"#);
-        let invocation = deposited(
-            &registry,
-            CallRequest::json("test.counter.add_in_slices", &args),
-        )?;
+        let invocation = deposited(&registry, CallRequest::json(FillCommand::NAME, &args))?;
         let mut plays = 1;
         while window.play()?.goes_on {
             plays += 1;
@@ -779,8 +781,8 @@ fn a_stop_that_waits_for_reads_passes_without_its_due() {
     let (code, _report) = serve_program(host, move |served| {
         let window = open_window(&served, boundary, Plays::WhenTold)?;
         let registry = served.commands();
-        let read = deposited(&registry, CallRequest::json("test.counter.get", "{}"))?;
-        let stop = deposited(&registry, CallRequest::json("engine.stop", "{}"))?;
+        let read = deposited(&registry, CallRequest::json(GetCommand::NAME, "{}"))?;
+        let stop = deposited(&registry, CallRequest::json(EngineStopCommand::NAME, "{}"))?;
         if !window.play()?.goes_on {
             return Err(String::from(
                 "the boundary that holds the stop behind a read does not ask for the next",
@@ -816,9 +818,9 @@ fn a_dated_call_held_is_answered_at_the_closing() {
         let registry = served.commands();
         let dated = deposited(
             &registry,
-            CallRequest::json("test.counter.run", r#"{"by": 1}"#).at(
-                t3dd_command::DateTarget::Tick(t3dd_base::TickIndex(LATER_STEP)),
-            ),
+            CallRequest::json(RunCommand::NAME, r#"{"by": 1}"#).at(t3dd_command::DateTarget::Tick(
+                t3dd_base::TickIndex(LATER_STEP),
+            )),
         )?;
         window.play()?;
         let mut answers = KeptAnswers::default();
