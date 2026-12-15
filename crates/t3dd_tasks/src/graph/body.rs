@@ -585,14 +585,14 @@ impl NodeState {
     #[inline]
     pub(crate) fn set_unclaimed(&self, blocks: u32) {
         self.unclaimed
-            .store(u16::try_from(blocks).unwrap_or(u16::MAX), Ordering::Relaxed);
+            .store(t3dd_base::saturated_u16_of_u32(blocks), Ordering::Relaxed);
     }
 
     /// `blocks` blocks of this run begun by a batch.
     #[inline]
     pub(crate) fn claim(&self, blocks: u32) {
         self.unclaimed
-            .fetch_sub(u16::try_from(blocks).unwrap_or(u16::MAX), Ordering::Relaxed);
+            .fetch_sub(t3dd_base::saturated_u16_of_u32(blocks), Ordering::Relaxed);
     }
 
     /// Poses `below`, the node under it on the stack of the nodes ended (`NO_NODE`: none).

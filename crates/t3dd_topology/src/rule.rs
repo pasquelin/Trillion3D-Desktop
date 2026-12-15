@@ -322,7 +322,7 @@ fn expand(counts: &[u32]) -> Vec<u16> {
         .iter()
         .enumerate()
         .flat_map(|(domain, &count)| {
-            let domain = u16::try_from(domain).unwrap_or(u16::MAX);
+            let domain = t3dd_base::saturated_u16(domain);
             (0..count).map(move |_| domain)
         })
         .collect()

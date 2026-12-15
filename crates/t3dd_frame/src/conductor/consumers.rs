@@ -191,7 +191,7 @@ impl ConsumerDesk {
                 .map_or(0, |word| word.load(Ordering::Relaxed));
             WaitingLease {
                 case,
-                output: u16::try_from(t3dd_base::high_half(named)).unwrap_or(u16::MAX),
+                output: t3dd_base::saturated_u16_of_u32(t3dd_base::high_half(named)),
                 generation: t3dd_base::low_half(named),
                 state,
             }
@@ -469,7 +469,7 @@ impl ConsumerEntry {
             match reserve.take_empty(slot.capacity()) {
                 Some(mut package) => {
                     package.take(slot, image, &self.taking);
-                    let place = u16::try_from(scratch.packages.len()).unwrap_or(u16::MAX);
+                    let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
                     scratch.entries.push(FeedEntry::Held { package: place });
                     report.slots_taken = report.slots_taken.saturating_add(1);

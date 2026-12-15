@@ -294,7 +294,7 @@ fn steps_rearm_at(workers: u32) {
         } else {
             Harness::new(
                 &config,
-                &one_level(u16::try_from(workers).unwrap_or(u16::MAX)),
+                &one_level(t3dd_base::saturated_u16_of_u32(workers)),
             )
         };
         const BLOCKS: u32 = 16;
@@ -851,7 +851,7 @@ fn fingerprint(workers: u32, seed: Option<u64>, faulty: bool) -> u64 {
         } else {
             Harness::new(
                 &config,
-                &one_level(u16::try_from(workers).unwrap_or(u16::MAX)),
+                &one_level(t3dd_base::saturated_u16_of_u32(workers)),
             )
         };
         let integers = Arc::new(AtomicRefCell::new(WorkerLocal::new(

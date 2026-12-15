@@ -1098,7 +1098,7 @@ impl GraphRuntime {
                 && place.is_none()
             {
                 *place = Some(port);
-                return Ok(PortId(u16::try_from(at).unwrap_or(u16::MAX)));
+                return Ok(PortId(t3dd_base::saturated_u16(at)));
             }
         }
         Err(GraphError::PortTableFull)

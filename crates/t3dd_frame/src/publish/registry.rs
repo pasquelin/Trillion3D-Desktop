@@ -239,7 +239,7 @@ impl ChannelRegistry {
                 return Err(type_mismatch(name, declared.type_name));
             }
             return Ok(PublishChannel::of_rank(
-                u16::try_from(rank).unwrap_or(u16::MAX),
+                t3dd_base::saturated_u16_of_u32(rank),
                 declared.account,
             ));
         }

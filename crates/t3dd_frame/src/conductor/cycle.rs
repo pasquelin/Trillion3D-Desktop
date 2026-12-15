@@ -1803,9 +1803,9 @@ impl FrameConductor {
         order.clear();
         order.extend(master);
         order.extend(ranks().filter(|&rank| Some(rank) != master && every_step(rank)));
-        let kept = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let kept = t3dd_base::saturated_u16(order.len());
         order.extend(ranks().filter(|&rank| Some(rank) != master && !every_step(rank)));
-        let stages = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let stages = t3dd_base::saturated_u16(order.len());
         // By place: a place that holds no stage has no rank.
         let mut rank_of = core::mem::take(&mut self.rank_spare);
         rank_of.clear();
@@ -2648,7 +2648,7 @@ impl FrameConductor {
             }
             entry.members.push(place);
         }
-        u16::try_from(rank).unwrap_or(u16::MAX)
+        t3dd_base::saturated_u16(rank)
     }
 
     /// Takes the stage at `place` out of the group of rank `group`: the turn goes on from the
@@ -2996,7 +2996,7 @@ impl FrameConductor {
             Err(_) => self.graphs_to_release.push(graph),
         }
         if let Some(group) = group {
-            self.leave_group(group, u16::try_from(place).unwrap_or(u16::MAX));
+            self.leave_group(group, t3dd_base::saturated_u16(place));
         }
         // Its runs of publications close, and their debt with them (`frame-suite-publication`).
         for entry in self.entries.iter_mut().flatten() {
