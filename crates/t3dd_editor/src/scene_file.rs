@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
 use t3dd_base::StableId;
-use t3dd_command::persist::{CutPoint, PersistOptions, replace_files};
+use t3dd_command::persist::{PersistOptions, replace_files};
 use t3dd_command::{FileWrite, NativeFiles, PersistSync, StorageCalls, StoragePath, StorageRoot};
 use t3dd_ecs::{ComponentKey, ComponentSet, FrozenTypes, TypeRegistry, component_set};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -53,7 +53,7 @@ const BACKUPS_KEPT: u32 = 1;
 /// Fixed (name): the code of the refusal of a saving into another file whose copy could not be
 /// given an identity of its own (the head of its text holds none the editor can replace); the
 /// engine's documents will set it (docs/design/editeur.md, amendment 27).
-pub(crate) const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
+const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
 /// Fixed (structure): the components of an entity a file of a scene holds, [`SCENE_TYPES`].
 const SAVED_COMPONENTS: usize = 5;
@@ -447,7 +447,7 @@ impl SceneKeeper {
         self.text()?;
         let copy = self.file.as_deref().is_some_and(|file| file != path);
         let rekeyed = if copy { Some(self.rekey(key)?) } else { None };
-        write_whole(path, self.text.as_bytes(), durable, None)?;
+        write_whole(path, self.text.as_bytes(), durable)?;
         // Written: only now is the copy the document of the scene, and `path` its file.
         if let Some(document) = rekeyed {
             self.document = Some(document);
@@ -534,15 +534,14 @@ fn parse(
 /// (`replace_files`, docs/design/commandes.md §3.4.1): into a file beside it, locked and synced,
 /// renamed over it, its folder synced (when `durable`); a temporary a writing cut short left
 /// beside it is taken away first. Never a file half written: cut anywhere, the file holds what it
-/// held, or what is written. `cut` cuts the writing where a test asks.
-fn write_whole(
-    path: &Path,
-    bytes: &[u8],
-    durable: bool,
-    cut: Option<CutPoint>,
-) -> Result<(), String> {
-    let (backend, file) = local_file(path)?;
-    let options = PersistOptions {
+/// held, or what is written.
+fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<(), String> {
+    write_with(path, bytes, &persist_options(durable))
+}
+
+/// How a saving writes its file: synced when `durable`, no copy of the version it replaces.
+fn persist_options(durable: bool) -> PersistOptions {
+    PersistOptions {
         sync: if durable {
             PersistSync::Full
         } else {
@@ -550,12 +549,17 @@ fn write_whole(
         },
         backups_kept: BACKUPS_KEPT,
         keeps_copies: false,
-        cut,
-    };
+        cut: None,
+    }
+}
+
+/// Writes `bytes` in the file at `path` by `replace_files`, as `options` say.
+fn write_with(path: &Path, bytes: &[u8], options: &PersistOptions) -> Result<(), String> {
+    let (backend, file) = local_file(path)?;
     replace_files(
         &mut StorageCalls::immediate(&backend),
         &[FileWrite { path: &file, bytes }],
-        &options,
+        options,
     )
     .map(drop)
     .map_err(|error| format!("{}: {error}", path.display()))

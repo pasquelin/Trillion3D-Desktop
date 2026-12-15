@@ -401,8 +401,8 @@ pub(crate) struct SceneFileSettings {
     pub(crate) durable: bool,
 
     /// Whether closing a scene changed since its saving (its tab, another scene opened, the
-    /// editor quit) asks first to save it, not to save it, or to stay; off, it closes without
-    /// saving and without asking.
+    /// editor quit) asks first to save it, not to save it, or to stay; off, it is saved without
+    /// asking, then closes (a scene without a file asks where to save it), as macOS does.
     #[reflect(editor(title = "Ask to keep changes when closing", category = "general"))]
     #[setting(default = true, machine = none,
               origin = "reasoning: the choice of the systems (macOS asks by default), and of the editor studied: no work lost without a word",

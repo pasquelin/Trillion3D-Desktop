@@ -194,6 +194,26 @@ fn of_saving<T>(slot: &mut Option<(u64, T)>, id: u64) -> Option<T> {
     None
 }
 
+/// What closing the scene does first: close it at once (nothing to lose), ask the person, or save
+/// it then close it (`editor.scene_file.ask_on_close` off, as macOS does with « Ask to keep changes
+/// when closing documents » off).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    Close,
+    Ask,
+    SaveThenClose,
+}
+
+/// What closing a scene does first, `unsaved` whether it has changes not saved, `ask`
+/// `editor.scene_file.ask_on_close`: the one rule of it.
+fn closing_of(unsaved: bool, ask: bool) -> Closing {
+    match (unsaved, ask) {
+        (false, _) => Closing::Close,
+        (true, true) => Closing::Ask,
+        (true, false) => Closing::SaveThenClose,
+    }
+}
+
 /// What closes a scene with changes not saved, held while the person is asked (and, once she
 /// asked to save, until the saving is written): the editor quits, a tab closes, another scene
 /// opens (docs/design/editeur.md, amendment 27 point 7).
@@ -3662,22 +3682,24 @@ impl Running {
 
     /// The scene is to close for `leaving`: when it has changes not saved, the person is asked
     /// first (Save, Don't Save, Cancel), once no other box or question of the system is open, or,
-    /// when `editor.scene_file.ask_on_close` is off, it closes forgetting them. `leaving` given
-    /// back when it was not taken here (the scene has no change not saved: the caller closes it).
+    /// when `editor.scene_file.ask_on_close` is off, it is saved, then closes, as macOS does (a
+    /// scene without a file asks the system's box for one first). `leaving` given back when it was
+    /// not taken here (the scene has no change not saved: the caller closes it).
     fn ask_before_closing(&mut self, leaving: Leaving) -> Option<Leaving> {
-        if !self.session.editor.history.unsaved() {
-            return Some(leaving);
-        }
-        if !self
+        let ask = self
             .session
             .settings
             .followed()
             .scene_file
             .now()
-            .ask_on_close
-        {
-            self.leave_now(leaving, true, Source::Window);
-            return None;
+            .ask_on_close;
+        match closing_of(self.session.editor.history.unsaved(), ask) {
+            Closing::Close => return Some(leaving),
+            Closing::SaveThenClose => {
+                self.save_scene(Some(leaving));
+                return None;
+            }
+            Closing::Ask => {}
         }
         // One question at a time: another asked meanwhile is not asked twice.
         if self.scene_ask.is_some() || self.scene_asked.is_some() {
@@ -13469,6 +13491,18 @@ mod gesture_tests;
 mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
+
+    /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
+    /// off, it saves then closes, as macOS does, and never forgets the changes; with nothing to
+    /// lose, it closes at once.
+    /// Fault caught: off, the changes were forgotten without a word.
+    #[test]
+    fn closing_a_changed_scene_without_asking_saves_it() {
+        assert_eq!(closing_of(true, true), Closing::Ask);
+        assert_eq!(closing_of(true, false), Closing::SaveThenClose);
+        assert_eq!(closing_of(false, true), Closing::Close);
+        assert_eq!(closing_of(false, false), Closing::Close);
+    }
 
     /// A press on the button that closes a tab, let go after the pointer left the window, closes
     /// nothing: the click is given up, as a desktop application gives it up; let go over it, it

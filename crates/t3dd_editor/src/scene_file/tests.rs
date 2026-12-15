@@ -173,17 +173,14 @@ fn a_saving_cut_short_never_leaves_a_file_cut() {
     let folder = crate::test_kit::HostTestFolder::new(None);
     let path = folder.project().join("Cut.scene.toml");
     let first = "format = \"t3dd.scene.v1\"\n# first\n";
-    assert_eq!(write_whole(&path, first.as_bytes(), true, None), Ok(()));
+    assert_eq!(write_whole(&path, first.as_bytes(), true), Ok(()));
     let second = "format = \"t3dd.scene.v1\"\n# second, longer than the first\n";
-    assert_eq!(
-        write_whole(
-            &path,
-            second.as_bytes(),
-            true,
-            Some(CutPoint::AfterTemporaries)
-        ),
-        Ok(())
-    );
+    // The writing of a saving, cut by the test where a crash would cut it.
+    let cut = PersistOptions {
+        cut: Some(t3dd_command::persist::CutPoint::AfterTemporaries),
+        ..persist_options(true)
+    };
+    assert_eq!(write_with(&path, second.as_bytes(), &cut), Ok(()));
     assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(first));
     let beside = |path: &Path| -> usize {
         std::fs::read_dir(path.parent().unwrap_or(path))
@@ -197,7 +194,7 @@ fn a_saving_cut_short_never_leaves_a_file_cut() {
     };
     assert_eq!(beside(&path), 1, "the file of the writing cut, beside it");
     let third = "format = \"t3dd.scene.v1\"\n# third\n";
-    assert_eq!(write_whole(&path, third.as_bytes(), false, None), Ok(()));
+    assert_eq!(write_whole(&path, third.as_bytes(), false), Ok(()));
     assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(third));
     assert_eq!(beside(&path), 0, "nothing left beside it");
 }

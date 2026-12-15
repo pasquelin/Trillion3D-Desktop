@@ -204,7 +204,7 @@ registry yet (both come in a later step of the editor).
 | `editor.panel.set` | the rails, the status bar, the close of a panel, the menu Fenêtre |
 | `editor.scroll.move` | the wheel or the scroll bar of a panel: the tree of the scene (without `panel`), the palette, the properties, the game setup, the quality, the generation, the log (down to older lines), the history (back from its end), the list, the tiles and the column of folders of the file browser, the tiles of a library (the column and the welcome past the panels); each place stops at its end as last drawn, and a place whose end is not known yet goes no further down than `editor.scroll_unknown_most` lines |
 | `editor.folder.set`, `editor.sort.set` | a row of the files, their order |
-| `editor.document.open`, `.set_chosen`, `.close` | a recent document of the welcome (its card's button, a double click on its tile), Fichier › Documents récents; a tab chosen in the band or in the list of its overflow; the cross of a tab |
+| `editor.document.open`, `.set_chosen`, `.close` | a recent document of the welcome (its card's button, a double click on its tile), Fichier › Documents récents; a tab chosen in the band or in the list of its overflow; the cross of a tab. `.close` of the scene with changes not saved is refused (`editor.unsaved`) unless `discard` forgets them: the file of the scene is then read again |
 | `editor.layout.size.set` | a handle between two zones dragged: the width of a column or the height of the low band in points, from `editor.chart.column_least` to `editor.chart.column_most` (8 192 by default, never under the least), or the share of two halves within `editor.chart.split_range`; past them, refused (`editor.bad_size`) |
 | `editor.fold.set` | the chevron of a section, the button of a head that folds or opens everything, the head of a category of the palette, the head of the recent documents of the welcome (`panel` past the panels) |
 | `editor.view_tool.set` | a line of a list of the bar over the view: the mode, the field of view, the steps of the grid, of the angle, of the scale |
@@ -219,7 +219,7 @@ registry yet (both come in a later step of the editor).
 | `editor.swarm.add`, `.remove`, `editor.world.pause`, `.resume` | `+`, `-`, P |
 | `editor.fullscreen.set` | no control of the window: the full screen is the system's (the green button of the window); the command is in the registry for the terminal to come |
 | `editor.app.close` | Quit of the menu of the system; Cmd+Q; the red button of the window. Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` is given: the window asks first (see « The file of a scene ») |
-| `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute |
+| `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), and when no file is named (`editor.no_name`) |
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box names the file |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
@@ -275,8 +275,7 @@ measure and are never saved.
   leaves a file half written. Whatever the editor does not know in a file (a component of another
   module, a comment, an object without a place) is written back as it was read.
 - **Before closing**: closing the tab of a scene with changes not saved, opening another scene, or
-  quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it closes without
-  saving and without asking). Don't Save forgets the changes: the file is read again.
+  quitting asks Save, Don't Save or Cancel (`editor.scene_file.ask_on_close`; off, it is saved without asking, then closes, as macOS does). Don't Save forgets the changes: the file is read again.
 
 The settings: `editor.scene_file.durable`, `.ask_on_close`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
