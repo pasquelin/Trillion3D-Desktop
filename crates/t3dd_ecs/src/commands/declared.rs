@@ -46,7 +46,7 @@ mod set {
         errors(UNKNOWN_TYPE, QUERY_REFUSED, NOT_TOGGLE, BUSY),
         example(args = r#"{"with":["spatial.placement"],"limit":100}"#),
     )]
-    fn entity_list(
+    pub(crate) fn entity_list(
         args: &EntityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntityListResult, CommandError> {
@@ -68,7 +68,7 @@ mod set {
         errors(BUSY),
         example(args = r#"{"name":"Door","limit":10}"#),
     )]
-    fn entity_search(
+    pub(crate) fn entity_search(
         args: &EntitySearchArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<EntitySearchResult, CommandError> {
@@ -121,7 +121,7 @@ mod set {
         errors(PARENT_REFUSED, NO_COMPONENT, UNKNOWN_TYPE, BUSY),
         example(args = r#"{"entity":"17v3","parent":"4v1","keep_global":true}"#),
     )]
-    fn entity_set_parent(
+    pub(crate) fn entity_set_parent(
         args: &SetParentArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SetParentResult, CommandError> {
@@ -200,7 +200,7 @@ mod set {
         errors(UNKNOWN_TYPE, NOT_RELATION, BUSY),
         example(args = r#"{"entity":"4v1","side":"target","limit":100}"#),
     )]
-    fn entity_relation_list(
+    pub(crate) fn entity_relation_list(
         args: &RelationListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<RelationListResult, CommandError> {
@@ -223,7 +223,7 @@ mod set {
         idempotent,
         example(args = r#"{"module":"spatial"}"#),
     )]
-    fn component_list(
+    pub(crate) fn component_list(
         args: &ComponentListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ComponentListResult, CommandError> {
@@ -241,7 +241,7 @@ mod set {
         errors(UNKNOWN_TYPE),
         example(args = r#"{"type":"spatial.placement"}"#),
     )]
-    fn component_describe(
+    pub(crate) fn component_describe(
         args: &ComponentDescribeArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ComponentDescribeResult, CommandError> {
@@ -465,3 +465,7 @@ mod set {
 }
 
 pub use set::SET;
+pub(crate) use set::{
+    ComponentDescribeCommand, ComponentListCommand, EntityListCommand, EntityRelationListCommand,
+    EntitySearchCommand, EntitySetParentCommand,
+};

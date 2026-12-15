@@ -34,9 +34,6 @@ use crate::registry::{ProfileCompiler, SettingsError, SettingsRegistry, WaitStep
 use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
-/// The command that writes the file of the player or of one of its profiles.
-const USER_SAVE: &str = "setting.user.save";
-
 /// A wait of a value of a world for the reload of its target (`SettingsService::pending_reloads`):
 /// the world, the setting, and the value resolved that waits, or the end of the wait.
 #[derive(Clone, PartialEq, Debug)]
@@ -648,7 +645,10 @@ impl SettingsService {
                 Some(profile) => format!("{{\"profile\":\"{}\"}}", profile.0.as_str()),
                 None => String::from("{}"),
             };
-            let ticket = commands.call(source, CallRequest::json(USER_SAVE, &args));
+            let ticket = commands.call(
+                source,
+                CallRequest::json(super::commands::UserSaveCommand::NAME, &args),
+            );
             let refused = match ticket {
                 CallTicket::Ready(envelope) => envelope.status == Status::Failed,
                 CallTicket::Queued(_) => false,

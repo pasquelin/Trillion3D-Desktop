@@ -4,7 +4,10 @@
 
 mod status;
 
-pub(crate) use set::{HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
+pub(crate) use set::{
+    HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, PresentOutputListCommand,
+    PresentOutputRunCommand, SET,
+};
 #[cfg(test)]
 pub(crate) use status::{OutputAsked, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
@@ -72,7 +75,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn present_output_list(
+    pub(crate) fn present_output_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<OutputList, CommandError> {
@@ -155,7 +158,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{\"output\":\"0v1\"}"),
     )]
-    fn present_output_run(
+    pub(crate) fn present_output_run(
         args: &RunArgs,
         result: &mut OutputAsked,
         ctx: &mut ControlCtx<'_>,

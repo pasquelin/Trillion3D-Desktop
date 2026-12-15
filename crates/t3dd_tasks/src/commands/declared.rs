@@ -7,7 +7,10 @@ pub(crate) use set::{
     BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
     RUN_FAILED, STEP_OVERRAN, SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKER_PANICKED, WORKERS_CHANGED,
 };
-pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
+pub use set::{
+    GraphListCommand, SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED,
+    TaskThreadListCommand, UNTHROTTLED,
+};
 
 #[t3dd_command::command_set]
 mod set {
@@ -309,7 +312,10 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_thread_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ThreadList, CommandError> {
+    pub fn task_thread_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ThreadList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(threads_of(&scheduler))
     }
@@ -352,7 +358,7 @@ mod set {
     )]
     // Not named after its command, as the others are: the vocabulary check refuses that root
     // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
-    fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
+    pub fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(graphs_of(&scheduler))
     }
@@ -440,7 +446,7 @@ mod set {
         if found.is_empty() {
             return Err(CommandError::new(
                 SYSTEM_NOT_SUSPENDED,
-                t3dd_base::message!("no system of that name is suspended"; hint_command = "task.status"),
+                t3dd_base::message!("no system of that name is suspended"; hint_command = TaskStatusCommand::NAME),
             ));
         }
         Ok(found)

@@ -131,7 +131,7 @@ static NO_FOLDER: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::check
     "no private folder: link.socket_dir is empty and the system gives none",
     &[],
     Some("set link.socket_dir"),
-    Some("setting.set"),
+    Some(t3dd_settings::commands::commands::SetCommand::NAME),
 );
 
 /// The refusal of a launch, or of a list of the hosts, without a private folder: none would be
@@ -245,9 +245,6 @@ fn refused_word(args: &[String]) -> Option<&str> {
     None
 }
 
-/// Fixed (format): the scope `admin` by its name, as the facade reads `--grant`.
-const ADMIN_SCOPE: &str = "admin";
-
 /// The refusal of a scope the caller of `host.launch` does not hold, or that is no scope.
 static GRANT_REFUSED: t3dd_base::MessageTemplate = t3dd_base::MessageTemplate::checked(
     "the scope {scope} is not granted to the host launched: {why}",
@@ -286,7 +283,7 @@ pub(crate) fn launch_words(
     for scope in &scopes {
         let held = match Effect::parse(scope) {
             Some(effect) => caller.grants(effect),
-            None if *scope == ADMIN_SCOPE => caller.admin(),
+            None if *scope == t3dd_command::Grants::ADMIN_SCOPE => caller.admin(),
             None => {
                 return Err(refused(
                     codes::INVALID_ARGUMENTS,
@@ -518,7 +515,7 @@ pub(crate) mod tool_commands {
         scope = global,
         example(args = "{}"),
     )]
-    fn host_list(
+    pub(crate) fn host_list(
         _args: &t3dd_command::NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<HostList, CommandError> {
@@ -558,7 +555,7 @@ pub(crate) mod tool_commands {
         admin,
         example(args = r#"{"program": "p1-simulation", "host_args": [], "host_grant": "control"}"#),
     )]
-    fn host_launch(
+    pub(crate) fn host_launch(
         args: &LaunchArgs,
         out: &mut Launched,
         ctx: &mut JobCtx<'_>,
@@ -637,7 +634,10 @@ pub(crate) mod tool_commands {
         scope = global,
         example(args = r#"{"templates": ["cli"]}"#),
     )]
-    fn utcp_get_manual(args: &ManualArgs, _ctx: &ObserveCtx<'_>) -> Result<Manual, CommandError> {
+    pub(crate) fn utcp_get_manual(
+        args: &ManualArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Manual, CommandError> {
         Ok(Manual {
             manual: String::from_utf8_lossy(&manual_of(&args.templates)?).into_owned(),
         })
@@ -745,7 +745,7 @@ pub(crate) mod tool_commands {
         "the server of HTTP does not start: {why}",
         &["why"],
         Some("choose another http.port, or 0 for one the system gives"),
-        Some("http.status"),
+        Some(HttpStatusCommand::NAME),
     );
 
     /// What the server of HTTP is.
@@ -786,7 +786,7 @@ pub(crate) mod tool_commands {
         admin,
         example(args = r#"{"port": 0}"#),
     )]
-    fn http_enable(
+    pub(crate) fn http_enable(
         args: &HttpEnableArgs,
         out: &mut HttpState,
         _ctx: &mut ControlCtx<'_>,
@@ -955,7 +955,7 @@ pub(crate) mod tool_commands {
         admin,
         example(args = "{}"),
     )]
-    fn http_disable(
+    pub(crate) fn http_disable(
         _args: &t3dd_command::NoArgs,
         out: &mut HttpState,
         _ctx: &mut ControlCtx<'_>,
@@ -990,12 +990,19 @@ pub(crate) mod tool_commands {
         scope = global,
         example(args = "{}"),
     )]
-    fn http_status(
+    pub(crate) fn http_status(
         _args: &t3dd_command::NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<HttpState, CommandError> {
         Ok(http_state(context()?))
     }
+}
+
+// The names of the commands of the tool that `t3dd_utcp`, below it, cites, held once by
+// `t3dd_command::grammar::cited_below`: each is the name declared here.
+t3dd_base::named_below! {
+    tool_commands::HttpStatusCommand::NAME => t3dd_command::grammar::cited_below::HTTP_STATUS,
+    tool_commands::HttpEnableCommand::NAME => t3dd_command::grammar::cited_below::HTTP_ENABLE,
 }
 
 #[cfg(test)]

@@ -71,7 +71,7 @@ static NOT_LOOPBACK: MessageTemplate = MessageTemplate::checked(
     "the HTTP server of the tool is not on a port of 127.0.0.1: {address}",
     &["address"],
     Some("the tool serves HTTP on 127.0.0.1 only; read its address from http.status"),
-    Some("http.status"),
+    Some(t3dd_command::grammar::cited_below::HTTP_STATUS),
 );
 
 /// The refusal of a program the shell of a client would not read as one word.

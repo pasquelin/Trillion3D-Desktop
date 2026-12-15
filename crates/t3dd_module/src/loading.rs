@@ -555,7 +555,7 @@ pub fn already_open(open: u64) -> EngineError {
             "the window of loading {open} is open: one window at a time",
             open = open;
             hint = "read who holds it";
-            hint_command = "engine.loading.status"
+            hint_command = t3dd_command::grammar::cited_below::ENGINE_LOADING_STATUS
         ),
     )
 }

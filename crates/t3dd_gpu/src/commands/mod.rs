@@ -22,7 +22,7 @@ use crate::module::GPU_CHANNEL;
 
 #[cfg(test)]
 pub(crate) use set::RereadResult;
-pub(crate) use set::SET;
+pub(crate) use set::{GpuStatusCommand, SET};
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
 /// says, missing what it names, and where the verdict of each adapter is read; else the
@@ -43,7 +43,7 @@ fn status_without_state(
 }
 
 /// Fixed (format): the command that reads the journal, as the answers without a state advise it.
-pub(crate) const READ_THE_JOURNAL: &str = "journal.read";
+pub(crate) const READ_THE_JOURNAL: &str = t3dd_command::grammar::cited_below::JOURNAL_READ;
 
 /// What a command that reads the adapters answers while the module is blocked: where the
 /// verdict of each adapter is, and how to read them again.
@@ -118,7 +118,7 @@ fn unknown_capability(name: &str) -> CommandError {
         t3dd_base::message!(
             "the table of paths has no capability {name}",
             name = name;
-            hint_command = "gpu.capability.list"
+            hint_command = set::GpuCapabilityListCommand::NAME
         ),
     )
 }
@@ -155,7 +155,10 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn gpu_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GpuStatus, CommandError> {
+    pub(crate) fn gpu_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<GpuStatus, CommandError> {
         match ctx.with_module_state::<GpuState, _>(|state| state.status_now()) {
             Ok(status) => Ok(status),
             Err(missing) => status_without_state(ctx.registry(), missing),
@@ -263,7 +266,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"filter\":\"blocked\"}"),
     )]
-    fn gpu_capability_list(
+    pub(crate) fn gpu_capability_list(
         args: &CapabilityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CapabilityList, CommandError> {

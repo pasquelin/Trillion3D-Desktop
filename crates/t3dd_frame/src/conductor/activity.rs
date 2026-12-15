@@ -317,7 +317,7 @@ fn interned(text: &str) -> Result<NameId, FrameError> {
         EngineError::new(
             error.code(),
             message!("the name of an activity of output could not be kept: {code}", code = error.code();
-                     hint = "read the names"; hint_command = "name.status"),
+                     hint = "read the names"; hint_command = t3dd_command::grammar::cited_below::NAME_STATUS),
         )
     })
 }
@@ -1058,7 +1058,7 @@ fn holders_full(stage: OutputId, bound: usize) -> FrameError {
                      "read the holders, or raise ",
                      OutputBoardSettings::ACTIVITY_HOLDERS_MAX_NAME
                  );
-                 hint_command = "frame.output.activity.list"),
+                 hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1068,7 +1068,7 @@ fn modules_full(stage: OutputId) -> FrameError {
         codes::ACTIVITY_MODULES_FULL,
         message!("the board of the outputs counts no more module: the activity of the output stage {output} is refused",
                  output = stage.to_raw();
-                 hint = "read the holders"; hint_command = "frame.output.activity.list"),
+                 hint = "read the holders"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1078,7 +1078,7 @@ fn holder_taken(stage: OutputId) -> FrameError {
         codes::ACTIVITY_HOLDER_TAKEN,
         message!("this module already holds a place of activity of the output stage {output} under this holder",
                  output = stage.to_raw();
-                 hint = "keep the key of the place, or name another holder"; hint_command = "frame.output.activity.list"),
+                 hint = "keep the key of the place, or name another holder"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
     )
 }
 
@@ -1087,7 +1087,7 @@ fn unknown_holder(output: OutputId) -> FrameError {
     EngineError::new(
         codes::UNKNOWN_ACTIVITY_HOLDER,
         message!("no place of activity of the output stage {output} has this holder of this module", output = output.to_raw();
-                 hint = "read the holders"; hint_command = "frame.output.activity.list"),
+                 hint = "read the holders"; hint_command = crate::commands::FrameOutputActivityListCommand::NAME),
     )
 }
 

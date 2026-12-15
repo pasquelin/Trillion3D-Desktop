@@ -439,7 +439,7 @@ pub mod commands {
     #[command(name = "setting.describe", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
               errors = READ_ERRORS)]
-    fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
+    pub fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
         let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
         read_service(ctx, |service| {
             observe::describe(service, search, catalog, args)
@@ -458,7 +458,7 @@ pub mod commands {
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               example(args = r#"{"prefix":"setting.","facts":[{"name":"cpu.allowed_units","value":"2"}]}"#),
               errors = GET)]
-    fn get(
+    pub fn get(
         _args: &GetArgs,
         result: &mut GetResult,
         ctx: &mut JobCtx<'_>,
@@ -876,7 +876,7 @@ pub mod commands {
               prepared_at_boundary = user_save_prepare, applied_at_boundary = user_save_apply,
               example(args = "{}"), example(args = r#"{"profile":"guest"}"#),
               errors = USER_SAVE)]
-    fn user_save(
+    pub(crate) fn user_save(
         _args: &UserArgs,
         result: &mut UserSaved,
         ctx: &mut JobCtx<'_>,
@@ -1992,4 +1992,10 @@ pub mod commands {
     ) -> Result<Prepared, CommandError> {
         files::machine_prepare(args, result, ctx)
     }
+}
+
+// The name of `setting.get` that `t3dd_command`, below this crate, cites, held once by
+// `t3dd_command::grammar::cited_below`: it is the name declared here.
+t3dd_base::named_below! {
+    commands::GetCommand::NAME => t3dd_command::grammar::cited_below::SETTING_GET,
 }

@@ -21,7 +21,17 @@ use t3dd_frame::conductor::ConductorStop;
 use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
+pub use set::EngineStopCommand;
 pub(crate) use set::{LOADING_DONE, LOADING_OPENED, SET as FOUNDATION_SET};
+
+// The names of the commands of the foundation that crates below it cite, held once by
+// `t3dd_command::grammar::cited_below`: each is the name declared here.
+t3dd_base::named_below! {
+    set::JournalReadCommand::NAME => t3dd_command::grammar::cited_below::JOURNAL_READ,
+    set::NameStatusCommand::NAME => t3dd_command::grammar::cited_below::NAME_STATUS,
+    set::MemoryStatusCommand::NAME => t3dd_command::grammar::cited_below::MEMORY_STATUS,
+    set::EngineLoadingStatusCommand::NAME => t3dd_command::grammar::cited_below::ENGINE_LOADING_STATUS,
+}
 
 /// The declaration of `engine.stop`: the command the registry gives a place of its own on its
 /// way to node S2 (`RegistryBuilder::stop_command`).
@@ -389,7 +399,7 @@ mod set {
         errors(t3dd_command::codes::INVALID_ARGUMENTS),
         example(args = r#"{"level": "warn", "limit": 20}"#),
     )]
-    fn journal_read(
+    pub(super) fn journal_read(
         args: &JournalReadArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<JournalReadResult, CommandError> {
@@ -532,7 +542,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn name_status(
+    pub(super) fn name_status(
         _args: &NoArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<NameStatusResult, CommandError> {
@@ -631,7 +641,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    fn memory_status(
+    pub(super) fn memory_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryStatusResult, CommandError> {
@@ -826,7 +836,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub(super) fn engine_stop(
+    pub fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
@@ -881,7 +891,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    fn engine_loading_status(
+    pub(super) fn engine_loading_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<LoadingStatusResult, CommandError> {

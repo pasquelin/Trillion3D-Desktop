@@ -175,7 +175,7 @@ fn unavailable(method: WaitMethod) -> FrameError {
                      FrameWaitSettings::METHOD_NAME,
                      ", or remove it to take the rule of the platform"
                  );
-                 hint_command = "setting.describe"),
+                 hint_command = t3dd_settings::commands::commands::DescribeCommand::NAME),
     )
 }
 

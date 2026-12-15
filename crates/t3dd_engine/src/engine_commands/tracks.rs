@@ -132,7 +132,7 @@ mod set {
                     ),
                     rate = rate;
                     hint = "read the bounds";
-                    hint_command = "setting.describe"
+                    hint_command = t3dd_settings::commands::commands::DescribeCommand::NAME
                 ),
             ));
         }
@@ -156,7 +156,7 @@ mod set {
             return Err(CommandError::new(
                 t3dd_frame::track::codes::UNKNOWN_TRACK,
                 t3dd_base::message!("no track {track}: the table holds fewer places", track = args.track;
-                    hint = "list the tracks"; hint_command = "frame.track.list"),
+                    hint = "list the tracks"; hint_command = t3dd_frame::commands::FrameTrackListCommand::NAME),
             ));
         }
         Ok(TrackId::from_raw(args.track))

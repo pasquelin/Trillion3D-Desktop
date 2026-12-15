@@ -183,10 +183,11 @@ impl LaunchGrants {
         {
             grants = match Effect::parse(scope) {
                 Some(effect) => grants.grant(effect),
-                None if scope == ADMIN_SCOPE => grants.grant_admin(),
+                None if scope == Grants::ADMIN_SCOPE => grants.grant_admin(),
                 None => {
                     return Err(format!(
-                        "`{scope}` is no scope a launch grants: the classes of effect and `{ADMIN_SCOPE}`, never `approve`"
+                        "`{scope}` is no scope a launch grants: the classes of effect and `{}`, never `approve`",
+                        Grants::ADMIN_SCOPE
                     ));
                 }
             };
@@ -207,9 +208,6 @@ impl LaunchGrants {
         }
     }
 }
-
-/// The name of the scope `admin`, as `--grant` takes it.
-const ADMIN_SCOPE: &str = "admin";
 
 /// What a server of the host receives: the frozen
 /// registry, the source of calls of an agent, dedicated threads, and the resolved values of

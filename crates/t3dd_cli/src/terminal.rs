@@ -12,14 +12,15 @@ use serde_json::{Map, Value};
 use t3dd_base::{ErrorCode, MessageTemplate, exit_status};
 use t3dd_command::grammar::{NAME_MIN_SEGMENTS, TOOL_NAME};
 use t3dd_command::{
-    CALL_BY_NAME, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope, codes,
+    CALL_BY_NAME, Catalog, CatalogCommand, CatalogSchema, CommandError, Status, WrittenEnvelope,
+    codes,
 };
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
+use crate::commands::tool_commands::{
+    HostLaunchCommand, HostListCommand, HttpDisableCommand, HttpEnableCommand, UtcpGetManualCommand,
+};
 use t3dd_utcp::refusal_of;
-
-/// Fixed (format): the key of the commands of a catalogue `t3dd.catalog.v1`.
-pub(crate) const COMMANDS_KEY: &str = "commands";
 
 /// Fixed (format): the key of the fields of a schema.
 const PROPERTIES_KEY: &str = "properties";
@@ -73,14 +74,14 @@ const AFTER_ID: &str = "t3dd:after";
 /// Fixed (structure): the words of the terminal that follow the events of topics, and the command
 /// they call again (§3.12.1: `t3dd events follow --topics …`, `event.read` called again with
 /// `after`).
-pub(crate) const FOLLOW: (&str, &str, &str) = ("events", "follow", "event.read");
+pub(crate) const FOLLOW: (&str, &str, &str) = ("events", "follow", t3dd_command::EVENT_READ);
 /// Fixed (structure): the option of `events follow` that names the topics.
 const TOPICS: &str = "topics";
 /// Fixed (structure): the option of `events follow` that says where to start.
 const AFTER: &str = "after";
 /// Fixed (structure): the commands whose one text field the terminal fills from a file given as
 /// its positional argument (`t3dd script run <file>`), and that field.
-pub(crate) const FILE_FIELDS: &[(&str, &str)] = &[("script.run", "script")];
+pub(crate) const FILE_FIELDS: &[(&str, &str)] = &[(crate::relay::SCRIPT_RUN, "script")];
 
 /// A shortcut of the terminal to a command of the catalogue (§3.12.1, the table of the terminal):
 /// its words, the command, and the field its one positional argument fills.
@@ -98,17 +99,17 @@ pub(crate) struct Shortcut {
 pub(crate) const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         words: "hosts",
-        command: "host.list",
+        command: HostListCommand::NAME,
         positional: None,
     },
     Shortcut {
         words: "launch",
-        command: "host.launch",
+        command: HostLaunchCommand::NAME,
         positional: Some("program"),
     },
     Shortcut {
         words: "confirm",
-        command: "confirmation.approve",
+        command: crate::local_gate::APPROVE,
         positional: Some("token"),
     },
 ];
@@ -152,7 +153,10 @@ pub fn leak_catalog(catalog: &[u8]) -> &'static Value {
 
 /// The commands of a catalogue.
 fn commands(catalog: &'static Value) -> impl Iterator<Item = &'static Value> {
-    catalog[COMMANDS_KEY].as_array().into_iter().flatten()
+    catalog[Catalog::COMMANDS_KEY]
+        .as_array()
+        .into_iter()
+        .flatten()
 }
 
 /// The text `key` of `value`, or an empty text.
@@ -230,9 +234,9 @@ fn call_arguments(command: Command) -> Command {
 /// Fixed (structure): the other words of the terminal for a command of the catalogue, under its
 /// domain (§3.12.1): `t3dd http on`, `t3dd http off` and `t3dd utcp manual`.
 pub(crate) const ALIASES: &[(&str, &str)] = &[
-    ("http.enable", "on"),
-    ("http.disable", "off"),
-    ("utcp.get_manual", "manual"),
+    (HttpEnableCommand::NAME, "on"),
+    (HttpDisableCommand::NAME, "off"),
+    (UtcpGetManualCommand::NAME, "manual"),
 ];
 
 /// The leaf of `command`: an option per field of its arguments.
@@ -391,7 +395,7 @@ static NOT_AN_OBJECT: MessageTemplate = MessageTemplate::checked(
     "--args is not a JSON object: {why}",
     &["why"],
     Some("give the arguments as one JSON object, its fields by their names"),
-    Some("command.describe"),
+    Some(t3dd_command::COMMAND_DESCRIBE),
 );
 
 /// The value of the option `field` of the schema `schema`: a text as it is written, anything else

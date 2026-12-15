@@ -31,6 +31,12 @@ pub use set::{
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
 
+// The name of `module.list` that the crates below this one cite, held once by
+// `t3dd_command::grammar::cited_below`: it is the name declared here.
+t3dd_base::named_below! {
+    set::ModuleListCommand::NAME => t3dd_command::grammar::cited_below::MODULE_LIST,
+}
+
 /// The board of the modules, published with the registry of the commands of a host that runs
 /// modules; `command.unavailable` in a host that runs none: what the commands `module.*` and those
 /// of the window of loading (`engine.loading.*`) read.
@@ -706,7 +712,10 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn module_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<ModuleList, CommandError> {
+    pub(crate) fn module_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ModuleList, CommandError> {
         let board = board_of(ctx.registry())?;
         let present = board.entries.iter().map(|entry| {
             // The state and the capability read once, together.
@@ -1082,7 +1091,7 @@ mod set {
             done = "module.started",
             failed = "module.start_failed",
             answer = SWITCH_ANSWER,
-            after_pending = "module.get_switch_outcome"
+            after_pending = ModuleGetSwitchOutcomeCommand::NAME
         ),
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
@@ -1140,7 +1149,7 @@ mod set {
             done = "module.stopped",
             failed = "module.stop_cancelled",
             answer = SWITCH_ANSWER,
-            after_pending = "module.get_switch_outcome"
+            after_pending = ModuleGetSwitchOutcomeCommand::NAME
         ),
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),

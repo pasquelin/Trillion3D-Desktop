@@ -53,6 +53,9 @@ pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
     start_declaring,
 };
+/// The command that stops the engine, `engine.stop`: what a tool calls on a host it launched
+/// (its name, `EngineStopCommand::NAME`).
+pub use engine_commands::EngineStopCommand;
 pub use host::{
     HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
     ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,

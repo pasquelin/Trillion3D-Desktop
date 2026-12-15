@@ -23,7 +23,7 @@ use serde_json::Value;
 use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
-    CALL_BY_NAME, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
+    CALL_BY_NAME, Catalog, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
     Registry, Script, ScriptLine, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
@@ -34,13 +34,13 @@ use t3dd_utcp::{UtcpSettings, refusal_of};
 use t3dd_base::sync::MutexThroughPoison;
 
 use crate::codes::HOST_UNREACHABLE;
+use crate::commands::tool_commands::HostListCommand;
 use crate::local_gate::LiveGrants;
 use crate::remote::RemoteHost;
 use crate::settings::{CliSettings, HttpSettings};
-use crate::terminal::COMMANDS_KEY;
 
 /// Fixed (format): the command that replays a script, whose lines the tool judges.
-const SCRIPT_RUN: &str = "script.run";
+pub(crate) const SCRIPT_RUN: &str = "script.run";
 /// Fixed (format): the fields of the arguments of a call by name, of a step of a batch and of a
 /// line of a script: the command, its arguments.
 const NAME_FIELD: &str = "name";
@@ -145,7 +145,7 @@ static NOT_GRANTED: MessageTemplate = MessageTemplate::checked(
     "{command} is of the class {effect}, not granted to this connection",
     &["command", "effect"],
     Some("grant the class by the scopes of the surface (mcp.grants, http.grants) or by --grant"),
-    Some("setting.get"),
+    Some(t3dd_settings::commands::commands::GetCommand::NAME),
 );
 
 /// The answer of a relayed call whose class waits for a person.
@@ -157,7 +157,7 @@ static TO_CONFIRM: MessageTemplate = MessageTemplate::checked(
         TOOL_NAME,
         " --attach <pid> call <command>`), which asks the confirmation there",
     )),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// The refusal of a relayed call reserved to `admin`.
@@ -167,7 +167,7 @@ static NOT_ADMIN: MessageTemplate = MessageTemplate::checked(
     Some(
         "grant admin by the scopes of the surface (mcp.grants, http.grants), or call it from a terminal",
     ),
-    Some("setting.get"),
+    Some(t3dd_settings::commands::commands::GetCommand::NAME),
 );
 
 /// The refusal of a relayed call of no class known.
@@ -175,7 +175,7 @@ static NO_CLASS: MessageTemplate = MessageTemplate::checked(
     "{command} is in no catalogue the tool reads: its class is not known, and nothing is sent",
     &["command"],
     Some("`command.list` says the commands of the host"),
-    Some("command.list"),
+    Some(t3dd_command::COMMAND_LIST),
 );
 
 /// The refusal of a script named by its path, whose calls the tool cannot read.
@@ -231,7 +231,7 @@ static LOST: MessageTemplate = MessageTemplate::checked(
         TOOL_NAME,
         " hosts` says which hosts answer"
     )),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// The command a call reaches, through each `command.call` it names, and its arguments: its own
@@ -683,7 +683,7 @@ fn merge(local: Vec<u8>, host: Option<&[u8]>, generations: (u64, u64)) -> Merged
     };
     let asks = asks_of(&commands);
     let bytes = if from_host {
-        catalog[COMMANDS_KEY] = Value::Array(commands);
+        catalog[Catalog::COMMANDS_KEY] = Value::Array(commands);
         serde_json::to_vec(&catalog).unwrap_or(local)
     } else {
         local
@@ -775,7 +775,7 @@ mod tests {
     fn the_catalogue_merges_the_host_and_the_tool() -> Result<(), serde_json::Error> {
         let merged = merge(LOCAL.as_bytes().to_vec(), Some(HOST.as_bytes()), (1, 2));
         let read: Value = serde_json::from_slice(&merged.bytes)?;
-        let names: Vec<&str> = read[COMMANDS_KEY]
+        let names: Vec<&str> = read[Catalog::COMMANDS_KEY]
             .as_array()
             .map(|commands| {
                 commands

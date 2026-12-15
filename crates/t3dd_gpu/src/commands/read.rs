@@ -100,7 +100,7 @@ pub(crate) fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, Comm
                 t3dd_base::message!(
                     "{reason}",
                     reason = CLOSED_DETAIL;
-                    hint_command = "gpu.status"
+                    hint_command = crate::commands::GpuStatusCommand::NAME
                 ),
             )
         })
@@ -476,7 +476,7 @@ fn source_ready(device: &GpuDevice, what: ReadWhat) -> Result<bool, CommandError
 fn lost() -> CommandError {
     CommandError::new(
         t3dd_command::codes::UNAVAILABLE,
-        t3dd_base::message!("the device is lost: the read did not take place"; hint_command = "gpu.status"),
+        t3dd_base::message!("the device is lost: the read did not take place"; hint_command = crate::commands::GpuStatusCommand::NAME),
     )
 }
 
@@ -565,7 +565,7 @@ pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(
 fn refused_at_queue(code: ErrorCode) -> CommandError {
     CommandError::new(
         code,
-        t3dd_base::message!("the copy of the read was refused at its queue"; hint_command = "gpu.status"),
+        t3dd_base::message!("the copy of the read was refused at its queue"; hint_command = crate::commands::GpuStatusCommand::NAME),
     )
 }
 
@@ -683,7 +683,7 @@ fn named(handle: &str) -> Result<DeviceObject, CommandError> {
             t3dd_base::message!(
                 "the handle {handle} is not of the form <buffer|texture>:<index>v<generation>",
                 handle = handle;
-                hint_command = "gpu.resource.list"
+                hint_command = crate::commands::memory::GpuResourceListCommand::NAME
             ),
         )
     })
@@ -700,7 +700,7 @@ fn role_named(name: &str) -> Result<QueueRole, CommandError> {
                 t3dd_base::message!(
                     "no logical queue is named {name}",
                     name = name;
-                    hint_command = "gpu.queue.list"
+                    hint_command = crate::commands::memory::GpuQueueListCommand::NAME
                 ),
             )
         })

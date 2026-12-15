@@ -14,7 +14,7 @@ use t3dd_command::{CommandError, EventPayload};
 use crate::devices::AttachedDevice;
 use crate::producer::ProducerKind;
 
-pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, RING_OVERFLOWED, SET};
+pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, InputDeviceListCommand, RING_OVERFLOWED, SET};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
 
 /// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
@@ -76,7 +76,7 @@ fn unknown_device() -> CommandError {
         crate::codes::UNKNOWN_DEVICE,
         t3dd_base::message!(
             "this device no longer exists; input.device.list says which exist";
-            hint_command = "input.device.list"
+            hint_command = InputDeviceListCommand::NAME
         ),
     )
 }
@@ -142,7 +142,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"kind\":\"injected\"}"),
     )]
-    fn input_device_list(
+    pub(crate) fn input_device_list(
         args: &DeviceListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<DeviceList, CommandError> {

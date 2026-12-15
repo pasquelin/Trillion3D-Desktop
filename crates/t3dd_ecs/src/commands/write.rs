@@ -263,7 +263,7 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
     published::<TypeRegistry>(registry).ok_or_else(|| {
         CommandError::new(
             t3dd_command::codes::UNAVAILABLE,
-            t3dd_base::message!("this host publishes no declarations of types to freeze again"; hint_command = "module.list"),
+            t3dd_base::message!("this host publishes no declarations of types to freeze again"; hint_command = t3dd_command::grammar::cited_below::MODULE_LIST),
         )
     })
 }
