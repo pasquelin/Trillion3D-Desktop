@@ -150,7 +150,7 @@ pub(crate) fn pipeline_page(device: &GpuDevice, args: &PipelineListArgs) -> Pipe
         asked => asked,
     };
     let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let from = u32::try_from(args.cursor).unwrap_or(u32::MAX);
+    let from = t3dd_base::saturated_u32_of(args.cursor);
     let kept = args.state;
     let (listed, next) = device.pipelines.shared.table.listed(from, limit, |state| {
         kept.is_none_or(|kept| kept == PipelineStateName::of(state))

@@ -117,7 +117,7 @@ pub(crate) fn write_pending_user_files(
         };
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the file of the player {} was not written at the stop, {}: its former file is kept whole",
             file,
             why

@@ -54,7 +54,7 @@ use crate::encode::APPLE_TEXTURE_TO_BUFFER_ALIGNMENT;
 use crate::memory::SharedBuffer;
 use crate::memory::TextureFormat;
 use crate::queue::{NativeQueue, TimelineValues};
-use crate::table::{NativeSlot, halves_of, two_halves};
+use crate::table::NativeSlot;
 use crate::{BridgeError, keep_forever};
 
 /// The memory of the slots of a ring: one buffer, `slot_bytes` bytes per slot, one after the
@@ -219,7 +219,7 @@ impl ReadSlot {
     /// The link that names this slot in a chain: its ring in the high half.
     #[inline]
     fn link(self) -> u64 {
-        two_halves(self.ring, self.index)
+        t3dd_base::word_of_pair([self.ring, self.index])
     }
 }
 
@@ -714,7 +714,7 @@ impl ReadbackSlots {
         if link == CHAIN_END {
             return None;
         }
-        let (ring, index) = halves_of(link);
+        let [ring, index] = t3dd_base::pair_of_word(link);
         let read = self.ring_at(ring as usize).ok()?;
         let named = read.ring().ok()?.0;
         let slot = named.slot(index).ok()?;

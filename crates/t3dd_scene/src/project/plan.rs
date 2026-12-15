@@ -259,7 +259,7 @@ impl ProjectionPlan {
         if self.excluded > 0 {
             t3dd_journal::journal!(
                 warn,
-                "scene",
+                crate::CHANNEL,
                 code = codes::COMPONENT_NOT_PROJECTED,
                 "{} components left out of the projection: of a type without a starting value, or of a type of link",
                 self.excluded

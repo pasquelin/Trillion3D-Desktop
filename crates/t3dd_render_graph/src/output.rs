@@ -5,25 +5,12 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{NameKey, PERMILLE};
+use t3dd_base::{NameKey, PERMILLE, pair_of_word, word_of_pair};
 use t3dd_gpu::{EXTENT_AXES, ImageAccess};
 use t3dd_tasks::NodeSpec;
 
 /// Fixed (math): the sides of an image a guard band enlarges: one on each side of each axis.
 const SIDES: u64 = 2;
-
-/// Packs an extent in one word, width high.
-pub(crate) fn pack(extent: [u32; EXTENT_AXES]) -> u64 {
-    (u64::from(extent[0]) << u32::BITS) | u64::from(extent[1])
-}
-
-/// The extent `pack` wrote.
-pub(crate) fn unpack(word: u64) -> [u32; EXTENT_AXES] {
-    [
-        u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX),
-        u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX),
-    ]
-}
 
 /// The extent of an output: one atomic word, written by its owner at any time, read by the plan
 /// of each image.
@@ -33,17 +20,17 @@ pub struct OutputExtent(Arc<AtomicU64>);
 impl OutputExtent {
     /// An extent of `extent`.
     pub fn new(extent: [u32; EXTENT_AXES]) -> Self {
-        Self(Arc::new(AtomicU64::new(pack(extent))))
+        Self(Arc::new(AtomicU64::new(word_of_pair(extent))))
     }
 
     /// Writes the extent: read at the next image.
     pub fn write(&self, extent: [u32; EXTENT_AXES]) {
-        self.0.store(pack(extent), Ordering::Release);
+        self.0.store(word_of_pair(extent), Ordering::Release);
     }
 
     /// The extent last written.
     pub fn read(&self) -> [u32; EXTENT_AXES] {
-        unpack(self.0.load(Ordering::Acquire))
+        pair_of_word(self.0.load(Ordering::Acquire))
     }
 }
 

@@ -294,7 +294,7 @@ fn steps_rearm_at(workers: u32) {
         } else {
             Harness::new(
                 &config,
-                &one_level(u16::try_from(workers).unwrap_or(u16::MAX)),
+                &one_level(t3dd_base::saturated_u16_of_u32(workers)),
             )
         };
         const BLOCKS: u32 = 16;
@@ -851,7 +851,7 @@ fn fingerprint(workers: u32, seed: Option<u64>, faulty: bool) -> u64 {
         } else {
             Harness::new(
                 &config,
-                &one_level(u16::try_from(workers).unwrap_or(u16::MAX)),
+                &one_level(t3dd_base::saturated_u16_of_u32(workers)),
             )
         };
         let integers = Arc::new(AtomicRefCell::new(WorkerLocal::new(
@@ -2264,7 +2264,7 @@ fn a_panicking_binding_gives_the_graph_back() {
 fn in_journal(text: &str) -> bool {
     until(|| {
         let _ = t3dd_journal::drain();
-        t3dd_journal::test_support::count_after(0, Some("task"), text).0 > 0
+        t3dd_journal::test_support::count_after(0, Some(t3dd_tasks::CHANNEL), text).0 > 0
     })
 }
 

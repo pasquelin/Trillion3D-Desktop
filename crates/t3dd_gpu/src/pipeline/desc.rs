@@ -429,7 +429,7 @@ impl TargetShape {
                 colors[written..]
                     .iter()
                     .all(Option::is_none)
-                    .then(|| u32::try_from(written).unwrap_or(u32::MAX))
+                    .then(|| t3dd_base::saturated_u32(written))
             }
             Self::Flexible => Some(0),
         }

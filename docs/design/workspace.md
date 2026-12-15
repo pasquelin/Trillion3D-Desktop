@@ -44,9 +44,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [03-01-3-architecture.md](workspace/03-01-3-architecture.md) | 561 | 3. Architecture … 3.6 Contrôles et CI |
 | [09-01-9-surface-de-commande.md](workspace/09-01-9-surface-de-commande.md) | 91 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](workspace/13-01-13-ecarts-risques-questions-ouvertes.md) | 244 | 13. Écarts, risques, questions ouvertes … Questions de l'amendement 1 (lot LT de P1) |
-| [amendements-001-001.md](workspace/amendements-001-001.md) | 706 | amendements 1 |
-| [amendements-002-031.md](workspace/amendements-002-031.md) | 690 | amendements 2-31 |
-| [amendements-032-057.md](workspace/amendements-032-057.md) | 596 | amendements 32-53, 55-57 |
+| [amendements/README.md](workspace/amendements/README.md) | 1992 | amendements 1, 2-31, 32-53, 55-57 : un fichier par amendement, une ligne chacun dans cet index (60 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -558,13 +556,11 @@ ses commandes avec la macro de LT3.
 
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-001-001.md](workspace/amendements-001-001.md) | 1 | 706 |
-| [amendements-002-031.md](workspace/amendements-002-031.md) | 2-31 | 690 |
-| [amendements-032-057.md](workspace/amendements-032-057.md) | 32-53, 55-57 | 596 |
+| [amendements/README.md](workspace/amendements/README.md) | 1, 2-31, 32-53, 55-57 | 1992 |
 
 ## 16. Validation
 

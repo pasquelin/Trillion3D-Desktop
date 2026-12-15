@@ -279,7 +279,7 @@ pub(super) fn start_away(
     drop(scheduler);
     t3dd_journal::journal!(
         info,
-        "engine",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the conductor runs on its thread {}: the main thread goes to the loop of the module ",
             t3dd_module::MAIN_THREAD_MODULE.0
@@ -462,7 +462,7 @@ impl AwayEngine {
             Ok(Err(fault)) => {
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     "the loop of the main thread left on a fault, the engine stops: {}",
                     fault.to_string()
                 );

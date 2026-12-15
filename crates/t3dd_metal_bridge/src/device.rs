@@ -3514,7 +3514,8 @@ pub(crate) mod tests {
             .collect();
         assert!(
             made.iter().any(|heap| heap.anchor.rank() == anchor.rank()
-                && heap.anchor.packed() >> 32 == (anchor.packed() >> 32) + 1),
+                && Some(t3dd_base::high_half(heap.anchor.packed()))
+                    == t3dd_base::high_half(anchor.packed()).checked_add(1)),
             "its anchor's slot is taken again, a generation further"
         );
         for heap in made {

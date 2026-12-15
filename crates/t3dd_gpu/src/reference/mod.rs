@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_the_table_refuses_is_named_by_its_own_code() {
+    fn a_name_the_table_refuses_is_named_by_its_own_code() -> core::fmt::Result {
         let too_long = NameError::TooLong {
             bytes: 300,
             max_bytes: 256,
@@ -243,14 +243,12 @@ mod tests {
             assert_eq!(error.code(), crate::codes::NAME_REFUSED);
             // The message says what could not be named and the code of the table.
             let said = error.to_string();
-            let head = format!(
-                "{}{}",
-                crate::codes::NAME_REFUSED.as_str(),
-                t3dd_base::CODE_SEPARATOR
-            );
+            let mut head = String::new();
+            t3dd_base::write_code_head(&mut head, crate::codes::NAME_REFUSED)?;
             assert!(said.starts_with(&head), "{said}");
             assert!(said.contains(ADAPTER_NAME_OBJECT), "{said}");
             assert!(said.contains(refused.code().as_str()), "{said}");
         }
+        Ok(())
     }
 }

@@ -615,9 +615,7 @@ fn button_of(button: MouseButton, numbers: ButtonNumbers) -> u8 {
                     .checked_sub(X11_FIRST_UNNAMED_BUTTON)
                     .map(|past| past + NAMED_BUTTONS),
             };
-            position
-                .and_then(|position| u8::try_from(position).ok())
-                .unwrap_or(u8::MAX)
+            position.map_or(u8::MAX, t3dd_base::saturated_u8_of_u16)
         }
     }
 }

@@ -246,7 +246,7 @@ fn levels_by_value(values: &[u64], same_level_ratio: f64) -> (Vec<u8>, Vec<f32>)
         .iter()
         .map(|&(sum, members)| {
             let steps = (sum * first_members * scale) / (members * first_sum).max(1);
-            f32::from(u16::try_from(steps).unwrap_or(u16::MAX)) / f32::from(u16::MAX)
+            f32::from(t3dd_base::saturated_u16_of_u128(steps)) / f32::from(u16::MAX)
         })
         .collect();
     (levels, relative)
@@ -420,7 +420,7 @@ pub(crate) fn describe(
     }
     let mut levels = Vec::with_capacity(capacities.len());
     for (rank, (capacity, of_level)) in capacities.iter().zip(&members).enumerate() {
-        let rank = u8::try_from(rank).unwrap_or(u8::MAX);
+        let rank = t3dd_base::saturated_u8(rank);
         let Some(&first) = of_level.first() else {
             continue;
         };
@@ -428,7 +428,7 @@ pub(crate) fn describe(
         level_cores.sort_unstable();
         let units_count = level_cores.len();
         level_cores.dedup();
-        let core_count = u16::try_from(level_cores.len()).unwrap_or(u16::MAX);
+        let core_count = t3dd_base::saturated_u16(level_cores.len());
         let threads = u8::try_from(units_count.div_ceil(level_cores.len().max(1))).unwrap_or(1);
         let first_cpu = cpu(online[first]);
         let l1d = first_cpu.and_then(|c| cache_of(c, FIRST_CACHE_LEVEL, "Data"));
@@ -437,7 +437,7 @@ pub(crate) fn describe(
             let mut shared_cores: Vec<u32> = shared.iter().filter_map(|&u| core_of(u)).collect();
             shared_cores.sort_unstable();
             shared_cores.dedup();
-            u16::try_from(shared_cores.len()).unwrap_or(u16::MAX)
+            t3dd_base::saturated_u16(shared_cores.len())
         });
         let label = match source {
             CapacitySource::CoreType if rank == 0 => LevelLabel::from_system_name(CORE_LEVEL),

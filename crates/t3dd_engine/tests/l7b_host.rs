@@ -2772,7 +2772,10 @@ fn journal_says(registry: &Registry, text: &str, after: u64) -> bool {
     answer(
         registry,
         "journal.read",
-        &format!(r#"{{"channel": "engine", "after": "{after}"}}"#),
+        &format!(
+            r#"{{"channel": "{channel}", "after": "{after}"}}"#,
+            channel = t3dd_engine::CHANNEL
+        ),
     )
     .is_some_and(|said| {
         said["result"]["lines"].as_array().is_some_and(|lines| {

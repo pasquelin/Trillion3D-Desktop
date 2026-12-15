@@ -79,7 +79,7 @@ pub fn topology_after_freeze(
         Err(refused) => {
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 t3dd_base::joined_text!(
                     "the topology could not be read again on ",
                     t3dd_tasks::TaskTopologySettings::SAME_LEVEL_RATIO_NAME,

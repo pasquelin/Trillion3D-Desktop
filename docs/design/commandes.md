@@ -39,18 +39,26 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | Partie | Lignes | Contenu |
 |---|---|---|
 | [02-01-2-exigences-reprises-des-specs.md](commandes/02-01-2-exigences-reprises-des-specs.md) | 119 | 2. Exigences reprises des specs … Étude `trillion3d-actions-et-mcp.md` : `EX-1` à `EX-20`, `Q-1` à `Q-14` |
-| [03-01-3-architecture.md](commandes/03-01-3-architecture.md) | 683 | 3. Architecture … 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher |
-| [03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md) | 619 | 3.5 La porte unique et l'enveloppe … 3.11 Ce que ce registre fournit au registre de réglages, et ce qu'il lui laisse |
-| [03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md) | 698 | 3.12 Les trois surfaces … 3.18 Troisième passe : interface, grands mondes, son, effets, code de jeu, éditeur (DEC-185 à DEC-210) |
+| [03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md) | 344 | 3. Architecture … 3.2.3 Préparer un jeu livré : sortie « test » ou sortie « production » (DEC-113) |
+| [03-01-p2-3-3-la-declaration-d-une-commande.md](commandes/03-01-p2-3-3-la-declaration-d-une-commande.md) | 345 | 3.3 La déclaration d'une commande … 3.4.1 Ce que garantissent persist et destroy, dès P1 |
+| [03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md) | 438 | 3.5 La porte unique et l'enveloppe … 3.8.4 Identités dans un script rejoué |
+| [03-02-p2-3-9-securite.md](commandes/03-02-p2-3-9-securite.md) | 187 | 3.9 Sécurité … 3.11 Ce que ce registre fournit au registre de réglages, et ce qu'il lui laisse |
+| [03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md) | 298 | 3.12 Les trois surfaces … 3.15 Plusieurs pistes : plusieurs frontières en même temps, un écrivain par donnée |
+| [03-03-p2-3-16-les-commandes-de-jeu-une-estamp.md](commandes/03-03-p2-3-16-les-commandes-de-jeu-une-estamp.md) | 236 | 3.16 Les commandes de jeu : une estampille, une porte, toutes les origines (DEC-136) … 3.17 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148) |
+| [03-03-p3-3-18-troisieme-passe-interface-grand.md](commandes/03-03-p3-3-18-troisieme-passe-interface-grand.md) | 173 | 3.18 Troisième passe : interface, grands mondes, son, effets, code de jeu, éditeur (DEC-185 à DEC-210) … 3.18.8 Le canal des commandes sur le web (DEC-215, T-WEB-7, les deux chemins ; etude-export-web.md §6, P1-8) |
 | [04-01-4-api-publique.md](commandes/04-01-4-api-publique.md) | 206 | 4. API publique |
 | [05-01-5-modele-d-execution.md](commandes/05-01-5-modele-d-execution.md) | 164 | 5. Modèle d'exécution |
-| [09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md) | 364 | 9. Surface de commande … Dans l'éditeur |
+| [09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md) | 199 | 9. Surface de commande … 9.3 Grammaire des noms (pour tous les designs) |
+| [09-01-p2-9-4-reglages.md](commandes/09-01-p2-9-4-reglages.md) | 37 | 9.4 Réglages |
+| [09-01-p3-suite-reglage-type-defaut-et-d-ou-il.md](commandes/09-01-p3-suite-reglage-type-defaut-et-d-ou-il.md) | 94 | suite : Réglage / Type / Défaut, et d'où il vient / Bornes / Unité / Portée / Prise d'effet / Valeur par niveau de rendu / |
+| [09-01-p4-suite-pas-de-link-enabled-l-etat-du.md](commandes/09-01-p4-suite-pas-de-link-enabled-l-etat-du.md) | 36 | suite : Pas de link.enabled. L'état du module au lancement est le réglage de core.md, |
+| [09-01-p5-dans-l-editeur.md](commandes/09-01-p5-dans-l-editeur.md) | 13 | Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](commandes/12-01-12-plan-de-tests-et-de-mesures.md) | 125 | 12. Plan de tests et de mesures … Questions ouvertes des fiches de bancs : réponses (seconde passe) |
-| [13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md) | 654 | 13. Écarts, risques, questions ouvertes … Ce qui n'a pas pu être vérifié |
+| [13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 263 | 13. Écarts, risques, questions ouvertes … Accord avec core.md |
+| [13-01-p2-reponses-aux-attendu-de-commandes-md.md](commandes/13-01-p2-reponses-aux-attendu-de-commandes-md.md) | 159 | Réponses aux « Attendu de commandes.md » des autres designs … À trancher par la mesure (DEC-223, 2026-11-19) |
+| [13-01-p3-questions-pour-le-mainteneur.md](commandes/13-01-p3-questions-pour-le-mainteneur.md) | 241 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [amendements-002-042.md](commandes/amendements-002-042.md) | 612 | amendements 2-42 |
-| [amendements-043-086.md](commandes/amendements-043-086.md) | 640 | amendements 43-52, 55-67, 69, 71-76, 78-86 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 613 | amendements 87-103 |
+| [amendements/README.md](commandes/amendements/README.md) | 1877 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-104 : un fichier par amendement, une ligne chacun dans cet index (127 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -117,43 +125,43 @@ ajoute rien quand aucune commande n'arrive (C-5), et rien qui bloque quand il en
 ### Étude `trillion3d-actions-et-mcp.md` : `EX-1` à `EX-20`, `Q-1` à `Q-14`
 [02-01-2-exigences-reprises-des-specs.md](commandes/02-01-2-exigences-reprises-des-specs.md)
 ## 3. Architecture
-[03-01-3-architecture.md](commandes/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md)
 ### 3.1 Vue d'ensemble
-[03-01-3-architecture.md](commandes/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md)
 ### 3.2 Module au choix ou socle (DEC-101)
-[03-01-3-architecture.md](commandes/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md)
 ### 3.3 La déclaration d'une commande
-[03-01-3-architecture.md](commandes/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md)
 ### 3.4 Classes d'effet : le risque se déduit de ce que la commande peut toucher
-[03-01-3-architecture.md](commandes/03-01-3-architecture.md)
+[03-01-p1-3-architecture.md](commandes/03-01-p1-3-architecture.md)
 ### 3.5 La porte unique et l'enveloppe
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.6 Essai à blanc pour toute commande
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.7 Actions longues, lots, événements
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.8 Annulation, journal, rejeu, identité
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.9 Sécurité
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.10 L'interface est un client comme les autres
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.11 Ce que ce registre fournit au registre de réglages, et ce qu'il lui laisse
-[03-02-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-3-5-la-porte-unique-et-l-enveloppe.md)
+[03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md](commandes/03-02-p1-3-5-la-porte-unique-et-l-enveloppe.md)
 ### 3.12 Les trois surfaces
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.13 Mode sans fenêtre et capacités de l'hôte
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.14 L'outillage de P0 rejoint le registre, sans que le moteur dépende de lui
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.15 Plusieurs pistes : plusieurs frontières en même temps, un écrivain par donnée
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.16 Les commandes de jeu : une estampille, une porte, toutes les origines (DEC-136)
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.17 Par plateforme : capacité, chemin, repli, état (DEC-142, DEC-148)
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ### 3.18 Troisième passe : interface, grands mondes, son, effets, code de jeu, éditeur (DEC-185 à DEC-210)
-[03-03-3-12-les-trois-surfaces.md](commandes/03-03-3-12-les-trois-surfaces.md)
+[03-03-p1-3-12-les-trois-surfaces.md](commandes/03-03-p1-3-12-les-trois-surfaces.md)
 ## 4. API publique
 [04-01-4-api-publique.md](commandes/04-01-4-api-publique.md)
 ## 5. Modèle d'exécution
@@ -390,17 +398,17 @@ notre moteur entier tourne dans le navigateur avec WebGPU.
 | actions de jeu estampillées (DEC-136) | réduites : le jeu exporté garde ses actions comme commandes ; l'estampille se réduit à ce que le moteur web sait porter (`export-web.md`) ; ni origine distante ni copie appariée | gardées ; ce que le multijoueur en fait est à `export-web-webgpu.md` |
 
 ## 9. Surface de commande
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ### 9.1 Commandes de ce design
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ### 9.2 Commandes que d'autres designs déclarent avec ce mécanisme
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ### 9.3 Grammaire des noms (pour tous les designs)
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ### 9.4 Réglages
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ### Dans l'éditeur
-[09-01-9-surface-de-commande.md](commandes/09-01-9-surface-de-commande.md)
+[09-01-p1-9-surface-de-commande.md](commandes/09-01-p1-9-surface-de-commande.md)
 ## 10. Stack et dépendances
 
 Le poids de chaque dépendance et ce qu'il faudra ajouter pour les besoins à venir
@@ -516,52 +524,50 @@ suites de conformité en CI), `getrandom` (éprouvée, interface sûre). Un tube
 ### Questions ouvertes des fiches de bancs : réponses (seconde passe)
 [12-01-12-plan-de-tests-et-de-mesures.md](commandes/12-01-12-plan-de-tests-et-de-mesures.md)
 ## 13. Écarts, risques, questions ouvertes
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Préparation à la validation (DEC-223, 2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Passe de cohérence (2026-11-19) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Troisième passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde passe d'amendement (2026-11-18) : ce qui a changé, où, et ce qui le tient
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Multijoueur par défaut (DEC-136, 2026-11-18) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses du mainteneur (2026-11-17) : ce qui a changé, et où
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Écarts
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Risques
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Seconde lecture de conformité (`1b13345`)
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Modèle de menace
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Accord avec `core.md`
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Réponses aux « Attendu de `commandes.md` » des autres designs
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui reste `[à accorder]`, et ce que chacun attend
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Demandes aux autres designs, à la suite de cette passe
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### À trancher par la mesure (DEC-223, 2026-11-19)
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Questions pour le mainteneur
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ### Ce qui n'a pas pu être vérifié
-[13-01-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-13-ecarts-risques-questions-ouvertes.md)
+[13-01-p1-13-ecarts-risques-questions-ouvertes.md](commandes/13-01-p1-13-ecarts-risques-questions-ouvertes.md)
 ## 14. Découpage en lots
 [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md)
 ## 15. Amendements
 
-Les amendements sont rangés par tranches (texte intact) :
+Les amendements sont rangés un par fichier (texte intact), un amendement long en suites ; l'index dit en une ligne ce que porte chaque fichier :
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements-002-042.md](commandes/amendements-002-042.md) | 2-42 | 612 |
-| [amendements-043-086.md](commandes/amendements-043-086.md) | 43-52, 55-67, 69, 71-76, 78-86 | 640 |
-| [amendements-087-103.md](commandes/amendements-087-103.md) | 87-103 | 613 |
+| [amendements/README.md](commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-104 | 1877 |
 
 ## 16. Validation
 

@@ -442,7 +442,7 @@ impl SchedulerControl {
         if wanted > have && refused_meanwhile {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "{} waited worker(s) more wait for the next application of task.*: a waited worker refused the classes of this one",
                 wanted - have
             );
@@ -467,7 +467,7 @@ impl SchedulerControl {
         if waits && !shared.waited_growth_said.swap(true, Ordering::AcqRel) {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "{} waited worker(s) more wait for an application of task.* from a thread at the class {} or above: this one ran under it",
                 wanted - have,
                 tunables.waited_class().name()
@@ -492,7 +492,7 @@ impl SchedulerControl {
             if let Err((started, error)) = self.grow_waited(wanted - have) {
                 t3dd_journal::journal!(
                     info,
-                    "task",
+                    crate::CHANNEL,
                     "a waited worker was not made ({}): the work a person waits for goes to the workers of service",
                     t3dd_base::HasErrorCode::code(&error).as_str()
                 );
@@ -689,7 +689,7 @@ impl SchedulerControl {
         if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
-                crate::diagnostics::pair_word(applied.frame, applied.service),
+                t3dd_base::word_of_pair([applied.frame, applied.service]),
             );
         }
         if topology_changed {
@@ -1179,14 +1179,13 @@ pub(crate) fn worker_ready(shared: &Shared, family: Family) {
     }
 }
 
-/// The two halves of the roles of the calibration: the pinger in the high half of the word.
-const ROLE_SHIFT: u32 = crate::queue::HALF_WORD;
-
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
-    let roles = shared.calibration_roles.load(Ordering::Acquire);
-    let pinger = usize::try_from((roles >> ROLE_SHIFT).checked_sub(1)?).ok()?;
-    let ponger = usize::try_from((roles & u64::from(u32::MAX)).checked_sub(1)?).ok()?;
+    // The pinger in the high half of the word, the ponger in the low, each plus one: 0, none.
+    let [pinger, ponger] =
+        t3dd_base::pair_of_word(shared.calibration_roles.load(Ordering::Acquire));
+    let pinger = usize::try_from(pinger.checked_sub(1)?).ok()?;
+    let ponger = usize::try_from(ponger.checked_sub(1)?).ok()?;
     Some((pinger, ponger))
 }
 
@@ -1279,7 +1278,7 @@ fn wait_for_service_workers(shared: &Shared, count: u32) -> Option<Nanos> {
     }
     t3dd_journal::journal!(
         warn,
-        "task",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the start of the scheduler did not wait longer for its workers of service: {} of {} made what they keep within ",
             crate::TaskServiceSettings::START_WAIT_MS_NAME,
@@ -1307,7 +1306,7 @@ fn wait_for_waited_workers(shared: &Shared, count: u32, started: Nanos) {
     }
     t3dd_journal::journal!(
         warn,
-        "task",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the start of the scheduler did not wait longer for its waited workers: {} of {} came into their turns within ",
             crate::TaskServiceSettings::START_WAIT_MS_NAME,
@@ -1723,7 +1722,10 @@ impl Scheduler {
         if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
-            let roles = ((pinger as u64 + 1) << ROLE_SHIFT) | (ponger as u64 + 1);
+            let roles = t3dd_base::word_of_pair([
+                t3dd_base::saturated_u32(pinger + 1),
+                t3dd_base::saturated_u32(ponger + 1),
+            ]);
             shared.calibration_roles.store(roles, Ordering::Release);
         }
         shared.gate_open.store(true, Ordering::Release);
@@ -1750,7 +1752,7 @@ impl Scheduler {
         if (!calibrating || may_wait) && shared.sleep.wake_cost().0 == 0 {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the wake is not calibrated (a start that may not wait, no thread to calibrate on, a calibration that measured nothing, or a configuration made by hand with no round trip): what is shared among the workers of the frame, as the propagation of the placement, stays in series"
             );
         }
@@ -1768,7 +1770,7 @@ impl Scheduler {
         if refused {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the scheduler starts from a task or on a worker: it waits for none of its workers; the spinning and the loop of the probe are calibrated and the ratio of the levels measured later, at rest"
             );
         }
@@ -2333,7 +2335,7 @@ impl Scheduler {
         if first && refused {
             t3dd_journal::journal!(
                 info,
-                "task",
+                crate::CHANNEL,
                 "the scheduler stops from one of its threads or from a task: it waits for no worker, {} still in place",
                 report.workers_left
             );
@@ -3043,7 +3045,7 @@ mod tests {
         // Two levels of three times the most blocking tasks: the service, the slow level, and
         // its half that may block, pass their most.
         let level =
-            u16::try_from(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3).unwrap_or(u16::MAX);
+            t3dd_base::saturated_u16_of_u32(*TaskServiceSettings::MAX_BLOCKING_RANGE.end() * 3);
         let Ok(topology) =
             CpuTopology::given_levels(&[("Performance", level), ("Efficiency", level)])
         else {

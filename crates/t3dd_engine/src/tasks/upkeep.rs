@@ -209,7 +209,7 @@ impl SchedulerUpkeep {
             Ok(_) => self.reread = Some(slot),
             Err(refused) => t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the rereading of the topology was not posted: {}",
                 refused.to_string()
             ),
@@ -249,7 +249,7 @@ impl SchedulerUpkeep {
             }
             Some(Err(why)) => t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the topology could not be read again, the one read before is kept: {}",
                 why
             ),
@@ -302,7 +302,7 @@ impl SchedulerUpkeep {
             Err(refused) => {
                 t3dd_journal::journal!(
                     warn,
-                    "engine",
+                    crate::CHANNEL,
                     "the scheduler kept its topology: {}",
                     refused.to_string()
                 );
@@ -319,7 +319,7 @@ fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Op
     if after.0 != before.0 {
         t3dd_journal::journal!(
             info,
-            "task",
+            t3dd_tasks::CHANNEL,
             t3dd_base::joined_text!(
                 "the scheduler gives back the fact ",
                 fact_names::CPU_THROTTLED,
@@ -336,7 +336,7 @@ fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Op
         match after.1 {
             Some(ratio) => t3dd_journal::journal!(
                 info,
-                "task",
+                t3dd_tasks::CHANNEL,
                 t3dd_base::joined_text!(
                     "the scheduler gives back the fact ",
                     fact_names::CPU_LEVEL_RATIO,
@@ -346,7 +346,7 @@ fn journal_changes(before: (Option<bool>, Option<f64>), after: (Option<bool>, Op
             ),
             None => t3dd_journal::journal!(
                 info,
-                "task",
+                t3dd_tasks::CHANNEL,
                 t3dd_base::joined_text!(
                     "the scheduler gives back the fact ",
                     fact_names::CPU_LEVEL_RATIO,
@@ -664,7 +664,7 @@ pub(crate) fn stop_pump_unplayed() {
     if PUMP_POSTED.swap(false, Ordering::SeqCst) {
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the task of the pump of the scheduler posted is not awaited at the stop: no thread plays the service"
         );
     }
@@ -830,7 +830,7 @@ pub(crate) fn apply_task_values(
             if with_read {
                 t3dd_journal::journal!(
                     info,
-                    "engine",
+                    crate::CHANNEL,
                     "the scheduler runs on the topology read again"
                 );
                 pump.upkeep.topology = topology.clone();
@@ -850,7 +850,7 @@ pub(crate) fn apply_task_values(
         Err(refused) => {
             t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the scheduler kept its configuration: {}",
                 refused.to_string()
             );

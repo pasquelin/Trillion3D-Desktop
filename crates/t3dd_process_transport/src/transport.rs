@@ -883,7 +883,7 @@ impl Transporter {
     fn waiter_gone(&mut self) {
         t3dd_journal::journal!(
             warn,
-            "command",
+            t3dd_command::codes::CHANNEL,
             "{}: another waiting thread is born at the next launch",
             WAITER_GONE
         );

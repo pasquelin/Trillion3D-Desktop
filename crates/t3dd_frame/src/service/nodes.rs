@@ -297,7 +297,7 @@ fn say_notes(service: &SettingsService) {
     for note in service.notes() {
         t3dd_journal::journal!(
             warn,
-            "setting",
+            t3dd_settings::CHANNEL,
             t3dd_journal::joined_text!("{}", t3dd_journal::CODE_SEPARATOR, "{}"),
             note.code.as_str(),
             &*note.message
@@ -420,7 +420,7 @@ impl ExclusiveTask for ServiceTrim {
         let given = stores.saturating_add(world).saturating_add(slots);
         t3dd_journal::journal!(
             info,
-            "frame",
+            crate::CHANNEL,
             "the trim of the track {} gave back {} bytes: {} by the nodes of the stores, {} by the world, {} by its free slots",
             lot.track().to_raw(),
             given,
@@ -444,7 +444,7 @@ fn trim_world(world: &mut World) -> u64 {
     if let Err(error) = world.trim(TrimScope::All, &mut report) {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "the trim of the world failed ({}): the world keeps it until a trim is asked again",
             error.code().as_str()
         );
@@ -561,7 +561,7 @@ fn take_reload(world: &mut World, track: TrackId, reload: &mut ClockReload) -> O
     {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "the reload of the clock of the track {} waits: its world refused the facts of its step ({})",
             track.to_raw(),
             error.code().as_str()
@@ -576,7 +576,7 @@ fn take_reload(world: &mut World, track: TrackId, reload: &mut ClockReload) -> O
                 Err(error) => {
                     t3dd_journal::journal!(
                         warn,
-                        "frame",
+                        crate::CHANNEL,
                         "the reload of the clock of the track {} waits: its ring could not be reserved ({})",
                         track.to_raw(),
                         error.code.as_str()
@@ -635,7 +635,7 @@ fn bind_graphs(
 fn say_refused(error: &crate::track::FrameError) {
     t3dd_journal::journal!(
         warn,
-        "frame",
+        crate::CHANNEL,
         "a graph was not bound at the point of service ({}): the graph before serves until the next service",
         error.code.as_str()
     );

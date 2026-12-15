@@ -95,7 +95,7 @@ impl ExclusiveTask for ModuleServiceNode {
             }
             t3dd_journal::journal!(
                 error,
-                "module",
+                crate::CHANNEL,
                 code = crate::codes::HOST_NOT_LENT,
                 "a lot of the main track {} came without the host of the modules; the sets that changed are told, and the dues of the modules given, at the first lot that lends it",
                 track.to_raw()
@@ -160,7 +160,7 @@ impl ExclusiveTask for ModuleTrimNode {
         }
         t3dd_journal::journal!(
             info,
-            "module",
+            crate::CHANNEL,
             "the trim of the modules gave back {} bytes in {} ns{}",
             report.total_bytes(),
             self.clock.now().saturating_since(started).0,

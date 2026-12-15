@@ -574,7 +574,7 @@ fn a_refusal_at_drain_is_seen_by_the_next_plan() {
             vec![copy_on(&device, QueueRole::Main, from, to)],
         );
         reference(&device).refuse_next_submission(main);
-        DRAIN_STOP.store(u8::try_from(rank).unwrap_or(u8::MAX), Ordering::SeqCst);
+        DRAIN_STOP.store(t3dd_base::saturated_u8(rank), Ordering::SeqCst);
         let marked = std::thread::scope(|scope| {
             if *stop == OwedStop::BeforeWord {
                 let planner = scope.spawn(|| plan_marks_copy(&device, 1, from, to));

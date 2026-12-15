@@ -3,7 +3,7 @@
 //! 128 bytes. The service turns one into the other, never the writer.
 
 use t3dd_alloc::{CACHE_ALIGNMENT_BYTES, CacheAligned};
-use t3dd_base::{ENCODED_ARGS_WORDS, EncodedArgs, Nanos};
+use t3dd_base::{ENCODED_ARGS_WORDS, EncodedArgs, Nanos, high_half, low_half, word_of_halves};
 use t3dd_collections::FixedRecord;
 
 use crate::level::JournalLevel;
@@ -113,7 +113,7 @@ impl FixedRecord for HistoryRecord {
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.instant.0;
-        out[1] = u64::from(self.rank) | (u64::from(self.thread) << u32::BITS);
+        out[1] = word_of_halves(self.rank, self.thread);
         out[2] = u64::from(self.marks.bits());
         out[HISTORY_HEADER_WORDS..].copy_from_slice(&self.args.to_words());
     }
@@ -144,18 +144,6 @@ const _: () = assert!(size_of::<WriterRecord>() == RECORD_BYTES);
 // 32-bit pointers, the record's 120 bytes are padded to them.
 const _: () = assert!(align_of::<RingSlot>() as u64 == CACHE_ALIGNMENT_BYTES as u64);
 const _: () = assert!(size_of::<RingSlot>() == RECORD_BYTES);
-
-/// The low 32 bits of a word of the history.
-fn low_half(word: u64) -> u32 {
-    let [b0, b1, b2, b3, ..] = word.to_le_bytes();
-    u32::from_le_bytes([b0, b1, b2, b3])
-}
-
-/// The high 32 bits of a word of the history.
-fn high_half(word: u64) -> u32 {
-    let [.., b4, b5, b6, b7] = word.to_le_bytes();
-    u32::from_le_bytes([b4, b5, b6, b7])
-}
 
 #[cfg(test)]
 mod tests {

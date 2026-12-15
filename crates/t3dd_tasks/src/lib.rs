@@ -118,3 +118,8 @@ pub use threads::{
     ThreadWatch,
 };
 pub use timer::{TimerConfig, TimerHandle, TimerReading, TimerSpec, TimerStatus};
+
+/// Fixed (format): the channel of the journal of the scheduler, which its crate writes and the
+/// facade lists with its owner: another name than `TASK_MODULE`, a channel of the journal, that
+/// happens to be the same word; one may change without the other.
+pub const CHANNEL: &str = "task";

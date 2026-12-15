@@ -397,7 +397,7 @@ fn sort_by_waits(
         let queue = next?;
         placed |= bit(queue);
         if let Some(slot) = out.get_mut(usize::from(len)) {
-            *slot = u8::try_from(queue).unwrap_or(u8::MAX);
+            *slot = t3dd_base::saturated_u8(queue);
         }
         len += 1;
     }
@@ -498,7 +498,7 @@ impl ImageOrder {
             if native_nodes & bit(native) == 0
                 && let Some(slot) = order.natives.get_mut(len)
             {
-                *slot = u8::try_from(native).unwrap_or(u8::MAX);
+                *slot = t3dd_base::saturated_u8(native);
                 len += 1;
             }
         }
@@ -1838,15 +1838,15 @@ impl Layout {
                 // Whole groups: a pack closes once it holds its share of the words.
                 let share = all.div_ceil(u64::from(workers.max(1))).max(1);
                 let (mut pack, mut held) = (0_u8, 0_u64);
-                for role in groups {
-                    let role = usize::from(*role);
+                for &byte in groups {
+                    let role = usize::from(byte);
                     if let (Some(target), Some(slot)) =
                         (layout.targets.get_mut(role), layout.packs.get_mut(role))
                     {
                         *target = u64::MAX;
                         *slot = pack;
                     }
-                    held = held.saturating_add(words_of(u8::try_from(role).unwrap_or(u8::MAX)));
+                    held = held.saturating_add(words_of(byte));
                     if held >= share {
                         pack = pack.saturating_add(1);
                         held = 0;
@@ -3300,7 +3300,7 @@ pub(crate) mod tests {
             let named: Vec<u8> = order.into_iter().filter(|rank| *rank != u8::MAX).collect();
             assert_eq!(named.len(), widen(natives), "{order:?}");
             assert!(
-                (0..natives).all(|rank| named.contains(&u8::try_from(rank).unwrap_or(u8::MAX))),
+                (0..natives).all(|rank| named.contains(&t3dd_base::saturated_u8_of_u32(rank))),
                 "{order:?}"
             );
         }

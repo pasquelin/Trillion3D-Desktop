@@ -3,14 +3,13 @@
 //! of the displays changed, and the words of the events of the windows.
 
 use t3dd_command::{EVENT_PAYLOAD_WORDS, EventPayload};
-use t3dd_math::PAIR_PARTS;
 use t3dd_settings::FactValue;
 use t3dd_settings::fact_names::{
     DISPLAY_ANY_HDR, DISPLAY_ANY_VARIABLE_REFRESH, DISPLAY_COUNT, DISPLAY_MAX_REFRESH_HZ,
 };
 
 use crate::client::WindowId;
-use crate::display::{DisplayInfo, DisplayReads, pack};
+use crate::display::{DisplayInfo, DisplayReads};
 
 /// The facts the module `window` gives.
 pub(crate) const FACTS: &[&str] = &[
@@ -109,11 +108,6 @@ pub(crate) fn count_words(changed: u32, now: usize) -> EventPayload {
     words[0] = u64::from(changed);
     words[1] = u64::try_from(now).unwrap_or(u64::MAX);
     words
-}
-
-/// Two 32-bit numbers in one word, the first high.
-pub(crate) fn pair(pair: [u32; PAIR_PARTS]) -> u64 {
-    pack(pair[0], pair[1])
 }
 
 #[cfg(test)]

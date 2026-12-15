@@ -393,16 +393,13 @@ pub(crate) fn run_done(shared: &Shared, ticket: RunTicket) -> Option<RunOutcome>
 /// The word of a waiter: the generation of the run it waits for (its low half) in the high
 /// half, its place plus one in the low half; 0: none.
 fn waiter_word(generation: u64, participant: usize) -> u64 {
-    let place = u64::try_from(participant)
-        .unwrap_or(u64::MAX)
-        .min(u64::from(u32::MAX) - 1)
-        + 1;
-    ((generation & u64::from(u32::MAX)) << HALF_WORD) | place
+    let place = t3dd_base::saturated_u32(participant).min(u32::MAX - 1) + 1;
+    t3dd_base::word_of_halves(place, t3dd_base::low_half(generation))
 }
 
 /// Whether the word of a waiter waits for the run of generation `generation`.
 fn waits_for(word: u64, generation: u64) -> bool {
-    word != 0 && word >> HALF_WORD == generation & u64::from(u32::MAX)
+    word != 0 && t3dd_base::high_half(word) == t3dd_base::low_half(generation)
 }
 
 /// Registers `participant` as the one waiting for the run of `ticket`: one waiter per run. An
@@ -603,7 +600,7 @@ fn wake_run_waiter(shared: &Shared, run: &RunState, generation: u64) {
             waits_for(word, generation).then_some(0)
         });
     if let Ok(word) = waiter
-        && let Some(waiter) = (word & u64::from(u32::MAX))
+        && let Some(waiter) = t3dd_base::low_half(word)
             .checked_sub(1)
             .and_then(|at| usize::try_from(at).ok())
     {
@@ -1557,7 +1554,7 @@ impl<'a> Exec<'a> {
         };
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the node `{}` of the module `{}` panicked: {}",
             spec.name,
             spec.module,
@@ -1823,7 +1820,7 @@ impl<'a> Exec<'a> {
             drop(crate::diagnostics::take_panic_stack());
             t3dd_journal::journal!(
                 error,
-                "task",
+                crate::CHANNEL,
                 "a port of end panicked: {}",
                 t3dd_base::panic_text(payload.as_ref())
             );

@@ -490,7 +490,7 @@ pub fn bump(
             refused += 1;
         }
     }
-    let place = f32::from(u16::try_from(seen).unwrap_or(u16::MAX));
+    let place = f32::from(t3dd_base::saturated_u16_of_u32(seen));
     bodies.for_each(|mut body| body.x = place)?;
     probe.seen = seen;
     probe.found = found;

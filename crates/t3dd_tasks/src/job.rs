@@ -1382,7 +1382,7 @@ fn send_back_to_service(shared: &Shared, held: &JobPlace, name: &'static str, sp
 fn demoted_from_the_waited_workers(name: &'static str, spent_ns: u64) {
     t3dd_journal::journal!(
         info,
-        "task",
+        crate::CHANNEL,
         t3dd_base::joined_text!(
             "the job {} spent {} ns on the waited workers, past `",
             crate::TaskSettings::WAITED_JOB_BUDGET_MS_NAME,
@@ -1578,7 +1578,7 @@ fn command_step_panicked(
 ) {
     t3dd_journal::journal!(
         error,
-        "task",
+        crate::CHANNEL,
         "the registry panicked out of the handler of the command {} as it moved its job forward: a defect of the engine; the call stays without an answer, the job is lost, and the thread that played it goes on: {}",
         name,
         step_panic_message(payload.as_ref())
@@ -1601,7 +1601,7 @@ fn stepped_step_panicked(
     let name = job.name();
     t3dd_journal::journal!(
         error,
-        "task",
+        crate::CHANNEL,
         "a step of the job in steps {} panicked; the job is dropped, and the thread that played it goes on: {}",
         name,
         step_panic_message(payload.as_ref())
@@ -1609,7 +1609,7 @@ fn stepped_step_panicked(
     if let Err(again) = std::panic::catch_unwind(AssertUnwindSafe(move || drop(job))) {
         t3dd_journal::journal!(
             error,
-            "task",
+            crate::CHANNEL,
             "the job in steps {} panicked again as it was dropped: {}",
             name,
             step_panic_message(again.as_ref())
@@ -1628,7 +1628,7 @@ fn ended_dropping(shared: &Shared, place: u32, job: Box<dyn SteppedJob>, ending:
         Err(payload) => {
             t3dd_journal::journal!(
                 error,
-                "task",
+                crate::CHANNEL,
                 "the job in steps {} panicked as it was dropped at its end; it ends in fault, and the thread that played it goes on: {}",
                 name,
                 step_panic_message(payload.as_ref())
@@ -1659,7 +1659,7 @@ fn demote_on_overruns(shared: &Shared, held: &JobPlace, name: &'static str, over
         shared.jobs.demotions.fetch_add(1, Ordering::Relaxed);
         t3dd_journal::journal!(
             warn,
-            "task",
+            crate::CHANNEL,
             "the job in steps {} overran its step {} times in a row: the service family alone takes it until its end",
             name,
             row

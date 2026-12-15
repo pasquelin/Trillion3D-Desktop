@@ -48,7 +48,7 @@ fn counter_random_matches_fixture() -> Outcome {
         match fields.as_slice() {
             ["philox4x32", "10", rest @ ..] if rest.len() == 10 => {
                 let counter_words = words(&rest[0..4])?;
-                let key = u64::from(hex_u32(rest[4])?) | (u64::from(hex_u32(rest[5])?) << 32);
+                let key = t3dd_base::word_of_halves(hex_u32(rest[4])?, hex_u32(rest[5])?);
                 let counter = counter_words
                     .iter()
                     .enumerate()

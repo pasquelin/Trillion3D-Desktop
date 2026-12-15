@@ -839,7 +839,7 @@ impl SettingsService {
         {
             t3dd_journal::journal!(
                 warn,
-                "setting",
+                crate::CHANNEL,
                 "the settings of the player are not kept: this system gives no folder of \
                  configuration"
             );
@@ -847,7 +847,7 @@ impl SettingsService {
         }
         t3dd_journal::journal!(
             warn,
-            "setting",
+            crate::CHANNEL,
             "the files of the player are not written, and not tried again until they change: \
              the place of the files of the player is not published"
         );
@@ -1060,11 +1060,6 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
     word
 }
 
-/// Fixed (format): where, in the number an entry of the settings carries (`invocation`), the
-/// source of its call lies: above its rank, a word of 32 bits. A layout of the word, not a
-/// choice.
-const CALL_SOURCE_SHIFT: u32 = u32::BITS;
-
 /// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
 /// the player.
 pub(crate) fn replayed(call: InvocationId) -> bool {
@@ -1079,7 +1074,7 @@ pub fn invocation_word(call: InvocationId) -> u64 {
     if call == InvocationId::NONE {
         return 0;
     }
-    (u64::from(call.source.number) << CALL_SOURCE_SHIFT) | u64::from(call.seq)
+    call.number()
 }
 
 /// The call an entry of the settings carries as `word` (`invocation_word`); `NONE` for 0.
@@ -1088,10 +1083,8 @@ pub fn invocation_of(word: u64) -> InvocationId {
         return InvocationId::NONE;
     }
     InvocationId {
-        source: t3dd_command::SourceId::live(t3dd_base::saturated_u32_of(
-            word >> CALL_SOURCE_SHIFT,
-        )),
-        seq: u32::try_from(word & u64::from(u32::MAX)).unwrap_or_default(),
+        source: t3dd_command::SourceId::live(t3dd_base::high_half(word)),
+        seq: t3dd_base::low_half(word),
     }
 }
 

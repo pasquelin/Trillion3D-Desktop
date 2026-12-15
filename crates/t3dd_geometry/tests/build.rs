@@ -676,11 +676,9 @@ fn refusals_give_their_codes() -> Outcome {
         index: 9,
         vertices: 3,
     };
-    assert!(error.to_string().starts_with(&format!(
-        "{}{}",
-        t3dd_geometry::codes::INDEX_OUT_OF_RANGE,
-        t3dd_base::CODE_SEPARATOR
-    )));
+    let mut head = String::new();
+    t3dd_base::write_code_head(&mut head, t3dd_geometry::codes::INDEX_OUT_OF_RANGE)?;
+    assert!(error.to_string().starts_with(&head));
     Ok(())
 }
 

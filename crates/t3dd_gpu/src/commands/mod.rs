@@ -83,7 +83,11 @@ fn refusal_for(state: Option<ModuleState>, missing: CommandError) -> CommandErro
 /// that failed is in the journal with its code, and `error.list` says what to do with it. The
 /// channel is the host's, which writes that failure.
 static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
-    "the module {module} is off: a switch-on that failed is in the journal with its code, channel module; error.list says what to do with the code",
+    t3dd_base::joined_text!(
+        "the module {module} is off: a switch-on that failed is in the journal with its code, channel ",
+        t3dd_module::CHANNEL,
+        "; error.list says what to do with the code"
+    ),
     &["module"],
     None,
     Some(READ_THE_JOURNAL),

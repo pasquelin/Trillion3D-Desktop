@@ -19,7 +19,7 @@ const BEFORE_THE_START: &str = "a record written before the start";
 /// returns from its start with the record written before it already in the history.
 #[test]
 fn the_start_makes_the_history_of_the_journal() {
-    t3dd_journal::journal!(info, "engine", "{}", BEFORE_THE_START);
+    t3dd_journal::journal!(info, t3dd_engine::CHANNEL, "{}", BEFORE_THE_START);
     assert_eq!(
         t3dd_journal::newest_sequence(),
         0,

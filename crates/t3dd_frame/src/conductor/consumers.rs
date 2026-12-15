@@ -173,7 +173,7 @@ impl ConsumerDesk {
     /// Deposits `request` (`OutputBoard::add_consumer`), the stage it names noted by its case.
     pub(crate) fn deposit(&self, request: ConsumerRequest) -> Result<u16, ConsumerRequest> {
         let named =
-            (u64::from(request.stage.to_raw()) << u32::BITS) | u64::from(request.generation);
+            t3dd_base::word_of_halves(request.generation, u32::from(request.stage.to_raw()));
         let case = self.desk.deposit(request, &self.requests)?;
         if let Some(word) = self.named.get(usize::from(case)) {
             word.store(named, Ordering::Relaxed);
@@ -191,8 +191,8 @@ impl ConsumerDesk {
                 .map_or(0, |word| word.load(Ordering::Relaxed));
             WaitingLease {
                 case,
-                output: u16::try_from(named >> u32::BITS).unwrap_or(u16::MAX),
-                generation: u32::try_from(named & u64::from(u32::MAX)).unwrap_or(u32::MAX),
+                output: t3dd_base::saturated_u16_of_u32(t3dd_base::high_half(named)),
+                generation: t3dd_base::low_half(named),
                 state,
             }
         })
@@ -469,7 +469,7 @@ impl ConsumerEntry {
             match reserve.take_empty(slot.capacity()) {
                 Some(mut package) => {
                     package.take(slot, image, &self.taking);
-                    let place = u16::try_from(scratch.packages.len()).unwrap_or(u16::MAX);
+                    let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
                     scratch.entries.push(FeedEntry::Held { package: place });
                     report.slots_taken = report.slots_taken.saturating_add(1);
@@ -1001,7 +1001,7 @@ pub(crate) fn say_channel_losses(board: &OutputBoard) {
     board.channels().say_losses(&mut |channel, lost| {
         t3dd_journal::journal!(
             warn,
-            "frame",
+            crate::CHANNEL,
             "the writers of the channel {} (rank {}, module {}) lost {} values for want of room: the next step is a complete publication, in cases grown by what they missed",
             channel.name.as_str(),
             channel.rank,

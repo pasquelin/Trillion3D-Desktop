@@ -512,7 +512,7 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         // this thread in the journal is made before, as at the first write of any thread.
         t3dd_journal::journal!(
             info,
-            "frame",
+            t3dd_frame::CHANNEL,
             "the journal of the conductor of the test opens"
         );
         let allocations = allocation_counter::measure(|| {

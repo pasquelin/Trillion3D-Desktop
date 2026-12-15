@@ -132,7 +132,7 @@ impl ExclusiveTask for ServiceHookNode {
                 load.counts.swaps_failed = load.counts.swaps_failed.saturating_add(1);
                 t3dd_journal::journal!(
                     warn,
-                    "frame",
+                    crate::CHANNEL,
                     "the swap of the code failed ({}): the steps go on with the code before",
                     error.code.as_str()
                 );
@@ -153,7 +153,7 @@ impl ExclusiveTask for ServiceHookNode {
         if pause_over {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 line = RELOAD_OVERRAN_LINE,
                 "the pause of the swap of the code lasted {} ns, past its cap of {} ns",
                 pause,
@@ -163,7 +163,7 @@ impl ExclusiveTask for ServiceHookNode {
         if snapshot_over {
             t3dd_journal::journal!(
                 warn,
-                "frame",
+                crate::CHANNEL,
                 line = RELOAD_OVERRAN_LINE,
                 "the photo of reload of the swap lasted {} ns, past its cap of {} ns",
                 snapshot,

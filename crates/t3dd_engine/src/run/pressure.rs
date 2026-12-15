@@ -398,7 +398,7 @@ impl PressureTimer {
             }
             Err(refused) => t3dd_journal::journal!(
                 warn,
-                "engine",
+                crate::CHANNEL,
                 "the reading of the memory pressure was not armed: {}",
                 refused.to_string()
             ),
@@ -438,7 +438,7 @@ fn read_pressure(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     {
         t3dd_journal::journal!(
             warn,
-            "engine",
+            crate::CHANNEL,
             "the reading of the memory pressure kept its values: {}",
             refused.to_string()
         );
