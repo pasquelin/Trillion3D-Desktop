@@ -637,18 +637,18 @@ impl GpuError {
                 artifact: Some(artifact),
             } => write!(
                 f,
-                "{code}: the artifact {artifact} of its package is outside its seal; seal the shaders again with the key of the build"
+                "the artifact {artifact} of its package is outside its seal; seal the shaders again with the key of the build"
             ),
             Self::ArtifactUnsealed { artifact: None } => write!(
                 f,
-                "{code}: the table of the package is outside its seal (its signature, its form, or no key in the build); seal the shaders again with the key of the build"
+                "the table of the package is outside its seal (its signature, its form, or no key in the build); seal the shaders again with the key of the build"
             ),
             Self::ArtifactNeedsUnsupported {
                 artifact,
                 absent,
                 not_turned_on,
             } => {
-                write!(f, "{code}: the artifact {artifact} needs")?;
+                write!(f, "the artifact {artifact} needs")?;
                 if absent.is_empty() && not_turned_on.is_empty() {
                     return f.write_str(
                         " what the device has not turned on, without naming it; read the needs of its table",
@@ -670,19 +670,19 @@ impl GpuError {
             }
             Self::StencilOrSamplesUnsupported => write!(
                 f,
-                "{code}: a stencil, or several samples, before the realization makes them; draw without a stencil and with one sample"
+                "a stencil, or several samples, before the realization makes them; draw without a stencil and with one sample"
             ),
             Self::PipelineNotReady { pending: true } => write!(
                 f,
-                "{code}: the pipeline is still being made, nothing recorded; skip the draw or bind its fallback"
+                "the pipeline is still being made, nothing recorded; skip the draw or bind its fallback"
             ),
             Self::PipelineNotReady { pending: false } => write!(
                 f,
-                "{code}: the pipeline failed, nothing recorded; bind its fallback and read its error in the list of the pipelines"
+                "the pipeline failed, nothing recorded; bind its fallback and read its error in the list of the pipelines"
             ),
             Self::TargetsBeyondLimit { asked, carried } => write!(
                 f,
-                "{code}: {asked} targets of color asked, the device carries {carried}; write at most {carried}"
+                "{asked} targets of color asked, the device carries {carried}; write at most {carried}"
             ),
         }
     }
