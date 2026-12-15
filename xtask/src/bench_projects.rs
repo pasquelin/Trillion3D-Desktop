@@ -388,22 +388,28 @@ fn lock_state(project: &Path, folder: &Path, excluded: Option<&'static str>) -> 
 }
 
 /// Why the lock of the project in `project` (relative to the root) is refused, from what Cargo
-/// said offline and online: a stale lock, named with the command that writes it again, when
-/// either reading says so (with what the reading with the network said, when only the offline one
-/// found it stale); otherwise what the reading with the network said.
+/// said offline and online. When the reading with the network says the lock is stale: a stale
+/// lock, with the command that writes it again. When only the offline one says so, the reading
+/// with the network having failed otherwise: that failure first, then the lock said perhaps
+/// stale, with the command, since a cache that lacks an entry of the index makes a fresh lock
+/// look stale offline. Otherwise, what the reading with the network said.
 fn lock_refusal(project: &Path, said_offline: &str, said_online: &str) -> String {
-    let stale = format!(
-        "stale lock {}: write it again, from the root, with `cargo update --workspace \
-         --manifest-path {}` (only what is missing is added)",
-        project.join(LOCK_FILE).display(),
-        project.join(MANIFEST).display()
+    let manifest = project.join(MANIFEST);
+    let manifest = manifest.display();
+    let command = format!(
+        "write it again, from the root, with `cargo update --workspace --offline --manifest-path \
+         {manifest}`, which adds only what is missing at the versions the cache holds, or, if \
+         that fails, `cargo update --workspace --manifest-path {manifest}`"
     );
+    let lock = project.join(LOCK_FILE);
     if said_online.contains(STALE_LOCK_SIGN) {
-        stale
+        format!("stale lock {}: {command}", lock.display())
     } else if said_offline.contains(STALE_LOCK_SIGN) {
         format!(
-            "{stale}; the reading with the network failed too: {}",
-            said_online.trim()
+            "dependencies: {}; offline, the lock {} reads as stale, perhaps for want of an entry \
+             in the cache: if it is, {command}",
+            said_online.trim(),
+            lock.display()
         )
     } else {
         format!("dependencies: {}", said_online.trim())
@@ -1527,7 +1533,7 @@ mod tests {
         assert!(
             why.starts_with(&format!("stale lock {}", stale.join(LOCK_FILE).display()))
                 && why.contains(&format!(
-                    "cargo update --workspace --manifest-path {}",
+                    "cargo update --workspace --offline --manifest-path {}",
                     stale.join(MANIFEST).display()
                 )),
             "{why}"
@@ -1546,16 +1552,16 @@ mod tests {
         Ok(())
     }
 
-    /// A lock found stale offline stays said stale, with its command, when the reading with the
-    /// network fails for another reason, which is kept beside it; a failure that is no stale
-    /// lock is said as Cargo said it.
+    /// A lock found stale online is said stale, with its command; one found stale offline only,
+    /// the reading with the network failing otherwise, is said after that failure, perhaps
+    /// stale, with its command; a failure that is no stale lock is said as Cargo said it.
     #[test]
     fn a_stale_lock_is_said_whatever_the_network_gives() {
         let project = Path::new(BENCH_FOLDER).join("p");
         let stale = format!("error: cannot update the lock file because {STALE_LOCK_SIGN}");
         let unreachable = "error: failed to reach the registry";
         let command = format!(
-            "cargo update --workspace --manifest-path {}",
+            "cargo update --workspace --offline --manifest-path {}",
             project.join(MANIFEST).display()
         );
         let both = lock_refusal(&project, &stale, &stale);
@@ -1563,11 +1569,12 @@ mod tests {
             both.starts_with("stale lock") && both.contains(&command),
             "{both}"
         );
+        // The network failed: its failure first, the lock said perhaps stale after it.
         let offline_only = lock_refusal(&project, &stale, unreachable);
         assert!(
-            offline_only.starts_with("stale lock")
-                && offline_only.contains(&command)
-                && offline_only.ends_with(unreachable),
+            offline_only.starts_with(&format!("dependencies: {unreachable}"))
+                && offline_only.contains("perhaps")
+                && offline_only.contains(&command),
             "{offline_only}"
         );
         assert_eq!(
