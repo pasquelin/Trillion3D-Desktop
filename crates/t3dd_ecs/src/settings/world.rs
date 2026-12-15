@@ -712,10 +712,7 @@ mod tests {
     use t3dd_base::test_support::Outcome;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
-    const KIB_32: u32 = {
-        assert!(KIB <= u32::MAX as u64);
-        KIB as u32
-    };
+    use t3dd_base::KIB_U32 as KIB_32;
 
     /// A spark: one float, a row of four bytes.
     #[derive(Clone, Copy, Debug, Default, PartialEq, t3dd_reflect::Reflect)]

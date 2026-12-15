@@ -529,7 +529,7 @@ impl Swarm {
                 },
                 naming: Naming {
                     name: 1,
-                    number: t3dd_base::noise::saturated_u32_of(rank + FIRST_NUMBER),
+                    number: t3dd_base::saturated_u32_of(rank + FIRST_NUMBER),
                 },
                 visibility: Visibility { shown: true },
             };

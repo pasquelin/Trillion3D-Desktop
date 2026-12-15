@@ -143,7 +143,7 @@ pub fn read_level_ratio(
         reading.absent.push(LevelRatioAbsence::GroupsNotParted);
         return reading;
     };
-    reading.groups = t3dd_base::noise::saturated_u32(bounds.len() + 1);
+    reading.groups = t3dd_base::saturated_u32(bounds.len() + 1);
     let fastest = &kept[..bounds[0]];
     let slowest = &kept[bounds[bounds.len() - 1]..];
     let (Some(fast), Some(slow)) = (median_and_range(fastest), median_and_range(slowest)) else {

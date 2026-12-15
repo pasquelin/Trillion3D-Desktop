@@ -33,17 +33,11 @@ pub const EMPTY_TEXT_BYTES: u32 = 0;
 
 /// Setting bound (job.checkpoint_dir, persist.backup_dir, session.calls_file): the cell of a
 /// path of `t3dd_command`, `PATH_SETTING_MAX_BYTES`, in the width of a length.
-pub const PATH_BYTES_MOST: u32 = {
-    assert!(PATH_SETTING_MAX_BYTES <= u32::MAX as usize);
-    PATH_SETTING_MAX_BYTES as u32
-};
+pub const PATH_BYTES_MOST: u32 = t3dd_base::exact_u32_of_usize(PATH_SETTING_MAX_BYTES);
 
 /// Fixed (structure): the fields the search weighs, `t3dd_command::FIELDS`, in the width of a
 /// length of a list.
-pub const SEARCH_FIELDS: u32 = {
-    assert!(FIELDS <= u32::MAX as usize);
-    FIELDS as u32
-};
+pub const SEARCH_FIELDS: u32 = t3dd_base::exact_u32_of_usize(FIELDS);
 
 // ----- the rules ---------------------------------------------------------------------------
 

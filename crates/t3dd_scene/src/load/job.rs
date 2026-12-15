@@ -230,7 +230,7 @@ impl LoadJob {
                     // What it met is kept before a fault goes up: the refusal reports it.
                     self.sources_read.push((
                         IssueDocument::Source {
-                            rank: t3dd_base::noise::saturated_u32(next),
+                            rank: t3dd_base::saturated_u32(next),
                             key: document.key(),
                         },
                         read,

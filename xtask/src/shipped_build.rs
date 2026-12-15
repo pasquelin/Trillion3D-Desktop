@@ -24,14 +24,12 @@ use std::path::{Component, Path, PathBuf};
 
 use t3dd_settings::SettingRef;
 
-use crate::build_time::builder::{
-    BUILD_SCRIPT_KIND, MESSAGE_FORMAT, MESSAGES, PROC_MACRO_KIND, artifact_of,
-};
+use crate::build_time::builder::{BUILD_SCRIPT_KIND, MESSAGE_FORMAT, MESSAGES, artifact_of};
 use crate::crate_graph::test_options::TestOptionList;
 use crate::error::{Error, Result};
 use crate::process;
 use crate::settings::ShippedBuildSettings;
-use crate::workspace::{BINARY_KIND, Member, Workspace};
+use crate::workspace::{BINARY_KIND, Member, PROC_MACRO_KIND, Workspace};
 
 /// The extension of the metadata a unit's analysis makes, beside which its file of dependencies
 /// lies.

@@ -114,7 +114,7 @@ impl PassesKey {
 
 /// Reads the key of the passes, a text or a path, refused twice.
 fn passes_key(slot: &mut Option<PassesKey>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     if meta.input.peek(Token![=]) {
         let value = meta.value()?;
         if value.peek(LitStr) {
@@ -134,7 +134,7 @@ fn passes_key(slot: &mut Option<PassesKey>, meta: &ParseNestedMeta) -> syn::Resu
 
 /// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
 fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     if !meta.input.peek(syn::token::Paren) {
         let key = meta.path.require_ident()?;
         return Err(meta.error(format!(
@@ -150,7 +150,7 @@ fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()
 
 /// Reads a text, refused twice.
 fn once(slot: &mut Option<LitStr>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
+    refuse_twice(slot.is_some(), meta)?;
     *slot = Some(text_of(meta)?);
     Ok(())
 }

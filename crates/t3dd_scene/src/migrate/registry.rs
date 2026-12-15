@@ -110,7 +110,7 @@ impl MigrationRegistry {
         for step in chain {
             run_on_block(step, block)?;
         }
-        Ok(t3dd_base::noise::saturated_u32(chain.len()))
+        Ok(t3dd_base::saturated_u32(chain.len()))
     }
 
     /// Brings the block of `type_name` of `object` from its version to `to`, steps of an
@@ -139,7 +139,7 @@ impl MigrationRegistry {
             }
             object.set_version(type_name, step.to);
         }
-        Ok(t3dd_base::noise::saturated_u32(chain.len()))
+        Ok(t3dd_base::saturated_u32(chain.len()))
     }
 
     /// Checks the example of every step, and replays the chain of its type from each example:

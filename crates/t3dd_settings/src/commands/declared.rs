@@ -85,21 +85,14 @@ pub const SETTING_SETS: &[&SettingSetDecl] = &[FileSettings::DECL, UserSettings:
 /// as their greatest bound.
 pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
 
-/// A count of bytes of the base (a unit of the bytes of a file, the bytes of a name), in 32
-/// bits: its width checked at compile time, each constant that calls it being evaluated there.
-pub(crate) const fn in_32_bits(unit: u64) -> u32 {
-    assert!(unit <= u32::MAX as u64, "a count of bytes holds in 32 bits");
-    unit as u32
-}
-
 /// A kibibyte, in 32 bits.
-const KIB: u32 = in_32_bits(t3dd_base::KIB);
+const KIB: u32 = t3dd_base::KIB_U32;
 
-/// A mebibyte, likewise.
-const MIB: u32 = in_32_bits(t3dd_base::MIB);
+/// A mebibyte, likewise, narrowed exactly at compile time.
+const MIB: u32 = t3dd_base::exact_u32_of_u64(t3dd_base::MIB);
 
 /// A gibibyte, likewise.
-const GIB: u32 = in_32_bits(t3dd_base::GIB);
+const GIB: u32 = t3dd_base::exact_u32_of_u64(t3dd_base::GIB);
 
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
 /// 64 KiB: a file of the player of some hundreds of settings fits. Visible in the crate only:

@@ -329,7 +329,7 @@ pub(crate) fn start_after(
     };
     // The base of the run armed: its slot's own, carried from its last run.
     let base = VersionBase(target.run.version_base.load(Ordering::Relaxed));
-    let mark = (u64::from(slot.index) + 1) << HALF_WORD | band.rank() as u64;
+    let mark = (u64::from(slot.index) + 1) << HALF_WORD | u64::from(band.byte());
     let armed = |poster| RunStart {
         slot,
         band,
@@ -1060,7 +1060,7 @@ impl<'a> Exec<'a> {
             let Some(done) = self.pop_ended() else {
                 break;
             };
-            let count = t3dd_base::noise::saturated_u32(self.body.successors(done).len());
+            let count = t3dd_base::saturated_u32(self.body.successors(done).len());
             let end = count.min(inline);
             if count > end {
                 self.post_or_spill(
@@ -1888,7 +1888,7 @@ pub(super) fn fail_refused<A: Atomics>(
 fn start_armed(shared: &Shared, first: u64) {
     let mut mark = first;
     while mark != 0 {
-        let index = t3dd_base::noise::saturated_u32_of((mark >> HALF_WORD).saturating_sub(1));
+        let index = t3dd_base::saturated_u32_of((mark >> HALF_WORD).saturating_sub(1));
         let band = band_at(u8::try_from(mark & BAND_BITS).unwrap_or(0));
         let Some(state) = shared.graphs.slot(index) else {
             return;

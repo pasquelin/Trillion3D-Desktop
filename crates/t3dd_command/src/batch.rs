@@ -58,7 +58,7 @@ pub fn call_by_name_wait_ms(name: &str, args: &str) -> u32 {
     serde_json::from_str::<AskedWait>(args)
         .ok()
         .and_then(|asked| asked.0)
-        .map_or(0, t3dd_base::noise::saturated_u32_of)
+        .map_or(0, t3dd_base::saturated_u32_of)
 }
 
 /// The field `wait_ms` of the arguments of `command.call`, read alone: every other field is
@@ -529,7 +529,7 @@ pub(crate) fn run_batch(
         ..BatchResult::default()
     };
     for (number, step) in args.steps.iter().enumerate() {
-        let number = t3dd_base::noise::saturated_u32(number);
+        let number = t3dd_base::saturated_u32(number);
         let wanted = args.returned.is_empty() || args.returned.contains(&number);
         match run_step(ctx, &scope, step, &results) {
             Ok((applied, value)) => {

@@ -173,7 +173,7 @@ t3dd_base::define_choice_table!(pub(crate) DeviceState {
     Claiming,
     Attached,
     Detached
-} read);
+} read wide);
 
 /// Fixed (format): the bits of the state in the word of a slot; the generation is above.
 const STATE_BITS: u32 = 8;
@@ -181,17 +181,14 @@ const STATE_BITS: u32 = 8;
 /// A word of a slot: its state and its generation.
 fn slot_word(state: DeviceState, generation: NonZeroU32) -> u64 {
     // Every rank fits a byte (`t3dd_base::CHOICE_RANKS`), the bits of the state.
-    state.rank() as u64 | (u64::from(generation.get()) << STATE_BITS)
+    state.wide_word() | (u64::from(generation.get()) << STATE_BITS)
 }
 
 /// The state and the generation of a word of a slot.
 fn split_word(word: u64) -> (DeviceState, NonZeroU32) {
     let generation = u32::try_from(word >> STATE_BITS).unwrap_or(1);
     (
-        usize::try_from(word & ((1 << STATE_BITS) - 1))
-            .ok()
-            .and_then(DeviceState::from_rank)
-            .unwrap_or(DeviceState::Free),
+        DeviceState::from_wide_word(word & ((1 << STATE_BITS) - 1)).unwrap_or(DeviceState::Free),
         NonZeroU32::new(generation).unwrap_or(NonZeroU32::MIN),
     )
 }
@@ -312,7 +309,7 @@ impl DeviceTable {
                 Ordering::Release,
             );
             self.present.fetch_add(1, Ordering::Relaxed);
-            let index = t3dd_base::noise::saturated_u32(at);
+            let index = t3dd_base::saturated_u32(at);
             return Ok(AttachedDevice::from_raw(RawHandle::new(index, generation)));
         }
         self.full_refusals.fetch_add(1, Ordering::Relaxed);
@@ -363,7 +360,7 @@ impl DeviceTable {
                 Ordering::Relaxed,
             )
             .ok()?;
-        let index = t3dd_base::noise::saturated_u32(at);
+        let index = t3dd_base::saturated_u32(at);
         Some(AttachedDevice::from_raw(RawHandle::new(index, generation)))
     }
 
@@ -482,7 +479,7 @@ fn view_of(
     if split_word(again).1 != generation {
         return None;
     }
-    let index = t3dd_base::noise::saturated_u32(at);
+    let index = t3dd_base::saturated_u32(at);
     Some(DeviceView {
         id: AttachedDevice::from_raw(RawHandle::new(index, generation)),
         state,

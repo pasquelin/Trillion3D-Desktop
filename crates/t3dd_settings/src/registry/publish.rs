@@ -75,7 +75,7 @@ impl TrackDelta {
         value: SettingValue,
     ) {
         self.entries.push(DeltaEntry {
-            set_rank: t3dd_base::noise::saturated_u32(set_rank),
+            set_rank: t3dd_base::saturated_u32(set_rank),
             set,
             field,
             key,

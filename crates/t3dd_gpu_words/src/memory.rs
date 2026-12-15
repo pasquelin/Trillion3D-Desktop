@@ -24,7 +24,7 @@ t3dd_base::define_choice_table!(MemoryKind {
     Upload,
     Readback,
     DeviceVisible
-} read);
+} read wide);
 
 impl MemoryKind {
     /// The text form, for the commands.
@@ -165,11 +165,7 @@ impl TextureFormat {
             };
             index += 1;
         }
-        assert!(
-            multiple <= u32::MAX as u64,
-            "a texel alignment fits 32 bits"
-        );
-        multiple as u32
+        t3dd_base::exact_u32_of_u64(multiple)
     }
 
     /// The bytes of one texel as a step of 32 bits, the count a copy's steps are reckoned in:
@@ -245,7 +241,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a texel alignment fits 32 bits")]
+    // The refusal of the one exact narrowing of the foundation (`t3dd_base::exact_u32_of_u64`).
+    #[should_panic(expected = "a value narrowed exactly fits the narrower width")]
     fn a_texel_alignment_past_32_bits_stops() {
         let _ = TextureFormat::texel_alignment(u64::from(u32::MAX) + 1);
     }

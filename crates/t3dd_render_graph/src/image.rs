@@ -453,7 +453,7 @@ impl ImagePlan {
                 PassDecision::Reuse
             } else {
                 self.counts.recorded += 1;
-                let at = t3dd_base::noise::saturated_u32(position);
+                let at = t3dd_base::saturated_u32(position);
                 self.units
                     .extend((0..units).map(|unit| Self::unit_word(at, unit, units)));
                 PassDecision::Record

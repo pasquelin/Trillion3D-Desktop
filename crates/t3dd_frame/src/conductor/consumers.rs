@@ -628,7 +628,7 @@ impl FeedScratch {
     /// Where the steps lent end.
     #[inline]
     fn lent_end(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.lent_steps.len())
+        t3dd_base::saturated_u32(self.lent_steps.len())
     }
 }
 
@@ -1107,15 +1107,11 @@ pub(crate) enum ConsumerEnd {
     StageRemoved,
 }
 
-impl ConsumerEnd {
-    /// Its rank in the words of the event.
-    pub(crate) const fn rank(self) -> usize {
-        match self {
-            Self::LeaseDropped => 0,
-            Self::StageRemoved => 1,
-        }
-    }
-}
+// Each end at its rank, the word of the event.
+t3dd_base::define_choice_table!(pub(crate) ConsumerEnd {
+    LeaseDropped,
+    StageRemoved
+} wide);
 
 #[cfg(test)]
 mod tests {

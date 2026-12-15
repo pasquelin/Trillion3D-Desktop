@@ -2908,7 +2908,7 @@ pub(crate) mod tests {
         assert!(!shared.armed_unawaited(&armed, &completed), "nothing found");
         assert_eq!(
             calls.load(Ordering::SeqCst) - before,
-            t3dd_base::noise::saturated_u32(queues),
+            t3dd_base::saturated_u32(queues),
             "once per queue and per turn"
         );
         Ok(())

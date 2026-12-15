@@ -19,7 +19,7 @@ use crate::labels::{ENGINE_VIEW_COUNT, ENGINE_VIEW_FAMILY_COUNT, Label, Language
 use crate::session::Editor;
 use crate::theme;
 use crate::ui::Rect;
-use t3dd_base::noise::saturated_u32;
+use t3dd_base::saturated_u32;
 use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;

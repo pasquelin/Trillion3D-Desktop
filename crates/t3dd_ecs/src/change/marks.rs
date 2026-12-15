@@ -121,7 +121,7 @@ impl ChunkMarks {
         let Some(floor) = since.checked_sub(self.epoch) else {
             return rows;
         };
-        let floor = t3dd_base::noise::saturated_u32_of(floor);
+        let floor = t3dd_base::saturated_u32_of(floor);
         let mut bits = 0_u64;
         for (at, offset) in offsets.iter().enumerate() {
             bits |= u64::from(*offset > floor) << at;
@@ -135,7 +135,7 @@ impl ChunkMarks {
         if self.rebases_at(version) {
             self.rebase(version);
         }
-        t3dd_base::noise::saturated_u32_of(version.saturating_sub(self.epoch))
+        t3dd_base::saturated_u32_of(version.saturating_sub(self.epoch))
     }
 
     /// Whether a write at `version` rebases the chunk.
@@ -154,7 +154,7 @@ impl ChunkMarks {
         let old = self.epoch;
         for offset in &mut self.rows {
             let at = old.saturating_add(u64::from(*offset));
-            *offset = t3dd_base::noise::saturated_u32_of(at.saturating_sub(epoch));
+            *offset = t3dd_base::saturated_u32_of(at.saturating_sub(epoch));
         }
         self.epoch = epoch;
     }

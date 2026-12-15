@@ -595,7 +595,7 @@ fn a_row_step_past_the_largest_side_is_a_fault_before_a_blocked_path() {
     let texel = TextureFormat::Depth32Float.texel_bytes();
     let usage = TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION);
     let depth = card.texture(TextureFormat::Depth32Float, usage);
-    let step = t3dd_base::noise::saturated_u32_of((u64::from(side) + 1) * texel);
+    let step = t3dd_base::saturated_u32_of((u64::from(side) + 1) * texel);
     let bytes = u64::from(step) * u64::from(EXTENT[1]);
     let desc = buffer_desc(bytes, MemoryKind::Device, BufferUsage::COPY_SOURCE);
     let rows = card
@@ -1298,8 +1298,7 @@ fn a_heap_creation_sleeps_while_the_service_point_is_held() {
     // Counted on the time the maker really waited: a machine that runs it late makes it turn
     // fewer times, never more.
     let waited = at.saturating_duration_since(started);
-    let most = u32::try_from(waited.as_micros() / slice.as_micros().max(1))
-        .unwrap_or(u32::MAX)
+    let most = t3dd_base::saturated_u32_of_u128(waited.as_micros() / slice.as_micros().max(1))
         .saturating_add(2);
     assert!(
         turns <= most,

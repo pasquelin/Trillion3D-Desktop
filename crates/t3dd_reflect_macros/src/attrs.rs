@@ -6,7 +6,8 @@ use proc_macro2::Span;
 use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
+use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
+use t3dd_macro_support::{Words, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -45,7 +46,7 @@ pub(crate) enum Display {
 
 impl Display {
     /// Fixed (structure): every form, one per variant, with its word.
-    const WORDS: [(&'static str, Display); 5] = [
+    const WORDS: Words<Self> = &[
         ("color", Self::Color),
         ("angle", Self::Angle),
         ("length", Self::Length),
@@ -78,6 +79,37 @@ pub(crate) struct Editor {
     pub(crate) order: Option<u32>,
     pub(crate) display: Option<Display>,
     pub(crate) multi_edit: Option<bool>,
+    /// The key that gave `display`: [`DISPLAY_KEY`] or [`HIDDEN_KEY`].
+    display_key: Option<&'static str>,
+}
+
+/// Fixed (format): the key of the editor that names a form of display.
+const DISPLAY_KEY: &str = "display";
+
+/// Fixed (format): the key of the editor that hides the value, the form `display = "hidden"`.
+const HIDDEN_KEY: &str = "hidden";
+
+impl Editor {
+    /// Sets the form of display once, from `key`: the same key twice is given twice; the other
+    /// key after it is refused by a message that names both.
+    fn set_display(
+        &mut self,
+        display: Display,
+        key: &'static str,
+        meta: &ParseNestedMeta,
+    ) -> syn::Result<()> {
+        if let Some(given) = self.display_key
+            && given != key
+        {
+            return Err(meta.error(format!(
+                "`{DISPLAY_KEY}` and `{HIDDEN_KEY}` both say how the editor shows the value: \
+                 keep one (`{HIDDEN_KEY}` is `{DISPLAY_KEY} = \"{HIDDEN_KEY}\"`)"
+            )));
+        }
+        set_once(&mut self.display, display, meta)?;
+        self.display_key = Some(key);
+        Ok(())
+    }
 }
 
 /// What the attributes of a type say.
@@ -181,48 +213,6 @@ pub(crate) struct VariantAttrs {
     pub(crate) aliases: Vec<LitStr>,
     pub(crate) editor: Editor,
     pub(crate) doc: String,
-}
-
-/// Sets `slot` once; a second time is refused.
-fn set_once<T>(slot: &mut Option<T>, value: T, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = Some(value);
-    Ok(())
-}
-
-/// Sets a flag once; a second time is refused.
-fn set_flag(flag: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if *flag {
-        return Err(meta.error("this key is given twice"));
-    }
-    *flag = true;
-    Ok(())
-}
-
-/// The documentation of an item: its `///` lines, each without the one space that follows
-/// the slashes, joined by line feeds.
-fn doc_of(attrs: &[Attribute]) -> String {
-    let mut lines = Vec::new();
-    for attr in attrs {
-        if !attr.path().is_ident("doc") {
-            continue;
-        }
-        if let syn::Meta::NameValue(pair) = &attr.meta
-            && let Expr::Lit(syn::ExprLit {
-                lit: Lit::Str(text),
-                ..
-            }) = &pair.value
-        {
-            let line = text.value();
-            lines.push(match line.strip_prefix(' ') {
-                Some(rest) => rest.to_owned(),
-                None => line,
-            });
-        }
-    }
-    lines.join("\n")
 }
 
 /// Calls `read` on each key of each `#[reflect(…)]` of `attrs`.
@@ -411,21 +401,12 @@ fn editor_value(
             set_once(&mut editor.title, text_value(&inner)?, &inner)
         } else if inner.path.is_ident("category") && not_variant {
             set_once(&mut editor.category, text_value(&inner)?, &inner)
-        } else if inner.path.is_ident("display") && not_variant {
-            let word = text_value(&inner)?;
-            let display = Display::WORDS
-                .iter()
-                .find(|(text, _)| *text == word.value())
-                .map(|(_, display)| *display)
-                .ok_or_else(|| {
-                    syn::Error::new(
-                        word.span(),
-                        "a display is `color`, `angle`, `length`, `slider` or `hidden`",
-                    )
-                })?;
-            set_once(&mut editor.display, display, &inner)
-        } else if inner.path.is_ident("hidden") && not_variant {
-            set_once(&mut editor.display, Display::Hidden, &inner)
+        } else if inner.path.is_ident(DISPLAY_KEY) && not_variant {
+            let display = quoted_word(&text_value(&inner)?, Display::WORDS, "a display")?;
+            editor.set_display(display, DISPLAY_KEY, &inner)
+        } else if inner.path.is_ident(HIDDEN_KEY) && not_variant {
+            refuse_value(&inner)?;
+            editor.set_display(Display::Hidden, HIDDEN_KEY, &inner)
         } else if inner.path.is_ident("group") && field_only {
             set_once(&mut editor.group, text_value(&inner)?, &inner)
         } else if inner.path.is_ident("order") && field_only {
@@ -463,9 +444,9 @@ impl TypeAttrs {
                 read.aliases.extend(names_list(&meta)?);
                 Ok(())
             } else if meta.path.is_ident("relation") {
-                set_flag(&mut read.relation, &meta)
+                flag(&mut read.relation, &meta)
             } else if meta.path.is_ident("default") {
-                set_flag(&mut read.default, &meta)
+                flag(&mut read.default, &meta)
             } else if meta.path.is_ident("crate") {
                 set_once(&mut read.crate_path, crate_path_value(&meta)?, &meta)
             } else if meta.path.is_ident("editor") {
@@ -528,12 +509,12 @@ impl FieldAttrs {
             if self.flatten {
                 return Err(meta.error("a field is flattened or skipped, not both"));
             }
-            set_flag(&mut self.skip, meta)
+            flag(&mut self.skip, meta)
         } else if path.is_ident("flatten") {
             if self.skip {
                 return Err(meta.error("a field is flattened or skipped, not both"));
             }
-            set_flag(&mut self.flatten, meta)
+            flag(&mut self.flatten, meta)
         } else if path.is_ident("default") {
             let default = if meta.input.peek(Token![=]) {
                 FieldDefault::Expr(Box::new(meta.value()?.parse()?))
@@ -556,11 +537,11 @@ impl FieldAttrs {
         } else if path.is_ident("saved") {
             set_once(&mut self.saved, bool_value(meta)?, meta)
         } else if path.is_ident("read_only") {
-            set_flag(&mut self.read_only, meta)
+            flag(&mut self.read_only, meta)
         } else if path.is_ident("quantize") {
             set_once(&mut self.quantize, text_value(meta)?, meta)
         } else if path.is_ident("text_key") {
-            set_flag(&mut self.text_key, meta)
+            flag(&mut self.text_key, meta)
         } else if path.is_ident("timecode") {
             set_once(&mut self.timecode, timecode_value(meta)?, meta)
         } else if path.is_ident("untrusted") {
@@ -568,7 +549,7 @@ impl FieldAttrs {
         } else if path.is_ident("trusted") {
             self.set_trust(Trust::Trusted, meta)
         } else if path.is_ident("path") {
-            set_flag(&mut self.path, meta)
+            flag(&mut self.path, meta)
         } else if path.is_ident("editor") {
             editor_value(meta, &mut self.editor, EditorPlace::Field)
         } else {
@@ -580,21 +561,20 @@ impl FieldAttrs {
         }
     }
 
-    /// Sets where the text of the field comes from, once: the same key twice, or both, is
-    /// refused.
+    /// Sets where the text of the field comes from, once: a value after the key, the same key
+    /// twice, or both keys, is refused.
     fn set_trust(&mut self, trust: Trust, meta: &ParseNestedMeta) -> syn::Result<()> {
-        match self.trust {
-            None => {
-                self.trust = Some(trust);
-                Ok(())
-            }
-            Some(given) if given == trust => Err(meta.error("this key is given twice")),
-            Some(_) => Err(meta.error(
+        refuse_value(meta)?;
+        refuse_twice(self.trust == Some(trust), meta)?;
+        if self.trust.is_some() {
+            return Err(meta.error(
                 "a text comes from a document, a client or a player (`untrusted`), or from the \
                  engine itself (`trusted`), not both: keep `untrusted` when any part of it can \
                  come from outside the engine",
-            )),
+            ));
         }
+        self.trust = Some(trust);
+        Ok(())
     }
 }
 

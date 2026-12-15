@@ -691,7 +691,7 @@ impl GraphBody {
     /// The nodes.
     #[inline]
     pub(crate) fn len(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.nodes.len())
+        t3dd_base::saturated_u32(self.nodes.len())
     }
 
     /// The place of the virtual source in the lists of successors.

@@ -469,7 +469,7 @@ impl PassRecorder<'_> {
             }
             let (group, after) = rest.split_at(taken);
             rest = after;
-            let count = t3dd_base::noise::saturated_u32(group.len());
+            let count = t3dd_base::saturated_u32(group.len());
             self.command(Opcode::Cuts, words, |sink| {
                 sink.word(count);
                 for cut in group {

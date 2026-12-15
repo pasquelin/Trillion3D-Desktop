@@ -184,7 +184,7 @@ t3dd_base::define_choice_table!(pub(crate) ReleaseCause {
     ModuleStopped,
     Command,
     StageRemoved
-});
+} wide);
 
 /// One place of activity of a stage.
 #[derive(Debug)]
@@ -241,7 +241,7 @@ impl StageActivity {
     /// The bound of its table of places of activity: the key of a place given back.
     #[inline]
     fn bound(&self) -> u32 {
-        u32::try_from(self.places.len()).unwrap_or(u32::MAX)
+        t3dd_base::saturated_u32(self.places.len())
     }
 
     /// Whether the stage of generation `generation` still holds the place, read in the one total
@@ -461,7 +461,7 @@ impl Board {
                 u64::from(holder),
                 u64::from(module),
                 holds,
-                crate::commands::word_of(cause.rank()),
+                cause.wide_word(),
                 0,
             ],
         );
@@ -1612,7 +1612,7 @@ impl<R> RequestDesk<R> {
             refused: self.refused.load(Ordering::Relaxed),
             cancelled: self.cancelled.load(Ordering::Relaxed),
             in_flight: self.in_flight.load(Ordering::Relaxed),
-            bound: u32::try_from(self.cases.len()).unwrap_or(u32::MAX),
+            bound: t3dd_base::saturated_u32(self.cases.len()),
         }
     }
 

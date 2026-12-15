@@ -66,7 +66,7 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
                 cores_max: max,
                 threads_per_core: 1,
                 cores_per_l2: u16::try_from(level.cores_per_l2).unwrap_or(u16::MAX),
-                l1d_bytes: t3dd_base::noise::saturated_u32_of(level.l1d_bytes),
+                l1d_bytes: t3dd_base::saturated_u32_of(level.l1d_bytes),
                 l2_bytes: level.l2_bytes,
             }
         })
@@ -209,7 +209,7 @@ fn levels_in_use(view: &FactView<'_>) -> u32 {
         .iter()
         .filter(|level| level.units_in_use() > 0)
         .count();
-    t3dd_base::noise::saturated_u32(used)
+    t3dd_base::saturated_u32(used)
 }
 
 /// The participants the process may ever have: the most units of every level.

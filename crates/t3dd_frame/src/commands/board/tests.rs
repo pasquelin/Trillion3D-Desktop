@@ -25,7 +25,7 @@ use super::{
     TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
-use crate::commands::{Words, WordsIn, WordsOut, word_of};
+use crate::commands::{Words, WordsIn, WordsOut};
 use crate::conductor::{
     ConductorDrive, FrameConductor, FrameSettings, NoServices, ParkWaiter, TrackGraphs, TrackLot,
 };
@@ -63,7 +63,7 @@ impl ExclusiveTask for PlaySteps {
         let Some(slot) = lot.slot.as_mut() else {
             return Ok(ExclusiveOutcome::EndRun);
         };
-        let done = t3dd_base::noise::saturated_u32_of(slot.end().0.saturating_sub(first));
+        let done = t3dd_base::saturated_u32_of(slot.end().0.saturating_sub(first));
         if slot.close_tick(crate::clock::SimClock::default()).is_err() {
             return Ok(ExclusiveOutcome::EndRun);
         }
@@ -675,7 +675,7 @@ fn a_part_that_names_no_value_reads_absent() {
     assert_eq!(read(&words), (Some(source), 118));
     // The rank past the last kind of source: no kind.
     let mut unknown = words;
-    unknown[0] = word_of(ClockSourceKind::ALL.len());
+    unknown[0] = u64::try_from(ClockSourceKind::ALL.len()).unwrap_or(u64::MAX);
     assert_eq!(read(&unknown), (None, 118));
     // A rate whose denominator is zero: no rate.
     let mut no_rate = words;

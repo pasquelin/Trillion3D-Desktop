@@ -1077,10 +1077,11 @@ list for the engine and for this check.
 | `public-dep-not-a-dependency` | `public-deps` names a crate the crate does not depend on | correct the list |
 | `build-script-unjustified` | a crate of the workspace has a build script and no `build-script = "<design>#<section>"` | write the key, pointing at the section of the design that justifies the script |
 | `justification-not-found` | a `build-script` key, or the `design` of a feature tied to a platform, names a file or a section that does not exist | point at an existing design and heading |
-| `tool-in-game` | a crate of `kind = "tool"` is in the graph of a game | remove the dependency from the game |
-| `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game | remove it from the game, or mark it for development |
+| `tool-in-game` | a crate of `kind = "tool"` is in the graph of a game (the crates a build of it links, below) | remove the dependency from the game |
+| `editor-module-in-game` | a module whose only host is `editor` is in the graph of a game (the crates a build of it links, below) | remove it from the game, or mark it for development |
 | `module-not-on-server` | a module whose `hosts` do not name `server` is in a program built for the server: a program whose graph holds the module `server` | remove it from that program |
 | `effects-on-server` | a crate of the visual effects is in a program built for the server | remove it from that program |
+| `macro-support-in-game` | a game reaches `t3dd_macro_support`, the helpers of the crates of procedural macros, by a path that goes through no such crate; the message names the path | take the helpers only from a crate of procedural macros: built for the machine that compiles, they never enter the program |
 | `only-in-widens` | a game keeps a module in more outputs than a module it requires: `all` requiring `test` or `development`, `test` requiring `development` | give both modules the same mark, or widen the one required |
 | `default-only-in-invalid` | `default-only-in` is not `all`, `test` or `development` | write one of the three |
 | `needs-not-a-fact` | `needs` holds a name that is not the name of a fact: at least two segments joined by `.`, a domain then a name, of lowercase letters, digits and `_`, 64 characters at most | correct the name |
@@ -1110,7 +1111,10 @@ cannot be read, or if no design has the section where dependencies are cited, th
 fails with an error instead of reporting a pass.
 
 The graph of a game is the one Cargo resolves for it on each of the three systems, with
-`cargo metadata --locked`: the lock file must be up to date. Cargo resolves the features of
+`cargo metadata --locked`: the lock file must be up to date. It holds the crates a build of
+the game links: its normal dependencies, without those of a build script or of a crate of
+procedural macros, built for the machine that compiles. A crate of procedural macros the
+game takes is in it; what that crate takes is not. Cargo resolves the features of
 the whole workspace at once, so a dependency another member turns on counts too.
 
 A value given by `--config` on the command line of a build is not seen by the check of the

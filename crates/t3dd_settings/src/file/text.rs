@@ -259,12 +259,8 @@ const FLOAT_32_BITS: u8 = bits_of(core::mem::size_of::<f32>());
 /// The bits of a type of `bytes` bytes, each of the bits of a `u8`: checked at compile time to
 /// hold in a `u8`, each constant above being evaluated there.
 const fn bits_of(bytes: usize) -> u8 {
-    let bits = bytes * u8::BITS as usize;
-    assert!(
-        bits <= u8::MAX as usize,
-        "the bits of a float hold in a byte"
-    );
-    bits as u8
+    // Widening cast: exact.
+    t3dd_base::exact_u8_of_usize(bytes * u8::BITS as usize)
 }
 
 /// The shortest text of a finite float that reads back to the same value of its width, always
