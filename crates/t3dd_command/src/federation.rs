@@ -1595,8 +1595,8 @@ impl Registry {
         Ok(Inscribed {
             generation,
             commands,
-            added: t3dd_base::noise::saturated_u32(added),
-            withdrawn: t3dd_base::noise::saturated_u32(withdrawn),
+            added: t3dd_base::saturated_u32(added),
+            withdrawn: t3dd_base::saturated_u32(withdrawn),
             skipped,
             unchanged: false,
         })
@@ -1636,7 +1636,7 @@ impl Registry {
         if withdrawn > 0 {
             set_provider_generation(&declared, generation);
         }
-        Ok((generation, t3dd_base::noise::saturated_u32(withdrawn)))
+        Ok((generation, t3dd_base::saturated_u32(withdrawn)))
     }
 
     /// Makes the catalogue of today of the commands `federated` on the frozen catalogue, whose
@@ -2433,7 +2433,7 @@ mod declared {
                 .to_owned(),
                 generation: state.generation,
                 commands,
-                calls_in_flight: t3dd_base::noise::saturated_u32(federation.calls_of(rank).count()),
+                calls_in_flight: t3dd_base::saturated_u32(federation.calls_of(rank).count()),
                 last_error,
                 last_error_message,
             });
@@ -2450,7 +2450,7 @@ mod declared {
 
     /// The commands the provider of rank `rank` has inscribed.
     fn inscribed_count(registry: &Registry, rank: usize) -> u32 {
-        t3dd_base::noise::saturated_u32(registry.today().map_or(0, |today| {
+        t3dd_base::saturated_u32(registry.today().map_or(0, |today| {
             today
                 .commands
                 .iter()

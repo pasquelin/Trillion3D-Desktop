@@ -158,7 +158,7 @@ impl ModuleDefinition for Taker {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(marks.marks.clone());
-        let next = t3dd_base::noise::saturated_u32(marks.marks.len());
+        let next = t3dd_base::saturated_u32(marks.marks.len());
         marks.marks.push(next);
         assert!(
             !self.seen.panics.swap(false, Ordering::Relaxed),

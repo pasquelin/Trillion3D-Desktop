@@ -1123,7 +1123,7 @@ impl Shared {
             .iter()
             .filter(|slot| slot.occupant() == occupant && !slot.state.departure_asked())
             .count();
-        t3dd_base::noise::saturated_u32(count)
+        t3dd_base::saturated_u32(count)
     }
 
     /// Why no waited worker runs now.
@@ -1368,10 +1368,7 @@ pub(crate) fn take_class_said(
     if refused && !said_already {
         shared.signals.raise(
             crate::diagnostics::Signal::ClassRefused,
-            crate::diagnostics::pair_word(
-                t3dd_base::noise::saturated_u32(place),
-                u32::from(class.byte()),
-            ),
+            crate::diagnostics::pair_word(t3dd_base::saturated_u32(place), u32::from(class.byte())),
         );
         t3dd_journal::journal!(
             warn,
@@ -1690,7 +1687,7 @@ mod class_tests {
         );
         assert_eq!(
             crate::diagnostics::status_of(&scheduler).threads_class_refused,
-            t3dd_base::noise::saturated_u32(refused.len()),
+            t3dd_base::saturated_u32(refused.len()),
             "`task.status` counts the threads refused"
         );
         // Another class asked, refused to both workers of frame: told for each.

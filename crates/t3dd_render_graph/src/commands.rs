@@ -485,7 +485,7 @@ mod set {
                         device: facts.map_or(0, |facts| facts.device),
                         contributions: facts.map_or(0, |facts| facts.contributions),
                         passes: image.as_ref().map_or(0, |image| {
-                            t3dd_base::noise::saturated_u32(image.form().passes.len())
+                            t3dd_base::saturated_u32(image.form().passes.len())
                         }),
                         capacity: image
                             .map_or_else(Vec::new, |image| image.form().capacity().to_vec()),
@@ -566,7 +566,7 @@ mod set {
             kind: kind_name(pass.kind).to_owned(),
             queue: "main".to_owned(),
             chain: String::new(),
-            position: t3dd_base::noise::saturated_u32(position),
+            position: t3dd_base::saturated_u32(position),
             units: pass.max_units,
             last: image
                 .decision(position)
@@ -688,8 +688,8 @@ mod set {
             let form = image.form();
             let detail = args.detail.unwrap_or_default();
             let mut result = GraphResult {
-                pass_count: t3dd_base::noise::saturated_u32(form.passes.len()),
-                resource_count: t3dd_base::noise::saturated_u32(form.resources.len()),
+                pass_count: t3dd_base::saturated_u32(form.passes.len()),
+                resource_count: t3dd_base::saturated_u32(form.resources.len()),
                 culled: culled_of(form),
                 memory: memory_of(id, &image),
                 ..GraphResult::default()

@@ -134,7 +134,7 @@ impl<T> LaneFamily<T> {
     /// The lanes in use, every step together: where the segment of the step under way ends.
     #[inline]
     pub(crate) fn used(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.used)
+        t3dd_base::saturated_u32(self.used)
     }
 
     /// The lanes in use, every step together.

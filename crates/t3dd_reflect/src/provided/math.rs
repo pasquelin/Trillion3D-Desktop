@@ -87,7 +87,7 @@ macro_rules! reflect_float_list {
 
         impl Reflected for $ty {
             const VALUE_KIND: ValueKind = ValueKind::List {
-                fixed: Some(t3dd_base::noise::saturated_u32($count)),
+                fixed: Some(t3dd_base::saturated_u32($count)),
             };
             const ITEM_KIND: ValueKind = ValueKind::Float { bits: BITS_32 };
             const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(

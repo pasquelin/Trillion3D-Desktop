@@ -240,7 +240,7 @@ impl CpuQuota {
     /// above the whole part goes to the service family, which sleeps most of the time).
     pub fn whole_processors(self) -> u32 {
         let whole = self.runtime_us.div_ceil(self.period_us.max(1)).max(1);
-        t3dd_base::noise::saturated_u32_of(whole)
+        t3dd_base::saturated_u32_of(whole)
     }
 }
 

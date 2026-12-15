@@ -82,7 +82,7 @@ fn line_of(element: &impl Spanned) -> u32 {
 
 /// The line, from 1, a token starts on.
 fn line_at(span: proc_macro2::Span) -> u32 {
-    t3dd_base::noise::saturated_u32(span.start().line)
+    t3dd_base::saturated_u32(span.start().line)
 }
 
 /// The line of the signature of `item`: that of its keyword (`fn`, `struct`, `impl`…), past its

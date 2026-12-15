@@ -171,7 +171,7 @@ impl FullScreenSettings {
             .as_millis()
             .checked_div(wait)
             .unwrap_or(0);
-        t3dd_base::noise::saturated_u32_of_u128(count)
+        t3dd_base::saturated_u32_of_u128(count)
     }
 }
 

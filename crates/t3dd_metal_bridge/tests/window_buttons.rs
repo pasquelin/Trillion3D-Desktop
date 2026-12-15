@@ -3285,7 +3285,7 @@ mod apple {
     /// The resendings an exit may have, fixed at its first sending: [`EXIT_RESEND_SPAN`] over
     /// [`EXIT_ANSWER_WAIT`], rounded down (four).
     fn resendings_allowed() -> u32 {
-        t3dd_base::noise::saturated_u32_of_u128(
+        t3dd_base::saturated_u32_of_u128(
             EXIT_RESEND_SPAN.as_millis() / EXIT_ANSWER_WAIT.as_millis(),
         )
     }

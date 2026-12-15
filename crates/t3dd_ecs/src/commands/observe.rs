@@ -441,7 +441,7 @@ pub(crate) fn parent_move(
                 Some(&next) => ChildPlace::Before(next),
                 None => ChildPlace::Last,
             };
-            (place, t3dd_base::noise::saturated_u32(rank))
+            (place, t3dd_base::saturated_u32(rank))
         }
         None => (ChildPlace::Last, 0),
     };

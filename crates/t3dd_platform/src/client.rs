@@ -219,8 +219,7 @@ impl PumpCounts {
     /// What the last read of the displays found: added, removed, changed.
     pub(crate) fn last_read(&self) -> LastRead {
         let word = self.last_read.load(Ordering::Acquire);
-        let field =
-            |shift: u32| t3dd_base::noise::saturated_u32_of((word >> shift) & LAST_READ_MOST);
+        let field = |shift: u32| t3dd_base::saturated_u32_of((word >> shift) & LAST_READ_MOST);
         LastRead {
             added: field(LAST_READ_ADDED),
             removed: field(LAST_READ_BITS),

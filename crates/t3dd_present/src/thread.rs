@@ -748,8 +748,8 @@ impl Capabilities {
     /// Writes what it counts for `present.status`.
     fn note(&self, shared: &OutputShared) {
         shared.note_capabilities(
-            t3dd_base::noise::saturated_u32(self.formats.len()),
-            t3dd_base::noise::saturated_u32(self.modes.len()),
+            t3dd_base::saturated_u32(self.formats.len()),
+            t3dd_base::saturated_u32(self.modes.len()),
         );
     }
 

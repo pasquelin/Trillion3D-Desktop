@@ -278,7 +278,7 @@ const SMALL_WORDS_PER_RECORD: usize = 2;
 fn record_capacity(budget: u64, permille: u64, resources: u64) -> u32 {
     let share = budget / PERMILLE * permille;
     let records = (share / BYTES_PER_RECORD).min(resources);
-    t3dd_base::noise::saturated_u32_of(records)
+    t3dd_base::saturated_u32_of(records)
 }
 
 /// The state of a record, read whole.
@@ -887,8 +887,8 @@ impl BridgeDevice {
                     .unwrap_or_default();
                 if let Err(last) = ordered(&state, access, queue, cut, declared.waits) {
                     return Err(BridgeError::CutMissing {
-                        pass: t3dd_base::noise::saturated_u32(index),
-                        access: t3dd_base::noise::saturated_u32(place),
+                        pass: t3dd_base::saturated_u32(index),
+                        access: t3dd_base::saturated_u32(place),
                         last,
                     });
                 }

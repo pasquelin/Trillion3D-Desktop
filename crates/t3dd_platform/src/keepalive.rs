@@ -33,7 +33,7 @@ impl WindowKeepAlive {
 
     /// The holders of the window now: the realisation's, and each surface's.
     pub fn holders(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(Arc::strong_count(&self.window))
+        t3dd_base::saturated_u32(Arc::strong_count(&self.window))
     }
 }
 

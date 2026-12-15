@@ -201,7 +201,7 @@ pub(crate) fn changes(before: &[DisplayInfo], after: &[DisplayInfo]) -> DisplayC
             Some(_) => {}
         }
     }
-    out.removed = t3dd_base::noise::saturated_u32(
+    out.removed = t3dd_base::saturated_u32(
         before
             .iter()
             .filter(|kept| !after.iter().any(|display| display.key == kept.key))
@@ -409,7 +409,7 @@ impl DisplayBoard {
                 .store(bits_of(display.hdr.peak_nits), Ordering::Relaxed);
         }
         copy.count
-            .store(t3dd_base::noise::saturated_u32(written), Ordering::Relaxed);
+            .store(t3dd_base::saturated_u32(written), Ordering::Relaxed);
         copy.seq
             .store(seq.wrapping_add(1).wrapping_add(1), Ordering::Release);
         // The cast is exact: `next` is 0 or 1.

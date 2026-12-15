@@ -91,7 +91,7 @@ pub(crate) fn history_images_of(history_ms: u32, rate_hz: f64) -> u32 {
 
 /// A count of hertz as a real number; past what a `u32` holds, its highest.
 fn hertz(count: u64) -> f64 {
-    f64::from(t3dd_base::noise::saturated_u32_of(count))
+    f64::from(t3dd_base::saturated_u32_of(count))
 }
 
 /// A rate `name` names, read as a setting, then, no set declaring it, as a fact; a count or a

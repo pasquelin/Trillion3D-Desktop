@@ -535,7 +535,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let version = scheduler
                 .shared
                 .graphs
-                .slot(t3dd_base::noise::saturated_u32_of(word))
+                .slot(t3dd_base::saturated_u32_of(word))
                 .map_or((0, 0), |state| {
                     (
                         state.reservation.load(Ordering::Acquire),
@@ -832,9 +832,7 @@ mod tests {
         );
         assert_eq!(
             words[WORKER_PANIC_ORIGIN],
-            u64::from(t3dd_base::noise::saturated_u32(
-                PanicSource::Application.rank()
-            )),
+            u64::from(t3dd_base::saturated_u32(PanicSource::Application.rank())),
             "the origin of the panic that stops the engine"
         );
         assert_eq!(

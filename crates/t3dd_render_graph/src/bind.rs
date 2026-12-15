@@ -178,7 +178,7 @@ fn object_at(
         .filter(|list| !list.is_empty())
         .ok_or(RenderGraphError::UnknownResource)?;
     // Never empty, by the filter above.
-    let count = t3dd_base::noise::saturated_u32(list.len());
+    let count = t3dd_base::saturated_u32(list.len());
     let cycle = cycle.max(1);
     let (within, turn) = (case % cycle, case / cycle);
     let pick = match form
@@ -306,7 +306,7 @@ fn taking_over(
     entry: Range<usize>,
     cuts: &mut Vec<SyncCut>,
 ) -> Result<Range<usize>, RenderGraphError> {
-    let here = t3dd_base::noise::saturated_u32(position);
+    let here = t3dd_base::saturated_u32(position);
     let first_here = |resource: u32| {
         let index = usize::try_from(resource).unwrap_or(usize::MAX);
         !needs_alias.get(index).copied().unwrap_or(true)

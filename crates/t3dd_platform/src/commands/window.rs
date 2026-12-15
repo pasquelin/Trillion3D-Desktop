@@ -456,14 +456,14 @@ impl WindowState {
             .saturating_sub(shared.requests.len());
         let count = |counter: &core::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
         WindowStatus {
-            windows: t3dd_base::noise::saturated_u32(windows.len() + skipped),
-            slots: t3dd_base::noise::saturated_u32(shared.board.len()),
-            displays: t3dd_base::noise::saturated_u32(displays.len()),
+            windows: t3dd_base::saturated_u32(windows.len() + skipped),
+            slots: t3dd_base::saturated_u32(shared.board.len()),
+            displays: t3dd_base::saturated_u32(displays.len()),
             displays_past_capacity: shared.displays.past_capacity(),
             display_watch: if view.notified() { "notice" } else { "events" }.to_owned(),
             display_reads: count(&shared.counts.display_reads),
             display_changes: count(&shared.counts.display_changes_published),
-            free_requests: t3dd_base::noise::saturated_u32(free),
+            free_requests: t3dd_base::saturated_u32(free),
             busy: count(&shared.counts.busy),
             refused: count(&shared.counts.refused),
             synthetic_keys: count(&shared.counts.synthetic_keys),

@@ -158,7 +158,7 @@ pub(crate) fn site_of(rank: u32) -> Option<&'static JournalSite> {
 
 /// How many channels the service met: a channel met later has a greater rank.
 pub(crate) fn channels_met() -> u32 {
-    t3dd_base::noise::saturated_u32(CHANNEL_NAMES.count())
+    t3dd_base::saturated_u32(CHANNEL_NAMES.count())
 }
 
 /// The rank of the channel `name` among those the service met; `None` when no record of it
@@ -298,7 +298,7 @@ impl ServiceState {
             if !ring.consumer.is_empty() {
                 entry.mark_pending();
             } else if ring.ended {
-                entry.release(t3dd_base::noise::saturated_u32(ring.consumer.capacity()));
+                entry.release(t3dd_base::saturated_u32(ring.consumer.capacity()));
                 *slot = None;
                 report.rings_released += 1;
             }
@@ -386,9 +386,9 @@ impl Output<'_> {
                 let channel = record.site.channel();
                 let channel_rank = match channel_rank_of(channel) {
                     Some(rank) => rank,
-                    None => t3dd_base::noise::saturated_u32(CHANNEL_NAMES.push(channel) + 1),
+                    None => t3dd_base::saturated_u32(CHANNEL_NAMES.push(channel) + 1),
                 };
-                let rank = t3dd_base::noise::saturated_u32(SITES.push(record.site) + 1);
+                let rank = t3dd_base::saturated_u32(SITES.push(record.site) + 1);
                 record.site.set_ranks(rank, channel_rank);
                 rank
             }

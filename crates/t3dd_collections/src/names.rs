@@ -217,7 +217,7 @@ impl InternTable {
     }
 
     fn shard_count(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.shards.len())
+        t3dd_base::saturated_u32(self.shards.len())
     }
 }
 

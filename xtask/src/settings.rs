@@ -907,7 +907,7 @@ impl Session {
             self.values.push(CommandLineSetting {
                 target: Box::from(decl.name),
                 value,
-                argument: t3dd_base::noise::saturated_u32(self.values.len()),
+                argument: t3dd_base::saturated_u32(self.values.len()),
             });
         }
     }

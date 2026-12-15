@@ -282,7 +282,7 @@ pub(crate) fn types_reload(
     if world.types().same_declarations(&frozen) {
         return Ok(TypesReloadResult {
             rekeyed: false,
-            types: t3dd_base::noise::saturated_u32(world.types().len()),
+            types: t3dd_base::saturated_u32(world.types().len()),
             archetypes: 0,
             log_records: 0,
         });

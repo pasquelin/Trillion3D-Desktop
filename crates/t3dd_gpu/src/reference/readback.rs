@@ -66,8 +66,8 @@ fn link(rank: u32, slot: u32) -> u64 {
 fn unlink(link: u64) -> (u32, u32) {
     let (high, low) = (link >> u32::BITS, link & u64::from(u32::MAX));
     (
-        t3dd_base::noise::saturated_u32_of(high),
-        t3dd_base::noise::saturated_u32_of(low),
+        t3dd_base::saturated_u32_of(high),
+        t3dd_base::saturated_u32_of(low),
     )
 }
 
@@ -246,7 +246,7 @@ impl ReferenceReadback {
         let Some((rank, mut place)) = found else {
             return Err(GpuError::TableFull {
                 table: "readback rings",
-                capacity: t3dd_base::noise::saturated_u32(self.places.len()),
+                capacity: t3dd_base::saturated_u32(self.places.len()),
                 setting: crate::GpuReadbackSettings::MAX_RINGS_NAME,
             });
         };
@@ -283,7 +283,7 @@ impl ReferenceReadback {
             closing: AtomicBool::new(false),
         }));
         Ok(ReadRingId::new(
-            t3dd_base::noise::saturated_u32(rank),
+            t3dd_base::saturated_u32(rank),
             place.generation,
         ))
     }

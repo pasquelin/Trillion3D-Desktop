@@ -55,7 +55,7 @@ impl InFlight {
             .map(|place| place.load(Ordering::Acquire))
             .filter(|&value| value != 0 && completed.is_some_and(|completed| value > completed))
             .count();
-        waiting.saturating_add(t3dd_base::noise::saturated_u32(unreached))
+        waiting.saturating_add(t3dd_base::saturated_u32(unreached))
     }
 
     /// Whether `limit` images or more are in flight on the device of `access`: the notices

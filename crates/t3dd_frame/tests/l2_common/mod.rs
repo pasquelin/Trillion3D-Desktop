@@ -319,7 +319,7 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         let Some(slot) = lot.slot.as_ref() else {
             panic!("a lot of steps carries a slot");
         };
-        let done = t3dd_base::noise::saturated_u32_of(slot.end().0.saturating_sub(first));
+        let done = t3dd_base::saturated_u32_of(slot.end().0.saturating_sub(first));
         let start = Instant::now();
         if done == 0 {
             take_settings(&probe, lot, first);

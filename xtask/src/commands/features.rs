@@ -119,7 +119,7 @@ impl TargetCheckReport {
     fn of(report: TargetReport) -> Self {
         let call = |call: RefusedCall| RefusedCallEntry {
             file: call.file,
-            line: t3dd_base::noise::saturated_u32_of(call.line),
+            line: t3dd_base::saturated_u32_of(call.line),
             lint: call.lint,
         };
         Self {

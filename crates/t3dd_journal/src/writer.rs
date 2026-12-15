@@ -756,7 +756,7 @@ impl ThreadWriter {
 fn reserve_ring(wanted: u32, least: u32, budget: u64) -> (u32, bool) {
     let records_for = |used: u64| {
         let room = budget.saturating_sub(used) / RECORD_BYTES_WIDE;
-        t3dd_base::noise::saturated_u32_of(room).clamp(least, wanted)
+        t3dd_base::saturated_u32_of(room).clamp(least, wanted)
     };
     let reserved = RINGS_BYTES.try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
         Some(used.saturating_add(ring_bytes(records_for(used))))

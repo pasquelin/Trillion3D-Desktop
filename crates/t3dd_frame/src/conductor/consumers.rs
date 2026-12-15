@@ -628,7 +628,7 @@ impl FeedScratch {
     /// Where the steps lent end.
     #[inline]
     fn lent_end(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.lent_steps.len())
+        t3dd_base::saturated_u32(self.lent_steps.len())
     }
 }
 

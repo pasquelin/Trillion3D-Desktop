@@ -363,7 +363,7 @@ fn a_long_pass_is_cut_into_units_each_kept_apart() -> Result<(), RenderGraphErro
     let scene = scene(false)?;
     let form = &scene.form;
     let lighting = at(form, "lighting");
-    let position = t3dd_base::noise::saturated_u32(lighting);
+    let position = t3dd_base::saturated_u32(lighting);
     let places: Vec<u32> = (0..3)
         .filter_map(|unit| ImagePlan::kept_place(form, lighting, &facts(1), unit))
         .collect();

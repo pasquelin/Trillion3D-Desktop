@@ -177,7 +177,7 @@ fn array_default<T: Reflected + Default, const N: usize>() -> Box<dyn Reflect> {
 impl<T: Reflected + Default, const N: usize> Reflected for [T; N] {
     const VALUE_KIND: ValueKind = ValueKind::List {
         // The count of an array, saturated at `u32::MAX`, a count no array of the engine reaches.
-        fixed: Some(t3dd_base::noise::saturated_u32(N)),
+        fixed: Some(t3dd_base::saturated_u32(N)),
     };
     const ITEM_KIND: ValueKind = T::ITEM_KIND;
     const TYPE_DESC: &'static TypeDesc = &TypeDesc::container(

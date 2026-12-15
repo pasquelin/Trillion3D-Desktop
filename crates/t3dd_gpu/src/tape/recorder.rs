@@ -411,7 +411,7 @@ impl<'d> PassRecorder<'d> {
         if accesses.is_empty() {
             return Ok(());
         }
-        let words = t3dd_base::noise::saturated_u32(accesses.len()).saturating_mul(ACCESS_WORDS);
+        let words = t3dd_base::saturated_u32(accesses.len()).saturating_mul(ACCESS_WORDS);
         if words > self.command_words_limit() {
             return Err(GpuError::TapeFull {
                 dropped: 1,
@@ -511,7 +511,7 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens the render pass `pass`: its attachments and their actions.
     fn begin_pass(&mut self, pass: &RenderPassDesc<'_>) {
-        let attachments = t3dd_base::noise::saturated_u32(pass.colors.len());
+        let attachments = t3dd_base::saturated_u32(pass.colors.len());
         let depth = u32::from(pass.depth.is_some());
         let words = BEGIN_RENDER_WORDS
             + (attachments.saturating_add(depth)).saturating_mul(ATTACHMENT_WORDS);
@@ -551,7 +551,7 @@ impl<'d> PassRecorder<'d> {
     ///
     /// `gpu.out_of_bounds` for more bytes than a block holds: nothing is recorded.
     pub fn push_data(&mut self, bytes: &[u8]) -> Result<(), GpuError> {
-        let words = t3dd_base::noise::saturated_u32(bytes.len().div_ceil(WORD_LEN));
+        let words = t3dd_base::saturated_u32(bytes.len().div_ceil(WORD_LEN));
         if words > self.device.tapes.push_words {
             return Err(GpuError::OutOfBounds {
                 what: t3dd_base::joined_text!(
@@ -560,7 +560,7 @@ impl<'d> PassRecorder<'d> {
                 ),
             });
         }
-        let length = t3dd_base::noise::saturated_u32(bytes.len());
+        let length = t3dd_base::saturated_u32(bytes.len());
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
             pushed_words(bytes, |word| sink.word(word));

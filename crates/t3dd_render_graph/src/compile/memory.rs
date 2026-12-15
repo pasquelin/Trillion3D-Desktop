@@ -66,7 +66,7 @@ pub(crate) fn extent_at(
         Extent::Explicit(extent) => extent,
         Extent::OutputScaled { permille } => capacity.map(|side| {
             let scaled = (u64::from(side) * u64::from(permille)).div_ceil(PERMILLE);
-            t3dd_base::noise::saturated_u32_of(scaled).max(1)
+            t3dd_base::saturated_u32_of(scaled).max(1)
         }),
     }
 }

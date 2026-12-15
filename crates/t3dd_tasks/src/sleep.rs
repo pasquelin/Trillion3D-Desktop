@@ -990,7 +990,7 @@ pub(crate) fn calibrate_as_pinger(
     shared.sleep.wake_cost_ns.store(chosen, Ordering::Relaxed);
     if let Ok(mut report) = shared.sleep.calibration.try_borrow_mut() {
         *report = Some(SpinCalibration {
-            round_trips: t3dd_base::noise::saturated_u32(samples.len()),
+            round_trips: t3dd_base::saturated_u32(samples.len()),
             median: NanoDuration(median),
             p90: NanoDuration(p90),
             chosen: NanoDuration(chosen),

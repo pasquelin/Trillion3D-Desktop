@@ -440,7 +440,7 @@ fn ends_noted_now(count: usize) -> Vec<(&'static str, ThreadId)> {
 /// past the bound of the test, so that a loaded machine never makes the watcher abandon.
 fn held_closing() -> GpuDeviceSettings {
     GpuDeviceSettings {
-        close_wait_ms: t3dd_base::noise::saturated_u32_of_u128(TEST_WAIT_LIMIT.as_millis()),
+        close_wait_ms: t3dd_base::saturated_u32_of_u128(TEST_WAIT_LIMIT.as_millis()),
         ..GpuDeviceSettings::default()
     }
 }

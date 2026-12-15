@@ -1998,7 +1998,7 @@ impl FrameConductor {
             return Ok(());
         }
         if core::mem::take(&mut self.lockstep_recount) {
-            self.lockstep_tracks = t3dd_base::noise::saturated_u32(
+            self.lockstep_tracks = t3dd_base::saturated_u32(
                 self.tracks
                     .iter()
                     .filter(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
@@ -3285,7 +3285,7 @@ impl FrameConductor {
         let limits = clock.limits();
         let dropped = clock.dropped();
         let entry = self.entry(id);
-        let narrow = |count: usize| t3dd_base::noise::saturated_u32(count);
+        let narrow = |count: usize| t3dd_base::saturated_u32(count);
         TrackCounts {
             max_ticks_per_job: limits.max_ticks_per_job,
             max_backlog_ticks: limits.max_backlog_ticks,
@@ -3822,8 +3822,7 @@ impl FrameConductor {
         self.leave_rest();
         if self.returns_recount {
             self.returns_recount = false;
-            self.returns_over_half =
-                t3dd_base::noise::saturated_u32(self.returns_over_half_counted());
+            self.returns_over_half = t3dd_base::saturated_u32(self.returns_over_half_counted());
         }
         let mut report = CycleReport {
             returned: self.take_back(scheduler, services, now),
@@ -4088,7 +4087,7 @@ impl FrameConductor {
         self.measure_new = false;
         costs.workers = workers;
         // A wake of a few microseconds: a count of nanoseconds of 32 bits holds it.
-        costs.wake_ns = f64::from(t3dd_base::noise::saturated_u32_of(wake.0));
+        costs.wake_ns = f64::from(t3dd_base::saturated_u32_of(wake.0));
         self.costs = Some(costs);
         self.new_costs_measure();
     }
@@ -4097,7 +4096,7 @@ impl FrameConductor {
     /// its next lot of service, off the frame, once per measure.
     fn new_costs_measure(&mut self) {
         self.costs_measure = self.costs_measure.saturating_add(1);
-        self.costs_owed = t3dd_base::noise::saturated_u32(self.entries.iter().flatten().count());
+        self.costs_owed = t3dd_base::saturated_u32(self.entries.iter().flatten().count());
     }
 
     /// The removals of tracks the lot of service of the main track carries as it leaves

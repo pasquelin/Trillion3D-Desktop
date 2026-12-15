@@ -510,7 +510,7 @@ fn optional_pass_skips_its_group() -> Result<(), RenderGraphError> {
     ));
     let form = compiled(declare(true)?, &input(ApiFamily::Metal))?;
     let make = position(&form, "glow_make");
-    let add = t3dd_base::noise::saturated_u32(position(&form, "glow_add"));
+    let add = t3dd_base::saturated_u32(position(&form, "glow_add"));
     assert!(
         form.group_at(make).contains(&add),
         "the reader of the glow is in its group"

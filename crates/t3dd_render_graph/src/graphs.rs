@@ -532,7 +532,7 @@ impl core::fmt::Debug for RenderGraphs {
 /// The identifier of the output at `slot`, of its generation in `generations`.
 fn id_at(generations: &[u32], slot: usize) -> RenderOutputId {
     RenderOutputId {
-        slot: t3dd_base::noise::saturated_u32(slot),
+        slot: t3dd_base::saturated_u32(slot),
         generation: generations.get(slot).copied().unwrap_or(0),
     }
 }
@@ -603,7 +603,7 @@ impl RenderGraphs {
         let output = self.output(id).ok()?;
         Some(OutputFacts {
             device: output.desc.access.group(),
-            contributions: t3dd_base::noise::saturated_u32(output.sets.len()),
+            contributions: t3dd_base::saturated_u32(output.sets.len()),
             extent: output.extent.read(),
             capacity: output.capacity,
             compiled: output.compiled,
@@ -632,8 +632,8 @@ impl RenderGraphs {
                 device: arena.group,
                 heap_bytes: arena.heaps.map(|heap| heap.map_or(0, |(_, held)| held)),
                 generation: arena.generation,
-                stale_heaps: t3dd_base::noise::saturated_u32(arena.stale.len()),
-                outputs: t3dd_base::noise::saturated_u32(outputs),
+                stale_heaps: t3dd_base::saturated_u32(arena.stale.len()),
+                outputs: t3dd_base::saturated_u32(outputs),
                 forms_bytes,
             }
         })
@@ -809,7 +809,7 @@ impl RenderGraphs {
             *generation = generation.wrapping_add(1);
             *place = Some(output);
             return Ok(RenderOutputId {
-                slot: t3dd_base::noise::saturated_u32(slot),
+                slot: t3dd_base::saturated_u32(slot),
                 generation: *generation,
             });
         }
@@ -997,7 +997,7 @@ impl RenderGraphs {
                 if now.saturating_sub(since) < window {
                     continue;
                 }
-                let at = t3dd_base::noise::saturated_u32(position);
+                let at = t3dd_base::saturated_u32(position);
                 self.said
                     .extend(image.unbound_uses(position).map(|rank| Said::Unused {
                         output: id,
@@ -1269,7 +1269,7 @@ impl RenderGraphs {
                     .map_or(0, |image| image.form().passes.len());
                 self.said.push(Said::Compiled {
                     output: id,
-                    passes: t3dd_base::noise::saturated_u32(passes),
+                    passes: t3dd_base::saturated_u32(passes),
                 });
             }
             Err(error) => {

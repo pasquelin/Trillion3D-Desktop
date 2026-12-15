@@ -63,7 +63,7 @@ impl ExclusiveTask for PlaySteps {
         let Some(slot) = lot.slot.as_mut() else {
             return Ok(ExclusiveOutcome::EndRun);
         };
-        let done = t3dd_base::noise::saturated_u32_of(slot.end().0.saturating_sub(first));
+        let done = t3dd_base::saturated_u32_of(slot.end().0.saturating_sub(first));
         if slot.close_tick(crate::clock::SimClock::default()).is_err() {
             return Ok(ExclusiveOutcome::EndRun);
         }

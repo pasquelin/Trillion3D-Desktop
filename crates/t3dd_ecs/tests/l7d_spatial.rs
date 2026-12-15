@@ -85,7 +85,7 @@ impl StructureObserver for Watch {
             .count();
         self.seen
             .moves
-            .fetch_add(t3dd_base::noise::saturated_u32(mine), Ordering::Relaxed);
+            .fetch_add(t3dd_base::saturated_u32(mine), Ordering::Relaxed);
     }
 }
 

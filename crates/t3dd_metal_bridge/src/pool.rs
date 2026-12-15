@@ -629,7 +629,7 @@ impl PoolHome {
         // half of the word of a family, so no more than a half holds (the bounds of the setting
         // keep it far below).
         let reserve_places = sizes.max_per_queue.get().saturating_sub(bounds.get());
-        let reserve_places = t3dd_base::noise::saturated_u32(reserve_places);
+        let reserve_places = t3dd_base::saturated_u32(reserve_places);
         let reserve_room = reserve_places as usize;
         let background_room = background_bound
             .checked_add(reserve_room)
@@ -771,8 +771,8 @@ impl PoolHome {
             .word(queue.index())
             .map_or(0, |word| split(word.load(Ordering::Relaxed)).0);
         BackgroundPools {
-            free: t3dd_base::noise::saturated_u32(family.background.len()),
-            places: t3dd_base::noise::saturated_u32(made).saturating_add(alive),
+            free: t3dd_base::saturated_u32(family.background.len()),
+            places: t3dd_base::saturated_u32(made).saturating_add(alive),
         }
     }
 

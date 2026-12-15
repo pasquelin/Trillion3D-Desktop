@@ -33,7 +33,7 @@ fn thresholds_of(settings: &GpuMemorySettings) -> u64 {
 /// The warning and the critical thresholds of a word of `thresholds_of`.
 fn thresholds_in(word: u64) -> (u32, u32) {
     let low = u64::from(u32::MAX);
-    let part = |bits: u64| t3dd_base::noise::saturated_u32_of(bits & low);
+    let part = |bits: u64| t3dd_base::saturated_u32_of(bits & low);
     (part(word), part(word >> u32::BITS))
 }
 

@@ -217,7 +217,7 @@ impl TakenStep {
                 clock: step.clock,
                 complete: step.complete,
                 real: step.real,
-                rank: t3dd_base::noise::saturated_u32(rank),
+                rank: t3dd_base::saturated_u32(rank),
                 from: before,
                 to: step.ends.transforms,
             });

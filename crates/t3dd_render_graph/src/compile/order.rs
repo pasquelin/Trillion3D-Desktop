@@ -70,7 +70,7 @@ fn cuts_asked(graph: &Graph, pass: u32, last_writes: &[Option<bool>]) -> u32 {
             }
         })
         .count();
-    t3dd_base::noise::saturated_u32(asked)
+    t3dd_base::saturated_u32(asked)
 }
 
 /// The order of the passes alive of `graph`, by `mode`.

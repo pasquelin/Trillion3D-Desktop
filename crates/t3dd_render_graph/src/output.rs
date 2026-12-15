@@ -52,7 +52,7 @@ impl OutputExtent {
 pub fn rendered_extent(extent: [u32; EXTENT_AXES], guard_band_permille: u32) -> [u32; EXTENT_AXES] {
     extent.map(|side| {
         let band = (u64::from(side) * u64::from(guard_band_permille)).div_ceil(PERMILLE);
-        t3dd_base::noise::saturated_u32_of(u64::from(side) + SIDES * band)
+        t3dd_base::saturated_u32_of(u64::from(side) + SIDES * band)
     })
 }
 
@@ -62,7 +62,7 @@ pub fn rendered_extent(extent: [u32; EXTENT_AXES], guard_band_permille: u32) -> 
 pub fn capacity_for(extent: [u32; EXTENT_AXES], headroom_permille: u32) -> [u32; EXTENT_AXES] {
     extent.map(|side| {
         let grown = u64::from(side) * (PERMILLE + u64::from(headroom_permille));
-        t3dd_base::noise::saturated_u32_of(grown.div_ceil(PERMILLE)).max(1)
+        t3dd_base::saturated_u32_of(grown.div_ceil(PERMILLE)).max(1)
     })
 }
 

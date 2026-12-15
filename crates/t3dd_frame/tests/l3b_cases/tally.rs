@@ -263,7 +263,7 @@ pub fn send_by_blocks(
         if view.rows().say(0).is_err() {
             return;
         }
-        let len = t3dd_base::noise::saturated_u32(view.len());
+        let len = t3dd_base::saturated_u32(view.len());
         let first = view.split().first().map_or(0, |row| row.value);
         deferred.send::<calls::AddBlockCommand>(BlockArgs { block: first / len });
     })

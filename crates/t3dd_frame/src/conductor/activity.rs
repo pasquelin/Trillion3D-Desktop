@@ -241,7 +241,7 @@ impl StageActivity {
     /// The bound of its table of places of activity: the key of a place given back.
     #[inline]
     fn bound(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.places.len())
+        t3dd_base::saturated_u32(self.places.len())
     }
 
     /// Whether the stage of generation `generation` still holds the place, read in the one total
@@ -1612,7 +1612,7 @@ impl<R> RequestDesk<R> {
             refused: self.refused.load(Ordering::Relaxed),
             cancelled: self.cancelled.load(Ordering::Relaxed),
             in_flight: self.in_flight.load(Ordering::Relaxed),
-            bound: t3dd_base::noise::saturated_u32(self.cases.len()),
+            bound: t3dd_base::saturated_u32(self.cases.len()),
         }
     }
 

@@ -280,7 +280,7 @@ impl SchedulerControl {
             );
             slot.state
                 .rank
-                .store(t3dd_base::noise::saturated_u32(rank), Ordering::Relaxed);
+                .store(t3dd_base::saturated_u32(rank), Ordering::Relaxed);
             for mask in shared.domain_masks.iter() {
                 mask.remove(place, Ordering::Relaxed);
             }
@@ -750,7 +750,7 @@ fn choose(choice: Choice, rule: bool) -> bool {
 /// rounded up as the workers of a part are (`whole_rounded_up`), and one at least. Not the rounding
 /// of a duration (`fraction_of`).
 fn searchers_of(size: u32, ratio: f64) -> u32 {
-    t3dd_base::noise::saturated_u32_of(
+    t3dd_base::saturated_u32_of(
         t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(u64::from(size)) * ratio).max(1),
     )
 }
@@ -1660,7 +1660,7 @@ impl Scheduler {
             .copied()
             .filter(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
             .collect();
-        let started = t3dd_base::noise::saturated_u32(frame.len());
+        let started = t3dd_base::saturated_u32(frame.len());
         // The start waits as any wait of the scheduler: never inside a task nor on a worker,
         // where it waits for none of its workers and leaves the calibration and the measure to
         // them, at rest.
@@ -1679,8 +1679,7 @@ impl Scheduler {
                     )
                 })
                 .count();
-            service_wait =
-                wait_for_service_workers(shared, t3dd_base::noise::saturated_u32(service));
+            service_wait = wait_for_service_workers(shared, t3dd_base::saturated_u32(service));
         }
         let calibrating = started >= CALIBRATION_WORKERS_LEAST && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
@@ -1696,7 +1695,7 @@ impl Scheduler {
         if let Some(wait_began) = service_wait {
             // The waited workers: those of `workers` that join no measure.
             let waited = workers.len().saturating_sub(joining);
-            wait_for_waited_workers(shared, t3dd_base::noise::saturated_u32(waited), wait_began);
+            wait_for_waited_workers(shared, t3dd_base::saturated_u32(waited), wait_began);
         }
         if calibrating && may_wait {
             park_until(|| shared.calibration_roles.load(Ordering::Acquire) == 0);
@@ -1744,7 +1743,7 @@ impl Scheduler {
             shared.throttle.ask_measure(shared);
         } else if shared.throttle.measure_needed(shared) {
             let wanted = level_ratio_participants(&lock(&shared.topology)).count;
-            let joining = t3dd_base::noise::saturated_u32(joining + 1);
+            let joining = t3dd_base::saturated_u32(joining + 1);
             // This thread reads the measure itself: never a worker of a low class kept off the
             // cores of a loaded machine, which would hold the start.
             shared.throttle.start_reads(true);
@@ -2347,7 +2346,7 @@ fn workers_in_place(shared: &Shared) -> u32 {
         .take(shared.worker_places)
         .filter(|slot| holds_worker(slot))
         .count();
-    t3dd_base::noise::saturated_u32(held)
+    t3dd_base::saturated_u32(held)
 }
 
 /// Whether `slot` holds a worker.

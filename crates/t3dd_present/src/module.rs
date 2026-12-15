@@ -1271,7 +1271,7 @@ impl Life {
             stack_bytes: None,
             occupancy: CoreOccupancy::Sleeping,
         };
-        let index = t3dd_base::noise::saturated_u32(index);
+        let index = t3dd_base::saturated_u32(index);
         self.opener
             .spawn_dedicated_indexed(
                 spec,

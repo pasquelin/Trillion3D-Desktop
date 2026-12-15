@@ -330,7 +330,7 @@ impl LatenessCounts {
             p99_ns: centile(&classes, P99_PERMILLE),
             p999_ns: centile(&classes, P999_PERMILLE),
             method,
-            samples: t3dd_base::noise::saturated_u32(self.filled.load(Ordering::Relaxed)),
+            samples: t3dd_base::saturated_u32(self.filled.load(Ordering::Relaxed)),
         }
     }
 }

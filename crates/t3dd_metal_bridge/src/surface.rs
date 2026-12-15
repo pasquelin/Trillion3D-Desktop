@@ -498,8 +498,8 @@ pub(crate) fn layer_texture_object(
 ) -> NativeObject {
     NativeObject::LayerTexture(TextureObject {
         native: SharedTexture(Retained::clone(texture)),
-        width: t3dd_base::noise::saturated_u32(texture.width()),
-        height: t3dd_base::noise::saturated_u32(texture.height()),
+        width: t3dd_base::saturated_u32(texture.width()),
+        height: t3dd_base::saturated_u32(texture.height()),
         format,
         kind: MemoryKind::Device,
         usage: TextureUsage::RENDER_TARGET,
@@ -1496,7 +1496,7 @@ impl BridgeSurface {
     /// asked was set (`LayerDesc::images`), or the layer's own when none was: the bound of the
     /// number `configure` sets, fixed for the life of the surface. Read without a native call.
     pub fn made_images(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.made_images)
+        t3dd_base::saturated_u32(self.made_images)
     }
 
     /// The number of images of its layer in service: the one `configure` set last, or the number
@@ -1823,7 +1823,7 @@ impl BridgeSurface {
         }
         self.trim_after_lowering(mark, drawn);
         Inscribed::At {
-            place: t3dd_base::noise::saturated_u32(place),
+            place: t3dd_base::saturated_u32(place),
             slot,
             fresh,
             mark,

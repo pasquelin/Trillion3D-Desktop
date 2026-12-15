@@ -432,7 +432,7 @@ impl TrackClock {
             plan.dropped = Some(self.drop_lag(backlog, room, now, reached));
             backlog = 1;
         }
-        plan.ticks = t3dd_base::noise::saturated_u32_of(backlog).min(most);
+        plan.ticks = t3dd_base::saturated_u32_of(backlog).min(most);
         plan
     }
 
@@ -617,7 +617,7 @@ pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let bounds = FrameLockstepSettings::SUBSTEPS_RANGE;
     let above = u128::from(project.num()) * u128::from(output.den());
     let below = u128::from(project.den()) * u128::from(output.num());
-    t3dd_base::noise::saturated_u32_of_u128(nearest_quotient(above, below))
+    t3dd_base::saturated_u32_of_u128(nearest_quotient(above, below))
         .clamp(*bounds.start(), *bounds.end())
 }
 

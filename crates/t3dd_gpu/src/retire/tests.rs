@@ -125,7 +125,7 @@ pub(crate) fn device_with_uploads_on_texel_steps(
         step_of_limit(profile.limits.upload_align_bytes),
         step_of_limit(profile.limits.buffer_to_texture_align_bytes),
     );
-    profile.limits.upload_align_bytes = t3dd_base::noise::saturated_u32_of(upload);
+    profile.limits.upload_align_bytes = t3dd_base::saturated_u32_of(upload);
     device_on(Box::new(reference_backend_on(profile)), options)
 }
 
@@ -2233,7 +2233,7 @@ fn a_full_page_of_resources_builds_no_next_entry() {
     assert_eq!(objects(&out), buffers);
     assert_eq!(
         built() - before,
-        t3dd_base::noise::saturated_u32(PAGE),
+        t3dd_base::saturated_u32(PAGE),
         "the entries of the page, and not the next"
     );
     let next = cursor.unwrap_or_else(|| panic!("a resource is left"));

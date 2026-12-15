@@ -116,7 +116,7 @@ impl FrameSlot {
     /// The steps it holds.
     #[inline]
     pub fn ticks(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.steps.len())
+        t3dd_base::saturated_u32(self.steps.len())
     }
 
     /// The steps it holds at most: its segment index, reserved once.

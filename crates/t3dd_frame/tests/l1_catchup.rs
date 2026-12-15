@@ -194,7 +194,7 @@ impl SegmentIndex {
     }
 
     fn pending(&self) -> u32 {
-        t3dd_base::noise::saturated_u32(self.steps.len())
+        t3dd_base::saturated_u32(self.steps.len())
     }
 
     /// What the lot of `plan` publishes; the output, stalled, takes nothing.

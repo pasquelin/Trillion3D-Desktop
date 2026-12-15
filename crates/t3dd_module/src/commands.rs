@@ -95,7 +95,7 @@ fn emit_words(registry: &Registry, topic: &str, given: &[u64], (invocation, ends
                 let called = if invocation == 0 {
                     InvocationId::NONE
                 } else {
-                    let seq = t3dd_base::noise::saturated_u32_of(invocation & u64::from(u32::MAX));
+                    let seq = t3dd_base::saturated_u32_of(invocation & u64::from(u32::MAX));
                     InvocationId { source, seq }
                 };
                 registry.emit_after_outcome(topic, TrackId::MAIN, TickIndex(0), called, words);
@@ -573,7 +573,7 @@ impl t3dd_command::EndingAnswer for SwitchAnswer {
             .switch_outcome(ending.noted, &mut named)
             .and_then(SwitchOutcome::of_held)
             .ok_or_else(engine_defect)?;
-        let module = t3dd_base::noise::saturated_u32_of(ending.subject);
+        let module = t3dd_base::saturated_u32_of(ending.subject);
         let (entry, failure) = outcome_entry(board, registry, (module, outcome), &named);
         if let Some(failure) = failure {
             return Err(failure.into());
@@ -861,7 +861,7 @@ mod set {
             name: entry.name.0.to_owned(),
             state: entry.state().as_str().to_owned(),
             last_cause: entry.last_cause().to_owned(),
-            place: t3dd_base::noise::saturated_u32(place),
+            place: t3dd_base::saturated_u32(place),
             rank: entry.rank,
             domains: domains_of(entry.present.name.0, entry.present.extra_domains),
             requires: names(&entry.requires),

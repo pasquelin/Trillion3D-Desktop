@@ -419,7 +419,7 @@ impl ReserveBook {
 
     /// The reserves free now: the places less those held.
     fn free(&self) -> u32 {
-        t3dd_base::noise::saturated_u32_of(u64::from(self.capacity).saturating_sub(self.held()))
+        t3dd_base::saturated_u32_of(u64::from(self.capacity).saturating_sub(self.held()))
     }
 
     /// Takes a reserve, the book settled first, the main queue at `completed`.
@@ -1757,7 +1757,7 @@ impl ReferenceDevice {
         out: &mut CaseWords,
         head: &mut u64,
     ) -> Result<(), SkippedCommand> {
-        let length = t3dd_base::noise::saturated_u32(words.len());
+        let length = t3dd_base::saturated_u32(words.len());
         match opcode {
             // The reference executes in order, alone: a cut, pushed data or a phase change
             // nothing.
@@ -2506,7 +2506,7 @@ impl SubmitBackend for ReferenceDevice {
         }
         let case = execution.kept_free.pop().ok_or(GpuError::TableFull {
             table: "kept forms",
-            capacity: t3dd_base::noise::saturated_u32(execution.kept.len()),
+            capacity: t3dd_base::saturated_u32(execution.kept.len()),
             setting: crate::GpuKeptSettings::MAX_TAPES_NAME,
         })?;
         let Some(mut held) = execution.kept_case(case) else {
