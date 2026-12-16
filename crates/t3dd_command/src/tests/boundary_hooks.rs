@@ -325,18 +325,18 @@ fn registry_finds_the_player_commands_at_its_freeze() -> Outcome {
 
 #[test]
 fn player_removal_unread_fails_the_call() -> Outcome {
-    removal_unread_fails_the_call(false)
+    removal_unread_fails_the_call(|_| RecordingHook::new())
 }
 
 #[cfg(feature = "paired-tracks")]
 #[test]
 fn player_removal_unread_fails_the_call_in_a_group() -> Outcome {
-    removal_unread_fails_the_call(true)
+    removal_unread_fails_the_call(|registry| RecordingHook::grouped(registry))
 }
 
-/// A removal whose arguments hold no player fails its call before the hook, `grouped` or not:
-/// never deposited for a group, never applied.
-fn removal_unread_fails_the_call(grouped: bool) -> Outcome {
+/// A removal whose arguments hold no player fails its call before the hook `hook` makes, which
+/// dates its changes for a group or not: never deposited for a group, never applied.
+fn removal_unread_fails_the_call(hook: for<'r> fn(&'r Registry) -> RecordingHook<'r>) -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 1)?;
     let before = players(&mut track)?;
@@ -353,17 +353,7 @@ fn removal_unread_fails_the_call(grouped: bool) -> Outcome {
         .inbound
         .push(envelope)
         .map_err(|_| "a place in the queue")?;
-    #[cfg(feature = "paired-tracks")]
-    let mut group = if grouped {
-        RecordingHook::grouped(&registry)
-    } else {
-        RecordingHook::new()
-    };
-    #[cfg(not(feature = "paired-tracks"))]
-    let mut group = {
-        let _ = grouped;
-        RecordingHook::new()
-    };
+    let mut group = hook(&registry);
     let report = track.step_with(&registry, Some(&mut group));
     let answered = KeptAnswers::default()
         .take(&registry, invocation)

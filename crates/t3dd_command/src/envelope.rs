@@ -162,7 +162,7 @@ pub struct Envelope {
     /// written as it enters its queue; 0 for a call that never entered one. The end of a job it
     /// started is applied only by the same generation of its track.
     pub(crate) generation: u64,
-    /// The step before which it was applied.
+    /// The step whose boundary answered the call, a failure included.
     pub applied_at_tick: Option<TickIndex>,
     /// The stamp of a game action.
     pub stamp: Option<PlayStamp>,

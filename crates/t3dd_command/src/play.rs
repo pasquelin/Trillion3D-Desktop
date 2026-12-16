@@ -1084,12 +1084,18 @@ impl DatedChanges {
             });
     }
 
-    /// A place opened again, before it opens: its queue emptied, its counts back to zero. The
-    /// changes it held are those of the table replaced, which answers what it held.
+    /// A place opened again, before it opens: its queue emptied, its places back to zero. The
+    /// changes it held are those of the table replaced, which answers what it held. Each change
+    /// taken out of the queue leaves its count as the boundary takes one: a change pushed
+    /// meanwhile stays counted, never in the queue with a count of zero that the boundary would
+    /// never read again.
     pub(crate) fn forget(&self) {
         use core::sync::atomic::Ordering;
-        while self.queue.pop().is_some() {}
-        self.queued.store(0, Ordering::Release);
+        while self.queue.pop().is_some() {
+            self.unqueue();
+        }
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_FORGETTING);
         self.taken.store(0, Ordering::Release);
     }
 }
@@ -1106,13 +1112,14 @@ impl crate::registry::Registry {
     ///
     /// `received_by` is the track whose boundary asks the hook, the one that received the call:
     /// `dated.answered_by` must name it, so that the call held there is the one the change ends,
-    /// checked before anything is deposited; the boundary then never fails a call whose change
-    /// was deposited.
+    /// checked before anything is deposited. A hook that names its own track there never sees
+    /// its call failed after its change was deposited; one that names another track is not
+    /// caught here (amendment 108 point 3, closed by `frame-L9`).
     ///
     /// Refused: a track unknown or closed (`command.not_found`); `answered_by` other than
-    /// `received_by`, or a track twice in the group (`command.invalid_arguments`); `at` before the step a track of the
-    /// group has still to open, the one the gate gives an action without a date
-    /// (`command.invalid_state`); a track whose changes in flight take every place
+    /// `received_by`, `answered_by` out of the group, or a track twice in it
+    /// (`command.invalid_arguments`); `at` before the step a track of the group has still to
+    /// open, the one the gate gives an action without a date (`command.invalid_state`); a track whose changes in flight take every place
     /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
     /// per track of the group: two atomic reads, an exchange, a push in a bounded queue; no
     /// allocation, no lock.

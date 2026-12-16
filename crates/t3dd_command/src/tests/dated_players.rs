@@ -132,6 +132,25 @@ impl BoundaryHook for GroupHook<'_> {
 #[cfg(feature = "paired-tracks")]
 const SECOND: TrackId = TrackId::from_raw(1);
 
+/// `change`, of no call, dated `at` for the main track alone, which received and answers it.
+#[cfg(feature = "paired-tracks")]
+fn deposit_on_main(
+    registry: &Registry,
+    change: PlayerChange,
+    at: TickIndex,
+) -> Result<DepositedChange, CommandError> {
+    registry.date_player_change(
+        TrackId::MAIN,
+        &[TrackId::MAIN],
+        DatedPlayerChange {
+            call: InvocationId::NONE,
+            change,
+            at,
+            answered_by: TrackId::MAIN,
+        },
+    )
+}
+
 /// A track of test whose world plays `max_players` at most, opened at `id`.
 #[cfg(feature = "paired-tracks")]
 fn track_with(registry: &Registry, id: TrackId, max_players: u32) -> Outcome<Track> {
@@ -721,8 +740,10 @@ fn a_dated_change_allocates_nothing_past_its_route() -> Outcome {
     let registry = registry()?;
     let mut first = Track::open(&registry, TrackId::MAIN)?;
     let mut second = Track::open(&registry, SECOND)?;
-    allocates_nothing_past_its_route(&registry, (&mut first, &mut second), Status::Done)?;
-    assert_eq!(playing(&mut first)?, [0, 1]);
+    // The deposit measured is made for the whole group, as a hook makes it.
+    let group = [TrackId::MAIN, SECOND];
+    allocates_nothing_past_its_route(&registry, (&mut first, &mut second), (&group, Status::Done))?;
+    assert_eq!(playing(&mut first)?, [0, 1, 2]);
     assert_eq!(playing(&mut second)?, [0, 1, 2]);
     Ok(())
 }
@@ -738,7 +759,13 @@ fn a_dated_change_that_fails_allocates_nothing_past_its_route() -> Outcome {
         crate::play::PLAY_MAX_PLAYERS_LEAST,
     )?;
     let mut second = Track::open(&registry, SECOND)?;
-    allocates_nothing_past_its_route(&registry, (&mut first, &mut second), Status::Failed)?;
+    // The world that answers has no place left for the deposit measured either: made for the
+    // second track alone.
+    allocates_nothing_past_its_route(
+        &registry,
+        (&mut first, &mut second),
+        (&[SECOND], Status::Failed),
+    )?;
     assert_eq!(playing(&mut first)?, [0]);
     assert_eq!(playing(&mut second)?, [0, 1, 2]);
     Ok(())
@@ -751,7 +778,7 @@ fn a_dated_change_that_fails_allocates_nothing_past_its_route() -> Outcome {
 fn allocates_nothing_past_its_route(
     registry: &Registry,
     (first, second): (&mut Track, &mut Track),
-    ends: Status,
+    (measured, ends): (&[TrackId], Status),
 ) -> Outcome {
     let group = [TrackId::MAIN, SECOND];
     let routing = (TickIndex(2), TrackId::MAIN);
@@ -765,21 +792,25 @@ fn allocates_nothing_past_its_route(
         CallRequest::json("play.player.add", "{}"),
         &mut hook,
     )?;
-    // A deposit, then the boundaries that take, apply and end it: nothing allocated.
+    // A deposit for the tracks `measured`, received and answered by the first of them, then the
+    // boundaries that take, apply and end it: nothing allocated.
+    let answers = *measured.first().ok_or("a track to answer")?;
+    let mut deposited = None;
     let deposit = allocation_counter::measure(|| {
-        let _ = registry.date_player_change(
-            SECOND,
-            &[SECOND],
+        deposited = Some(registry.date_player_change(
+            answers,
+            measured,
             DatedPlayerChange {
                 call: InvocationId::NONE,
                 change: PlayerChange::Add,
                 at: TickIndex(2),
-                answered_by: SECOND,
+                answered_by: answers,
             },
-        );
+        ));
     })
     .count_total;
     assert_eq!(deposit, 0);
+    deposited.ok_or("the deposit")??;
     for _ in 0..2 {
         let counted = allocation_counter::measure(|| {
             first.step_with(registry, Some(&mut hook));
@@ -860,16 +891,7 @@ fn a_track_opened_again_starts_from_its_first_step_without_the_changes_before() 
         before.step(&registry);
     }
     // A change dated for the table before, which the opening forgets.
-    registry.date_player_change(
-        TrackId::MAIN,
-        &[TrackId::MAIN],
-        DatedPlayerChange {
-            call: InvocationId::NONE,
-            change: PlayerChange::Add,
-            at: TickIndex(8),
-            answered_by: TrackId::MAIN,
-        },
-    )?;
+    deposit_on_main(&registry, PlayerChange::Add, TickIndex(8))?;
     // A deposit made as soon as the place is open again, before its opening goes on: it is of
     // the new generation, dated from its first step.
     let shared = std::sync::Arc::clone(&registry);
@@ -877,15 +899,10 @@ fn a_track_opened_again_starts_from_its_first_step_without_the_changes_before() 
     let kept = std::sync::Arc::clone(&deposited);
     crate::boundary::AFTER_OPENING.with(|pause| {
         *pause.borrow_mut() = Some(Box::new(move || {
-            let receipt = shared.date_player_change(
-                TrackId::MAIN,
-                &[TrackId::MAIN],
-                DatedPlayerChange {
-                    call: InvocationId::NONE,
-                    change: PlayerChange::Remove(PlayerId::from_raw(0)),
-                    at: TickIndex(0),
-                    answered_by: TrackId::MAIN,
-                },
+            let receipt = deposit_on_main(
+                &shared,
+                PlayerChange::Remove(PlayerId::from_raw(0)),
+                TickIndex(0),
             );
             if let Ok(mut kept) = kept.lock() {
                 *kept = Some(receipt.map(|_| ()).map_err(|error| error.0.code));
@@ -911,16 +928,7 @@ fn a_track_opened_again_starts_from_its_first_step_without_the_changes_before() 
 fn a_change_waiting_for_its_step_leaves_the_queue_unread() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
-    registry.date_player_change(
-        TrackId::MAIN,
-        &[TrackId::MAIN],
-        DatedPlayerChange {
-            call: InvocationId::NONE,
-            change: PlayerChange::Add,
-            at: TickIndex(64),
-            answered_by: TrackId::MAIN,
-        },
-    )?;
+    deposit_on_main(&registry, PlayerChange::Add, TickIndex(64))?;
     // Taken by the first boundary, then held in its table until its step.
     track.step(&registry);
     let before = crate::probe::counted(crate::probe::Probe::DatedChangePop);
@@ -945,16 +953,7 @@ fn a_change_dated_at_the_step_to_open_applies_on_time() -> Outcome {
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     track.step(&registry);
     track.step(&registry);
-    registry.date_player_change(
-        TrackId::MAIN,
-        &[TrackId::MAIN],
-        DatedPlayerChange {
-            call: InvocationId::NONE,
-            change: PlayerChange::Add,
-            at: TickIndex(track.tick),
-            answered_by: TrackId::MAIN,
-        },
-    )?;
+    deposit_on_main(&registry, PlayerChange::Add, TickIndex(track.tick))?;
     let group = [TrackId::MAIN];
     let mut hook = GroupHook::new(&registry, &group, (TickIndex(0), TrackId::MAIN));
     track.step_with(&registry, Some(&mut hook));
@@ -963,5 +962,32 @@ fn a_change_dated_at_the_step_to_open_applies_on_time() -> Outcome {
     };
     assert_eq!(*step, dated.at, "applied at its own step, not late");
     assert_eq!(playing(&mut track)?, [0, 1]);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_change_pushed_while_a_place_forgets_stays_counted() -> Outcome {
+    let changes = std::sync::Arc::new(crate::play::DatedChanges::new(4));
+    let dated = DatedPlayerChange {
+        call: InvocationId::NONE,
+        change: PlayerChange::Add,
+        at: TickIndex(0),
+        answered_by: TrackId::MAIN,
+    };
+    assert!(changes.push(dated));
+    // A push between the emptying of the queue and the rest of the forgetting: it stays in the
+    // queue, counted, never there with a count that the boundary reads as empty.
+    let pushing = std::sync::Arc::clone(&changes);
+    crate::boundary::AFTER_FORGETTING.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            let _ = pushing.push(dated);
+        }));
+    });
+    changes.forget();
+    crate::boundary::AFTER_FORGETTING.with(|pause| *pause.borrow_mut() = None);
+    assert!(changes.any(), "the change pushed meanwhile is counted");
+    assert_eq!(changes.pop(), Some(dated));
+    assert!(!changes.any());
     Ok(())
 }

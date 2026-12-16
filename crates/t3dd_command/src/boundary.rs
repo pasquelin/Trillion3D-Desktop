@@ -715,9 +715,12 @@ impl TrackCommands {
     /// for its end, as a call that goes on as a job does (`Registry::one_more_answer_place`):
     /// otherwise that end, coming after the `pending` took the place, would find none. A receipt
     /// that does not name this call and this track, or no place left to hold it, fails the call
-    /// (`command.internal`): never a call that waits without end; a deposit refuses a track that
-    /// answers other than the one that received the call (`Registry::date_player_change`), so a
-    /// receipt of a deposit made for this call is never refused here. The one allocation of the
+    /// (`command.internal`): never a call that waits without end. A deposit refuses a track that
+    /// answers other than the one the hook says received the call
+    /// (`Registry::date_player_change`): a hook that passes its own track there never sees a
+    /// receipt of a deposit made for this call refused here; one that passes another track can
+    /// still have its call failed after its deposit was made, until `frame-L9` checks the track
+    /// at the boundary or gives it to the hook (amendment 108 point 3). The one allocation of the
     /// path: the envelope handed over, on a change routed to a group only.
     fn hold_for_its_change(
         &mut self,
@@ -2024,7 +2027,7 @@ fn held_change_cancelled() -> CommandError {
     CommandError::new(
         codes::CANCELLED,
         t3dd_base::message!(
-            "the track was replaced before the change of players of the call applied in it"
+            "the track was closed or replaced before the change of players of the call applied in it"
         ),
     )
 }
@@ -4118,6 +4121,11 @@ thread_local! {
     /// A pause of the tests, on the thread that opens a track, once the exchange opened its
     /// place, before the opening goes on (`open_inbound`).
     pub(crate) static AFTER_OPENING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that opens a track again, once the queue of its
+    /// changes of players dated was emptied, before its places go back to zero
+    /// (`DatedChanges::forget`).
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) static AFTER_FORGETTING: TestPause = const { core::cell::RefCell::new(None) };
 }
 
 /// Calls the pause `at` of this thread, if a test set one.

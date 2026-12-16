@@ -2774,27 +2774,17 @@ fn the_next_change_is_held_to_its_end(
 #[test]
 fn a_cancelled_held_call_gives_its_place_back_at_once() -> Outcome {
     let (registry, mut boundary, gate) = one_wait()?;
-    asleep_at_rest(&gate)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let caller = player_added(&gate, &cancelled);
-    until("the call queued for the boundary", || {
-        registry.calls_waiting(TrackId::MAIN)
-    })?;
-    // A call queued for a boundary wakes no router: the next sleep follows the round that hands
-    // its marked answer.
-    let asleep = gate.router_sleeps();
     let mut hook = DatingHook::new(&registry);
     routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
-    // Its marked answer handed: the router asleep again, the call held for its end.
-    until("the router asleep after the marked answer", || {
-        gate.router_sleeps() > asleep
-    })?;
-    // Cancelled while held: it leaves without a boundary more, and without an answer.
+    // Cancelled once its change was dated, before or after its marked answer was handed (each
+    // order played step by step in the unit tests of the host): it leaves without a boundary
+    // more, and without an answer.
     cancel_held(&gate, &cancelled);
     let answer = joined(caller, "the cancelled call leaves")?;
     assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
-    // The marked answer was its call's; nothing went to no call.
-    assert_eq!(gate.unclaimed_envelopes(), 0);
+    // Its wait gone from the source, if it held one: the next call is held in its place.
     the_next_change_is_held_to_its_end(&registry, &mut boundary, &gate)
 }
 
