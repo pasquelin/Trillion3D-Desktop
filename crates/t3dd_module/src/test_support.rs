@@ -105,3 +105,10 @@ pub fn lot_without_host(
 ) {
     board.take_missed(Some(settings));
 }
+
+/// The ticket of the post `sequence` in the case `case`: what the fake poster of works of the
+/// background of another crate's tests gives (`docs/design/core.md` amendment 100 point 3). The
+/// host alone makes the tickets of a shipped build.
+pub const fn ticket(case: u32, sequence: u32) -> crate::BackgroundTicket {
+    crate::BackgroundTicket::new(case, sequence)
+}

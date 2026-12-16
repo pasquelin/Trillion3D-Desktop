@@ -16,6 +16,7 @@
 pub mod bind;
 pub(crate) mod commands;
 pub mod compile;
+pub mod compile_work;
 mod content;
 pub mod declare;
 pub mod error;
@@ -41,6 +42,7 @@ pub use compile::{
     CompileInput, CompiledRenderGraph, CutsMode, Footprint, FootprintSource, HeapClasses,
     OrderMode, PassSummary, ResourceShape, compile,
 };
+pub use compile_work::{CompileEnd, CompilePoster, CompileWork};
 pub use declare::{
     BufferRead, BufferReadWrite, BufferWrite, ContributionId, CopyDest, CopySource, DeclaredBuffer,
     DeclaredBufferDesc, DeclaredHistory, DeclaredResource, DeclaredTexture, DeclaredTextureDesc,
