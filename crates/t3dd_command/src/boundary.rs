@@ -403,7 +403,7 @@ pub(crate) enum HeldPlace {
 pub(crate) struct HeldAnswers {
     places: Box<[HeldPlace]>,
     /// How many places are not free: what a full table counts, read without a walk.
-    pub(crate) held: usize,
+    held: usize,
     /// How many places are taken by a handler not over yet: none, and the end of a call walks
     /// nothing.
     taken: usize,
@@ -1053,7 +1053,10 @@ impl TrackCommands {
         };
         let mut woke = flush_waiting(registry, &mut self.waiting) > 0;
         if self.waiting.is_empty() {
-            put_out(registry, &mut self.waiting, envelope, &mut woke);
+            match registry.outbound.push(envelope) {
+                Ok(()) => woke = true,
+                Err(envelope) => self.waiting.push_back(envelope),
+            }
         } else {
             self.waiting.push_back(envelope);
         }

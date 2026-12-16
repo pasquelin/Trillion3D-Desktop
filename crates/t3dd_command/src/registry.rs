@@ -3001,19 +3001,6 @@ impl Registry {
     /// one look at its finished table; the track is found in the registry only when something
     /// is left. Whether it asks a lot of the track, which its report says (`ReadReport::goes_on`).
     pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) -> bool {
-        self.ask_lot_for_room(track, reads_left, answers_wait)
-    }
-
-    /// Answers of `track` were left waiting for room off its boundary (the end of a call held,
-    /// `TrackCommands::answer_held`): the track asks for room, and for a lot now if room came
-    /// meanwhile, as its node 2 does. Whether it asked a lot.
-    pub(crate) fn answers_left_waiting(&self, track: TrackId) -> bool {
-        self.ask_lot_for_room(track, false, true)
-    }
-
-    /// What `reads_ended` and `answers_left_waiting` ask: a lot of `track` now for reads left,
-    /// or when room comes in the outbound queue for answers that wait.
-    fn ask_lot_for_room(&self, track: TrackId, reads_left: bool, answers_wait: bool) -> bool {
         if !reads_left && !answers_wait {
             return false;
         }
@@ -3033,6 +3020,13 @@ impl Registry {
             }
             None => false,
         }
+    }
+
+    /// Answers of `track` were left waiting for room off its boundary (the end of a call held,
+    /// `TrackCommands::answer_held`): the track asks for room, and for a lot now if room came
+    /// meanwhile, as its node 2 does.
+    pub(crate) fn answers_left_waiting(&self, track: TrackId) {
+        self.reads_ended(track, false, true);
     }
 
     /// A pass of node S2 begins: the ends of global jobs its workers left for want of room
