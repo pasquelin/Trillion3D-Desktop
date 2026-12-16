@@ -184,6 +184,13 @@ pub trait DeviceBackend:
         None
     }
 
+    /// Whether the validation of its API is in force (`gpu.validate.api`, `docs/design/gpu.md`
+    /// amendment 77 line 12): read once at its opening; under Metal, the process launched with
+    /// its layer of validation. `false` for a realization without one.
+    fn api_validation(&self) -> bool {
+        false
+    }
+
     /// Verifies the signed table of a package of shaders by the boundary (§3.14, F8): the
     /// signature under the key of the build, then the table read; the package it gives carries
     /// the proof of the boundary, which `create_pipeline` reads back. No native call; off the

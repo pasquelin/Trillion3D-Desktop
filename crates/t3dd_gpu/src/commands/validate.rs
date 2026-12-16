@@ -59,6 +59,9 @@ pub(crate) struct ValidateStatus {
     pub(crate) tracking: bool,
     /// Whether the validation of the API was asked (`gpu.validate.api`).
     pub(crate) api: bool,
+    /// Whether the validation of the API is in force; asked and absent, the process is to be
+    /// launched again with it (`gpu.validate.api_needs_relaunch`).
+    pub(crate) api_active: bool,
     /// The cases of subresources taken.
     pub(crate) cases: u32,
     /// The cases reserved (`gpu.validate.max_subresources`).
@@ -104,6 +107,7 @@ fn status_of(device: &GpuDevice, from_start: bool) -> Result<ValidateStatus, cra
         declared_accesses: status.declared_accesses,
         tracking: status.tracking,
         api: status.api,
+        api_active: status.api_active,
         cases: status.cases,
         capacity: status.capacity,
         coarse: status.coarse,

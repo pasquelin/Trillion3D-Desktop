@@ -98,6 +98,25 @@ pub(crate) struct MetalDevice {
     /// The identifier of the registry of its adapter, by which the system names the device that
     /// drives a display (`docs/design/gpu.md` amendment 50).
     pub(crate) registry: u64,
+    /// Whether the process was launched with the layer of validation of Metal, read once at the
+    /// opening (`gpu.validate.api`, amendment 77 line 12).
+    pub(crate) api_validation: bool,
+}
+
+/// Fixed (platform): the variable of the environment that turns on the layer of validation of
+/// Metal for the process, read before its first device.
+const METAL_DEBUG_LAYER: &str = "MTL_DEBUG_LAYER";
+/// Fixed (platform): the variable that turns on the validation of the shaders of Metal.
+const METAL_SHADER_VALIDATION: &str = "MTL_SHADER_VALIDATION";
+
+/// Whether the variable `name` of the environment of the process is set to anything but `0`.
+fn turned_on(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| value != "0" && !value.is_empty())
+}
+
+/// Whether the process runs with the validation of Metal: its layer, or that of its shaders.
+fn metal_validation_in_force() -> bool {
+    turned_on(METAL_DEBUG_LAYER) || turned_on(METAL_SHADER_VALIDATION)
 }
 
 /// The steps of the copies between a buffer and a texture, in bytes, read from the limits of the
@@ -139,6 +158,10 @@ impl DeviceBackend for MetalDevice {
 
     fn set_watch_slice(&self, slice_us: u32) {
         self.watch.set_slice(slice_us);
+    }
+
+    fn api_validation(&self) -> bool {
+        self.api_validation
     }
 
     fn drives_display(&self, display: t3dd_base::DisplayKey) -> Option<bool> {
@@ -312,6 +335,7 @@ pub(crate) fn open(
             rows: u64::from(profile.limits.copy_row_pitch_align_bytes.max(1)),
         },
         registry,
+        api_validation: metal_validation_in_force(),
     })
 }
 

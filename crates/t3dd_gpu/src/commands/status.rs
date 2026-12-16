@@ -139,6 +139,11 @@ pub(crate) struct GpuStatus {
     pub(crate) native_table: NativeTableStatus,
     /// The gate of the image of the device, read on it at the call.
     pub(crate) image_gate: ImageGateStatus,
+    /// The validation of the API (`gpu.validate.api`): `off` when not asked, `on` when in force,
+    /// `needs_relaunch` when asked and not in force (the process is to be launched again with
+    /// it); empty without a device. `gpu.validate.status` says the verifier.
+    #[reflect(trusted)]
+    pub(crate) api_validation: String,
     /// The devices of this process kept until its end, their watcher having stopped waiting for
     /// a task of an image that did not leave the gate; read at the call, with or without a
     /// device.
@@ -264,6 +269,9 @@ fn live_status(mut status: GpuStatus, device: &GpuDevice) -> GpuStatus {
         reached_epoch: table.reached_epoch,
     };
     status.image_gate = device.gate.reading();
+    if let Ok(verify) = device.verify.status(false, &mut |_| {}) {
+        crate::verify::replay::api_validation_text(&verify).clone_into(&mut status.api_validation);
+    }
     status
 }
 
@@ -650,6 +658,7 @@ impl GpuState {
                 pools: PoolsStatus::default(),
                 native_table: NativeTableStatus::default(),
                 image_gate: ImageGateStatus::default(),
+                api_validation: String::new(),
                 devices_kept: 0,
             },
             adapters: AdapterList {

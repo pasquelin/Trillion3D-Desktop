@@ -149,6 +149,9 @@ pub struct VerifyStatus {
     pub tracking: bool,
     /// Whether the validation of the API was asked (`gpu.validate.api`).
     pub api: bool,
+    /// Whether the validation of the API is in force: asked and absent, the process is to be
+    /// launched again with it (`gpu.validate.api_needs_relaunch`).
+    pub api_active: bool,
     /// The cases of subresources taken, of those reserved.
     pub cases: u32,
     /// The cases reserved (`gpu.validate.max_subresources`).
@@ -169,6 +172,7 @@ pub(crate) struct Verifier {
     declared_accesses: bool,
     tracking: bool,
     api: bool,
+    api_active: bool,
     /// The realization does not judge the declared accesses itself: the verifier refuses a cut
     /// missing.
     refuses_missing: bool,
@@ -190,12 +194,14 @@ impl Verifier {
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a size of the verifier outside its range.
+    /// `api_active` says whether the realization runs with the validation of its API.
     pub(crate) fn new(
         options: &DeviceOptions,
         sizes: &ObjectSizes,
-        api: GpuApiLevel,
+        (api, api_active): (GpuApiLevel, bool),
     ) -> Result<Self, GpuError> {
         let validate = &options.validate;
+        say_at_opening(validate.declared_accesses, validate.api, api_active);
         let tracking = validate.tracking;
         let boundary_judges =
             matches!(api, GpuApiLevel::Metal4 | GpuApiLevel::Metal3) && validate.declared_accesses;
@@ -222,6 +228,7 @@ impl Verifier {
             declared_accesses: validate.declared_accesses,
             tracking,
             api: validate.api,
+            api_active,
             refuses_missing: !boundary_judges,
             refuses_layout: matches!(
                 api,
@@ -381,6 +388,7 @@ impl Verifier {
             declared_accesses: self.declared_accesses,
             tracking: self.tracking,
             api: self.api,
+            api_active: self.api_active,
             found: self.found.load(Ordering::Relaxed),
             since_mark: ring.found.saturating_sub(ring.mark),
             ..VerifyStatus::default()
@@ -408,6 +416,39 @@ impl Verifier {
         let under = ring.found.saturating_sub(ring.mark);
         ring.mark = ring.found;
         Ok(under)
+    }
+}
+
+/// What the opening of a device says of its checks, once: the check of the declared accesses
+/// turned off (`gpu.validate.declared_accesses_off`), an exception of the project; the validation
+/// of the API asked and not in force (`gpu.validate.api_needs_relaunch`), which takes a new
+/// launch of the process with it.
+fn say_at_opening(declared_accesses: bool, api: bool, api_active: bool) {
+    if !declared_accesses {
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "gpu.validate.declared_accesses_off: the check of the declared accesses is off; a missing cut is no longer refused; turn {} on",
+            crate::GpuValidateSettings::DECLARED_ACCESSES_NAME
+        );
+    }
+    if api && !api_active {
+        journal!(
+            warn,
+            GPU_CHANNEL,
+            "gpu.validate.api_needs_relaunch: {} asks the validation of the API, which is not in force; launch the process again with it (under Metal, MTL_DEBUG_LAYER=1)",
+            crate::GpuValidateSettings::API_NAME
+        );
+    }
+}
+
+/// What `gpu.status` says of the validation of the API: `off` when not asked, `on` when in
+/// force, `needs_relaunch` when asked and not in force.
+pub(crate) fn api_validation_text(status: &VerifyStatus) -> &'static str {
+    match (status.api, status.api_active) {
+        (false, _) => "off",
+        (true, true) => "on",
+        (true, false) => "needs_relaunch",
     }
 }
 

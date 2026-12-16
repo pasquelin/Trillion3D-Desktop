@@ -1,7 +1,7 @@
 use t3dd_base::HasErrorCode;
 
 use super::*;
-use crate::backend::submit::{BatchList, EntryPlaces};
+use crate::backend::submit::{BatchList, DeclaredWait, EntryPlaces};
 use crate::conformance::whole;
 use crate::device::GpuDevice;
 use crate::memory::kinds::BufferUsage;
@@ -397,4 +397,156 @@ fn a_judgement_while_held_is_busy() {
     drop(held);
     assert!(device.verify.take_contended());
     assert!(!device.verify.take_contended());
+}
+
+/// `gpu.validate.api` asked on a realization that does not run with the validation of its API
+/// (the reference has none) is said: `gpu.validate.status` says it asked and not in force, and
+/// `gpu.status` says `needs_relaunch`; not asked, `off`.
+#[test]
+fn api_validation_requested_is_said() {
+    let mut options = DeviceOptions::default();
+    options.validate.api = true;
+    let asked = device(&options);
+    let status = asked
+        .verify
+        .status(false, &mut |_| {})
+        .unwrap_or_else(|error| panic!("a status: {error}"));
+    assert!(status.api);
+    assert!(!status.api_active, "the reference runs without it");
+    assert_eq!(api_validation_text(&status), "needs_relaunch");
+    let unasked = tracked_device();
+    let status = unasked
+        .verify
+        .status(false, &mut |_| {})
+        .unwrap_or_else(|error| panic!("a status: {error}"));
+    assert_eq!(api_validation_text(&status), "off");
+}
+
+/// Tapes recorded by several threads at once, then submitted in one list: the cut forgotten in
+/// one of them is found at the submission, wherever it was recorded. Fault seen failing: the
+/// replay of the list taken out, nothing is refused.
+#[test]
+fn verifier_runs_with_parallel_recording() {
+    /// Fixed (test): the threads that record.
+    const RECORDERS: u32 = 4;
+    let device = tracked_device();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let reads: Vec<CommandTape> = std::thread::scope(|scope| {
+        let recorders: Vec<_> = (0..RECORDERS)
+            .map(|rank| {
+                let device = &device;
+                scope.spawn(move || {
+                    // The last forgets its cut.
+                    let cuts: &[SyncCut] = if rank + 1 == RECORDERS {
+                        &[]
+                    } else {
+                        &[COPY_CUT]
+                    };
+                    pass_tape(
+                        device,
+                        rank + 2,
+                        &[copy_access(target, false)],
+                        cuts,
+                        scratch,
+                    )
+                })
+            })
+            .collect();
+        recorders
+            .into_iter()
+            .map(|recorder| {
+                recorder
+                    .join()
+                    .unwrap_or_else(|_| panic!("a recording thread"))
+            })
+            .collect()
+    });
+    let mut tapes = vec![(&write, PassKinds::NONE)];
+    tapes.extend(reads.iter().map(|tape| (tape, PassKinds::NONE)));
+    match judge(&device, &list_of(&device, &tapes), Some(1)) {
+        Err(GpuError::CutMissing { pass, .. }) => assert_eq!(pass, RECORDERS + 1),
+        other => panic!("the forgotten cut found: {other:?}"),
+    }
+}
+
+/// A read on the main queue of what the compute queue, folded on the same native queue, wrote
+/// asks the wait of the main queue on the compute queue (`SAME_QUEUE`) beside the cut at its head:
+/// the true logical queues are judged, though the native queue orders both. Without the wait,
+/// refused; with it, it goes. Fault seen failing: the folded queues judged as one, the wait
+/// forgotten goes.
+#[test]
+fn verifier_sees_a_folded_wait_forgotten() {
+    let device = tracked_device();
+    let queues = device.queues();
+    if queues.native(QueueRole::Compute) != queues.native(QueueRole::Main) {
+        eprintln!("skipped: the compute queue is not folded on the main one");
+        return;
+    }
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let compute = [copy_access(target, true)];
+    let header = PassHeader {
+        accesses: &compute,
+        ..PassHeader::on(1, QueueRole::Compute, PassRegion::image(0))
+    };
+    let write = crate::encode::tests::copy_tape(&device, &header, |recorder| {
+        recorder.fill_buffer(whole(scratch, 16), 1);
+    });
+    let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    let forgotten = list_of(
+        &device,
+        &[(&write, PassKinds::NONE), (&read, PassKinds::ALL)],
+    );
+    match judge(&device, &forgotten, Some(1)) {
+        Err(GpuError::CutMissing { last, .. }) => assert_eq!(last.queue, QueueRole::Compute),
+        other => panic!("the wait forgotten: {other:?}"),
+    }
+    let mut waited = list_of(
+        &device,
+        &[(&write, PassKinds::NONE), (&read, PassKinds::ALL)],
+    );
+    waited.declared_mut().add_wait(DeclaredWait {
+        on: QueueRole::Main,
+        of: QueueRole::Compute,
+        value: DeclaredWait::SAME_QUEUE,
+    });
+    judge(&device, &waited, Some(1)).unwrap_or_else(|error| panic!("the wait declared: {error}"));
+}
+
+/// The entry of an image follows the order of its list, through blocks encoded on several
+/// workers: the first tape writes a buffer, each later one reads it behind its cut; the image is
+/// submitted, and nothing is said read before written. Fault seen failing: the write taken out of
+/// the declaration of the first tape, each read is said before written.
+#[test]
+fn declared_entry_follows_the_list_order() {
+    /// Fixed (test): the tapes that read.
+    const READERS: u32 = 6;
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
+    options.tapes.encode.min_block_words = 1;
+    let device = std::sync::Arc::new(device(&options));
+    let mut images = crate::encode::tests::images(&device, 2, true);
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    assert_eq!(device.claim_image_cases(0), Ok(()));
+    let mut tapes = vec![crate::encode::ImageTape::Recorded(pass_tape(
+        &device,
+        1,
+        &[copy_access(target, true)],
+        &[],
+        scratch,
+    ))];
+    for rank in 0..READERS {
+        tapes.push(crate::encode::ImageTape::Recorded(pass_tape(
+            &device,
+            rank + 2,
+            &[copy_access(target, false)],
+            &[COPY_CUT],
+            scratch,
+        )));
+    }
+    crate::encode::tests::lend_all(&device, tapes);
+    images.run();
+    assert!(device.take_back_image_tapes().is_some());
+    assert_eq!(crate::encode::tests::refused_images(&device), 0);
+    assert_eq!(faults(&device), Vec::<ErrorCode>::new());
 }
