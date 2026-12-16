@@ -1,8 +1,12 @@
 //! The checks of the declared accesses of the passes (`docs/design/gpu.md` §3.9): what a
-//! refusal of a missing cut names.
+//! refusal of a missing cut names, and the declaration of a pass the encoding tests each
+//! resource a command names directly against (`state`).
 
 use crate::queue::QueueRole;
 use crate::tape::cut::{AccessMask, StageMask};
+
+#[cfg(any(test, feature = "reference-backend"))]
+pub(crate) mod state;
 
 /// The last access of a resource a declared access was not ordered after: what
 /// `gpu.cut_missing` names beside the access declared (§3.9).

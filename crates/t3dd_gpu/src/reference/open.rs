@@ -340,7 +340,8 @@ pub(super) fn open(
         options.image_case_bound()?,
         options.tapes.background_reserves()?,
         options.tapes.kept_tapes()?,
-    )?;
+    )?
+    .checking_declared(options.validate.declared_accesses);
     Ok(Box::new(ReferenceDevice {
         pipelines: ReferencePipelines::new(
             objects.device(),
