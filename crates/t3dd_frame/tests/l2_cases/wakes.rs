@@ -43,10 +43,8 @@ fn late_lots(
     origin: (Instant, Nanos),
     skip: usize,
 ) -> Result<(usize, usize), String> {
-    let Some(sim) = rig.conductor.tracks().get(track) else {
-        panic!("the track");
-    };
-    let dropped = sim.clock.dropped().events;
+    let clock = rig.track_clock(track);
+    let dropped = clock.dropped().events;
     if dropped > 0 {
         return Err(format!("time dropped {dropped} times"));
     }
@@ -56,7 +54,7 @@ fn late_lots(
         .filter(|lot| lot.track == track)
         .skip(skip)
         .map(|lot| {
-            let due = sim.clock.due_at(t3dd_base::TickIndex(lot.first));
+            let due = clock.due_at(t3dd_base::TickIndex(lot.first));
             let due = origin.0 + Duration::from_nanos(due.0.saturating_sub(origin.1.0));
             lot.start.saturating_duration_since(due)
         })

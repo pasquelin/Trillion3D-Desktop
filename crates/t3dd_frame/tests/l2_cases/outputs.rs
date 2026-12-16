@@ -253,10 +253,7 @@ fn failed_image_is_counted_and_failed_service_pauses() {
         rig.ask_service(track);
         rig.settle(start.saturating_add(NanoDuration(6 * STEP_120)));
         assert_eq!(rig.conductor.status().stage_failed[1], 1);
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
     });
 }
 

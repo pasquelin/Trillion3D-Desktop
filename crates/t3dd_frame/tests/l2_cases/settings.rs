@@ -106,10 +106,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
         rig.ask_service(main);
         rig.settle(start);
         let report = rig.cycle(start);
-        assert!(matches!(
-            rig.conductor.tracks().get(main).map(|track| track.state),
-            Some(TrackState::Asleep { .. })
-        ));
+        assert!(matches!(rig.track_state(main), TrackState::Asleep { .. }));
         assert_eq!(script.lots.locked().len(), 1, "the lot asked");
         assert_eq!(report.deadline, Some(due), "the deadline of the service");
         // Nothing out: the loop would sleep to the deadline, woken by nothing.
@@ -146,10 +143,7 @@ fn service_due_wakes_the_conductor_once() {
         rig.run_until(TEST_WAIT_LIMIT, move || lots.lots.locked().len() >= 2);
         // The track fell asleep after its first lot, and the loop slept until the deadline:
         // one wake at it, which launched the second lot of service, at the deadline or after.
-        assert!(matches!(
-            rig.conductor.tracks().get(main).map(|track| track.state),
-            Some(TrackState::Asleep { .. })
-        ));
+        assert!(matches!(rig.track_state(main), TrackState::Asleep { .. }));
         let lots = script.lots.locked().clone();
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert!(lots[1] >= due);
@@ -199,10 +193,7 @@ fn paused_track_takes_its_settings() {
         assert_eq!(Some(applied[0].1), versions.first().copied());
         assert_eq!(paused_probe.empty_lots.locked().clone(), vec![(paused, 0)]);
         assert!(paused_probe.steps_of(paused).is_empty());
-        assert!(matches!(
-            rig.conductor.tracks().get(paused).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(paused), TrackState::Paused { .. }));
         assert!(
             rig.conductor
                 .track_lot(paused)

@@ -1043,10 +1043,7 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                 mail_to(&mut rig, &mut settings, b, 1, Mail::Route);
                 // The route delivers it while the image waits, and wakes it.
                 cycle(&mut rig);
-                assert_eq!(
-                    rig.conductor.tracks().get(b).map(|sim| sim.state),
-                    Some(TrackState::Awake)
-                );
+                assert_eq!(rig.track_state(b), TrackState::Awake);
                 b
             }
             WhileWaiting::Resumed => {
@@ -1232,10 +1229,7 @@ fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
         // until then.
         mail_to(&mut rig, &mut settings, b, 1, Mail::Mailbox);
         cycle(&mut rig);
-        assert_eq!(
-            rig.conductor.tracks().get(b).map(|sim| sim.state),
-            Some(TrackState::Awake)
-        );
+        assert_eq!(rig.track_state(b), TrackState::Awake);
         let mut value = 2;
         while !rig.home_lot(a).mailbox.is_full() {
             mail_to(&mut rig, &mut settings, a, value, Mail::Mailbox);

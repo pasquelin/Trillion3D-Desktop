@@ -177,19 +177,6 @@ fn add_track(rig: &mut Rig, name: &str, systems: &[StepSystem]) -> TrackId {
     track
 }
 
-/// The track `track` of the conductor: the test fails here when it is missing.
-fn track_of(rig: &Rig, track: TrackId) -> &t3dd_frame::track::SimTrack {
-    match rig.conductor.tracks().get(track) {
-        Some(found) => found,
-        None => panic!("no track {track}"),
-    }
-}
-
-/// The state of `track`.
-fn state_of(rig: &Rig, track: TrackId) -> TrackState {
-    track_of(rig, track).state
-}
-
 /// The steps `track` played.
 fn steps_of(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor.track_steps(track).unwrap_or(0)
@@ -213,11 +200,6 @@ fn poke_echo(rig: &mut Rig, track: TrackId) {
         Ok(mut echo) => echo.value = 0,
         Err(error) => panic!("the echo: {error}"),
     }
-}
-
-/// The clock of `track`.
-fn clock_of(rig: &Rig, track: TrackId) -> TrackClock {
-    track_of(rig, track).clock
 }
 
 /// The step the world of `track`, at home, played last.
@@ -266,9 +248,9 @@ fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) -> Tick
         rig.conductor
             .clock_source()
             .is_some_and(|state| state.standing.lost)
-            && matches!(state_of(rig, track), TrackState::Asleep { .. })
+            && matches!(rig.track_state(track), TrackState::Asleep { .. })
     });
-    match state_of(rig, track) {
+    match rig.track_state(track) {
         TrackState::Asleep { since, .. } => since,
         state => panic!("not asleep: {state:?}"),
     }
@@ -277,7 +259,7 @@ fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) -> Tick
 /// `track`, asleep in real time from the step `slept_since`, was woken and is driven by the
 /// source again: awake, or asleep again under the source from a later step, which it played.
 fn awake_in_external(rig: &Rig, track: TrackId, slept_since: TickIndex, change: &str) {
-    match state_of(rig, track) {
+    match rig.track_state(track) {
         TrackState::Asleep { since, .. } => assert!(
             since > slept_since,
             "{change}: still in the sleep of real time, from {}",
@@ -285,15 +267,11 @@ fn awake_in_external(rig: &Rig, track: TrackId, slept_since: TickIndex, change: 
         ),
         TrackState::Awake | TrackState::Paused { .. } => {}
     }
-    assert_eq!(clock_of(rig, track).mode(), ClockMode::External, "{change}");
-}
-
-/// Cycles at the instant of each step from `from`, `steps` of them: each step due is played
-/// and taken back before the next.
-fn play_steps(rig: &mut Rig, start: Nanos, from: u64, steps: u64) {
-    for step in from..from + steps {
-        rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-    }
+    assert_eq!(
+        rig.track_clock(track).mode(),
+        ClockMode::External,
+        "{change}"
+    );
 }
 
 /// Writes `value` to `name` for `track`, at home, as `TestSettings::write` does, its buffer
@@ -341,17 +319,17 @@ fn clock_reader_keeps_awake() {
             ),
             Err(error) => panic!("the graph of the steps: {error}"),
         }
-        play_steps(&mut rig, start, 0, 12);
+        rig.play_steps(start, 0, 12);
         // The reader of the clock, and the system declared `always`, play every step.
-        assert_eq!(state_of(&rig, reads_the_clock), TrackState::Awake);
+        assert_eq!(rig.track_state(reads_the_clock), TrackState::Awake);
         assert_eq!(steps_of(&rig, reads_the_clock), 12);
-        assert_eq!(state_of(&rig, kept), TrackState::Awake);
+        assert_eq!(rig.track_state(kept), TrackState::Awake);
         assert_eq!(steps_of(&rig, kept), 12);
         // The reader of a level that never changes runs once, writes nothing, and its track
         // sleeps after its first step, until something wakes it.
         assert_eq!(steps_of(&rig, reads_a_level), 1);
         assert_eq!(
-            state_of(&rig, reads_a_level),
+            rig.track_state(reads_a_level),
             TrackState::Asleep {
                 since: TickIndex(1),
                 until: None
@@ -379,12 +357,12 @@ fn sleep_waits_for_the_last_write() {
                 StepSystem::core(&KEEPER),
             ],
         );
-        play_steps(&mut rig, start, 0, PLAYED_STEPS);
+        rig.play_steps(start, 0, PLAYED_STEPS);
         // The track kept awake played every step; the other slept once its steps wrote nothing.
         assert_eq!(steps_of(&rig, kept), PLAYED_STEPS);
         let slept = steps_of(&rig, sleeps);
         assert!(slept < PLAYED_STEPS, "{slept}");
-        assert!(matches!(state_of(&rig, sleeps), TrackState::Asleep { .. }));
+        assert!(matches!(rig.track_state(sleeps), TrackState::Asleep { .. }));
         // It fell asleep only after its last write: both worlds are at the top.
         assert_eq!(levels_of(&mut rig, sleeps), (LEVEL_TOP, LEVEL_TOP));
         assert_eq!(levels_of(&mut rig, kept), (LEVEL_TOP, LEVEL_TOP));
@@ -405,9 +383,9 @@ fn sleep_off_keeps_awake() {
             FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
-        play_steps(&mut rig, start, 0, 12);
+        rig.play_steps(start, 0, 12);
         // Its steps write nothing, and it plays them all.
-        assert_eq!(state_of(&rig, track), TrackState::Awake);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
         assert_eq!(steps_of(&rig, track), 12);
     });
 }
@@ -434,8 +412,8 @@ fn verify_says_a_skipped_step_that_wrote() {
             SettingValue::Bool(true),
         );
         // Its steps stop writing, and it plays on: the steps the sleep would skip.
-        play_steps(&mut rig, start, 0, RAISE_STEPS);
-        assert_eq!(state_of(&rig, track), TrackState::Awake);
+        rig.play_steps(start, 0, RAISE_STEPS);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
         let mut at = RAISE_STEPS;
         // A step that wrote, but where a version of its settings arrived: the sleep would have
         // woken the track for it, nothing is said.
@@ -446,7 +424,7 @@ fn verify_says_a_skipped_step_that_wrote() {
             FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(false),
         );
-        play_steps(&mut rig, start, at, 1);
+        rig.play_steps(start, at, 1);
         at += 1;
         settings.write(
             &mut rig,
@@ -454,7 +432,7 @@ fn verify_says_a_skipped_step_that_wrote() {
             FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
-        play_steps(&mut rig, start, at, LEVEL_TOP);
+        rig.play_steps(start, at, LEVEL_TOP);
         at += LEVEL_TOP;
         // A step that wrote, where its mailbox received an entry dated further on, which
         // applies nothing yet: the sleep would have woken the track for it, nothing is said.
@@ -467,10 +445,10 @@ fn verify_says_a_skipped_step_that_wrote() {
             DATED_AHEAD,
         );
         poke_echo(&mut rig, track);
-        play_steps(&mut rig, start, at, 1);
+        rig.play_steps(start, at, 1);
         at += 1;
         // The entry applies at its step; then the sleep is on again.
-        play_steps(&mut rig, start, at, DATED_AHEAD);
+        rig.play_steps(start, at, DATED_AHEAD);
         at += DATED_AHEAD;
         settings.write(
             &mut rig,
@@ -478,7 +456,7 @@ fn verify_says_a_skipped_step_that_wrote() {
             FrameIdleSettings::SLEEP_NAME,
             SettingValue::Bool(true),
         );
-        play_steps(&mut rig, start, at, LEVEL_TOP);
+        rig.play_steps(start, at, LEVEL_TOP);
         at += LEVEL_TOP;
         assert!(
             !journal_holds(VERIFY_SAID),
@@ -487,7 +465,7 @@ fn verify_says_a_skipped_step_that_wrote() {
         // A step that wrote, from a change no system declared: the sleep would have skipped
         // it, and it is said.
         poke_echo(&mut rig, track);
-        play_steps(&mut rig, start, at, 1);
+        rig.play_steps(start, at, 1);
         assert!(
             journal_holds(VERIFY_SAID),
             "a step the sleep would have skipped wrote, unsaid"
@@ -517,9 +495,9 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
             SettingValue::Bool(false),
             1,
         );
-        play_steps(&mut rig, start, 0, 1);
-        assert_eq!(state_of(&rig, track), TrackState::Awake);
-        play_steps(&mut rig, start, 1, 1);
+        rig.play_steps(start, 0, 1);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        rig.play_steps(start, 1, 1);
         assert_eq!(steps_of(&rig, track), 2);
         assert_eq!(tick_played(&mut rig, track), 1);
     });
@@ -550,7 +528,7 @@ fn asleep_track_plays_its_deadline_step_on_time() {
         assert_eq!(report.deadline, Some(due), "the instant it wakes");
         rig.settle(due);
         assert_eq!(probe.steps_of(track), vec![0, 9]);
-        assert_eq!(state_of(&rig, track), TrackState::Awake);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
         assert_eq!(rig.conductor.steps_slept(track), Some(8));
         // Its next step keeps its instant: the real anchor was kept.
         let next = rig
@@ -593,7 +571,7 @@ fn an_early_wake_plays_the_last_step_due() {
         let track = add_track(&mut rig, "l5.early", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "early");
-        play_steps(&mut rig, start, 0, 1);
+        rig.play_steps(start, 0, 1);
         let clock = put_to_sleep(&mut rig, track, Some(TickIndex(EARLY_UNTIL)));
         // Its mailbox wakes it halfway through a step it slept through: it plays that step,
         // the last due, the steps before it skipped, and its next step keeps its instant.
@@ -608,7 +586,7 @@ fn an_early_wake_plays_the_last_step_due() {
         assert_eq!(tick_played(&mut rig, track), EARLY_WAKE);
         assert_eq!(steps_of(&rig, track), 2);
         assert_eq!(rig.conductor.steps_slept(track), Some(EARLY_WAKE - 1));
-        let after = clock_of(&rig, track);
+        let after = rig.track_clock(track);
         assert_eq!(after.next_tick(), TickIndex(EARLY_WAKE + 1));
         assert_eq!(
             after.due_at(TickIndex(EARLY_WAKE + 1)),
@@ -671,15 +649,15 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
         "l5.pause_awake",
         &[StepSystem::core(&LEVEL_READER), StepSystem::core(&KEEPER)],
     );
-    let clock = clock_of(&rig, awake);
+    let clock = rig.track_clock(awake);
     assert_eq!(
-        clock_of(&rig, asleep).due_at(TickIndex(SLEPT_STEPS)),
+        rig.track_clock(asleep).due_at(TickIndex(SLEPT_STEPS)),
         clock.due_at(TickIndex(SLEPT_STEPS))
     );
     for tick in 0..=SLEPT_STEPS {
         rig.settle(clock.due_at(TickIndex(tick)));
     }
-    assert!(matches!(state_of(&rig, asleep), TrackState::Asleep { .. }));
+    assert!(matches!(rig.track_state(asleep), TrackState::Asleep { .. }));
     let pause = paused_at(&clock, SLEPT_STEPS);
     for track in [asleep, awake] {
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
@@ -688,7 +666,7 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
     }
     let at = TickIndex(SLEPT_STEPS + 1);
     for track in [asleep, awake] {
-        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
     }
     assert_eq!(rig.conductor.steps_slept(asleep), Some(at.0 - 1));
     // Resumed later, together: the time of the pause is not counted, and both play on alike.
@@ -703,8 +681,8 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
     assert_eq!(tick_played(&mut rig, awake), at.0);
     let next = TickIndex(at.0 + 1);
     assert_eq!(
-        clock_of(&rig, asleep).due_at(next),
-        clock_of(&rig, awake).due_at(next)
+        rig.track_clock(asleep).due_at(next),
+        rig.track_clock(awake).due_at(next)
     );
 }
 
@@ -733,13 +711,13 @@ fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
             &probe,
             service,
         );
-        let clock = clock_of(&rig, track);
+        let clock = rig.track_clock(track);
         rig.settle(clock.due_at(TickIndex(0)));
         let _ = put_to_sleep(&mut rig, track, None);
         rig.ask_service(track);
         rig.settle(within_step(&clock, SLEPT_STEPS));
         let at = TickIndex(SLEPT_STEPS + 1);
-        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
         assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS));
         let resumed = within_step(&clock, 2 * SLEPT_STEPS);
         if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
@@ -764,12 +742,12 @@ fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
         let Ok(track) = added else {
             panic!("the track was not added");
         };
-        let clock = clock_of(&rig, track);
+        let clock = rig.track_clock(track);
         rig.cycle(clock.due_at(TickIndex(0)));
         let _ = put_to_sleep(&mut rig, track, None);
         rig.settle(within_step(&clock, SLEPT_STEPS));
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
-        assert_eq!(state_of(&rig, track), TrackState::Paused { at });
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
         assert_eq!(rig.conductor.steps_slept(track), Some(at.0));
     });
 }
@@ -782,9 +760,9 @@ fn a_sleep_without_deadline_keeps_game_time() {
         let track = add_track(&mut rig, "l5.game_time", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "game_time");
-        play_steps(&mut rig, start, 0, 1);
+        rig.play_steps(start, 0, 1);
         assert_eq!(
-            state_of(&rig, track),
+            rig.track_state(track),
             TrackState::Asleep {
                 since: TickIndex(1),
                 until: None
@@ -792,7 +770,7 @@ fn a_sleep_without_deadline_keeps_game_time() {
         );
         // Woken ten seconds on, by its mailbox: it plays the step it would play awake then, at
         // the same simulated instant, and its next step keeps its real instant.
-        let clock = clock_of(&rig, track);
+        let clock = rig.track_clock(track);
         settings.write(
             &mut rig,
             track,
@@ -803,7 +781,7 @@ fn a_sleep_without_deadline_keeps_game_time() {
         assert_eq!(tick_played(&mut rig, track), SLEPT_STEPS);
         assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
         let next = TickIndex(SLEPT_STEPS + 1);
-        assert_eq!(clock_of(&rig, track).due_at(next), clock.due_at(next));
+        assert_eq!(rig.track_clock(track).due_at(next), clock.due_at(next));
         // Asleep again, then resumed by the host ten seconds on: the steps it skipped are
         // counted by this way out of its sleep too.
         let _ = put_to_sleep(&mut rig, track, None);
@@ -826,7 +804,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         let track = add_track(&mut rig, "l5.long", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "long");
-        play_steps(&mut rig, start, 0, 1);
+        rig.play_steps(start, 0, 1);
         let clock = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
         let half = LONG_UNTIL / 2;
         settings.write(
@@ -870,7 +848,7 @@ fn sleep_and_wake_allocate_nothing() {
         let counted = allocations_of!(|| {
             for _ in 0..PLAYED_STEPS / 100 {
                 // Asleep until three steps on, then woken at that step's instant.
-                let until = TickIndex(clock_of(&rig, track).next_tick().0 + 3);
+                let until = TickIndex(rig.track_clock(track).next_tick().0 + 3);
                 now = put_to_sleep(&mut rig, track, Some(until)).due_at(until);
                 rig.cycle(now);
                 rig.settle(now);

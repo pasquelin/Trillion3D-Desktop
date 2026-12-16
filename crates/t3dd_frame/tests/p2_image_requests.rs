@@ -455,12 +455,7 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         let played = probe.count_of(track);
         assert!(played > 0, "the track played before it slept");
-        let asleep = |rig: &Rig| {
-            matches!(
-                rig.conductor.tracks().get(track).map(|sim| sim.state),
-                Some(TrackState::Asleep { .. })
-            )
-        };
+        let asleep = |rig: &Rig| matches!(rig.track_state(track), TrackState::Asleep { .. });
         assert!(asleep(&rig));
         let before = shown.count();
         rig.conductor.image_requests().request(window);

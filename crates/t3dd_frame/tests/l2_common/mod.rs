@@ -23,7 +23,7 @@ use t3dd_base::{NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
 use t3dd_command::{Registry, ServiceWaker};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{StepMode, TrackClock};
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorStop, ConductorWaiter, CycleReport, FrameConductor, FrameSettings,
     ImageInput, ImageReport, ImageRequest, LotChoice, LotKind, NoServices, OutputId, OutputRedraw,
@@ -31,7 +31,7 @@ use t3dd_frame::conductor::{
     TrackLot, WakeHandle,
 };
 use t3dd_frame::service::ServiceGraph;
-use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec};
+use t3dd_frame::track::{SimTrack, TrackRole, TrackSpec, TrackState};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
     AttachedRole, BoundGraph, CoreOccupancy, ExclusiveOutcome, GraphSlot, GraphSpec, RunInput,
@@ -820,6 +820,14 @@ impl Rig {
         self.settle_with(&mut NoServices, now);
     }
 
+    /// Cycles at the instant of each step from `from`, `steps` of them, at 120 steps a second
+    /// from `start`: each step due is played and taken back before the next.
+    pub fn play_steps(&mut self, start: Nanos, from: u64, steps: u64) {
+        for step in from..from + steps {
+            self.settle(start.saturating_add(t3dd_base::NanoDuration(step * STEP_120)));
+        }
+    }
+
     /// Cycles at `now` as `settle` does, `source` the facade of the lots of service.
     pub fn settle_with(
         &mut self,
@@ -913,6 +921,24 @@ impl Rig {
             Some(lot) => lot,
             None => panic!("the track {} is not home", track.to_raw()),
         }
+    }
+
+    /// The track `track`, which the test made: the test fails here when it is missing.
+    pub fn sim(&self, track: TrackId) -> &SimTrack {
+        match self.conductor.tracks().get(track) {
+            Some(sim) => sim,
+            None => panic!("no track {}", track.to_raw()),
+        }
+    }
+
+    /// The state of the track `track`: the test fails here when it is missing.
+    pub fn track_state(&self, track: TrackId) -> TrackState {
+        self.sim(track).state
+    }
+
+    /// The clock of the track `track`: the test fails here when it is missing.
+    pub fn track_clock(&self, track: TrackId) -> TrackClock {
+        self.sim(track).clock
     }
 
     /// The track `track`, which the test made: the test fails here when it is missing.

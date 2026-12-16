@@ -274,10 +274,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
         assert!(lot.world.step().is_none(), "the step left on the worker");
         assert!(lot.world.storage_binding().is_ok());
         // The track that failed pauses: frame.stage_failed.
-        assert!(matches!(
-            rig.conductor.tracks().get(track).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(track), TrackState::Paused { .. }));
         // One lot of steps failed, and one lot of service; the hook of the test saw only its
         // own kind.
         assert_eq!(rig.conductor.status().stage_failed[0], 1);
