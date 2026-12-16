@@ -21,7 +21,7 @@ use crate::tape::recorder::CommandTape;
 /// # Errors
 ///
 /// `gpu.setting_out_of_range` for one of these values outside its range.
-pub(crate) fn entry_places(options: &DeviceOptions) -> Result<EntryPlaces, GpuError> {
+pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, GpuError> {
     if !options.validate.declares() {
         return Ok(EntryPlaces::default());
     }
@@ -45,6 +45,36 @@ pub(crate) fn entry_places(options: &DeviceOptions) -> Result<EntryPlaces, GpuEr
 /// A count of places, as an index.
 fn to_places(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)
+}
+
+/// The declared entry of the pass of `tape` alone, sized to it: what a kept form keeps, made
+/// once at the service point (`docs/design/gpu.md` amendment 77 line 5 (b)). Its accesses and
+/// the cuts of its border, without a cut at its head: a mark of the plan on a kept tape moves on
+/// to the next tape encoded, as its encoding does.
+pub(crate) fn declared_entry_of(
+    tape: &CommandTape,
+    handles: &HandleTable<'_>,
+    retired: &mut dyn FnMut(u32, DeviceObject),
+) -> DeclaredEntry {
+    let uses = tape.accesses().count();
+    let mut cuts = 0;
+    for (opcode, words) in tape.read() {
+        if opcode == Opcode::Cuts {
+            cuts += read_cuts(words).count();
+            continue;
+        }
+        if command_kinds(opcode, words).0 != PassKinds::NONE {
+            break;
+        }
+    }
+    let mut entry = DeclaredEntry::with_places(EntryPlaces {
+        passes: 1,
+        uses,
+        cuts,
+    });
+    // Sized to the tape: never full.
+    let _ = declare_tape(&mut entry, tape, handles, PassKinds::NONE, retired);
+    entry
 }
 
 /// The cut at the head of a tape the plan marked towards `after` (`HeadCuts::after_of`), as the

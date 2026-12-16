@@ -137,7 +137,7 @@ impl GpuDevice {
             options.tapes.max_per_queue()?.get(),
             (
                 options.tapes.kept_tapes()?,
-                crate::verify::entry::entry_places(options)?,
+                crate::verify::entry::declared_entry_places(options)?,
             ),
             in_flight,
         );

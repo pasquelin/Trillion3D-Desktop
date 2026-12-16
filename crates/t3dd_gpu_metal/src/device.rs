@@ -83,6 +83,9 @@ pub(crate) struct MetalDevice {
     pub(crate) main_queue: NativeQueue,
     /// The native queues of the boundary, by the rank the layer gives them.
     pub(crate) queues: Box<[bridge::NativeQueue]>,
+    /// The rank of the native queue under each logical queue, by its rank: what the declared
+    /// entry of a submission is translated by (`gpu-L5`).
+    pub(crate) logical_natives: [u32; QueueRole::COUNT],
     /// The sizes of its tables, which a refusal of a full one names.
     pub(crate) sizes: ObjectSizes,
     /// The places of a native queue for its pools, `gpu.pools.max_per_queue`.
@@ -284,12 +287,22 @@ pub(crate) fn open(
             close_wait_ms,
         ),
         surface_shared: Arc::new(SurfaceShared {
-            batches: Batches::new(tag, natives, pools.max_per_queue),
+            batches: Batches::new(
+                tag,
+                natives,
+                pools.max_per_queue,
+                if options.validate.declared_accesses {
+                    t3dd_gpu::declared_entry_places(options)?
+                } else {
+                    t3dd_gpu::EntryPlaces::default()
+                },
+            ),
             objects: ObjectTable::new(tag, capacity, chunk_slots),
             bridge: device,
         }),
         main_queue: map.native(QueueRole::Main),
         queues,
+        logical_natives: QueueRole::ALL.map(|role| map.native(role).0),
         sizes,
         pools_per_queue: pools.max_per_queue,
         max_texture_side: profile.limits.max_texture_2d_side,

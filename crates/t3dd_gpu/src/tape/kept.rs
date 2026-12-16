@@ -41,13 +41,14 @@ use t3dd_journal::journal;
 use t3dd_module::ServiceRequester;
 
 use crate::backend::objects::{NativeQueue, NativeSlot, Released};
-use crate::backend::submit::{KeptBatch, KeptStale};
+use crate::backend::submit::{DeclaredEntry, KeptBatch, KeptStale};
 use crate::device::GpuDevice;
 use crate::model::error::{GpuError, codes};
 use crate::module::GPU_CHANNEL;
 use crate::retire::widen;
 use crate::tape::chunk_pool::ChunkPool;
 use crate::tape::recorder::{CommandTape, TapeShape};
+use crate::verify::entry::declared_entry_of;
 
 /// Fixed (structure): the mark of the kept tape in the word of the holders of its part.
 const HELD_BY_TAPE: u32 = 1;
@@ -528,10 +529,13 @@ impl CommandTape {
     }
 }
 
-/// A native form and the queue it enters when it ends.
+/// A native form, the declared entry of its tape, and the queue it enters when it ends.
 #[derive(Debug)]
 struct KeptForm {
     batch: KeptBatch,
+    /// What its pass declares, made once with the form (`docs/design/gpu.md` amendment 77 line
+    /// 5 (b)), copied into each list it enters; empty when nothing reads it.
+    entry: DeclaredEntry,
     retreat: Arc<KeptRetreat>,
 }
 
@@ -701,17 +705,41 @@ impl GpuDevice {
                 .backend_ref()
                 .encode_kept(&tape, &self.handles(), queue)
             {
-                Ok(batch) => self.set_form(part, batch),
+                Ok(batch) => {
+                    let entry = self.kept_entry(&tape);
+                    self.set_form(part, batch, entry);
+                }
                 Err(error) => self.refuse_form(part, asked, &error, shape),
             }
         }
         pool.let_go(index, HELD_BY_ASK);
     }
 
-    /// Puts `batch` in the cell of `part`, then publishes it made.
-    fn set_form(&self, part: &KeptPart, batch: KeptBatch) {
+    /// The declared entry of the kept `tape`, made at the service point with its form: sized to
+    /// its pass, empty when nothing reads it (`gpu.validate.declared_accesses` and
+    /// `gpu.validate.tracking` off).
+    fn kept_entry(&self, tape: &CommandTape) -> DeclaredEntry {
+        if !self.verify.declares() {
+            return DeclaredEntry::default();
+        }
+        let verify = &self.verify;
+        declared_entry_of(tape, &self.handles(), &mut |pass, object| {
+            verify.retired(pass, object);
+        })
+    }
+
+    /// The declared entry of the kept form of the part `index`, read under the guard of a borrow,
+    /// if it has one: what the submission copies into a list beside its form.
+    pub(crate) fn kept_entry_of(&self, index: u32) -> Option<AtomicRef<'_, DeclaredEntry>> {
+        let form = self.tapes.pool.kept.part(index)?.form.try_borrow().ok()?;
+        AtomicRef::filter_map(form, |form| form.as_ref().map(|form| &form.entry))
+    }
+
+    /// Puts `batch` and `entry` in the cell of `part`, then publishes it made.
+    fn set_form(&self, part: &KeptPart, batch: KeptBatch, entry: DeclaredEntry) {
         let form = KeptForm {
             batch,
+            entry,
             retreat: Arc::clone(&self.tapes.retreat),
         };
         let Ok(mut cell) = part.form.try_borrow_mut() else {
@@ -874,6 +902,53 @@ pub(crate) mod tests {
         }
         drop(kept);
         assert_eq!(device.tape_chunks().free, before, "its chunks come back");
+    }
+
+    /// The declared entry of a kept tape is made once, with its form, at the service point: its
+    /// pass, its accesses resolved and the cuts of its border; the plan that chooses the form
+    /// reads its tape no more (`docs/design/gpu.md` amendment 77 line 5 (b)). Fault seen failing:
+    /// the entry not made with the form, it is empty.
+    #[test]
+    fn a_kept_form_keeps_its_entry() {
+        let device = device(&DeviceOptions::default());
+        let target = buffer(&device, 16);
+        let range = whole(target, 16);
+        let accesses = [crate::tape::recorder::DeclaredAccess {
+            resource: DeviceObject::Buffer(target),
+            stages: crate::tape::cut::StageMask::COPY,
+            accesses: crate::tape::cut::AccessMask::COPY_WRITE,
+            writes: true,
+        }];
+        let cut = crate::tape::cut::SyncCut::Stages {
+            before: crate::tape::cut::StageMask::COPY,
+            after: crate::tape::cut::StageMask::COPY,
+            before_access: crate::tape::cut::AccessMask::COPY_WRITE,
+            after_access: crate::tape::cut::AccessMask::COPY_WRITE,
+        };
+        let header = PassHeader {
+            accesses: &accesses,
+            ..HEADER
+        };
+        let tape = copy_tape(&device, &header, |recorder| {
+            recorder.cuts(&[cut]);
+            recorder.fill_buffer(range, 1);
+        });
+        let kept = tape.keep().unwrap_or_else(|error| panic!("kept: {error}"));
+        assert!(kept.ask_form(&device));
+        device.serve_kept_forms();
+        let part = kept.part.unwrap_or_else(|| panic!("a part"));
+        let entry = device
+            .kept_entry_of(part)
+            .unwrap_or_else(|| panic!("an entry with its form"));
+        let view = entry.view();
+        assert_eq!(view.passes.len(), 1);
+        assert_eq!(view.passes.first().map(|pass| pass.pass), Some(HEADER.pass));
+        assert_eq!(view.uses.len(), 1);
+        assert_eq!(
+            view.uses.first().map(|used| used.object),
+            Some(DeviceObject::Buffer(target))
+        );
+        assert_eq!(view.cuts, &[cut]);
     }
 
     #[test]
@@ -1107,7 +1182,7 @@ pub(crate) mod tests {
             .encode_kept(&tape, &device.handles(), main)
             .unwrap_or_else(|error| panic!("a form: {error}"));
         drop(tape);
-        device.set_form(part, batch);
+        device.set_form(part, batch, DeclaredEntry::default());
         // A plan finds it stale meanwhile: in retreat, never asked under the request held.
         assert!(
             !pool.kept.retreat_stale(index),

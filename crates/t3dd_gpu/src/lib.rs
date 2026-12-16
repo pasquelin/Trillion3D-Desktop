@@ -101,7 +101,7 @@ pub use backend::{
     COPY_OVERLAPPING, COPY_WITHOUT_DESTINATION_USE, COPY_WITHOUT_SOURCE_USE, ChainImage,
     CopiedOutput, CreateRequest, DECLARED_WAITS, DeclaredPass, DeclaredUse, DeclaredView,
     DeclaredWait, DeviceBackend, DeviceOptions, DeviceSurfaceBackend, DisplayLinkBackend,
-    DisplayLinkDesc, DisplayLinkSink, EncodeReport, FinalPath, FinalStep, Footprint,
+    DisplayLinkDesc, DisplayLinkSink, EncodeReport, EntryPlaces, FinalPath, FinalStep, Footprint,
     FrameRateRange, GpuBackend, HdrMetadata, HeadCuts, KeptBatch, KeptEntry, KeptStale, LinkUpdate,
     MemoryReading, NativeBatch, NativePlacement, NativeQueue, NativeSlot, NativeWait, NotYet,
     OUTSIDE_ITS_RESOURCE, ObjectBackend, OutputLastWrite, PASS_COMMAND_REFUSED, PresentMode,
@@ -214,4 +214,5 @@ pub use tape::recorder::{
     TapeChunks, TapeReader,
 };
 pub use verify::LastAccess;
+pub use verify::entry::declared_entry_places;
 pub use watch::ReserveCount;

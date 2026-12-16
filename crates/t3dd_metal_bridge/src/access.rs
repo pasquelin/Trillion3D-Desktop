@@ -131,22 +131,30 @@ pub struct WaitEntry {
     pub value: u64,
 }
 
-/// A pass of a submission: its queue, its declared accesses, and the cuts posed at its border.
-#[derive(Debug, Clone, Copy)]
-pub struct PassEntry<'a> {
+/// A pass of a submission: its queue, and how many declared accesses and cuts at its border it
+/// takes, in order, after those of the passes before it (`docs/design/gpu.md` amendment 77 line
+/// 7 (c)): a flat form a caller keeps in a place reserved once, without a lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PassEntry {
     /// Its logical queue.
     pub queue: QueueRole,
-    /// Its declared accesses.
-    pub accesses: &'a [AccessEntry],
-    /// The cuts at its border, joined into one as the boundary writes them.
-    pub cuts: &'a [CutEntry],
+    /// Its declared accesses, taken from [`SubmitEntry::accesses`].
+    pub accesses: u32,
+    /// The cuts at its border, taken from [`SubmitEntry::cuts`], joined into one as the boundary
+    /// writes them.
+    pub cuts: u32,
 }
 
-/// What a submission declares: its passes, in their order, and its waits.
+/// What a submission declares: its passes, in their order, their accesses and their cuts pass
+/// after pass, and its waits.
 #[derive(Debug, Clone, Copy)]
 pub struct SubmitEntry<'a> {
     /// Its passes.
-    pub passes: &'a [PassEntry<'a>],
+    pub passes: &'a [PassEntry],
+    /// The declared accesses of its passes, pass after pass.
+    pub accesses: &'a [AccessEntry],
+    /// The cuts at the borders of its passes, pass after pass.
+    pub cuts: &'a [CutEntry],
     /// Its waits.
     pub waits: &'a [WaitEntry],
 }
@@ -155,8 +163,28 @@ impl SubmitEntry<'static> {
     /// Nothing declared: nothing judged, no record written.
     pub const NONE: Self = Self {
         passes: &[],
+        accesses: &[],
+        cuts: &[],
         waits: &[],
     };
+}
+
+impl<'a> SubmitEntry<'a> {
+    /// Each pass with its accesses and its cuts; `None` once the counts pass beyond the arrays
+    /// (a description refused whole).
+    fn each_pass(
+        &self,
+    ) -> impl Iterator<Item = Option<(QueueRole, &'a [AccessEntry], &'a [CutEntry])>> + 'a {
+        let (mut accesses, mut cuts) = (self.accesses, self.cuts);
+        self.passes.iter().map(move |pass| {
+            let (own_accesses, rest) =
+                accesses.split_at_checked(usize::try_from(pass.accesses).ok()?)?;
+            accesses = rest;
+            let (own_cuts, rest) = cuts.split_at_checked(usize::try_from(pass.cuts).ok()?)?;
+            cuts = rest;
+            Some((pass.queue, own_accesses, own_cuts))
+        })
+    }
 }
 
 /// The check asked at the reservation (`gpu.validate.declared_accesses`,
@@ -819,14 +847,13 @@ impl BridgeDevice {
             return Ok(None);
         };
         // What the queues ask, before the token: a refusal here touches nothing.
-        for pass in declared.passes {
-            if table.served(pass.queue) != native
-                || pass
-                    .cuts
-                    .iter()
-                    .any(|cut| cut.before.0 == 0 || cut.after.0 == 0)
-                || pass
-                    .accesses
+        for pass in declared.each_pass() {
+            let Some((queue, accesses, cuts)) = pass else {
+                return Err(BridgeError::InvalidDescription);
+            };
+            if table.served(queue) != native
+                || cuts.iter().any(|cut| cut.before.0 == 0 || cut.after.0 == 0)
+                || accesses
                     .iter()
                     .any(|access| access.stages.0 == 0 || access.access.0 == 0)
             {
@@ -854,15 +881,16 @@ impl BridgeDevice {
         let serial =
             table.serial.load(Ordering::Relaxed).wrapping_add(1) & (u64::MAX >> SERIAL_SHIFT);
         table.serial.store(serial, Ordering::Relaxed);
-        for (index, pass) in declared.passes.iter().enumerate() {
-            let queue = pass.queue.byte();
-            let cut = JoinedCut::of(pass.cuts);
+        for (index, pass) in declared.each_pass().flatten().enumerate() {
+            let (queue, accesses, cuts) = pass;
+            let queue = queue.byte();
+            let cut = JoinedCut::of(cuts);
             let stamp = table.next_stamp();
             // Each access once, in its order, judged against its record as it stands before the
             // pass (nothing is written until the pass is judged whole), its use gathered beside
             // the record: the first refused is the first in the pass.
             let mut touched = NO_RECORD;
-            for (place, access) in pass.accesses.iter().enumerate() {
+            for (place, access) in accesses.iter().enumerate() {
                 #[cfg(test)]
                 tests::count_access_read();
                 let Some(record) = self.record_of(access.resource)? else {
@@ -1027,8 +1055,63 @@ fn note(state: &mut Record, used: PassUse, queue: u8) {
     }
 }
 
+/// For the tests: a submission described pass by pass, laid out into the flat form.
+#[cfg(test)]
+pub(crate) mod flat {
+    use super::{AccessEntry, CutEntry, PassEntry, QueueRole, SubmitEntry, WaitEntry};
+
+    /// A pass described with its own accesses and cuts.
+    #[derive(Debug, Clone, Copy)]
+    pub(crate) struct Nested<'a> {
+        /// Its logical queue.
+        pub(crate) queue: QueueRole,
+        /// Its declared accesses.
+        pub(crate) accesses: &'a [AccessEntry],
+        /// The cuts at its border.
+        pub(crate) cuts: &'a [CutEntry],
+    }
+
+    /// The arrays of a submission laid flat.
+    #[derive(Debug, Clone, Default)]
+    pub(crate) struct Flat {
+        passes: Vec<PassEntry>,
+        accesses: Vec<AccessEntry>,
+        cuts: Vec<CutEntry>,
+        waits: Vec<WaitEntry>,
+    }
+
+    impl Flat {
+        /// `passes` and `waits`, laid flat.
+        pub(crate) fn of(passes: &[Nested<'_>], waits: &[WaitEntry]) -> Self {
+            let mut flat = Self::default();
+            for pass in passes {
+                flat.passes.push(PassEntry {
+                    queue: pass.queue,
+                    accesses: t3dd_base::saturated_u32(pass.accesses.len()),
+                    cuts: t3dd_base::saturated_u32(pass.cuts.len()),
+                });
+                flat.accesses.extend_from_slice(pass.accesses);
+                flat.cuts.extend_from_slice(pass.cuts);
+            }
+            flat.waits.extend_from_slice(waits);
+            flat
+        }
+
+        /// It, as the boundary takes it.
+        pub(crate) fn entry(&self) -> SubmitEntry<'_> {
+            SubmitEntry {
+                passes: &self.passes,
+                accesses: &self.accesses,
+                cuts: &self.cuts,
+                waits: &self.waits,
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::flat::{Flat, Nested};
     use super::*;
     use crate::common::{allocations, options, paths};
     use crate::device::{OpenedDevice, open};
@@ -1158,17 +1241,19 @@ mod tests {
         fn submit(
             &mut self,
             queue: usize,
-            declared: &SubmitEntry<'_>,
+            declared: &Flat,
             waits: &[NativeWait],
         ) -> Result<u64, BridgeError> {
             let batch = self.batch(queue);
             let native = batch.queue();
             let mut batches = vec![batch];
             let mut spent = Vec::with_capacity(1);
-            let submitted =
-                self.opened
-                    .device
-                    .submit_declared(&mut batches, waits, declared, &mut spent);
+            let submitted = self.opened.device.submit_declared(
+                &mut batches,
+                waits,
+                &declared.entry(),
+                &mut spent,
+            );
             for batch in batches.drain(..) {
                 self.pools[queue].discard(batch).must();
             }
@@ -1181,8 +1266,8 @@ mod tests {
     }
 
     /// One pass of the logical queue `queue` declaring `accesses`, with `cuts` at its border.
-    fn pass<'a>(queue: u8, accesses: &'a [AccessEntry], cuts: &'a [CutEntry]) -> PassEntry<'a> {
-        PassEntry {
+    fn pass<'a>(queue: u8, accesses: &'a [AccessEntry], cuts: &'a [CutEntry]) -> Nested<'a> {
+        Nested {
             queue: QueueRole::from_byte(queue).must(),
             accesses,
             cuts,
@@ -1259,10 +1344,7 @@ mod tests {
             };
             for cuts in [&[][..], &[other_stages], &[other_accesses]] {
                 let passes = [pass(0, &writes, &[]), pass(0, &reads, cuts)];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    waits: &[],
-                };
+                let declared = Flat::of(&passes, &[]);
                 assert_eq!(
                     checked.submit(0, &declared, &[]),
                     missing(1, writer(0, PENDING)),
@@ -1270,10 +1352,7 @@ mod tests {
                 );
             }
             let passes = [pass(0, &writes, &[]), pass(0, &reads, &[WRITE_TO_READ])];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             checked.submit(0, &declared, &[]).must();
             let refusal = missing(1, writer(0, PENDING)).err().must();
             assert_eq!(refusal.code(), t3dd_gpu_words::codes::CUT_MISSING.as_str());
@@ -1289,10 +1368,7 @@ mod tests {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let wrote = [pass(0, &writes, &[])];
-            let wrote = SubmitEntry {
-                passes: &wrote,
-                waits: &[],
-            };
+            let wrote = Flat::of(&wrote, &[]);
             let written = checked.submit(0, &wrote, &[]).must();
             let read_passes = [pass(1, &reads, &[])];
             let lower = [WaitEntry {
@@ -1301,10 +1377,7 @@ mod tests {
             }];
             let native_lower = [checked.wait(0, written - 1)];
             for (waits, native) in [(&[][..], &[][..]), (&lower[..], &native_lower[..])] {
-                let declared = SubmitEntry {
-                    passes: &read_passes,
-                    waits,
-                };
+                let declared = Flat::of(&read_passes, waits);
                 assert_eq!(
                     checked.submit(1, &declared, native),
                     missing(0, writer(0, written)),
@@ -1315,10 +1388,7 @@ mod tests {
                 queue: QueueRole::Main,
                 value: written,
             }];
-            let declared = SubmitEntry {
-                passes: &read_passes,
-                waits: &waits,
-            };
+            let declared = Flat::of(&read_passes, &waits);
             let native = [checked.wait(0, written)];
             checked.submit(1, &declared, &native).must();
         }
@@ -1334,20 +1404,14 @@ mod tests {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let first = [pass(0, &writes, &[]), pass(0, &reads, &[WRITE_TO_READ])];
-            let first = SubmitEntry {
-                passes: &first,
-                waits: &[],
-            };
+            let first = Flat::of(&first, &[]);
             let written = checked.submit(0, &first, &[]).must();
             let elsewhere = [pass(1, &reads, &[])];
             let waits = [WaitEntry {
                 queue: QueueRole::Main,
                 value: written,
             }];
-            let elsewhere = SubmitEntry {
-                passes: &elsewhere,
-                waits: &waits,
-            };
+            let elsewhere = Flat::of(&elsewhere, &waits);
             let native = [checked.wait(0, written)];
             let read_there = checked.submit(1, &elsewhere, &native).must();
             let wait_there = [WaitEntry {
@@ -1360,10 +1424,7 @@ mod tests {
                 (&[][..], &wait_there[..], reader(0, written)),
             ] {
                 let again = [pass(0, &writes, cuts)];
-                let declared = SubmitEntry {
-                    passes: &again,
-                    waits,
-                };
+                let declared = Flat::of(&again, waits);
                 assert_eq!(
                     checked.submit(0, &declared, &native_there),
                     missing(0, last),
@@ -1371,10 +1432,7 @@ mod tests {
                 );
             }
             let again = [pass(0, &writes, &[READ_TO_WRITE])];
-            let declared = SubmitEntry {
-                passes: &again,
-                waits: &wait_there,
-            };
+            let declared = Flat::of(&again, &wait_there);
             checked.submit(0, &declared, &native_there).must();
         }
     }
@@ -1394,7 +1452,7 @@ mod tests {
             let buffers: Vec<NativeSlot> = (0..ACCESSES).map(|_| checked.buffer()).collect();
             let reads: Vec<AccessEntry> = buffers.iter().map(|buffer| read(*buffer)).collect();
             let writes: Vec<AccessEntry> = buffers.iter().map(|buffer| write(*buffer)).collect();
-            let passes: Vec<PassEntry<'_>> = (0..PASSES)
+            let passes: Vec<Nested<'_>> = (0..PASSES)
                 .map(|index| {
                     if index % 2 == 0 {
                         pass(0, &writes, &[READ_TO_WRITE])
@@ -1403,20 +1461,22 @@ mod tests {
                     }
                 })
                 .collect();
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             let refused_passes = [pass(0, &writes, &[]), pass(0, &reads, &[])];
-            let refused = SubmitEntry {
-                passes: &refused_passes,
-                waits: &[],
-            };
+            let refused = Flat::of(&refused_passes, &[]);
             crate::prime_this_thread();
-            device.judge(&declared, 0, &[]).must().must().commit(1);
+            device
+                .judge(&declared.entry(), 0, &[])
+                .must()
+                .must()
+                .commit(1);
             let (counted, ()) = allocations(|| {
-                device.judge(&declared, 0, &[]).must().must().commit(2);
-                assert!(device.judge(&refused, 0, &[]).is_err());
+                device
+                    .judge(&declared.entry(), 0, &[])
+                    .must()
+                    .must()
+                    .commit(2);
+                assert!(device.judge(&refused.entry(), 0, &[]).is_err());
             });
             assert_eq!(counted, 0, "{api:?}");
         }
@@ -1513,20 +1573,14 @@ mod tests {
             let (mut checked, buffer) = Checked::with_buffer(adapter, api);
             let (writes, reads) = ([write(buffer)], [read(buffer)]);
             let wrote = [pass(0, &writes, &[])];
-            let wrote = SubmitEntry {
-                passes: &wrote,
-                waits: &[],
-            };
+            let wrote = Flat::of(&wrote, &[]);
             let written = checked.submit(0, &wrote, &[]).must();
             let read_passes = [pass(1, &reads, &[])];
             let waits = [WaitEntry {
                 queue: QueueRole::Main,
                 value: written,
             }];
-            let declared = SubmitEntry {
-                passes: &read_passes,
-                waits: &waits,
-            };
+            let declared = Flat::of(&read_passes, &waits);
             let too_low = [checked.wait(0, written - 1)];
             let other_queue = [checked.wait(1, 0)];
             for native in [&[][..], &too_low, &other_queue] {
@@ -1538,10 +1592,7 @@ mod tests {
             }
             // The logical queue 0, served by the native queue 0, declared on the native queue 1.
             let elsewhere = [pass(0, &reads, &[WRITE_TO_READ])];
-            let elsewhere = SubmitEntry {
-                passes: &elsewhere,
-                waits: &[],
-            };
+            let elsewhere = Flat::of(&elsewhere, &[]);
             assert_eq!(
                 checked.submit(1, &elsewhere, &[]),
                 Err(BridgeError::InvalidDescription),
@@ -1640,10 +1691,7 @@ mod tests {
             ] {
                 let accesses = [read(named)];
                 let passes = [pass(0, &accesses, &[])];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    waits: &[],
-                };
+                let declared = Flat::of(&passes, &[]);
                 assert_eq!(checked.submit(0, &declared, &[]), Err(refusal), "{api:?}");
             }
         }
@@ -1667,10 +1715,7 @@ mod tests {
             let (writes, read_then_write) = ([write(buffer)], [read(buffer), write(buffer)]);
             let cuts = [both];
             let passes = [pass(0, &writes, &[]), pass(0, &read_then_write, &cuts)];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             checked.submit(0, &declared, &[]).must();
         }
     }
@@ -1706,10 +1751,7 @@ mod tests {
                 (reads, &[no_after][..]),
             ] {
                 let passes = [pass(0, &accesses, cuts)];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    waits: &[],
-                };
+                let declared = Flat::of(&passes, &[]);
                 assert_eq!(
                     checked.submit(0, &declared, &[]),
                     Err(BridgeError::InvalidDescription),
@@ -1744,10 +1786,7 @@ mod tests {
             };
             let cuts = [after_second];
             let passes = [pass(0, &twice, &[]), pass(0, &reads, &cuts)];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             let refused = checked.submit(0, &declared, &[]);
             assert!(
                 matches!(refused, Err(BridgeError::CutMissing { pass: 1, .. })),
@@ -1772,10 +1811,7 @@ mod tests {
                 let cuts = [cut];
                 // The first pass after the writes before it: a cut that orders them.
                 let passes = [pass(0, &read_write, &first), pass(0, &writes, &cuts)];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    waits: &[],
-                };
+                let declared = Flat::of(&passes, &[]);
                 let judged = checked.submit(0, &declared, &[]);
                 assert_eq!(judged.is_ok(), accepted, "{api:?}: {cut:?}: {judged:?}");
             }
@@ -1797,10 +1833,7 @@ mod tests {
                 queue: QueueRole::Compute,
                 value: 0,
             }];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &waits,
-            };
+            let declared = Flat::of(&passes, &waits);
             let native = [checked.wait(1, 0)];
             checked.submit(0, &declared, &native).must();
         }
@@ -1834,12 +1867,13 @@ mod tests {
             let same = vec![read(buffers[0]); ACCESSES];
             for accesses in [&distinct, &same] {
                 let passes = [pass(0, accesses, &[])];
-                let declared = SubmitEntry {
-                    passes: &passes,
-                    waits: &[],
-                };
+                let declared = Flat::of(&passes, &[]);
                 ACCESSES_READ.with(|read| read.set(0));
-                device.judge(&declared, 0, &[]).must().must().commit(1);
+                device
+                    .judge(&declared.entry(), 0, &[])
+                    .must()
+                    .must()
+                    .commit(1);
                 assert_eq!(
                     ACCESSES_READ.with(core::cell::Cell::get),
                     ACCESSES,
@@ -1873,10 +1907,7 @@ mod tests {
             };
             let cuts = [write_to_later];
             let passes = [pass(0, &read_write, &[]), pass(0, &later_read, &cuts)];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             checked.submit(0, &declared, &[]).must();
             let writes = [write(buffer)];
             let write_to_write = [CutEntry {
@@ -1897,10 +1928,7 @@ mod tests {
                 pass(0, &read_write, &first),
                 pass(0, &writes, &write_to_write),
             ];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             assert_eq!(
                 checked.submit(0, &declared, &[]),
                 missing(1, reader(0, PENDING)),
@@ -1933,10 +1961,7 @@ mod tests {
             let reads = [read(first), unordered(second), unordered(first)];
             let cuts = [WRITE_TO_READ];
             let passes = [pass(0, &writes, &[]), pass(0, &reads, &cuts)];
-            let declared = SubmitEntry {
-                passes: &passes,
-                waits: &[],
-            };
+            let declared = Flat::of(&passes, &[]);
             assert_eq!(
                 checked.submit(0, &declared, &[]),
                 Err(BridgeError::CutMissing {

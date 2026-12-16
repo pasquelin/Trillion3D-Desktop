@@ -39,7 +39,7 @@ use crate::settings::tape::GpuTapeSettings;
 use crate::tape::cut::PassKinds;
 use crate::tape::kept::KeptTape;
 use crate::tape::recorder::CommandTape;
-use crate::verify::entry::entry_places;
+use crate::verify::entry::declared_entry_places;
 
 /// A tape of an image, owned: recorded for this image, or kept from one image to the next. A
 /// kept tape whose form the plan chose counts for no word and enters no block: its native form
@@ -632,13 +632,14 @@ impl ImageBlock {
         self.last = self.last.max(last);
     }
 
-    /// Calls `each` with every tape of `tapes` the block holds, in the order of its encoding
-    /// (group by group, in the order of the image within a group), its kept forms at their
-    /// places, and the sorts of the cut at its head (`gpu-L5`, the declared entry of a list,
-    /// `docs/design/gpu.md` amendment 77 line 5 (a)): a tape of a lease or without a word is
-    /// passed over, its mark moving on to the next.
+    /// Calls `each` with every tape of `tapes` the block encodes, in the order of its encoding
+    /// (group by group, in the order of the image within a group), and the sorts of the cut at
+    /// its head (`gpu-L5`, the declared entry of a list, `docs/design/gpu.md` amendment 77 line
+    /// 5 (a)): a tape of a lease, without a word, or whose kept form the plan chose on `device`
+    /// (its entry made with its form) is passed over, its mark moving on to the next.
     pub(crate) fn each_tape(
         &self,
+        device: &GpuDevice,
         tapes: &ImageTapes,
         each: &mut dyn FnMut(&CommandTape, PassKinds) -> bool,
     ) -> bool {
@@ -657,7 +658,7 @@ impl ImageBlock {
                     continue;
                 }
                 pending = pending.with(self.marks.after_of(rank).unwrap_or_default());
-                if tape.header().region.lease().is_some() {
+                if tape.header().region.lease().is_some() || image_tape.resubmitted(device) {
                     continue;
                 }
                 if !each(tape, pending) {
@@ -853,7 +854,7 @@ impl ImageWork {
         let places = widen(max_per_queue);
         let kept_places = widen(options.kept_tapes()?);
         let tape_places = usize::try_from(per_image.saturating_mul(growth)).unwrap_or(usize::MAX);
-        let entry_places = entry_places(device_options)?;
+        let entry_places = declared_entry_places(device_options)?;
         Ok(Self {
             tapes: AtomicRefCell::new(None),
             tape_places,

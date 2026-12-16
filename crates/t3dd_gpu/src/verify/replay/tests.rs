@@ -367,7 +367,7 @@ fn declared_entry_full_refuses_its_image() {
     );
     assert!(declared.is_err());
     assert_eq!(
-        crate::verify::entry::entry_places(&DeviceOptions::default())
+        crate::verify::entry::declared_entry_places(&DeviceOptions::default())
             .map(|places| places.cuts == places.uses + places.passes),
         Ok(true)
     );

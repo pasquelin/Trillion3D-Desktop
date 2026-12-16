@@ -2882,3 +2882,109 @@ fn the_realization_says_which_display_it_drives() {
         );
     }
 }
+
+/// The value `device` submitted last on its main queue.
+fn submitted_on_main(device: &GpuDevice) -> u64 {
+    device
+        .queue_report()
+        .iter()
+        .find(|entry| entry.role == QueueRole::Main)
+        .map_or(0, |entry| entry.submitted)
+}
+
+/// `default_metal_device_refuses_a_missing_cut` (`docs/design/gpu.md` amendment 62 line 16 (a),
+/// amendment 77 line 7): a device opened with the defaults, Metal 4 and Metal 3, refuses an image
+/// whose second pass reads on the main queue a buffer the first wrote without the cut of the
+/// copies at its border: nothing submitted. The same image with the cut is submitted. The refusal
+/// comes from the boundary, through `submit_declared` and the translation of the entry. Fault
+/// seen failing: the entry not translated, the image without its cut is submitted.
+#[test]
+fn default_metal_device_refuses_a_missing_cut() {
+    for api in [t3dd_gpu::MetalApi::Metal4, t3dd_gpu::MetalApi::Metal3] {
+        let options = DeviceOptions {
+            metal_api: api,
+            ..DeviceOptions::default()
+        };
+        let Some(device) = open(&options) else {
+            continue;
+        };
+        let device = Arc::new(device);
+        let both = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let desc = buffer_desc(BUFFER_BYTES, MemoryKind::Device, both);
+        let make = || {
+            device
+                .create_buffer(&desc, None)
+                .unwrap_or_else(|error| panic!("a buffer: {error:?}"))
+        };
+        let (written, copied) = (make(), make());
+        served_until(
+            || device.serve_objects(),
+            "the buffers become resident",
+            || {
+                device.buffer_state(written) == ResourceState::Ready
+                    && device.buffer_state(copied) == ResourceState::Ready
+            },
+        );
+        let whole = |buffer| BufferRange {
+            buffer: BufferRef::Buffer(buffer),
+            offset: 0,
+            bytes: BUFFER_BYTES,
+        };
+        let access = |buffer, writes| t3dd_gpu::DeclaredAccess {
+            resource: DeviceObject::Buffer(buffer),
+            stages: StageMask::COPY,
+            accesses: if writes {
+                AccessMask::COPY_WRITE
+            } else {
+                AccessMask::COPY_READ
+            },
+            writes,
+        };
+        let pass = |rank: u32, accesses: &[t3dd_gpu::DeclaredAccess], cut: bool, copy: bool| {
+            let header = PassHeader {
+                accesses,
+                ..PassHeader::main(rank, PassRegion::without())
+            };
+            let mut recorder = device
+                .begin_copy(&header)
+                .unwrap_or_else(|error| panic!("a pass: {error:?}"));
+            if cut {
+                recorder.cuts(&[AFTER_COPY]);
+            }
+            if copy {
+                recorder.copy_buffer(&BufferCopy {
+                    from: whole(written),
+                    to: copied,
+                    to_offset: 0,
+                });
+            } else {
+                recorder.fill_buffer(whole(written), rank);
+            }
+            recorder
+                .finish()
+                .unwrap_or_else(|error| panic!("a tape: {error:?}"))
+        };
+        let mut images = images(&device);
+        let mut run = |cut: bool| {
+            let fill = pass(1, &[access(written, true)], false, false);
+            let read = pass(
+                2,
+                &[access(written, false), access(copied, true)],
+                cut,
+                true,
+            );
+            assert_eq!(device.claim_image_cases(0), Ok(()));
+            let mut lent = device.new_image_tapes();
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(fill)).is_ok());
+            assert!(lent.push(t3dd_gpu::ImageTape::Recorded(read)).is_ok());
+            assert!(device.lend_image_tapes(lent).is_ok());
+            let before = submitted_on_main(&device);
+            images.run();
+            assert!(device.take_back_image_tapes().is_some());
+            let _ = device.serve_objects();
+            submitted_on_main(&device) > before
+        };
+        assert!(!run(false), "{api:?}: the image without its cut is refused");
+        assert!(run(true), "{api:?}: the image with its cut is submitted");
+    }
+}

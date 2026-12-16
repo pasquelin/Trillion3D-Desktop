@@ -253,6 +253,11 @@ impl Verifier {
         })
     }
 
+    /// Whether anything reads a declared entry: the check of the boundary or the verifier.
+    pub(crate) fn declares(&self) -> bool {
+        self.declared_accesses || self.tracking
+    }
+
     /// Says that the pass `pass` declares `object`, destroyed already (`gpu.retired_still_declared`).
     pub(crate) fn retired(&self, pass: u32, object: DeviceObject) {
         if self.tracking {

@@ -201,13 +201,13 @@ pub(crate) struct DeclaredEntry {
 
 /// The places of a declared entry, reserved once.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct EntryPlaces {
+pub struct EntryPlaces {
     /// Its passes.
-    pub(crate) passes: usize,
+    pub passes: usize,
     /// Its accesses.
-    pub(crate) uses: usize,
+    pub uses: usize,
     /// Its cuts.
-    pub(crate) cuts: usize,
+    pub cuts: usize,
 }
 
 /// A declared entry, read: its passes in their order, their accesses and cuts, its waits.
@@ -340,6 +340,24 @@ impl DeclaredEntry {
         } else if self.waits.len() < self.waits.capacity() {
             self.waits.push(wait);
         }
+    }
+
+    /// Adds the passes of `other`, their accesses and their cuts, after its own.
+    ///
+    /// # Errors
+    ///
+    /// `EntryFull` when they do not hold whole: nothing added.
+    pub(crate) fn append(&mut self, other: &Self) -> Result<(), EntryFull> {
+        if self.passes.len() + other.passes.len() > self.passes.capacity()
+            || self.uses.len() + other.uses.len() > self.uses.capacity()
+            || self.cuts.len() + other.cuts.len() > self.cuts.capacity()
+        {
+            return Err(EntryFull);
+        }
+        self.passes.extend_from_slice(&other.passes);
+        self.uses.extend_from_slice(&other.uses);
+        self.cuts.extend_from_slice(&other.cuts);
+        Ok(())
     }
 
     /// The places of its accesses: what a refusal of it full names.

@@ -304,7 +304,7 @@ impl BackgroundWork {
     /// (`gpu.images_in_flight_capacity`) with a list of `max_per_queue` places each
     /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`),
     /// `max_per_queue` cases of ticket, and a queue of `max_per_queue` + `images` places.
-    /// Each list declares its passes in an entry of `entry` places (`verify::entry::entry_places`).
+    /// Each list declares its passes in an entry of `entry` places (`verify::entry::declared_entry_places`).
     pub(crate) fn new(
         natives: u32,
         max_per_queue: u32,
@@ -677,7 +677,7 @@ impl GpuDevice {
         let verify = &self.verify;
         let mut retired = |pass, object| verify.retired(pass, object);
         let declared = work.blocks.write(block, |case| {
-            case.each_tape(&tapes, &mut |tape, head| {
+            case.each_tape(self, &tapes, &mut |tape, head| {
                 declare_tape(entry, tape, &handles, head, &mut retired).is_ok()
             })
         });
@@ -779,6 +779,15 @@ impl GpuDevice {
                 continue;
             };
             work.push_kept_or_discard(self, list, &form, Some(codes::TABLE_FULL));
+            // Its declared entry, made once with the form, beside it in the order of the list.
+            if list.declared_mut().reserved() {
+                let appended = self
+                    .kept_entry_of(note.part)
+                    .is_some_and(|entry| list.declared_mut().append(&entry).is_ok());
+                if !appended {
+                    work.refuse(codes::TABLE_FULL);
+                }
+            }
         }
     }
 
