@@ -2703,8 +2703,8 @@ impl<F: FnMut() + Send> crate::play::BoundaryHook for DuringABoundary<F> {
         &mut self,
         _call: crate::ids::InvocationId,
         _change: &crate::play::PlayerChange,
-    ) -> crate::play::ChangeRoute {
-        crate::play::ChangeRoute::Here
+    ) -> Result<crate::play::ChangeRoute, CommandError> {
+        Ok(crate::play::ChangeRoute::Here)
     }
 }
 

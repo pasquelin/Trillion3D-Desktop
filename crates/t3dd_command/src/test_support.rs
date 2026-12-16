@@ -30,12 +30,12 @@ use t3dd_reflect::Reflect;
 use crate::context::{WorldAccess, WorldRead};
 use crate::settings::bounds;
 use crate::{
-    BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope, EventPayload,
-    EventSorter, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts, JobId, JobPoll,
-    JobPriority, JobTask, NoDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder,
-    SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink, TopicId,
-    TrackCommands, apply_global_writes, apply_surface_writes,
+    BackgroundRunner, BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, CallRequest,
+    CallSource, CallTicket, Capabilities, CommandId, CommandSet, CommandSettingsValues, Envelope,
+    EventPayload, EventSorter, GlobalCommands, Grants, HistoryBounds, HistoryStore, HostFacts,
+    JobId, JobPoll, JobPriority, JobTask, NoDocuments, PlayLimits, PlayerTable, Registry,
+    RegistryBuilder, SentCommandSink, ShippedOutput, SourceId, SpawnRefused, Status, StepSink,
+    TopicId, TrackCommands, apply_global_writes, apply_surface_writes,
 };
 
 pub mod surface_modules;
@@ -731,7 +731,7 @@ impl TestServiceLot {
 
     /// One lot: the boundary of the main track, then node S2 on `lent`; the calls each applied.
     pub fn run(&mut self, registry: &Registry, lent: &mut dyn WorldAccess) -> (u32, u32) {
-        let boundary = self.apply_boundary(registry);
+        let boundary = self.apply_boundary(registry, None);
         let global = apply_global_writes(
             registry,
             self.global
@@ -743,13 +743,23 @@ impl TestServiceLot {
 
     /// One lot of the boundary of the main track alone, without node S2: the calls applied.
     pub fn run_boundary(&mut self, registry: &Registry) -> u32 {
-        let applied = self.apply_boundary(registry);
+        self.run_boundary_with(registry, None)
+    }
+
+    /// [`TestServiceLot::run_boundary`], its boundary with `hook`, as a host that pairs tracks
+    /// runs it.
+    pub fn run_boundary_with(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn BoundaryHook>,
+    ) -> u32 {
+        let applied = self.apply_boundary(registry, hook);
         self.tick += 1;
         applied
     }
 
-    /// The boundary of the main track at the step of the lot: the calls applied.
-    fn apply_boundary(&mut self, registry: &Registry) -> u32 {
+    /// The boundary of the main track at the step of the lot, with `hook`: the calls applied.
+    fn apply_boundary(&mut self, registry: &Registry, hook: Option<&mut dyn BoundaryHook>) -> u32 {
         apply_surface_writes(
             registry,
             BoundaryInput {
@@ -761,7 +771,11 @@ impl TestServiceLot {
                 budget: BoundaryBudget::with_defaults(self.step_ns),
                 play_limits: self.limits,
                 commands: &mut self.main,
-                hook: None,
+                // Lent for this boundary only.
+                hook: match hook {
+                    Some(hook) => Some(&mut *hook),
+                    None => None,
+                },
             },
         )
         .applied

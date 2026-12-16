@@ -114,7 +114,7 @@ struct JobSlot {
     /// The number of the track its job sleeps on, written before `asleep_until`.
     asleep_on: AtomicU16,
     parked: BoundedQueue<JobTask>,
-    /// The rank of the code of its failure (`Registry::code_rank`), `u32::MAX` without:
+    /// The rank of the code of its failure (`Registry::code_rank`), `NO_CODE` without:
     /// set once by whoever ends the job, a frame included, read without a lock.
     error_rank: AtomicU32,
     /// The final envelope, for the result `job.status` gives: kept by the endpoint when it
@@ -249,7 +249,7 @@ impl JobTable {
                     asleep_until: AtomicU64::new(NO_SLEEPER_DUE),
                     asleep_on: AtomicU16::new(0),
                     parked: BoundedQueue::new(core::num::NonZeroUsize::MIN),
-                    error_rank: AtomicU32::new(u32::MAX),
+                    error_rank: AtomicU32::new(crate::record::NO_CODE),
                     outcome: std::sync::Mutex::new(None),
                 })
                 .collect(),
@@ -420,7 +420,8 @@ impl JobTable {
             {
                 continue;
             }
-            slot.error_rank.store(u32::MAX, Ordering::Release);
+            slot.error_rank
+                .store(crate::record::NO_CODE, Ordering::Release);
             slot.cancel.store(false, Ordering::Release);
             slot.pause.store(false, Ordering::Release);
             slot.progress.store(0, Ordering::Release);
@@ -824,7 +825,7 @@ impl Waiting {
     ) -> Self {
         let counted = match &on {
             WaitOn::Events { topics, .. } => Some(WaitCounts::enter(counts, topics)),
-            WaitOn::Job { .. } | WaitOn::Prepared(_) | WaitOn::Ending(_) => None,
+            WaitOn::Job { .. } | WaitOn::Prepared(_) | WaitOn::Ending(_) | WaitOn::Held => None,
         };
         Self {
             invocation,
@@ -1083,6 +1084,11 @@ pub enum WaitOn {
     /// registration, at an event of its end, after a gap, or at the deadline; `pending`
     /// otherwise, which names the command that reads the outcome again.
     Ending(EndingWait),
+    /// The end of a call whose `pending`, marked that its answer follows, came by the boundary
+    /// of its track, held by the host that serves it (docs/design/commandes.md, amendment 40
+    /// point 2): its end comes through the outbound queue as any envelope; this wait only says
+    /// its deadline, at which it answers `pending`, unmarked, and leaves.
+    Held,
 }
 
 impl WaitOn {
@@ -2675,7 +2681,7 @@ impl Registry {
     fn keep_job_error(&self, slot: &JobSlot, envelope: &Envelope) {
         let rank = envelope
             .error_code()
-            .map_or(u32::MAX, |code| self.code_rank(code));
+            .map_or(crate::record::NO_CODE, |code| self.code_rank(code));
         slot.error_rank.store(rank, Ordering::Release);
     }
 
@@ -4169,6 +4175,13 @@ impl Registry {
                     answered.push(envelope);
                     false
                 }
+                // Its end comes through the outbound queue; at its deadline, `pending`.
+                WaitOn::Held => {
+                    if late {
+                        answered.push(answer(waiting.invocation, Status::Pending));
+                    }
+                    !late
+                }
                 WaitOn::Ending(wait) => {
                     // Nothing numbered past where it looked: it sleeps on, reading nothing.
                     if !late && self.events_level() <= wait.looked {
@@ -4248,6 +4261,25 @@ impl Registry {
             }
         }
         true
+    }
+
+    /// The host that serves `source` holds the call `invocation`, whose `pending` came by the
+    /// boundary of its track marked that its answer follows, until its end
+    /// (docs/design/commandes.md, amendment 40 point 2 (a)): a wait of the source, no thread
+    /// blocked, counted among `command.max_waiting_calls`, whose deadline is now plus
+    /// `job.wait_max_ms` as it is now. The nearest deadline of the source is lowered to it
+    /// (`CallSource::take_nearest_advanced` says whether it moved). `false`, nothing held, when
+    /// the table of the waits is full, when the caller may not wait, or when `job.wait_max_ms`
+    /// is 0: the host then gives the `pending` at once, unmarked, so that the call never waits
+    /// without end. At its deadline, the service of the waits answers it `pending`
+    /// (`service_waits`); its end, come before, takes it out (`CallSource::drop_wait`).
+    pub fn hold_marked_answer(
+        &self,
+        source: &mut crate::endpoint::CallSource,
+        invocation: InvocationId,
+    ) -> bool {
+        self.wait_deadline(u32::MAX)
+            .is_some_and(|deadline| self.register_wait(source, invocation, deadline, WaitOn::Held))
     }
 
     /// Whether `source` holds one more wait (`command.max_waiting_calls`).

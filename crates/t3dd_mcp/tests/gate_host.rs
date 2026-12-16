@@ -2616,3 +2616,188 @@ fn each_refusal_of_a_key_is_written_once() -> Outcome {
     assert!(again.is_empty(), "{again:?}");
     Ok(())
 }
+
+/// The command a client calls to add a player: a change of players, which the hook of a group
+/// may date for the group.
+const PLAYER_ADD: &str = "play.player.add";
+
+/// A hook of the boundary of a group of the main track alone: each change of players dated at
+/// `at`, the call answered by the main track, held by its boundary until the change applies.
+struct DatingHook<'r> {
+    registry: &'r Registry,
+    at: TickIndex,
+    /// The changes it dated.
+    routed: u32,
+}
+
+impl t3dd_command::BoundaryHook for DatingHook<'_> {
+    fn before_input(
+        &mut self,
+        _: &t3dd_command::PlayStamp,
+        _: t3dd_command::CommandId,
+    ) -> Result<(), t3dd_command::CommandError> {
+        Ok(())
+    }
+
+    fn after_input(
+        &mut self,
+        _: &t3dd_command::PlayStamp,
+        _: t3dd_command::CommandId,
+        _: &dyn t3dd_command::PlayArgs,
+    ) {
+    }
+
+    fn player_change(
+        &mut self,
+        call: t3dd_command::InvocationId,
+        change: &t3dd_command::PlayerChange,
+    ) -> Result<t3dd_command::ChangeRoute, t3dd_command::CommandError> {
+        let receipt = self.registry.date_player_change(
+            &[TrackId::MAIN],
+            t3dd_command::DatedPlayerChange {
+                call,
+                change: *change,
+                at: self.at,
+                answered_by: TrackId::MAIN,
+            },
+        )?;
+        self.routed += 1;
+        Ok(t3dd_command::ChangeRoute::DatedForGroup(receipt))
+    }
+}
+
+/// The steps past the step of its boundary a change dated by [`DatingHook`] applies at.
+const STEPS_AHEAD: u64 = 2;
+
+/// The steps past the step of its boundary a change never applied by a test is dated at.
+const STEPS_NEVER: u64 = 1 << 20;
+
+/// Boundaries of the main track with `hook`, each dating at `ahead` steps past its own, until
+/// the hook dated a change: the call held by the boundary, its `pending` marked put out.
+fn routed_to_the_group(
+    boundary: &mut Boundary,
+    registry: &Registry,
+    hook: &mut DatingHook<'_>,
+    ahead: u64,
+) -> Result<(), String> {
+    let before = hook.routed;
+    until("a change of players dated for the group", || {
+        hook.at = TickIndex(boundary.lot.tick() + ahead);
+        boundary.lot.run_boundary_with(registry, Some(&mut *hook));
+        hook.routed > before
+    })
+}
+
+/// A call of `play.player.add` through `gate`, on a thread of its own, as a server makes it:
+/// with its flag of cancellation, `cancelled`.
+fn player_added(gate: &GateHost, cancelled: &Arc<AtomicBool>) -> std::thread::JoinHandle<Vec<u8>> {
+    cancellable_call(gate, PLAYER_ADD, "{}".to_owned(), cancelled)
+}
+
+#[test]
+fn a_marked_answer_by_the_boundary_waits_for_its_end() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let caller = player_added(&gate, &Arc::default());
+    let mut hook = DatingHook {
+        registry: &registry,
+        at: TickIndex(0),
+        routed: 0,
+    };
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
+    // Its `pending`, marked, is never the answer: the call waits for the boundary that ends it.
+    until("the end of the change of players", || {
+        boundary.step(&registry);
+        caller.is_finished()
+    })?;
+    let answer = json_of(&joined(caller, "the answer of the change of players")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["player"], 1, "{answer}");
+    assert!(answer.get("answer_follows").is_none(), "{answer}");
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_held_answer_past_its_deadline_answers_pending_without_mark() -> Outcome {
+    let mut settings = command_settings();
+    settings.job_wait_max_ms = u32::try_from(SHORT_WAIT_MS)?;
+    let (registry, mut boundary) = registry_with(&settings)?;
+    let gate = gate(&registry)?;
+    let caller = player_added(&gate, &Arc::default());
+    let mut hook = DatingHook {
+        registry: &registry,
+        at: TickIndex(0),
+        routed: 0,
+    };
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
+    // No boundary more: only the deadline of the wait that holds it answers it.
+    let answer = json_of(&joined(caller, "the answer at the deadline")?)?;
+    assert_eq!(answer["status"], "pending", "{answer}");
+    assert!(answer.get("answer_follows").is_none(), "{answer}");
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_held_call_gives_its_place_back_at_once() -> Outcome {
+    // One wait at most for the source: the place the held call took.
+    let mut settings = command_settings();
+    settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS_LEAST;
+    let (registry, mut boundary) = registry_with(&settings)?;
+    let gate = gate(&registry)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let caller = player_added(&gate, &cancelled);
+    let mut hook = DatingHook {
+        registry: &registry,
+        at: TickIndex(0),
+        routed: 0,
+    };
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
+    // Cancelled while held, or before its marked answer came: it leaves without a boundary
+    // more, and without an answer.
+    cancel_held(&gate, &cancelled);
+    let answer = joined(caller, "the cancelled call leaves")?;
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    // Its wait gone from the source: the next call is held in its place, until its end.
+    let next = player_added(&gate, &Arc::default());
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
+    until("the end of the next change of players", || {
+        boundary.step(&registry);
+        next.is_finished()
+    })?;
+    let answer = json_of(&joined(next, "the answer of the next change")?)?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    assert_eq!(answer["result"]["player"], 1, "{answer}");
+    Ok(())
+}
+
+#[test]
+fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let settings =
+        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    let (mut serving, gate) = served_gate(&registry, settings)?;
+    serving.send(&call(1, PLAYER_ADD, json!({})))?;
+    serving.end();
+    let mut hook = DatingHook {
+        registry: &registry,
+        at: TickIndex(0),
+        routed: 0,
+    };
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
+    // The server waits for the end of the call, which the boundary of its step puts out.
+    for _ in 0..=STEPS_AHEAD {
+        boundary.step(&registry);
+    }
+    let (_, written) = serving.returned()?;
+    gate.close();
+    let answer = written
+        .iter()
+        .find(|line| line["id"] == 1)
+        .ok_or("the answer of the change of players")?;
+    let envelope = &answer["result"]["structuredContent"];
+    assert_eq!(envelope["status"], "done", "{answer}");
+    assert_eq!(envelope["result"]["player"], 1, "{answer}");
+    assert!(envelope.get("answer_follows").is_none(), "{answer}");
+    Ok(())
+}

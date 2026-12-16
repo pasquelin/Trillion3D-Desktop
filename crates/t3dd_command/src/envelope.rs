@@ -173,8 +173,11 @@ pub struct Envelope {
     /// The job started.
     pub job: Option<JobId>,
     /// A `pending` that announces a second answer: a wait of its source gives the answer of
-    /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
-    /// JSON only when true, so that a caller that does not know it reads the answer as before.
+    /// end of this invocation later (`CallSource::answers_later`), set by the gate; or the
+    /// boundary of its track holds the call until its change of players dated for a group
+    /// applies, and puts out its end then (docs/design/commandes.md, amendment 40 point 2), set
+    /// by the boundary. Written in JSON only when true, so that a caller that does not know it
+    /// reads the answer as before.
     pub answer_follows: bool,
     /// For a `pending` of a command whose end is an event, nobody waiting for it any more: the
     /// command that reads its outcome again by the number of its invocation

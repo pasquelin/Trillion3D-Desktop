@@ -282,6 +282,11 @@ pub(crate) struct TrackInbound {
     /// that sees it leaves the queue to the opening.
     pub(crate) opening: AtomicBool,
     pub(crate) players: PublishedPlayers,
+    /// The changes of players dated for a group the track has still to apply (docs/design/
+    /// commandes.md, amendment 37 point 26 (e)): made with the places of its players, at the
+    /// first opening of the place, as `players`.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) dated_changes: crate::play::DatedChanges,
     pub(crate) gestures: crate::boundary::PublishedGestures,
     pub(crate) next_tick: AtomicU64,
     /// The bytes of the histories the track holds, published by its node S5: the process
@@ -2482,6 +2487,12 @@ impl Registry {
         self.track_open(track).map(|(inbound, _)| inbound)
     }
 
+    /// The place of a track, open or not, once a first opening made it.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn track_place(&self, track: TrackId) -> Option<&TrackInbound> {
+        self.tracks.get(usize::from(track.to_raw()))
+    }
+
     /// The inbound side of a track, when it is open, with the state it was found open in, read
     /// once: the generation a call admitted then belongs to (`deposit`).
     pub(crate) fn track_open(&self, track: TrackId) -> Option<(&TrackInbound, u64)> {
@@ -2511,6 +2522,8 @@ impl Registry {
                 answering: AtomicU32::new(0),
                 opening: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
+                #[cfg(feature = "paired-tracks")]
+                dated_changes: crate::play::DatedChanges::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
                 record: crate::record::PublishedRecord::empty(),
