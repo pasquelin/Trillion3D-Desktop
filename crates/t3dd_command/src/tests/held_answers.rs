@@ -197,11 +197,6 @@ fn value_of(envelope: &Envelope) -> Outcome<i64> {
         .value)
 }
 
-/// The end `outcome` of a call held, `write` writing its result.
-fn end_of(outcome: HeldOutcome, write: &mut dyn FnMut(&mut dyn Reflect)) -> HeldEnd<'_> {
-    HeldEnd { outcome, write }
-}
-
 /// Writes [`WRITTEN_AT_THE_END`] into a result of `ValueResult`.
 fn write_the_end(result: &mut dyn Reflect) {
     if let Some(result) = value_as_mut::<ValueResult>(result) {
@@ -242,9 +237,15 @@ impl Held {
         outcome: HeldOutcome,
     ) -> Result<(), CommandError> {
         let tick = TickIndex(self.track.tick);
-        self.track
-            .commands
-            .answer_held(registry, tick, held, end_of(outcome, &mut write_the_end))
+        self.track.commands.answer_held(
+            registry,
+            tick,
+            held,
+            HeldEnd {
+                outcome,
+                write: &mut write_the_end,
+            },
+        )
     }
 
     /// A call of `holder.answer.wait` held at the next boundary: its `pending` and its receipt.

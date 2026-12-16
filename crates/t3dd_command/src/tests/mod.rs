@@ -745,7 +745,7 @@ impl Track {
         registry: &Registry,
         owner_state: &mut (dyn Any + Send),
     ) -> BoundaryReport {
-        let report = self.node1_lending(registry, None, (true, Some(owner_state)));
+        let report = self.node1_lending(registry, None, true, Some(owner_state));
         self.node2(registry, Nanos(u64::MAX));
         self.tick += 1;
         report
@@ -799,7 +799,7 @@ impl Track {
         hook: Option<&mut dyn crate::play::BoundaryHook>,
         opens_step: bool,
     ) -> BoundaryReport {
-        self.node1_lending(registry, hook, (opens_step, None))
+        self.node1_lending(registry, hook, opens_step, None)
     }
 
     /// Node 1 of the step, with `hook`, in a lot that opens the step or not, its handlers lent
@@ -808,7 +808,8 @@ impl Track {
         &mut self,
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
-        (opens_step, owner_state): (bool, Option<&mut (dyn Any + Send)>),
+        opens_step: bool,
+        owner_state: Option<&mut (dyn Any + Send)>,
     ) -> BoundaryReport {
         crate::boundary::apply_surface_writes(
             registry,
