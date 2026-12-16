@@ -497,9 +497,7 @@ mod tests {
     /// resources by their type of Rust, saying « types kept » where the reload refuses.
     #[test]
     fn a_resource_renamed_is_judged_by_its_names() -> Outcome {
-        let mut first = TypeRegistry::new();
-        first.declare_resources(&TANKS);
-        let mut world = crate::test_support::test_world(first)?;
+        let mut world = crate::World::new(&tanks(&TANKS)?, &crate::test_support::test_rules())?;
         world.insert_resource(Tank(4))?;
         let lost = tanks(&VATS)?;
         let gone = crate::entity::world::ReloadOutlook::Refused {

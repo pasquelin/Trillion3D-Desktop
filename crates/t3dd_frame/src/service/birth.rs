@@ -138,7 +138,9 @@ pub(crate) fn give_birth(
     let made = complete(
         birth,
         &mut world,
-        (place, clock, costs),
+        place,
+        clock,
+        costs,
         copies,
         service.registry().decl_index(),
     );
@@ -162,7 +164,9 @@ pub(crate) fn give_birth(
 fn complete(
     birth: &mut TrackBirth,
     world: &mut World,
-    (place, clock, costs): (TrackId, TrackClockSettings, Option<PropagationCosts>),
+    place: TrackId,
+    clock: TrackClockSettings,
+    costs: Option<PropagationCosts>,
     copies: t3dd_settings::PublishedCopies,
     index: &t3dd_settings::DeclIndex,
 ) -> Result<(TrackGraphs, TrackBoundary), FrameError> {

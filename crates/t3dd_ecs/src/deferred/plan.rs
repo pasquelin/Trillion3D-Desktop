@@ -21,7 +21,7 @@
 //! application; a lane writes nothing shared.
 
 use core::any::Any;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 
 use atomic_refcell::{AtomicRef, AtomicRefMut};
 use t3dd_base::FieldPath;
@@ -308,14 +308,14 @@ pub(crate) struct ApplyState {
     /// counted (`held`): set where a step is pushed into a full list (`Planner::op`, the one
     /// place these lists grow) and where a list of another room is swapped in at the end of a
     /// plan; cleared where they are counted again (`World::note_apply_held`).
-    pub(crate) held_stale: AtomicBool,
+    pub(crate) held_stale: bool,
     /// The room of the other lists (`room`) when the bytes were last counted: an application
     /// that ends with another counts again, one that reallocated nothing does not walk its
     /// lists (docs/design/ecs.md amendment 79 point 5).
     pub(crate) room_counted: usize,
     /// The counts of the bytes, for the tests of their cost.
     #[cfg(test)]
-    pub(crate) held_counts: core::sync::atomic::AtomicU32,
+    pub(crate) held_counts: u32,
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
@@ -432,7 +432,7 @@ impl ApplyState {
     /// Whether the bytes of its lists are to be counted again: a list of steps grew, or the
     /// room of the others moved since the last count.
     pub(crate) fn held_moved(&self) -> bool {
-        self.held_stale.load(Ordering::Relaxed) || self.room() != self.room_counted
+        self.held_stale || self.room() != self.room_counted
     }
 
     /// The bytes it holds: every list it keeps between two applications.
@@ -1500,7 +1500,7 @@ impl Planner<'_> {
             .ok_or(EcsError::UnknownType)?;
         if ops.len() == ops.capacity() {
             // The list reallocates: its bytes are to be counted again.
-            *self.st.held_stale.get_mut() = true;
+            self.st.held_stale = true;
         }
         ops.push(op);
         if self.st.touched_set.insert(key.index()) {
@@ -3118,7 +3118,7 @@ impl Planner<'_> {
             if let Some(mine) = self.st.ops.get_mut(key.index()) {
                 if ops.capacity() != mine.capacity() {
                     // The list kept now has another room.
-                    *self.st.held_stale.get_mut() = true;
+                    self.st.held_stale = true;
                 }
                 core::mem::swap(&mut *ops, mine);
                 mine.clear();
@@ -3737,7 +3737,7 @@ mod tests {
     #[test]
     fn an_application_counts_its_lists_only_when_they_grew() -> Result<(), EcsError> {
         let (mut world, writers) = plan_world(1)?;
-        let count = |world: &World| world.apply.held_counts.load(Ordering::Relaxed);
+        let count = |world: &World| world.apply.held_counts;
         let before = world.cells.apply_held.load(Ordering::Relaxed);
         for &writer in &writers {
             create_one(&mut world, writer)?;

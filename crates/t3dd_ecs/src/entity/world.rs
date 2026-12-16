@@ -491,33 +491,44 @@ impl WorldCells {
     /// written in between); nothing allocated. A store, a cell or a ring borrowed elsewhere,
     /// which an exclusive call never meets, counts as holding.
     pub(crate) fn refuse_held_gone(&self, gone: Forgotten<'_>) -> Result<(), EcsError> {
-        let old = &self.types;
-        let refused = |ty| {
-            Err(EcsError::RekeyRefused {
+        match self.held_gone(gone)? {
+            Some(ty) => Err(EcsError::RekeyRefused {
                 ty: Some(ty),
                 reason: RekeyRefusal::TypeGone,
-            })
-        };
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The stable name of the first type `gone` says forgotten that the world still holds, in
+    /// the order `refuse_held_gone` judges them; `None` when it holds none.
+    fn held_gone(&self, gone: Forgotten<'_>) -> Result<Option<&'static str>, EcsError> {
+        let old = &self.types;
         let archetypes = self.archetypes()?;
         for key in old.keys().filter(|&key| gone.component(key)) {
             if archetypes.iter().any(|(_, archetype)| archetype.has(key)) || self.holds_values(key)
             {
-                return refused(old.name_of(key));
+                return Ok(Some(old.name_of(key)));
             }
         }
         let resources = old.resources();
-        for key in resources.keys().filter(|&key| gone.resource(key)) {
-            if self.resources.holds(key) {
-                return refused(resources.decl(key).map_or("", |decl| decl.desc.stable_name));
+        // What the world holds first, one read; the names of the new types only for it.
+        for key in resources.keys() {
+            if self.resources.holds(key) && gone.resource(key) {
+                return Ok(Some(
+                    resources.decl(key).map_or("", |decl| decl.desc.stable_name),
+                ));
             }
         }
         let events = old.events();
-        for key in events.keys().filter(|&key| gone.event(key)) {
-            if self.events.holds(key) {
-                return refused(events.decl(key).map_or("", |decl| decl.desc.stable_name));
+        for key in events.keys() {
+            if self.events.holds(key) && gone.event(key) {
+                return Ok(Some(
+                    events.decl(key).map_or("", |decl| decl.desc.stable_name),
+                ));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Whether a keyed store or a store of links of `key` holds values; a store borrowed
@@ -564,12 +575,11 @@ impl WorldCells {
             old: types,
             new: frozen,
         };
-        match self.refuse_held_gone(gone) {
-            Err(EcsError::RekeyRefused { ty, reason }) => {
-                return Ok(ReloadOutlook::Refused { ty, reason });
-            }
-            Err(error) => return Err(error),
-            Ok(()) => {}
+        if let Some(ty) = self.held_gone(gone)? {
+            return Ok(ReloadOutlook::Refused {
+                ty: Some(ty),
+                reason: RekeyRefusal::TypeGone,
+            });
         }
         let kept = types.kept_in(frozen);
         let added = t3dd_base::saturated_u32(frozen.len()).saturating_sub(kept);
@@ -2353,12 +2363,12 @@ impl World {
     /// (`ApplyState::held_moved`), at a trim and at new keys. A reader never counts them.
     pub(crate) fn note_apply_held(&mut self) {
         let apply = &mut self.apply;
-        *apply.held_stale.get_mut() = false;
+        apply.held_stale = false;
         apply.room_counted = apply.room();
         #[cfg(test)]
-        apply
-            .held_counts
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        {
+            apply.held_counts = apply.held_counts.saturating_add(1);
+        }
         let held = apply.held();
         if self.cells.apply_held.load(Ordering::Relaxed) != held {
             self.cells.apply_held.store(held, Ordering::Relaxed);

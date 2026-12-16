@@ -4015,6 +4015,20 @@ mod tests {
         "ecs.relation.on_target_destroyed.*",
     ];
 
+    /// The lines of `ecs.relation.on_target_destroyed.*` the page of `settings` shows, sorted, and
+    /// the two parts of their name around the key of a link.
+    fn relation_lines(settings: &EngineSettings) -> (Vec<&str>, (&'static str, &'static str)) {
+        let parts @ (head, tail) = t3dd_settings::key_template_parts(
+            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+        );
+        let mut lines: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with(head) && name.ends_with(tail))
+            .collect();
+        lines.sort_unstable();
+        (lines, parts)
+    }
+
     /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
     /// link of the main world of its host, the hierarchy apart: the types of the socle, of the
     /// step and of each module the editor declares (docs/design/ecs.md amendment 52 point 4).
@@ -4037,14 +4051,7 @@ mod tests {
             Ok(keys) => keys,
             Err(refused) => panic!("{refused}"),
         };
-        let (head, tail) = t3dd_settings::key_template_parts(
-            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
-        );
-        let mut lines: Vec<&str> = settings
-            .names()
-            .filter(|name| name.starts_with(head) && name.ends_with(tail))
-            .collect();
-        lines.sort_unstable();
+        let (lines, (head, tail)) = relation_lines(&settings);
         let mut expected: Vec<String> = keys
             .iter()
             .map(|key| format!("{head}{}{tail}", key.key.as_str()))
@@ -4094,14 +4101,7 @@ mod tests {
         };
         let mut settings = EngineSettings::of_host(FollowBox::new());
         settings.take_schema_now(schema);
-        let (head, tail) = t3dd_settings::key_template_parts(
-            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
-        );
-        let mut lines: Vec<&str> = settings
-            .names()
-            .filter(|name| name.starts_with(head) && name.ends_with(tail))
-            .collect();
-        lines.sort_unstable();
+        let (lines, (head, tail)) = relation_lines(&settings);
         assert_eq!(
             lines,
             [
