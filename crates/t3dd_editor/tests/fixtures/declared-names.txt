@@ -774,7 +774,12 @@ setting gpu.upload.background_regions
 setting gpu.upload.bytes_per_image
 setting gpu.upload.memory_permille
 setting gpu.validate.access_memory_permille
+setting gpu.validate.api
 setting gpu.validate.declared_accesses
+setting gpu.validate.declared_per_pass
+setting gpu.validate.error_ring
+setting gpu.validate.max_subresources
+setting gpu.validate.tracking
 setting gpu.vulkan.binding
 setting gpu.wait.max_ms
 setting gpu.wait.max_waiters

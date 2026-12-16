@@ -172,6 +172,7 @@ pub(crate) fn commands() -> Outcome<Arc<Registry>> {
     );
     builder.add_set(&commands::memory::SET)?;
     builder.add_set(&commands::pipeline::SET)?;
+    builder.add_set(&commands::validate::SET)?;
     Ok(Arc::new(builder.freeze()?))
 }
 

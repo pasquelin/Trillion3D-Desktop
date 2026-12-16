@@ -8,6 +8,10 @@ use crate::tape::cut::{AccessMask, StageMask};
 #[cfg(any(test, feature = "reference-backend"))]
 pub(crate) mod state;
 
+pub(crate) mod entry;
+
+pub(crate) mod replay;
+
 /// The last access of a resource a declared access was not ordered after: what
 /// `gpu.cut_missing` names beside the access declared (§3.9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

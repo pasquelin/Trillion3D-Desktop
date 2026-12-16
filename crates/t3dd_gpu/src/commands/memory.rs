@@ -582,7 +582,10 @@ static NO_DEVICE: MessageTemplate = MessageTemplate::checked(
 /// Runs `read` on the device the state of the module reaches, from a command at node S2; the
 /// device dropped before the answer, never kept. Without a state, or without a device, the
 /// refusal of the call.
-fn on_device<R>(state: &GpuState, read: impl FnOnce(&GpuDevice) -> R) -> Result<R, CommandError> {
+pub(crate) fn on_device<R>(
+    state: &GpuState,
+    read: impl FnOnce(&GpuDevice) -> R,
+) -> Result<R, CommandError> {
     let device = state
         .device()
         .map_err(|missing| refusal_without_device(missing, state))?;

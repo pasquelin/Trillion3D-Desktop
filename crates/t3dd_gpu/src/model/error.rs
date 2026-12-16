@@ -13,7 +13,8 @@ use t3dd_collections::NameError;
 use t3dd_gpu_words::PathSet;
 
 use crate::memory::kinds::DeviceObject;
-use crate::model::handles::{AdapterAsked, AdapterId};
+use crate::model::handles::{AdapterAsked, AdapterId, TextureId};
+use crate::queue::QueueRole;
 use crate::settings::base::BackendChoice;
 use crate::verify::LastAccess;
 
@@ -338,6 +339,47 @@ pub enum GpuError {
         /// The records of the table.
         capacity: u32,
     },
+    /// `gpu.layout_mismatch`: a subresource used, or a cut `Layout` from, in another layout.
+    LayoutMismatch {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The image.
+        texture: TextureId,
+    },
+    /// `gpu.alias_still_live`: a resource accessed after another of its range without a cut.
+    AliasStillLive {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource accessed.
+        resource: DeviceObject,
+        /// The resource of the same range accessed before it.
+        other: DeviceObject,
+    },
+    /// `gpu.read_before_written`: a resource read before anything wrote it.
+    ReadBeforeWritten {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+    },
+    /// `gpu.retired_still_declared`: a pass declares a resource destroyed already.
+    RetiredStillDeclared {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+    },
+    /// `gpu.handoff_missing`: a resource passed to another queue without a cut `Handoff`.
+    HandoffMissing {
+        /// The pass, by its name in its header.
+        pass: u32,
+        /// The resource.
+        resource: DeviceObject,
+        /// The queue of its last access.
+        from: QueueRole,
+        /// The queue of the pass.
+        to: QueueRole,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -402,6 +444,11 @@ impl HasErrorCode for GpuError {
             Self::CutMissing { .. } => codes::CUT_MISSING,
             Self::AccessUndeclared { .. } => codes::ACCESS_UNDECLARED,
             Self::AccessRecordsFull { .. } => codes::ACCESS_RECORDS_FULL,
+            Self::LayoutMismatch { .. } => codes::LAYOUT_MISMATCH,
+            Self::AliasStillLive { .. } => codes::ALIAS_STILL_LIVE,
+            Self::ReadBeforeWritten { .. } => codes::READ_BEFORE_WRITTEN,
+            Self::RetiredStillDeclared { .. } => codes::RETIRED_STILL_DECLARED,
+            Self::HandoffMissing { .. } => codes::HANDOFF_MISSING,
         }
     }
 }
@@ -737,6 +784,37 @@ impl GpuError {
                 "the {capacity} records of the declared accesses are taken, the resource is not made; give resources back or raise {setting}",
                 setting = crate::GpuValidateSettings::ACCESS_MEMORY_PERMILLE_NAME
             ),
+            Self::LayoutMismatch { pass, texture } => write!(
+                f,
+                "the pass {pass} uses {texture:?} in another layout than its own; declare the cut Layout that brings it"
+            ),
+            Self::AliasStillLive {
+                pass,
+                resource,
+                other,
+            } => write!(
+                f,
+                "the pass {pass} accesses {resource:?} after {other:?}, placed on the same range, without a cut Alias; declare it"
+            ),
+            Self::ReadBeforeWritten { pass, resource } => write!(
+                f,
+                "the pass {pass} reads {resource:?}, which nothing wrote yet; write it first"
+            ),
+            Self::RetiredStillDeclared { pass, resource } => write!(
+                f,
+                "the pass {pass} declares {resource:?}, destroyed already; take it out of its declaration"
+            ),
+            Self::HandoffMissing {
+                pass,
+                resource,
+                from,
+                to,
+            } => write!(
+                f,
+                "the pass {pass} uses {resource:?} on the queue {to} after the queue {from} without a cut Handoff; declare it",
+                from = from.as_str(),
+                to = to.as_str(),
+            ),
         }
     }
 }
@@ -745,7 +823,11 @@ impl std::error::Error for GpuError {}
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU32;
+
     use t3dd_gpu_words::PathId;
+
+    use crate::model::handles::BufferId;
 
     use super::*;
 
@@ -887,6 +969,44 @@ mod tests {
             },
             GpuError::AccessUndeclared { resource: None },
             GpuError::AccessRecordsFull { capacity: 4_096 },
+            GpuError::LayoutMismatch {
+                pass: 1,
+                texture: TextureId::from_raw(t3dd_base::RawHandle::new(3, NonZeroU32::MIN)),
+            },
+            GpuError::AliasStillLive {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+                other: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    2,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::ReadBeforeWritten {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::RetiredStillDeclared {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+            },
+            GpuError::HandoffMissing {
+                pass: 1,
+                resource: DeviceObject::Buffer(BufferId::from_raw(t3dd_base::RawHandle::new(
+                    1,
+                    NonZeroU32::MIN,
+                ))),
+                from: crate::QueueRole::Main,
+                to: crate::QueueRole::Copy,
+            },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

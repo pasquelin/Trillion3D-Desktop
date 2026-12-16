@@ -1,8 +1,11 @@
 //! The settings of the checks of the declared accesses (`gpu.validate.*`, `docs/design/gpu.md`
-//! §3.9 and §9): whether the check kept in the shipped game judges the submissions, and the
-//! share of the memory budget its records take. A realization reads them at the opening of a
-//! device and gives them to its boundary (F2). Each default and each bound is written once,
-//! here.
+//! §3.9 and §9; amendments 76 and 77): whether the check kept in the shipped game judges the
+//! submissions and the share of the memory budget its records take, whether the strict verifier
+//! replays them in development and what it reserves, how many accesses a pass declares, and
+//! whether the validation of the API is asked. A device reads them at its opening. Each default
+//! and each bound is written once, here.
+
+use core::num::NonZeroU32;
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
@@ -16,8 +19,24 @@ pub(crate) const ACCESS_PERMILLE_LOWEST: u32 = 1;
 /// Setting bound (gpu.validate.access_memory_permille): `reasoning:` a fifth of the budget, the
 /// bound of the other tables of the device the budget shares (`gpu.table.memory_permille`).
 pub(crate) const ACCESS_PERMILLE_HIGHEST: u32 = 200;
+/// Setting bound (gpu.validate.max_subresources): `reasoning:` a thousand cases, a scene of tests.
+pub(crate) const MAX_SUBRESOURCES_LOWEST: u32 = 1_024;
+/// Setting bound (gpu.validate.max_subresources): `reasoning:` 64 Mi cases, 4 GiB of cases of 64
+/// bytes, past which no host of development reserves.
+pub(crate) const MAX_SUBRESOURCES_HIGHEST: u32 = 67_108_864;
+/// Setting bound (gpu.validate.declared_per_pass): `reasoning:` one access, a pass that writes
+/// its one target.
+pub(crate) const DECLARED_PER_PASS_LOWEST: u32 = 1;
+/// Setting bound (gpu.validate.declared_per_pass): `reasoning:` a thousand accesses, past which a
+/// pass is a graph of its own.
+pub(crate) const DECLARED_PER_PASS_HIGHEST: u32 = 1_024;
+/// Setting bound (gpu.validate.error_ring): `reasoning:` sixteen faults, a few distinct ones.
+pub(crate) const ERROR_RING_LOWEST: u32 = 16;
+/// Setting bound (gpu.validate.error_ring): `reasoning:` 64 Ki faults, a long session of faults
+/// all distinct.
+pub(crate) const ERROR_RING_HIGHEST: u32 = 65_536;
 
-/// The settings `gpu.validate.*` a realization reads at the opening of a device.
+/// The settings `gpu.validate.*` a device reads at its opening.
 #[derive(Clone, Debug, PartialEq, Eq, Settings, Reflect)]
 #[reflect(name = "gpu.validate_settings", version = 1, default)]
 #[settings(domain = "gpu.validate", group = none)]
@@ -44,6 +63,52 @@ pub struct GpuValidateSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the table of the records is reserved at the opening of the device and never grows"))]
     pub access_memory_permille: u32,
+
+    /// Whether the strict verifier replays every submission, in the real order of the queues,
+    /// against the most demanding model: the layouts of each subresource, the true logical
+    /// queues, the aliases, a resource read before it is written or declared once retired.
+    #[setting(default = by_host(development = true, shipped = false), machine = none,
+              origin = "reasoning: the detection is never turned off in development, the recording in parallel included",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the verifier reserves its cases at the opening of the device"))]
+    pub tracking: bool,
+
+    /// The cases of subresources the verifier reserves, 64 bytes each; past them, a texture is
+    /// followed whole and counted (`coarse` of `gpu.validate.status`), never refused.
+    #[reflect(range(MAX_SUBRESOURCES_LOWEST..=MAX_SUBRESOURCES_HIGHEST), unit = "count(cases)")]
+    #[setting(default = 262_144, machine = none,
+              origin = "reasoning: 16 MiB reserved in a host of development; a scene of 20 000 textures of 8 subresources and 50 000 buffers takes 210 000; to_measure: bench/rendu-1m-instances, the count coarse",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the cases are reserved at the opening of the device and never grow"))]
+    pub max_subresources: u32,
+
+    /// The accesses a pass declares on average, which sizes the declared entry of each list of
+    /// batches (`gpu.tape.tapes_per_image` × this, and as many cuts); full, the image is refused
+    /// by its name (`gpu.table_full`).
+    #[reflect(range(DECLARED_PER_PASS_LOWEST..=DECLARED_PER_PASS_HIGHEST), unit = "count(accesses)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: a pass of an image declares its targets and a few inputs, four to eight for a pass of geometry; to_measure: P3",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the entries of the lists are reserved at the opening of the device and never grow"))]
+    pub declared_per_pass: u32,
+
+    /// The faults of the verifier kept, told apart by their fingerprint; past them, the oldest
+    /// is replaced.
+    #[reflect(range(ERROR_RING_LOWEST..=ERROR_RING_HIGHEST), unit = "count(faults)")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: the faults are told apart by their fingerprint, a few tens of distinct ones serve a session",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the ring is reserved at the opening of the device"))]
+    pub error_ring: u32,
+
+    /// Whether the validation of the graphics API is asked: its layers under Vulkan and
+    /// Direct3D 12, read at the opening; under Metal, the variables of the process set at its
+    /// launch, which a device reads and says (`gpu.validate.status`).
+    #[setting(default = false, machine = none,
+              origin = "reasoning: the layers of validation of the APIs cost the processor and the card; the integration sets it",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the layers are chosen at the opening of the device; under Metal, at the launch of the process"))]
+    pub api: bool,
 }
 
 impl GpuValidateSettings {
@@ -61,6 +126,49 @@ impl GpuValidateSettings {
         )?;
         // At most 200 once inside: it fits sixteen bits.
         Ok(u16::try_from(permille).unwrap_or(u16::MAX))
+    }
+
+    /// The cases of the verifier, checked against their range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn max_subresources(&self) -> Result<NonZeroU32, GpuError> {
+        let cases = within(
+            Self::MAX_SUBRESOURCES,
+            Self::MAX_SUBRESOURCES_RANGE,
+            self.max_subresources,
+        )?;
+        Ok(NonZeroU32::new(cases).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// The accesses per pass of a declared entry, checked against their range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn declared_per_pass(&self) -> Result<NonZeroU32, GpuError> {
+        let accesses = within(
+            Self::DECLARED_PER_PASS,
+            Self::DECLARED_PER_PASS_RANGE,
+            self.declared_per_pass,
+        )?;
+        Ok(NonZeroU32::new(accesses).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// The places of the ring of the faults, checked against their range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn error_ring(&self) -> Result<NonZeroU32, GpuError> {
+        let places = within(Self::ERROR_RING, Self::ERROR_RING_RANGE, self.error_ring)?;
+        Ok(NonZeroU32::new(places).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// Whether anything reads a declared entry: the check of the boundary or the verifier.
+    pub(crate) const fn declares(&self) -> bool {
+        self.declared_accesses || self.tracking
     }
 }
 
@@ -82,5 +190,25 @@ mod tests {
             Err(GpuError::SettingOutOfRange { key, .. })
                 if key == GpuValidateSettings::ACCESS_MEMORY_PERMILLE_NAME
         ));
+    }
+
+    #[test]
+    fn the_sizes_of_the_verifier_are_checked_against_their_ranges() {
+        let settings = GpuValidateSettings::default();
+        assert_eq!(
+            settings.max_subresources().map(NonZeroU32::get),
+            Ok(262_144)
+        );
+        assert_eq!(settings.declared_per_pass().map(NonZeroU32::get), Ok(8));
+        assert_eq!(settings.error_ring().map(NonZeroU32::get), Ok(256));
+        let past = GpuValidateSettings {
+            declared_per_pass: 0,
+            error_ring: ERROR_RING_HIGHEST + 1,
+            max_subresources: 1,
+            ..GpuValidateSettings::default()
+        };
+        assert!(past.declared_per_pass().is_err());
+        assert!(past.error_ring().is_err());
+        assert!(past.max_subresources().is_err());
     }
 }

@@ -216,6 +216,25 @@ t3dd_base::error_codes! {
     /// `gpu.validate.access_memory_permille`, the share of the memory budget given to the
     /// records, which takes effect at the next opening.
     pub ACCESS_RECORDS_FULL = "gpu.access_records_full";
+    /// A pass uses a subresource of an image in another layout than the one it has, or a cut
+    /// `Layout` names a layout the image does not have; the submission is refused whole, before
+    /// any native call, by the strict verifier where the API has no layouts. What to do: read the
+    /// pass and the image the refusal names, and declare the cut `Layout` that brings it.
+    pub LAYOUT_MISMATCH = "gpu.layout_mismatch";
+    /// Two resources placed on one range of a heap: one accessed after the other without a cut
+    /// `Alias`; said by the strict verifier, never refused (what the card does). What to do:
+    /// declare the cut `Alias` at the border of the pass that takes the range.
+    pub ALIAS_STILL_LIVE = "gpu.alias_still_live";
+    /// A resource read before anything wrote it since its making or since a cut `Discard`; said by
+    /// the strict verifier, never refused. What to do: write it first, or read it in a later pass.
+    pub READ_BEFORE_WRITTEN = "gpu.read_before_written";
+    /// A pass declares a resource destroyed already; said by the strict verifier, never refused
+    /// (no command can name it live). What to do: take it out of the declaration of the pass.
+    pub RETIRED_STILL_DECLARED = "gpu.retired_still_declared";
+    /// A resource used on another logical queue than its last access without a cut `Handoff`;
+    /// said by the strict verifier, never refused (its content is undefined, not an invalid call).
+    /// What to do: declare the cut `Handoff` from the queue it leaves to the one it goes to.
+    pub HANDOFF_MISSING = "gpu.handoff_missing";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
@@ -340,6 +359,11 @@ mod tests {
             "gpu.cut_missing",
             "gpu.access_undeclared",
             "gpu.access_records_full",
+            "gpu.layout_mismatch",
+            "gpu.alias_still_live",
+            "gpu.read_before_written",
+            "gpu.retired_still_declared",
+            "gpu.handoff_missing",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [

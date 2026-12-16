@@ -71,6 +71,8 @@ pub struct GpuDevice {
     /// The deposits behind a held token, one queue per native queue: their native batches,
     /// which the realization takes back as it drops after them.
     pub(crate) background: BackgroundWork,
+    /// The strict verifier, which judges each list as it leaves (`gpu-L5`).
+    pub(crate) verify: crate::verify::replay::Verifier,
     /// Its watcher, which calls the realization from its thread: stopped, and waited for, as
     /// it drops, so that the realization drops after its last call, here.
     pub(crate) watch: DeviceWatch,
@@ -133,9 +135,13 @@ impl GpuDevice {
         let background = BackgroundWork::new(
             natives,
             options.tapes.max_per_queue()?.get(),
-            options.tapes.kept_tapes()?,
+            (
+                options.tapes.kept_tapes()?,
+                crate::verify::entry::entry_places(options)?,
+            ),
             in_flight,
         );
+        let verify = crate::verify::replay::Verifier::new(options, &objects.sizes, identity.api)?;
         // A handle armed per native queue and per image in flight: the rhythm of the images.
         let wakes = NonZeroUsize::new(widen(natives).saturating_mul(widen(in_flight)))
             .unwrap_or(NonZeroUsize::MIN);
@@ -147,6 +153,7 @@ impl GpuDevice {
             tapes: Tapes::new(&options.tapes, in_flight)?,
             image: ImageWork::new(options, natives)?,
             background,
+            verify,
             watch: DeviceWatch::new(
                 natives,
                 wakes,
