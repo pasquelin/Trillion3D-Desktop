@@ -190,3 +190,32 @@ fn stages_follow_the_sort() {
         .is_none()
     );
 }
+
+/// `clear_forgets_the_capture` (`shader.inventory.clear`): the cases captured at a point of
+/// service are forgotten, the room kept; a case seen again after is new again.
+#[test]
+fn clear_forgets_the_capture() {
+    let Ok(device) = open_reference() else {
+        panic!("the reference device");
+    };
+    let mut system = system();
+    let recipe = RecipeId::from_raw(handle_at(0));
+    system
+        .unforeseen_queue()
+        .deposit(crate::variants::Unforeseen {
+            recipe,
+            values: AxisValues(5),
+        });
+    let (_, drained) = system.serve(&device);
+    assert_eq!(drained.new_cases, 1);
+    assert_eq!(system.known_cases().distinct(), 1);
+    system.clear_capture();
+    assert_eq!(system.known_cases().distinct(), 0);
+    system
+        .unforeseen_queue()
+        .deposit(crate::variants::Unforeseen {
+            recipe,
+            values: AxisValues(5),
+        });
+    assert_eq!(system.serve(&device).1.new_cases, 1);
+}

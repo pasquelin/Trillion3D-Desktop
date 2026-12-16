@@ -92,14 +92,16 @@ pub(crate) use set::{PACKAGE_LOADED, PACKAGE_REFUSED, PIPELINE_READY, SET, UNFOR
 #[t3dd_command::command_set(module = "shader")]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, DestroyCtx, FileWrite, HandlerResult, JobCtx, JobStep,
+        NoArgs, ObserveCtx, Plan, Prepared, StoragePath, StorageRoot,
     };
 
     use super::{
         ID_BYTES, NAME_BYTES, PATH_BYTES, id_text, package_of, recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
-        PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE, UNKNOWN_RECIPE,
+        FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
+        UNKNOWN_RECIPE,
     };
     use crate::module::ShaderState;
     use crate::system::MadeState;
@@ -705,6 +707,197 @@ mod set {
         })
     }
 
+    /// The arguments of `shader.inventory.export`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "shader.inventory_export_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct InventoryExportArgs {
+        /// The file to write, `<root>:<relative>` or relative to the project.
+        #[reflect(length(1..=PATH_BYTES))]
+        pub path: String,
+        /// Whether a file that exists is replaced; refused otherwise (`shader.file_exists`).
+        pub replace: Option<bool>,
+    }
+
+    /// What `shader.inventory.export` wrote.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.inventory_exported", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct InventoryExported {
+        /// The path written.
+        pub path: String,
+        /// The cases written.
+        pub cases: u32,
+    }
+
+    /// The capture the preparation hands to the job: its text, and its count of cases.
+    pub(crate) struct Capture {
+        pub(crate) text: String,
+        pub(crate) cases: u32,
+    }
+
+    /// The path `text` names.
+    fn export_path(text: &str) -> Result<StoragePath, CommandError> {
+        StoragePath::parse(text)
+            .or_else(|| StoragePath::new(StorageRoot::Project, text))
+            .ok_or_else(|| {
+                CommandError::new(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!(
+                        "the path {path} climbs out of its root or is empty",
+                        path = text
+                    ),
+                )
+            })
+    }
+
+    /// Writes the unforeseen cases captured this session in a file, in the background.
+    ///
+    /// One line per case, `<recipe> <values> <uses>`, after a first line that names the form;
+    /// `shader_build.inventory.import` pours it into the inventory of the project.
+    #[command(name = "shader.inventory.export", effect = persist, phase = background, scope = global, priority = background, prepared_at_boundary = shader_inventory_export_prepare, errors(FILE_EXISTS), example(args = "{\"path\":\"project:capture.shaders.txt\"}"))]
+    fn shader_inventory_export(
+        args: &InventoryExportArgs,
+        result: &mut InventoryExported,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let path = export_path(&args.path)?;
+        if !args.replace.unwrap_or(false)
+            && ctx
+                .files()
+                .exists(&path)
+                .map_err(t3dd_command::StorageError::into_command)?
+        {
+            return Err(CommandError::new(
+                FILE_EXISTS,
+                t3dd_base::message!(
+                    "the file {path} exists",
+                    path = args.path.as_str();
+                    hint = "name another path, or pass \"replace\": true"
+                ),
+            ));
+        }
+        let Some(capture) = ctx
+            .handed()
+            .and_then(|handed| handed.downcast_mut::<Capture>())
+            .map(|capture| (core::mem::take(&mut capture.text), capture.cases))
+        else {
+            return Err(CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!("the capture was not handed to the export"),
+            ));
+        };
+        let _ = ctx.replace_files(&[FileWrite {
+            path: &path,
+            bytes: capture.0.as_bytes(),
+        }])?;
+        *result = InventoryExported {
+            path: path.to_text(),
+            cases: capture.1,
+        };
+        Ok(JobStep::Done)
+    }
+
+    /// The capture, written in its text at the boundary, handed to the job that writes it.
+    fn shader_inventory_export_prepare(
+        args: &InventoryExportArgs,
+        _result: &mut InventoryExported,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        export_path(&args.path)?;
+        let capture = ctx.with_module_state::<ShaderState, _>(|state| {
+            let recipes = state.system.recipes();
+            capture_text(
+                state
+                    .system
+                    .known_cases()
+                    .cases()
+                    .map(|(recipe, values, uses)| {
+                        let name = recipes
+                            .iter()
+                            .find(|line| line.id == recipe)
+                            .map_or_else(|| id_text(recipe.raw()), |line| line.name.clone());
+                        (name, values.0, uses)
+                    }),
+            )
+        })?;
+        Ok(Prepared::Job(Box::new(capture)))
+    }
+
+    /// Fixed (format): the first line of a file of captured cases, which names its form.
+    pub(crate) const CAPTURE_FORMAT: &str = "t3dd.shader.capture v1";
+
+    /// The text of `cases`, sorted, so that one capture always writes the same bytes.
+    pub(crate) fn capture_text(cases: impl Iterator<Item = (String, u64, u64)>) -> Capture {
+        let mut lines: Vec<(String, u64, u64)> = cases.collect();
+        lines.sort();
+        let mut text = format!("{CAPTURE_FORMAT}\n");
+        for (recipe, values, uses) in &lines {
+            text.push_str(&format!("{recipe} {values} {uses}\n"));
+        }
+        Capture {
+            text,
+            cases: t3dd_base::saturated_u32(lines.len()),
+        }
+    }
+
+    /// What `shader.inventory.export` would write.
+    #[plan]
+    fn shader_inventory_export_plan(
+        args: &InventoryExportArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let path = export_path(&args.path)?;
+        Ok(Plan {
+            summary: format!(
+                "the unforeseen cases captured would be written to {}",
+                path.to_text()
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// What `shader.inventory.clear` forgot.
+    #[t3dd_command::command_result]
+    #[reflect(name = "shader.inventory_cleared", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct InventoryCleared {
+        /// The cases forgotten.
+        pub cases: u32,
+    }
+
+    /// Forgets the capture of the session; cannot be undone.
+    ///
+    /// The cases captured and the count of those not captured are forgotten; the inventory of the
+    /// packages is untouched.
+    #[command(name = "shader.inventory.clear", effect = destroy, scope = global, example(args = "{}"))]
+    fn shader_inventory_clear(
+        _args: &NoArgs,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> Result<InventoryCleared, CommandError> {
+        t3dd_command::with_resource_mut::<ShaderState, _>(ctx.world()?, |state| {
+            let cases = t3dd_base::saturated_u32(state.system.known_cases().distinct());
+            state.system.clear_capture();
+            InventoryCleared { cases }
+        })
+    }
+
+    /// What `shader.inventory.clear` would forget.
+    #[plan]
+    fn shader_inventory_clear_plan(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let cases =
+            ctx.with_module_state::<ShaderState, _>(|state| state.system.known_cases().distinct())?;
+        Ok(Plan {
+            summary: format!(
+                "the {cases} unforeseen cases captured this session would be forgotten; this cannot be undone"
+            ),
+            ..Plan::default()
+        })
+    }
+
     /// One unforeseen case in fallback.
     #[t3dd_command::command_result]
     #[reflect(name = "shader.fallback_entry", default)]
@@ -984,4 +1177,27 @@ mod set {
     /// Its words: their count.
     #[event_topic(name = "shader.pipeline_ready")]
     pub(crate) type PipelineReady;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set::{CAPTURE_FORMAT, capture_text};
+
+    /// `capture_text_is_sorted_and_named`: the capture written by `shader.inventory.export`
+    /// names its form first, then one case per line, sorted, so that one capture always gives the
+    /// same bytes. Fault seen failing: the order of the map of the cases written as it comes.
+    #[test]
+    fn capture_text_is_sorted_and_named() {
+        let cases = [
+            ("draw".to_owned(), 3_u64, 2_u64),
+            ("blur".to_owned(), 1, 9),
+            ("draw".to_owned(), 1, 1),
+        ];
+        let capture = capture_text(cases.into_iter());
+        assert_eq!(capture.cases, 3);
+        assert_eq!(
+            capture.text,
+            format!("{CAPTURE_FORMAT}\nblur 1 9\ndraw 1 1\ndraw 3 2\n")
+        );
+    }
 }

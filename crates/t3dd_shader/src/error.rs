@@ -42,6 +42,9 @@ pub mod codes {
         /// A scope of preparation whose way is not written yet (`scene`, `recipe`,
         /// `reconfigure`). What to do: prepare the whole inventory (`build`).
         pub SCOPE_BLOCKED = "shader.scope_blocked";
+        /// A file the command would write exists, and `replace` is false: nothing is overwritten
+        /// in silence. What to do: name another path, or pass `"replace": true`.
+        pub FILE_EXISTS = "shader.file_exists";
     }
 
     /// The rank of `code` among the codes of the module, then those of the format, plus one: the

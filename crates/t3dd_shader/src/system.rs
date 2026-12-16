@@ -444,6 +444,11 @@ impl ShaderSystem {
         &self.known
     }
 
+    /// Forgets the capture of the session (`shader.inventory.clear`).
+    pub fn clear_capture(&mut self) {
+        self.known.clear();
+    }
+
     /// Loads a prepared package: its seal verified by the layer (one signature, once per
     /// package), its recipes declared under their handles. Creates no pipeline: the gate does
     /// (`prepare_inventory`). At the point of service.
