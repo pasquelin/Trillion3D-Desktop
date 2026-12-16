@@ -59,6 +59,8 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The tickets the fake poster of the compilations of the tests gives (`test_support::ticket`).
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 # The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
 allocation-counter = { workspace = true }
 

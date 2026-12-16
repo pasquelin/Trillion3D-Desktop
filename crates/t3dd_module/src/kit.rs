@@ -1,11 +1,11 @@
 //! What the lock-free protocols of the crate are written over — the shelf of the works of the
 //! background (`background.rs`) and the queue of the switches (`host/switch_queue.rs`): a flag, a
-//! word and a bounded queue, the engine's in the engine, the model checker's (`loom`) in their
+//! word, a gate and a bounded queue, the engine's in the engine, the model checker's (`loom`) in their
 //! models, which call the engine's own code rather than copying it. One interface for both
 //! protocols, implemented once for the engine, and once for the model checker's atomics.
 
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use t3dd_collections::BoundedQueue;
 
@@ -37,6 +37,23 @@ pub(crate) trait Word: Send + Sync {
         success: Ordering,
         failure: Ordering,
     ) -> Result<u64, u64>;
+}
+
+/// An atomic gate of 8 bits: the gate of a case of the shelf, open, passed by the first step, or
+/// closed by a cancel at rest.
+pub(crate) trait Gate: Send + Sync {
+    /// A gate holding `value`.
+    fn new(value: u8) -> Self;
+    /// Stores it.
+    fn store(&self, value: u8, order: Ordering);
+    /// Exchanges `current` for `new`: the value seen.
+    fn compare_exchange(
+        &self,
+        current: u8,
+        new: u8,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u8, u8>;
 }
 
 /// A bounded queue.
@@ -101,6 +118,29 @@ impl Word for AtomicU64 {
     }
 }
 
+impl Gate for AtomicU8 {
+    #[inline]
+    fn new(value: u8) -> Self {
+        Self::new(value)
+    }
+
+    #[inline]
+    fn store(&self, value: u8, order: Ordering) {
+        Self::store(self, value, order);
+    }
+
+    #[inline]
+    fn compare_exchange(
+        &self,
+        current: u8,
+        new: u8,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u8, u8> {
+        Self::compare_exchange(self, current, new, success, failure)
+    }
+}
+
 impl<T: Send> Queue<T> for BoundedQueue<T> {
     fn with_capacity(capacity: NonZeroUsize) -> Self {
         Self::new(capacity)
@@ -125,9 +165,9 @@ impl<T: Send> Queue<T> for BoundedQueue<T> {
 /// The same interface over the atomics of the model checker, for the models of both protocols.
 #[cfg(test)]
 mod explored {
-    use loom::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-    use super::{Flag, Word};
+    use super::{Flag, Gate, Word};
 
     impl Flag for AtomicBool {
         fn new(value: bool) -> Self {
@@ -167,6 +207,26 @@ mod explored {
             success: Ordering,
             failure: Ordering,
         ) -> Result<u64, u64> {
+            Self::compare_exchange(self, current, new, success, failure)
+        }
+    }
+
+    impl Gate for AtomicU8 {
+        fn new(value: u8) -> Self {
+            Self::new(value)
+        }
+
+        fn store(&self, value: u8, order: Ordering) {
+            Self::store(self, value, order);
+        }
+
+        fn compare_exchange(
+            &self,
+            current: u8,
+            new: u8,
+            success: Ordering,
+            failure: Ordering,
+        ) -> Result<u8, u8> {
             Self::compare_exchange(self, current, new, success, failure)
         }
     }

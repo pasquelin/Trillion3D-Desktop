@@ -13,13 +13,17 @@
 //! both nor neither); the close of the host against an end pushed (B6: no end stays on the board);
 //! the drain of the end of a life against an end pushed (B7: every end is dropped once, its case
 //! given back, at the drain or at the first pass of the next life); a list that holds a case
-//! against the end of a life (B8: the work of the case is cancelled all the same). B1 calls the
-//! look of `BoardEntry::publish` itself (`look_at_ends_on`).
+//! against the end of a life (B8: the work of the case is cancelled all the same); a cancel at
+//! rest against the first step of the work (B9, `docs/design/core.md` amendment 100 point 5: one
+//! of the two wins the gate of the case, never both); a cancel at rest against a job that falls
+//! without its end, during its post or out of it (B10, amendment 100 point 1: a cancel at rest that
+//! answers true always ends `Cancelled` with the work). B1 calls the look of `BoardEntry::publish`
+//! itself (`look_at_ends_on`).
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
-use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use loom::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use loom::sync::{Arc, Mutex};
 use loom::thread;
 use t3dd_base::Nanos;
@@ -30,7 +34,7 @@ use crate::kit::{self, Queue as _};
 
 use super::{
     BackgroundContext, BackgroundEnd, BackgroundStep, BackgroundTicket, BackgroundWork, Ended,
-    KitLock, ModuleLook, Shelf, ShelfKit, TakenEnd, look_at_ends_on,
+    Fall, GATE_OPEN, GATE_PASSED, KitLock, ModuleLook, Shelf, ShelfKit, TakenEnd, look_at_ends_on,
 };
 
 /// The atomics, locks and queues of the model checker.
@@ -91,6 +95,7 @@ impl<T: Send> kit::Queue<T> for LockedQueue<T> {
 impl ShelfKit for Explored {
     type Flag = AtomicBool;
     type Word = AtomicU64;
+    type Gate = AtomicU8;
     type Lock<T: Send> = Mutex<T>;
     type Queue<T: Send> = LockedQueue<T>;
     type Job = u32;
@@ -119,6 +124,12 @@ enum Fault {
     CloseNotRead,
     /// BF7: the walk of the end of a life passes a case a list holds, never tried again.
     HeldCasePassed,
+    /// BF8: the first step reads the gate of its case, then writes it passed, instead of one
+    /// compare-and-exchange.
+    GateReadNotExchanged,
+    /// BF9: a job that falls reads the flag of its case before it passes the gate, then passes
+    /// it at its push, its answer left out.
+    FallBeforeGate,
 }
 
 /// The module of a game: its state on, its living life, its flag of ends.
@@ -228,6 +239,15 @@ fn post(
         .map(|()| ticket)
 }
 
+/// What the thread `handle` gave back once it ended; its panic carried on in the game, never
+/// taken for an answer.
+fn joined<T>(handle: thread::JoinHandle<T>) -> T {
+    match handle.join() {
+        Ok(value) => value,
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+}
+
 /// The checker, at its default bound of switches or the one `LOOM_MAX_PREEMPTIONS` asks.
 fn checker() -> loom::model::Builder {
     let mut model = loom::model::Builder::new();
@@ -285,7 +305,7 @@ fn a_cancel_crosses_the_done(fault: Fault) {
         // its end.
         let flagged = shelf.case_of(ticket.case).cancelled.load(Ordering::Acquire);
         shelf.push_end(end_of(ticket, flagged), &*module);
-        let told = canceller.join().unwrap_or(false);
+        let told = joined(canceller);
         let end = if fault == Fault::CancelNotRead {
             // Reconstruction: the end as the work pushed it, its case given back without a
             // look at its flag.
@@ -328,7 +348,7 @@ fn the_end_of_a_life_crosses_a_post(fault: Fault) {
         };
         // The post reads the life first: a life ended already posts nothing.
         let posted = module.lives() && post(&shelf, &module, fault, &cancelled).is_some();
-        let left = ender.join().unwrap_or(false);
+        let left = joined(ender);
         if left {
             // The next pass.
             shelf.end_lives(0, |job| cancelled.store(job, Ordering::SeqCst), drop);
@@ -567,6 +587,125 @@ fn a_list_crosses_the_end_of_a_life(fault: Fault) {
     });
 }
 
+/// B9: a cancel at rest crosses the first step of the work: the cancel answers true only when
+/// the work is never stepped — one of the two wins the gate, never both.
+fn a_cancel_at_rest_crosses_the_first_step(fault: Fault) {
+    checker().check(move || {
+        let module = Arc::new(Module::new(true));
+        let shelf = Arc::new(shelf(1));
+        let cancelled_job = AtomicU32::new(0);
+        let Some(ticket) = post(&shelf, &module, Fault::None, &cancelled_job) else {
+            panic!("the post of the game is taken");
+        };
+        let canceller = {
+            let shelf = Arc::clone(&shelf);
+            thread::spawn(move || shelf.cancel_idle(ticket, 1).is_some())
+        };
+        let stepped = if fault == Fault::GateReadNotExchanged {
+            // Reconstruction: the gate read, then written.
+            let gate = &shelf.case_of(ticket.case).gate;
+            let open = gate.load(Ordering::Acquire) == GATE_OPEN;
+            if open {
+                gate.store(GATE_PASSED, Ordering::Release);
+            }
+            open
+        } else {
+            shelf.pass_gate(ticket)
+        };
+        let told = joined(canceller);
+        assert!(
+            told != stepped,
+            "a cancel at rest and a first step never both win the gate"
+        );
+    });
+}
+
+/// B10: a job falls without its end — during its post on another thread when `in_post`, after it
+/// otherwise —, as `BackgroundJob::drop` does, while a cancel at rest comes once the post is over:
+/// when the cancel answers true, node S3 hands `Cancelled` with the work.
+fn a_cancel_at_rest_crosses_a_fall(in_post: bool, fault: Fault) {
+    checker().check(move || {
+        let module = Arc::new(Module::new(true));
+        let shelf = Arc::new(shelf(1));
+        let Some(ticket) = shelf.reserve() else {
+            panic!("a shelf of one case gives a ticket");
+        };
+        let falls = {
+            let (shelf, module) = (Arc::clone(&shelf), Arc::clone(&module));
+            move || {
+                let fall = if fault == Fault::FallBeforeGate {
+                    // Reconstruction: the post asked and the flag read, the gate not passed.
+                    if shelf.fell_in_post(ticket) {
+                        Fall::InPost
+                    } else {
+                        let cancelled =
+                            shelf.case_of(ticket.case).cancelled.load(Ordering::Acquire);
+                        Fall::Out { cancelled }
+                    }
+                } else {
+                    shelf.fall(ticket, false)
+                };
+                let Fall::Out { cancelled } = fall else {
+                    return;
+                };
+                if fault == Fault::FallBeforeGate {
+                    let _ = shelf.pass_gate(ticket);
+                }
+                let work: Box<dyn BackgroundWork> = Box::new(Piece);
+                let end = Ended {
+                    case: ticket.case,
+                    sequence: ticket.sequence,
+                    instance: 1,
+                    end: Some(if cancelled {
+                        BackgroundEnd::Cancelled(work)
+                    } else {
+                        BackgroundEnd::Interrupted
+                    }),
+                };
+                shelf.push_end(end, &*module);
+            }
+        };
+        let mut fall = None;
+        let mut falls = Some(falls);
+        let posted = shelf.post(
+            ticket,
+            (1, "piece", TRAITS, Nanos(0)),
+            || {
+                if in_post {
+                    fall = falls.take().map(thread::spawn);
+                }
+                thread::yield_now();
+                Ok::<u32, ()>(JOB)
+            },
+            (|| module.lives(), drop),
+            &*module,
+            (|| false, drop),
+        );
+        assert!(posted.is_ok(), "the post of the game is taken");
+        let canceller = {
+            let shelf = Arc::clone(&shelf);
+            thread::spawn(move || shelf.cancel_idle(ticket, 1).is_some())
+        };
+        if let Some(falls) = falls.take() {
+            falls();
+        }
+        if let Some(fall) = fall {
+            joined(fall);
+        }
+        let told = joined(canceller);
+        let end = match shelf.take_end(1) {
+            TakenEnd::Handed(done) => Some(done.end),
+            TakenEnd::Empty | TakenEnd::Retry | TakenEnd::Dropped(_) => None,
+        };
+        if told {
+            assert!(
+                matches!(end, Some(BackgroundEnd::Cancelled(_))),
+                "a cancel at rest that answers true ends Cancelled with the work"
+            );
+        }
+    });
+}
+
 #[test]
 fn b1_an_end_crosses_the_state_on() {
     an_end_crosses_the_state_on(Fault::None);
@@ -606,6 +745,35 @@ fn b7_the_drain_crosses_an_end_pushed() {
 #[test]
 fn b8_a_list_crosses_the_end_of_a_life() {
     a_list_crosses_the_end_of_a_life(Fault::None);
+}
+
+#[test]
+fn b9_a_cancel_at_rest_crosses_the_first_step() {
+    a_cancel_at_rest_crosses_the_first_step(Fault::None);
+}
+
+#[test]
+fn b10_a_cancel_at_rest_crosses_a_fall() {
+    a_cancel_at_rest_crosses_a_fall(true, Fault::None);
+    a_cancel_at_rest_crosses_a_fall(false, Fault::None);
+}
+
+#[test]
+#[should_panic(expected = "a cancel at rest that answers true ends Cancelled with the work")]
+fn a_fall_in_its_post_before_its_gate_is_found() {
+    a_cancel_at_rest_crosses_a_fall(true, Fault::FallBeforeGate);
+}
+
+#[test]
+#[should_panic(expected = "a cancel at rest that answers true ends Cancelled with the work")]
+fn a_fall_out_of_its_post_before_its_gate_is_found() {
+    a_cancel_at_rest_crosses_a_fall(false, Fault::FallBeforeGate);
+}
+
+#[test]
+#[should_panic(expected = "a cancel at rest and a first step never both win the gate")]
+fn a_gate_read_instead_of_exchanged_is_found() {
+    a_cancel_at_rest_crosses_the_first_step(Fault::GateReadNotExchanged);
 }
 
 #[test]

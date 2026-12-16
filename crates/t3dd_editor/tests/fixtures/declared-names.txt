@@ -927,6 +927,7 @@ setting reflect.descriptions
 setting reflect.pattern.program_capacity
 setting render_graph.alias.mode
 setting render_graph.arena.scope
+setting render_graph.compile.retry_after_ms
 setting render_graph.contribution_queue
 setting render_graph.cuts.mode
 setting render_graph.extent.headroom_permille
