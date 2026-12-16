@@ -20,8 +20,8 @@ mod set {
     use crate::commands::reach::{read_cells, type_of, write_world};
     use crate::commands::{observe, write};
     use crate::registry::error::codes::{
-        BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING, PARENT_REFUSED,
-        QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
+        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING,
+        PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
     };
     use crate::spatial::HierarchyStatus;
 
@@ -483,16 +483,15 @@ mod set {
     ///
     /// What a reload of the code of the game does to the world: each type keeps its rows,
     /// its chunks, its marks and its version under its new key; nothing is copied, no entity
-    /// moves. In a running host, the reload is left to its service, which gives the new keys
-    /// out of the frame (`scheduled`; `world.status` and the event `world.types_reloaded` say
-    /// its outcome). Refused while the world is one side of a running pair
-    /// (`world.pair_running`), a step is open, a share of its storage lives or a deferred
-    /// change waits (`ecs.rekey_refused`, `ecs.step_open`), and for a type whose shape changed:
-    /// the world is then as it was.
+    /// moves. Refused while a graph is bound to the world, in a running host
+    /// (`ecs.binding_open`), until its service gives the new keys out of the frame; refused
+    /// too while the world is one side of a running pair (`world.pair_running`), a step is
+    /// open, a share of its storage lives or a deferred change waits (`ecs.rekey_refused`,
+    /// `ecs.step_open`), and for a type whose shape changed: the world is then as it was.
     #[command(
         name = "world.types.reload",
         effect = control,
-        errors(REKEY_REFUSED, PAIR_RUNNING, STEP_OPEN, BUSY),
+        errors(REKEY_REFUSED, PAIR_RUNNING, STEP_OPEN, BINDING_OPEN, BUSY),
         example(args = "{}"),
     )]
     fn world_types_reload(
@@ -500,8 +499,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TypesReloadResult, CommandError> {
         let freeze = write::declared_freeze(ctx.registry())?;
-        let invocation = ctx.site().invocation().number();
-        write::types_reload(write_world(ctx.world()?)?, &freeze, invocation)
+        write::types_reload(write_world(ctx.world()?)?, &freeze)
     }
 
     /// What `world.types.reload` would give new keys to: nothing to change, the refusal of a

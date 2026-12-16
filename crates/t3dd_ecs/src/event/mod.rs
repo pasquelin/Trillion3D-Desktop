@@ -173,6 +173,12 @@ impl FrozenEvents {
         self.table.ranks().map(EventKey)
     }
 
+    /// The stable name of the type of event of `key` when `new` forgets it
+    /// (`FrozenTable::forgotten_in`).
+    pub(crate) fn forgotten_in(&self, key: EventKey, new: &Self) -> Option<&'static str> {
+        self.table.forgotten_in(usize::from(key.0), &new.table)
+    }
+
     /// The key in `new` of each type of event of `self`, by key, and the key in `self` of each
     /// of `new` (`FrozenTypes::key_map_to`).
     pub(crate) fn key_table_to(&self, new: &Self) -> Result<KeyTable<EventKey>, EcsError> {
@@ -835,6 +841,22 @@ impl EventCells {
     /// The events lost by every reader of every type.
     pub(crate) fn lost(&self) -> u64 {
         self.sum_over_rings(|ring| ring.lost())
+    }
+
+    /// The first type of event of `old` whose ring still holds an event and that `new`
+    /// forgets, by its stable name: what the dry run of a reload reads in shared mode, nothing
+    /// allocated; what `rekeyed` refuses (`TypeGone`). A ring borrowed elsewhere counts as
+    /// holding.
+    pub(crate) fn held_gone(&self, old: &FrozenEvents, new: &FrozenEvents) -> Option<&'static str> {
+        old.keys().find_map(|key| {
+            let name = old.forgotten_in(key, new)?;
+            let mut held = 0_usize;
+            match self.ring(key) {
+                Ok(ring) => ring.lengths(&mut |length| held = held.saturating_add(length)),
+                Err(_) => held = 1,
+            }
+            (held > 0).then_some(name)
+        })
     }
 
     /// The rings of the types of events of `new` the world does not have, each of `steps`

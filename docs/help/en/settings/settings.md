@@ -217,10 +217,13 @@ filled in with the key. A default that follows a rule reads a family by its pref
 - `--settings-file path.toml` or `path.json` reads a file into the session.
 - `--fact name=value` replaces a fact of the machine, to try another kind of machine;
   `name=null` takes it away. The levels of the cores, `cpu.levels`, are written as an array of
-  objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`:
+  objects, each with `name`, `available`, `max`, `l1d_bytes`, `l2_bytes` and `cores_per_l2`,
+  and optionally `frame_workers`, the workers of the frame loop on that level (0 when left out,
+  at most `max`):
   `--fact 'cpu.levels=[{"name": "big", "available": 4, "max": 4, "l1d_bytes": 65536,
-  "l2_bytes": 4194304, "cores_per_l2": 4}]'`. `setting.fact.list` gives each fact in the form
-  `--fact` reads: given back to `--fact`, it gives the same fact.
+  "l2_bytes": 4194304, "cores_per_l2": 4, "frame_workers": 3}]'`. `setting.fact.list` gives
+  each fact in the form `--fact` reads, `frame_workers` included: given back to `--fact`, it
+  gives the same fact.
 
 ## User profiles
 

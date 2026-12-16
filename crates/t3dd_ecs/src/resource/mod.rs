@@ -286,6 +286,12 @@ impl FrozenResources {
         self.table.rank_of(id).map(ResourceKey)
     }
 
+    /// The stable name of the resource of `key` when `new` forgets it
+    /// (`FrozenTable::forgotten_in`).
+    pub(crate) fn forgotten_in(&self, key: ResourceKey, new: &Self) -> Option<&'static str> {
+        self.table.forgotten_in(key.index(), &new.table)
+    }
+
     /// The key in `new` of each resource of `self`, by key, and the key in `self` of each of
     /// `new` (`FrozenTypes::key_map_to`).
     pub(crate) fn key_table_to(&self, new: &Self) -> Result<KeyTable<ResourceKey>, EcsError> {
@@ -350,6 +356,26 @@ impl ResourceCells {
     pub(crate) fn version(&self, key: ResourceKey) -> u64 {
         self.slot(key)
             .map_or(0, |slot| slot.version.load(Ordering::Acquire))
+    }
+
+    /// The first resource of `old` the world holds that `new` forgets, by its stable name:
+    /// what the dry run of a reload reads in shared mode, nothing allocated; what `rekeyed`
+    /// refuses (`TypeGone`). A cell borrowed elsewhere counts as held.
+    pub(crate) fn held_gone(
+        &self,
+        old: &FrozenResources,
+        new: &FrozenResources,
+    ) -> Option<&'static str> {
+        old.keys().find_map(|key| {
+            let name = old.forgotten_in(key, new)?;
+            self.slot(key)
+                .is_ok_and(|slot| {
+                    slot.value
+                        .try_borrow()
+                        .map_or(true, |value| value.is_some())
+                })
+                .then_some(name)
+        })
     }
 
     /// The cells of the resources of `new`, empty, made beside the world for its types given

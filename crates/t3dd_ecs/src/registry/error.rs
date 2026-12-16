@@ -252,6 +252,8 @@ pub enum RekeyRefusal {
     /// The world changed since the new keys were prepared (`World::prepare_rekey`): its version
     /// moved or an archetype was made, and the tables prepared no longer match it.
     ChangedSincePrepared,
+    /// The new keys were prepared for another world: their tables are of that world.
+    PreparedForAnotherWorld,
 }
 
 impl RekeyRefusal {
@@ -267,6 +269,7 @@ impl RekeyRefusal {
             Self::DeclarationChanged => "is declared otherwise in the new types",
             Self::TypeGone => "is absent from the new types and the world still holds it",
             Self::ChangedSincePrepared => "the world changed since the new keys were prepared",
+            Self::PreparedForAnotherWorld => "the new keys were prepared for another world",
         }
     }
 
@@ -290,6 +293,9 @@ impl RekeyRefusal {
             }
             Self::ChangedSincePrepared => {
                 "prepare the new keys again (`World::prepare_rekey`) at the boundary that applies them"
+            }
+            Self::PreparedForAnotherWorld => {
+                "prepare the new keys on the world that applies them (`World::prepare_rekey`)"
             }
         }
     }
@@ -912,7 +918,9 @@ impl fmt::Display for EcsError {
                 match (reason, ty) {
                     (RekeyRefusal::SharesAlive { shares }, _) => write!(f, "{shares} {cause}")?,
                     (
-                        RekeyRefusal::DeferredPending | RekeyRefusal::ChangedSincePrepared,
+                        RekeyRefusal::DeferredPending
+                        | RekeyRefusal::ChangedSincePrepared
+                        | RekeyRefusal::PreparedForAnotherWorld,
                         _,
                     )
                     | (_, None) => f.write_str(cause)?,
@@ -1201,6 +1209,7 @@ mod tests {
             (RekeyRefusal::DeclarationChanged, "`a.b`"),
             (RekeyRefusal::TypeGone, "`a.b`"),
             (RekeyRefusal::ChangedSincePrepared, "prepare_rekey"),
+            (RekeyRefusal::PreparedForAnotherWorld, "another world"),
         ] {
             let error = EcsError::RekeyRefused {
                 ty: Some("a.b"),

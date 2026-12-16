@@ -22,6 +22,8 @@ use crate::registry::error::{EcsError, RekeyRefusal};
 pub(crate) fn read_cells(world: Option<&dyn WorldRead>) -> Result<&WorldCells, CommandError> {
     let any = world.ok_or_else(no_world)?.as_any();
     if let Some(world) = any.downcast_ref::<World>() {
+        // The bytes of the lists of the applications, counted again if a plan ended since.
+        world.note_apply_held_if_stale();
         return Ok(&world.cells);
     }
     any.downcast_ref::<StorageShare>()

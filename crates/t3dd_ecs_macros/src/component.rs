@@ -9,7 +9,9 @@ use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, Path};
 use t3dd_macro_support::quoted_word;
 
-use crate::names::{both, engine_check, flag, flag_at, refuse_generics, refuse_twice, text_of};
+use crate::names::{
+    both, engine_check, flag, flag_at, is_segment, refuse_generics, refuse_twice, text_of,
+};
 use crate::same_bits;
 
 /// Fixed (format): the name of the attribute the derivation reads, which an author writes.
@@ -122,7 +124,11 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
             flag_at(&mut ordered, &inner)?;
         } else if inner.path.is_ident("setting_key") {
             refuse_twice(setting_key.is_some(), &inner)?;
-            setting_key = Some(text_of(&inner)?);
+            let key = text_of(&inner)?;
+            if !is_segment(&key.value()) {
+                return Err(syn::Error::new(key.span(), SETTING_KEY_RULE));
+            }
+            setting_key = Some(key);
         } else {
             return Err(inner.error(
                 "a link takes `targets`, `on_target_destroyed`, `ordered` and `setting_key`",
@@ -372,6 +378,23 @@ fn shape_checks(attrs: &Attrs, ty: &syn::Ident) -> TokenStream {
         .collect()
 }
 
+/// The rule of the key a link gives its setting (`setting_key`), said where it breaks.
+const SETTING_KEY_RULE: &str = "the key of a link in `ecs.relation.on_target_destroyed.*` is a \
+     name key (`base.name_key_invalid`): one segment `[a-z][a-z0-9_]*`, without a dot, of \
+     `NAME_KEY_MAX_BYTES` bytes at most (`ties`, never `bond.ties`)";
+
+/// The check of the key a link gives its setting, in a constant, with the engine's grammar: its
+/// length as its segment.
+fn setting_key_check(relation: &RelationAttrs) -> Option<TokenStream> {
+    relation.setting_key.as_ref().map(|key| {
+        engine_check(
+            key.span(),
+            &quote!(::t3dd_ecs::__support::is_name_key(#key)),
+            SETTING_KEY_RULE,
+        )
+    })
+}
+
 /// The constructor of the declaration of a link of `relation`, for the type `ty`.
 fn relation_decl(relation: &RelationAttrs, ty: &syn::Ident) -> TokenStream {
     let targets = match relation.targets {
@@ -470,6 +493,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         .companion
         .as_ref()
         .map(|(path, span)| quote_spanned!(*span=> .with_companion::<#path>()));
+    let setting_key_check = attrs
+        .relation
+        .as_ref()
+        .and_then(|(relation, _)| setting_key_check(relation));
     let relation = attrs
         .relation
         .as_ref()
@@ -484,6 +511,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             #authored_bound
             #predicted_checks
             #shape_checks
+            #setting_key_check
             use ::t3dd_ecs::__support::MovedDecl as _;
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start

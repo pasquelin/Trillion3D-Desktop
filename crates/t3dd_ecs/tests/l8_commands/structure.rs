@@ -7,8 +7,8 @@ use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::commands::{
     COMPONENT_CHANGED, ChangeListResult, ENTITY_CREATED, ENTITY_DESTROYED, EventListResult,
-    IDENTITY_REFUSED, TYPES_RELOADED, TypesReloadResult, WorldChangeListCommand,
-    WorldEventListCommand, WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
+    IDENTITY_REFUSED, TYPES_RELOADED, WorldChangeListCommand, WorldEventListCommand,
+    WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
 };
 use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{
@@ -27,6 +27,15 @@ struct Mark(u32);
 
 /// The module of the type a reload adds.
 static EXTRA: t3dd_ecs::ComponentSet = component_set!(added: Mark);
+
+/// A type of link a reload forgets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "tied.tie")]
+#[component(relation(targets = "one", on_target_destroyed = "remove"))]
+struct Tie;
+
+/// The module of the type of link a reload forgets.
+static TIED: t3dd_ecs::ComponentSet = component_set!(tied: Tie);
 
 /// The words of the events of `topic` the registry sorted since the last read.
 struct Listener {
@@ -511,19 +520,127 @@ fn apply_refuses_a_world_changed_since_its_preparation() -> Outcome {
     Ok(())
 }
 
+/// The dry run of a reload on a share says what the reload refuses, the type named: an event
+/// kept in a queue of a type the new code forgets. Fault caught: a dry run that says « types
+/// kept » where the reload refuses.
 #[test]
-fn types_reload_with_a_binding_is_scheduled() -> Outcome {
+fn types_reload_dry_run_names_an_event_left() -> Outcome {
+    let mut bench = Bench::holding(with_pings(), declared())?;
+    let key = bench
+        .world
+        .types()
+        .events()
+        .key_of::<Ping>()
+        .ok_or(EcsError::UnknownType)?;
+    bench.world.add_event(key, &Ping(1))?;
+    let plan = bench.plan_on_share(WorldTypesReloadCommand::NAME, "{}")?;
+    assert!(
+        plan.summary
+            .contains("the type `told.ping` is absent from the new types"),
+        "{}",
+        plan.summary
+    );
+    Ok(())
+}
+
+/// New keys prepared on one world are refused by another, which they were not made for.
+#[test]
+fn apply_refuses_new_keys_prepared_for_another_world() -> Outcome {
+    let mut reloaded = declared();
+    reloaded.declare(&EXTRA);
+    let frozen = reloaded.freeze()?;
+    let first = Bench::new()?;
+    let mut second = Bench::new()?;
+    let stamp = second.world.types().stamp();
+    let prepared = first.world.prepare_rekey(&frozen)?;
+    assert_eq!(
+        second.world.apply_rekey(prepared),
+        Err(EcsError::RekeyRefused {
+            ty: None,
+            reason: RekeyRefusal::PreparedForAnotherWorld
+        })
+    );
+    assert_eq!(second.world.types().stamp(), stamp, "the world as it was");
+    Ok(())
+}
+
+/// What the boundary writes between the two phases, the version and the archetypes kept, is
+/// judged again: a link of a type the new keys forget refuses them (`TypeGone`, the type
+/// named), and the size of a chunk taken since stays the world's. Faults caught: the link lost
+/// with its type; the size of the preparation put back.
+#[test]
+fn apply_judges_again_what_the_boundary_wrote() -> Outcome {
+    let mut held = declared();
+    held.declare(&TIED);
+    let frozen = declared().freeze()?;
+    let mut bench = Bench::holding(held, declared())?;
+    let target = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+    let source = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    let stamp = bench.world.types().stamp();
+    let prepared = bench.world.prepare_rekey(&frozen)?;
+    bench
+        .world
+        .relate_now(type_key::<Tie>(&bench.world)?, source, target, &Tie)?;
+    assert_eq!(
+        bench.world.apply_rekey(prepared),
+        Err(EcsError::RekeyRefused {
+            ty: Some("tied.tie"),
+            reason: RekeyRefusal::TypeGone
+        })
+    );
+    assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
+    // Without the link, the size of a chunk given between the two phases is kept.
+    let mut bench = Bench::new()?;
+    let mut reloaded = declared();
+    reloaded.declare(&EXTRA);
+    let prepared = bench.world.prepare_rekey(&reloaded.freeze()?)?;
+    let before = bench.world.status()?.chunk_target_bytes;
+    let mut rules = t3dd_ecs::test_support::test_rules();
+    rules.chunk_target_bytes = Some(CHUNK_GIVEN);
+    bench.world.apply_rules(&rules)?;
+    let target = bench.world.status()?.chunk_target_bytes;
+    assert_ne!(target, before, "the rules gave another size");
+    bench.world.apply_rekey(prepared)?;
+    assert_eq!(bench.world.status()?.chunk_target_bytes, target);
+    Ok(())
+}
+
+/// The number of the call that asked a reload of a service, in the tests.
+const INVOCATION_ASKED: u64 = 7;
+
+/// A size of chunk given between the two phases of a reload, the smallest the rules admit.
+const CHUNK_GIVEN: u32 = 4096;
+
+/// A reload asked while a graph is bound (a running host) is refused (`ecs.binding_open`), by the
+/// call and by its dry run, until a service of the host gives the new keys (docs/design/ecs.md
+/// amendment 79 point 4); that service, asked by the world (`World::ask_rekey`), gives them in
+/// two phases and keeps their outcome.
+#[test]
+fn types_reload_with_a_binding_waits_for_its_service() -> Outcome {
     let mut reloaded = declared();
     reloaded.declare(&EXTRA);
     let mut bench = Bench::publishing(reloaded)?;
     let stamp = bench.world.types().stamp();
     let binding = bench.world.storage_binding()?;
-    let result: TypesReloadResult = bench.call(WorldTypesReloadCommand::NAME, "{}")?;
-    assert!(result.scheduled && !result.rekeyed);
-    assert_eq!(bench.world.types().stamp(), stamp, "the keys wait");
-    assert!(bench.world.types_waiting());
+    assert_eq!(
+        bench.refusal(WorldTypesReloadCommand::NAME, "{}")?,
+        "ecs.binding_open"
+    );
+    assert_eq!(bench.world.types().stamp(), stamp, "the keys kept");
+    assert!(!bench.world.types_waiting(), "nothing asked of a service");
+    let plan = bench.plan_on_share(WorldTypesReloadCommand::NAME, "{}")?;
+    assert!(
+        plan.summary.contains("ecs.binding_open"),
+        "{}",
+        plan.summary
+    );
+    // The service: asked, the binding let go, the two phases, the outcome kept.
+    bench.world.ask_rekey(INVOCATION_ASKED)?;
     assert!(bench.world.status()?.types_waiting);
-    // The service: the binding let go, the two phases, the outcome kept.
     drop(binding);
     let frozen = {
         let mut types = declared();
@@ -534,7 +651,10 @@ fn types_reload_with_a_binding_is_scheduled() -> Outcome {
     let report = bench.world.apply_rekey(prepared);
     assert!(report.is_ok());
     let outcome = bench.world.types_reloaded(report)?;
-    assert_ne!(outcome.invocation, 0, "the call that asked it");
+    assert_eq!(
+        outcome.invocation, INVOCATION_ASKED,
+        "the call that asked it"
+    );
     let status = bench.world.status()?;
     assert!(!status.types_waiting);
     assert_eq!(status.last_types_reload, Some(outcome));
@@ -559,24 +679,15 @@ fn types_reload_in_a_running_pair_is_refused() -> Outcome {
 }
 
 #[test]
-fn types_reload_dry_run_reads_a_share_and_allocates_nothing() -> Outcome {
+fn types_reload_dry_run_reads_a_share() -> Outcome {
     let mut reloaded = declared();
     reloaded.declare(&EXTRA);
-    let frozen = reloaded.freeze()?;
     let mut bench = Bench::publishing(reloaded)?;
     bench
         .world
         .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
-    // The comparison of the declarations, type by type: nothing allocated.
-    let types = bench.world.types();
-    let mut said = None;
-    let allocations = allocation_counter::measure(|| {
-        said = Some(types.rekey_refusal(&frozen));
-    })
-    .count_total;
-    assert_eq!(allocations, 0);
-    assert_eq!(said, Some(None), "no type refused");
-    // The dry run of the command, read at node 2 on a share of the storage.
+    // The comparison of the declarations allocates nothing (its test in the crate); the dry
+    // run of the command, read at node 2 on a share of the storage.
     let stamp = bench.world.types().stamp();
     let plan = bench.plan_on_share(WorldTypesReloadCommand::NAME, "{}")?;
     assert!(plan.summary.contains("types kept"), "{}", plan.summary);

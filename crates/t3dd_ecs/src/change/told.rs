@@ -12,10 +12,12 @@
 //!
 //! A boundary may write again at the version it said already (a track paused, whose commands
 //! are applied at the version of its last step; the end of a lot of service): the write is
-//! noted where every write passes (`Stores::note_written`), the next telling says it, and its
-//! window opens one version earlier so that the lists find it; the records of the log are
-//! counted from the exact position said last, never twice (docs/design/ecs.md amendment 79
-//! point 2).
+//! noted where every write passes (`Stores::note_written`), type by type, the next telling says
+//! it, and its window opens one version earlier so that the lists find it; a type is said again
+//! only when it was written again; the records of the log are counted from the exact position
+//! said last, never twice, a log borrowed at a telling keeping that position. The first telling
+//! says what the version 0 holds too: the records from the making of the world, the types
+//! written at the version 0 (docs/design/ecs.md amendment 79 point 2).
 
 use core::sync::atomic::Ordering;
 
@@ -210,22 +212,23 @@ impl World {
                 rank: 0,
             });
             self.tell_log(&read, (from, at), version, &mut emit);
-            self.tell_reparented(read[RANK_REPARENTED], from, version, &mut emit);
-            self.tell_components(read[RANK_COMPONENT_CHANGED], from, version, &mut emit);
+            self.tell_reparented(read[RANK_REPARENTED], (from, said), version, &mut emit);
+            self.tell_components(
+                read[RANK_COMPONENT_CHANGED],
+                (from, said),
+                version,
+                &mut emit,
+            );
         }
         self.tell_refusals(read[RANK_IDENTITY_REFUSED], from, version, &mut emit);
         self.tell_reload(read[RANK_TYPES_RELOADED], &mut emit);
         self.told.version = Some(version);
         self.told.news = news;
-        // A log read elsewhere, which the boundary never meets: its records of this version
-        // are said again rather than lost.
-        self.told.position = Some(self.cells.log.try_borrow().map_or(
-            LogPosition {
-                version: WorldVersion(version),
-                rank: 0,
-            },
-            |log| log.end_at(version),
-        ));
+        // A log read elsewhere, which the boundary never meets: the position said before is
+        // kept, its records said at the next telling rather than lost.
+        if let Ok(log) = self.cells.log.try_borrow() {
+            self.told.position = Some(log.end_at(version));
+        }
         self.cells.stores.mark_told(version);
         emitted
     }
@@ -274,11 +277,12 @@ impl World {
     }
 
     /// `entity.reparented`: the rows whose link to their parent changed in the window, found
-    /// by their marks; nothing read when the version of `spatial.parent` did not pass `from`.
+    /// by their marks; nothing read when the version of `spatial.parent` did not pass the
+    /// version `said` and the type was not written again since it was said.
     fn tell_reparented(
         &mut self,
         topic: Option<TopicId>,
-        from: u64,
+        (from, said): (u64, u64),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -289,12 +293,7 @@ impl World {
         let Some(parent) = self.told.parent else {
             return;
         };
-        if self
-            .cells
-            .stores
-            .type_version(parent)
-            .is_ok_and(|version| version <= from)
-        {
+        if !self.type_to_tell(parent, said) {
             return;
         }
         #[cfg(test)]
@@ -311,12 +310,13 @@ impl World {
         }
     }
 
-    /// `component.changed`: one event per type whose version moved in the window, named by the
-    /// head of its stable name.
+    /// `component.changed`: one event per type written since the version `said` was said, named
+    /// by the head of its stable name: its version past `said`, or written again at or before
+    /// it since (the first telling: at the version 0).
     fn tell_components(
         &mut self,
         topic: Option<TopicId>,
-        from: u64,
+        (from, said): (u64, u64),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -325,15 +325,18 @@ impl World {
         }
         self.know_types();
         for (key, &head) in self.cells.types.keys().zip(self.told.heads.iter()) {
-            if self
-                .cells
-                .stores
-                .type_version(key)
-                .is_ok_and(|version| version > from)
-            {
+            if self.type_to_tell(key, said) {
                 emit(topic, [head, from, to, 0, 0, 0]);
             }
         }
+    }
+
+    /// Whether the type of `key` was written since the version `said` was said: its version
+    /// past it (one read), or its mark of a write again (`Stores::type_written_again`).
+    fn type_to_tell(&self, key: ComponentKey, said: u64) -> bool {
+        let stores = &self.cells.stores;
+        stores.type_version(key).is_ok_and(|version| version > said)
+            || stores.type_written_again(key)
     }
 
     /// `world.identity_refused`: the identities refused since the last event, with the first
@@ -408,7 +411,7 @@ mod tests {
     use t3dd_command::{Registry, SourceId};
     use t3dd_reflect::Reflect;
 
-    use super::{RANK_REPARENTED, TOPIC_DECLS, Walks};
+    use super::{RANK_COMPONENT_CHANGED, RANK_CREATED, RANK_REPARENTED, TOPIC_DECLS, Walks};
     use crate::change::step::next_test_time;
     use crate::change::{NodeSet, VersionRange};
     use crate::entity::world::World;
@@ -471,6 +474,110 @@ mod tests {
         let emitted = world.tell_structure(registry, TrackId::MAIN, TickIndex(0));
         world.written_in(step, &NodeSet::with_capacity(0));
         Ok(emitted)
+    }
+
+    /// A reader of the topic of rank `rank` of `registry`, and its sorter.
+    fn reader(
+        registry: &Registry,
+        rank: usize,
+    ) -> Outcome<(t3dd_command::TopicId, t3dd_command::EventSorter)> {
+        let decl = TOPIC_DECLS.get(rank).ok_or("a topic")?;
+        let topic = registry.topic(decl.name).ok_or("the topic")?;
+        registry
+            .subscribe(SourceId::live(9), &[topic])
+            .ok_or("a subscription")?;
+        Ok((topic, registry.event_sorter().ok_or("the sorter")?))
+    }
+
+    /// The words of the events of `topic` sorted since `after`, and the last number read.
+    fn said(
+        registry: &Registry,
+        sorter: &mut t3dd_command::EventSorter,
+        topic: t3dd_command::TopicId,
+        after: u64,
+    ) -> (Vec<t3dd_command::EventPayload>, u64) {
+        registry.sort_events(sorter);
+        let read = registry.read_events(&[topic], after, 64);
+        (
+            read.events.iter().map(|event| event.payload).collect(),
+            read.last,
+        )
+    }
+
+    /// Written again at the version said (a track paused), only the type written again is
+    /// said again, never every type of the version. Fault caught: `component.changed` said
+    /// once more for each type of the version said.
+    #[test]
+    fn a_write_again_says_only_its_type_again() -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, RANK_COMPONENT_CHANGED)?;
+        step(&mut world)?;
+        spawn(&mut world, None)?;
+        world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(1))]))?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (first, last) = said(&registry, &mut sorter, topic, 0);
+        assert!(first.len() > 1, "every type written said: {first:?}");
+        // The boundary writes `Count` again, at the version said.
+        world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(2))]))?;
+        assert_eq!(
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0)),
+            1
+        );
+        let (again, _) = said(&registry, &mut sorter, topic, last);
+        let head = t3dd_collections::name_head("told.count");
+        assert_eq!(
+            again.iter().map(|words| words[0]).collect::<Vec<_>>(),
+            vec![head]
+        );
+        // Nothing more: the mark of the type cleared.
+        assert_eq!(
+            world.tell_structure(&registry, TrackId::MAIN, TickIndex(0)),
+            0
+        );
+        Ok(())
+    }
+
+    /// The first telling says what the version 0 holds: a type written by a loader before the
+    /// first step. Fault caught: the window of the types opened past the version 0.
+    #[test]
+    fn the_first_telling_says_the_version_zero() -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, RANK_COMPONENT_CHANGED)?;
+        assert_eq!(world.version(), crate::change::WorldVersion(0));
+        world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(1))]))?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (first, _) = said(&registry, &mut sorter, topic, 0);
+        let head = t3dd_collections::name_head("told.count");
+        assert!(
+            first.iter().any(|words| words[0] == head),
+            "`told.count` said: {first:?}"
+        );
+        Ok(())
+    }
+
+    /// A telling that meets the log borrowed keeps the position said before: the records it
+    /// could not read are said at the next telling. Fault caught: the position moved to the
+    /// version of the telling, the records before it lost.
+    #[test]
+    fn a_log_borrowed_at_a_telling_loses_nothing() -> Outcome {
+        let (mut world, registry) = bench()?;
+        let (topic, mut sorter) = reader(&registry, RANK_CREATED)?;
+        step(&mut world)?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (_, last) = said(&registry, &mut sorter, topic, 0);
+        world.create_now(&mut ReflectedValues(&[(Count::DECL, &Count(1))]))?;
+        step(&mut world)?;
+        let cells = std::sync::Arc::clone(&world.cells);
+        let held = cells.log.try_borrow().map_err(|_| "the log")?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        drop(held);
+        drop(cells);
+        step(&mut world)?;
+        world.tell_structure(&registry, TrackId::MAIN, TickIndex(0));
+        let (created, _) = said(&registry, &mut sorter, topic, last);
+        let counts: Vec<u64> = created.iter().map(|words| words[2]).collect();
+        assert_eq!(counts, vec![1], "the creation said once");
+        Ok(())
     }
 
     #[test]

@@ -132,17 +132,12 @@ pub(crate) fn inscribe_every_set(
     for set in t3dd_ecs::settings::inscribed_sets() {
         inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
     }
-    t3dd_ecs::settings::declare_relation_settings(builder, world_sets).map_err(|refused| {
-        match refused {
-            t3dd_ecs::settings::RelationSettingsRefusal::Keys(keys) => {
-                error::part("the setting of the links between entities", &keys)
-            }
-            t3dd_ecs::settings::RelationSettingsRefusal::Set(set) => error::declaration(
-                t3dd_ecs::settings::EcsRelationSettings::DECL.type_name,
-                &set,
-            ),
-        }
-    })?;
+    let links = t3dd_ecs::settings::relation_keys(world_sets)
+        .map_err(|refused| error::declared_keys(t3dd_ecs::settings::RELATION_KEYS, &refused))?;
+    builder.declare_keys(t3dd_ecs::settings::RELATION_KEYS, &links);
+    for set in t3dd_ecs::settings::RELATION_SETS {
+        inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
+    }
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
     for set in t3dd_frame::SETTING_SETS {
         inscribe(builder, FRAME_MODULE, set)?;

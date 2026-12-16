@@ -1069,17 +1069,11 @@ pub(crate) fn types_reload_plan(
                 reason.remedy()
             )
         }
-        ReloadOutlook::Rekeys {
-            kept,
-            added,
-            scheduled,
-        } => format!(
-            "the {kept} types kept would take their new keys and {added} types would be added{}; the archetypes and the records of the log are counted by the reload",
-            if scheduled {
-                ", by the service of the running host, out of the frame"
-            } else {
-                ""
-            }
+        ReloadOutlook::BindingOpen => String::from(
+            "refused: a graph is bound to the world (ecs.binding_open), the host running; reload the types where no graph is bound",
+        ),
+        ReloadOutlook::Rekeys { kept, added } => format!(
+            "the {kept} types kept would take their new keys and {added} types would be added; the archetypes and the records of the log are counted by the reload",
         ),
     };
     Ok(Plan {

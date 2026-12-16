@@ -154,6 +154,9 @@ pub(crate) fn column_for<T: Reflected>(
 struct StoreSlot {
     cell: Option<AtomicRefCell<Box<dyn ErasedColumns>>>,
     version: AtomicU64,
+    /// Whether the type was written again at or before the version said last, since it was
+    /// said (`Stores::note_written`): the telling says it once more, and only it.
+    again: AtomicBool,
 }
 
 impl StoreSlot {
@@ -175,6 +178,7 @@ impl StoreSlot {
         Ok(CacheAligned(Self {
             cell,
             version: AtomicU64::new(0),
+            again: AtomicBool::new(false),
         }))
     }
 
@@ -183,6 +187,7 @@ impl StoreSlot {
         CacheAligned(Self {
             cell: None,
             version: AtomicU64::new(0),
+            again: AtomicBool::new(false),
         })
     }
 }
@@ -371,8 +376,14 @@ impl Stores {
     /// lower, so that the tasks of one node, which all write the same version, take the line
     /// once (docs/design/ecs.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
-        self.note_written(version);
-        if let Some(slot) = self.stores.get(key.index())
+        let slot = self.stores.get(key.index());
+        if self.note_written(version)
+            && let Some(slot) = slot
+            && !slot.0.again.load(Ordering::Relaxed)
+        {
+            slot.0.again.store(true, Ordering::Relaxed);
+        }
+        if let Some(slot) = slot
             && raise_shared(&slot.0.version, version)
         {
             #[cfg(test)]
@@ -1561,22 +1572,42 @@ impl<'s> StoreGuard<'s> {
 /// same version (`World::tell_structure`, docs/design/ecs.md amendment 79 point 2): the
 /// versions of a step all come after the version said, so a write in a step only reads the
 /// mark; a write at the boundary, at a version already said, sets `again`, once.
-#[derive(Default)]
 struct ToldMark {
-    /// The version said last, plus one; 0 before the first telling.
+    /// The version said last, plus one; 1 before the first telling, so that what is written
+    /// at the version 0 of a world just made (a loader before its first step) is noted for the
+    /// first telling, type by type.
     past: AtomicU64,
     /// Whether something was written at or before the version said, since it was said.
     again: AtomicBool,
 }
 
+impl Default for ToldMark {
+    fn default() -> Self {
+        Self {
+            past: AtomicU64::new(1),
+            again: AtomicBool::new(false),
+        }
+    }
+}
+
 impl Stores {
     /// A write at `version`: notes it when that version was said already (one read; one write
-    /// the first time only).
-    pub(crate) fn note_written(&self, version: u64) {
+    /// the first time only); whether it was.
+    pub(crate) fn note_written(&self, version: u64) -> bool {
         let told = &self.told.0;
-        if version < told.past.load(Ordering::Relaxed) && !told.again.load(Ordering::Relaxed) {
+        let again = version < told.past.load(Ordering::Relaxed);
+        if again && !told.again.load(Ordering::Relaxed) {
             told.again.store(true, Ordering::Relaxed);
         }
+        again
+    }
+
+    /// Whether the type of `key` was written again at or before the version said last, since
+    /// it was said.
+    pub(crate) fn type_written_again(&self, key: ComponentKey) -> bool {
+        self.stores
+            .get(key.index())
+            .is_some_and(|slot| slot.0.again.load(Ordering::Relaxed))
     }
 
     /// Whether something was written at or before the version said last, since it was said.
@@ -1590,7 +1621,16 @@ impl Stores {
         let told = &self.told.0;
         told.past
             .store(version.saturating_add(1), Ordering::Relaxed);
-        told.again.store(false, Ordering::Relaxed);
+        // The marks of the types, cleared only after a telling that said a write again: a
+        // walk of the types in that rare case alone.
+        if told.again.load(Ordering::Relaxed) {
+            for slot in &self.stores {
+                if slot.0.again.load(Ordering::Relaxed) {
+                    slot.0.again.store(false, Ordering::Relaxed);
+                }
+            }
+            told.again.store(false, Ordering::Relaxed);
+        }
     }
 }
 

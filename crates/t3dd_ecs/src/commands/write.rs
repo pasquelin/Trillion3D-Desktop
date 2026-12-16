@@ -284,13 +284,14 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
 
 /// `world.types.reload`: a freeze that holds, rank by rank, the very declarations of the world
 /// changes nothing and renumbers nothing. A world that carries the mark of a running pair
-/// refuses it (`world.pair_running`); one a graph is bound to (a running host) keeps the asking
-/// of the call `invocation` for the service, which gives the new keys out of the frame
-/// (docs/design/ecs.md amendment 52 point 10 (c)): the result says `scheduled`.
+/// refuses it (`world.pair_running`); one a graph is bound to (a running host) refuses it too
+/// (`ecs.binding_open`) until a service of the host gives the new keys out of the frame
+/// (`World::prepare_rekey`, `World::apply_rekey`): the lot `frame-regel` lifts this refusal and
+/// keeps the asking of the call for that service, the result then saying `scheduled`
+/// (docs/design/ecs.md amendment 52 point 10 (c), amendment 79 point 4).
 pub(crate) fn types_reload(
     world: &mut World,
     frozen: &FrozenTypes,
-    invocation: u64,
 ) -> Result<TypesReloadResult, CommandError> {
     // The same declarations and descriptions at every rank, none added, none forgotten: every
     // key and everything a type says are the world's already, nothing to renumber. Any other
@@ -307,12 +308,7 @@ pub(crate) fn types_reload(
         return Err(refused(crate::EcsError::PairRunning));
     }
     if world.cells.binding_open() {
-        world.ask_rekey(invocation).map_err(refused)?;
-        return Ok(TypesReloadResult {
-            scheduled: true,
-            types: t3dd_base::saturated_u32(world.types().len()),
-            ..TypesReloadResult::default()
-        });
+        return Err(refused(crate::EcsError::BindingOpen));
     }
     let report = world.rekey(frozen).map_err(refused)?;
     Ok(TypesReloadResult {
@@ -384,7 +380,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
         let mut after = TypeRegistry::new();
         after.declare(&WIDER);
-        let reloaded = super::types_reload(&mut world, &after.freeze()?, 0)?;
+        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a range changed"
@@ -429,7 +425,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
         let mut after = TypeRegistry::new();
         after.declare(&RENAMED);
-        let reloaded = super::types_reload(&mut world, &after.freeze()?, 0)?;
+        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a type renamed"
@@ -437,7 +433,7 @@ mod tests {
         let key = world.types().type_by_name("test.hp")?;
         assert_eq!(world.types().name_of(key), "test.hp");
         // The same declarations once more: nothing to change now.
-        assert!(!super::types_reload(&mut world, &after.freeze()?, 0)?.rekeyed);
+        assert!(!super::types_reload(&mut world, &after.freeze()?)?.rekeyed);
         Ok(())
     }
 }

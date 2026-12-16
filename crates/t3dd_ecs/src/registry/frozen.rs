@@ -157,7 +157,7 @@ impl TypeRegistry {
     }
 
     /// The sets of components declared so far, the socle's first: what the keys of the setting
-    /// of the links are made of (`declare_relation_settings`, docs/design/ecs.md amendment 79
+    /// of the links are made of (`settings::relation_keys`, docs/design/ecs.md amendment 79
     /// point 1).
     pub fn component_sets(&self) -> &[&'static ComponentSet] {
         &self.sets
@@ -610,11 +610,13 @@ impl FrozenTypes {
     /// what the dry run of `world.types.reload` reads at node 2 (docs/design/ecs.md amendment 52
     /// point 10 (c)). A type `new` forgets is judged by the world, which knows whether it holds
     /// it (`TypeGone`); a former name claimed by two types is judged by the reload itself.
-    pub fn rekey_refusal(&self, new: &FrozenTypes) -> Option<RekeyRefusal> {
+    pub(crate) fn rekey_refusal(&self, new: &FrozenTypes) -> Option<(&'static str, RekeyRefusal)> {
         self.entries.iter().find_map(|old| {
             let found = new.found(old)?;
             match same_component(old, found) {
-                Err(EcsError::RekeyRefused { reason, .. }) => Some(reason),
+                Err(EcsError::RekeyRefused { reason, .. }) => {
+                    Some((old.decl.desc.stable_name, reason))
+                }
                 _ => None,
             }
         })
@@ -820,6 +822,25 @@ mod tests {
     /// A world of the module `glow`, on a machine of a cache of 128 KiB.
     fn glow_world() -> Result<World, EcsError> {
         crate::test_support::world_of_sets(&[&GLOW_TYPES])
+    }
+
+    /// The comparison of the declarations the dry run of a reload reads at node 2: nothing
+    /// allocated, nothing refused for the same types frozen again with one more.
+    #[test]
+    fn the_comparison_of_the_declarations_allocates_nothing() -> Outcome {
+        let world = glow_world()?;
+        let mut reloaded = crate::TypeRegistry::new();
+        reloaded.declare(&GLOW_TYPES);
+        reloaded.declare(&crate::spatial::SPATIAL_TYPES);
+        let frozen = reloaded.freeze()?;
+        let types = world.types();
+        let mut said = Some(None);
+        let allocations = allocation_counter::measure(|| {
+            said = Some(types.rekey_refusal(&frozen));
+        })
+        .count_total;
+        assert_eq!((allocations, said), (0, Some(None)));
+        Ok(())
     }
 
     #[test]

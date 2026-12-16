@@ -21,7 +21,7 @@
 //! application; a lane writes nothing shared.
 
 use core::any::Any;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefMut};
 use t3dd_base::FieldPath;
@@ -304,6 +304,12 @@ pub(crate) struct ApplyState {
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
     pub(crate) last: ApplyReport,
+    /// Whether a list may have grown since its bytes were last counted (`held`): set where a
+    /// plan ends, cleared where they are counted again, only by a reader of them (the status
+    /// of the world, a trim, new keys, a share of the storage made at the boundary). An
+    /// application never walks its lists to count them (docs/design/ecs.md amendment 79
+    /// point 1).
+    pub(crate) held_stale: AtomicBool,
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
@@ -863,7 +869,7 @@ impl World {
         }
         records.clear();
         self.apply.records = records;
-        self.note_apply_held();
+        self.apply.held_stale.store(true, Ordering::Relaxed);
         Ok(self.apply.report)
     }
 }
@@ -3666,6 +3672,31 @@ mod tests {
             assert_eq!(lane_holds(&cells, writer, 0, mark)?, (false, false));
             assert_eq!(lane_holds(&cells, writer, 1, spot)?, (true, false));
         }
+        Ok(())
+    }
+
+    /// An application never counts the bytes of its lists: it marks them to be counted again,
+    /// and only a reader counts them (`World::status` here). Fault caught: every application of
+    /// every step walking all its lists (docs/design/ecs.md amendment 79 point 1).
+    #[test]
+    fn an_application_leaves_the_count_of_its_lists_to_their_readers() -> Result<(), EcsError> {
+        let (mut world, writers) = plan_world(1)?;
+        let before = world.cells.apply_held.load(Ordering::Relaxed);
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        world.write_queued_now()?;
+        // The lists grew, but the application did not count them.
+        assert!(world.apply.held() > before);
+        assert_eq!(world.cells.apply_held.load(Ordering::Relaxed), before);
+        assert!(world.apply.held_stale.load(Ordering::Relaxed));
+        // The status counts them once, and clears the mark.
+        world.status()?;
+        assert_eq!(
+            world.cells.apply_held.load(Ordering::Relaxed),
+            world.apply.held()
+        );
+        assert!(!world.apply.held_stale.load(Ordering::Relaxed));
         Ok(())
     }
 

@@ -5,8 +5,7 @@
 use t3dd_base::test_support::Outcome;
 use t3dd_base::{HostKind, HostProfile, TrackId};
 use t3dd_ecs::settings::{
-    EcsRelationSettings, RELATION_KEYS, RelationKeyRefusal, declare_relation_settings,
-    relation_keys,
+    EcsRelationSettings, RELATION_KEYS, RELATION_SETS, RelationKeyRefusal, relation_keys,
 };
 use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::{test_world, type_key};
@@ -40,18 +39,34 @@ struct Ties;
 #[component(relation(targets = "one", on_target_destroyed = "remove", setting_key = "ties"))]
 struct Knots;
 
-/// A type whose key is no name of one segment.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+/// A type whose key is no name of one segment: declared by hand, the derivation refusing such a
+/// key where it is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "bond.loops")]
-#[component(relation(
-    targets = "one",
-    on_target_destroyed = "remove",
-    setting_key = "two.segments"
-))]
 struct Loops;
+
+impl Component for Loops {
+    const DECL: &'static t3dd_ecs::ComponentDecl =
+        &t3dd_ecs::ComponentDecl::of_cloneable::<Loops>().with_relation(t3dd_ecs::RelationDecl {
+            targets: t3dd_ecs::RelationTargets::One,
+            on_target_destroyed: OnTargetDestroyed::Remove,
+            ordered: false,
+            setting_key: Some("two.segments"),
+        });
+}
+
+/// The type `Ties` renamed: another stable name, which gives another key, at the same rank
+/// among the links of its world.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "bond.tied")]
+#[component(relation(targets = "many", on_target_destroyed = "remove"))]
+struct Tied;
 
 /// The module of the ties.
 static BOND: ComponentSet = component_set!(bond: Ties);
+
+/// The module of the ties, its type renamed.
+static RENAMED: ComponentSet = component_set!(bond: Tied);
 
 /// A module two of whose types give the same key.
 static TANGLED: ComponentSet = component_set!(bond: Ties, Knots);
@@ -69,10 +84,15 @@ fn sets() -> Vec<&'static ComponentSet> {
 
 /// The world of these tests, without copies of the settings.
 fn bare_world() -> Outcome<World> {
+    world_of(&BOND)
+}
+
+/// A world of the socle, of the game and of `bond`, without copies of the settings.
+fn world_of(bond: &'static ComponentSet) -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare(&SPATIAL_TYPES);
     types.declare(&GAME);
-    types.declare(&BOND);
+    types.declare(bond);
     types.declare_resources(&SPATIAL_RESOURCES);
     let mut world = test_world(types)?;
     world.set_lanes(1)?;
@@ -82,14 +102,23 @@ fn bare_world() -> Outcome<World> {
 /// The registry of the setting of the links of the world of these tests.
 fn registry() -> Outcome<SettingsRegistry> {
     let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-    declare_relation_settings(&mut builder, &sets()).map_err(|refused| refused.to_string())?;
+    let keys = relation_keys(&sets()).map_err(|refused| refused.to_string())?;
+    builder.declare_keys(RELATION_KEYS, &keys);
+    for set in RELATION_SETS {
+        builder.add_set(t3dd_ecs::MODULE_NAME, set)?;
+    }
     Ok(builder.freeze()?.0)
 }
 
 /// The world of these tests, with its copies of the settings of `registry`.
 fn world_with_copies(registry: &mut SettingsRegistry) -> Outcome<World> {
-    let mut world = bare_world()?;
+    copies_for(bare_world()?, registry)
+}
+
+/// `world` given its copies of the settings of `registry`, its types of link named in it.
+fn copies_for(mut world: World, registry: &mut SettingsRegistry) -> Outcome<World> {
     world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
+    world.name_relation_keys(registry.decl_index())?;
     Ok(world)
 }
 
@@ -286,5 +315,30 @@ fn the_relation_rule_takes_effect_at_the_next_boundary() -> Outcome {
     // A world without copies keeps the rule each type declares.
     let mut bare = bare_world()?;
     assert!(destroyed_at_once(&mut bare)?.targets.is_empty());
+    Ok(())
+}
+
+/// A type of link renamed since the keys were declared finds no key of its name: it keeps the
+/// rule it declares, never the one of the type that had its rank. Fault caught: the rules taken
+/// by rank, `bond.tied` taking the rule of `ties`, which destroys its source.
+#[test]
+fn a_renamed_link_never_takes_the_rule_of_another() -> Outcome {
+    let mut registry = registry()?;
+    let mut world = copies_for(world_of(&RENAMED)?, &mut registry)?;
+    let mut delta = version(&mut registry, "ties", OnTargetDestroyed::DestroySource, 1)?;
+    world.apply_settings_delta(&mut delta)?;
+    let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(1))]);
+    let target = world.create_now(&mut values)?;
+    let mut values = t3dd_ecs::ReflectedValues(&[(Health::DECL, &Health(2))]);
+    let source = world.create_now(&mut values)?;
+    world.relate_now(type_key::<Tied>(&world)?, source, target, &Tied)?;
+    world.destroy_now(target)?;
+    assert!(
+        world.contains(source),
+        "the source kept, as `bond.tied` declares"
+    );
+    let mut targets = 0;
+    world.for_each_target(type_key::<Tied>(&world)?, source, &mut |_, _| targets += 1)?;
+    assert_eq!(targets, 0, "the link removed, as `bond.tied` declares");
     Ok(())
 }

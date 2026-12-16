@@ -2,8 +2,10 @@
 //! 52 point 4, amendment 79 point 1): what becomes of a link when its target is destroyed, one
 //! key per type of link declared by the socle and the modules present, the hierarchy apart.
 //!
-//! The set is inscribed only with its keys (`declare_relation_settings`): a set with keys whose
-//! keys are not declared is refused by the registry. A world reads its copy at the boundary and
+//! The host declares its keys (`relation_keys`, under `RELATION_KEYS`) then inscribes its set
+//! (`RELATION_SETS`), as for any setting per key: a set with keys whose keys are not declared is
+//! refused by the registry. A world learns once where the key of each of its types of link sits
+//! in the copy, by its name (`World::name_relation_keys`), reads its copy at the boundary and
 //! keeps a table of one byte per type (`RelationRules`), which the plan, the destruction at
 //! once, the extraction and the dry run of `entity.destroy` read the same way.
 
@@ -13,7 +15,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use t3dd_base::{ModuleName, NameKey};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    DeclaredKey, KeyDefault, KeyedSetting, SettingSetDecl, SettingType, Settings, SettingsBuilder,
+    DeclIndex, DeclaredKey, KeyDefault, KeyedSetting, Lookup, SettingSetDecl, SettingType, Settings,
 };
 
 use crate::entity::world::World;
@@ -139,42 +141,9 @@ pub fn relation_keys(
     Ok(keys)
 }
 
-/// Declares the keys of the setting of the links for the types of `sets` (the socle's and those
-/// of each module present), then inscribes its set under the module of the world: the set is
-/// never inscribed without its keys. Called by the facade and, through it, by the host of the
-/// editor, before the freeze. A key refused stops the start, the types named; a set refused by
-/// the builder is said by it.
-pub fn declare_relation_settings(
-    builder: &mut SettingsBuilder,
-    sets: &[&'static ComponentSet],
-) -> Result<(), RelationSettingsRefusal> {
-    let keys = relation_keys(sets).map_err(RelationSettingsRefusal::Keys)?;
-    builder.declare_keys(RELATION_KEYS, &keys);
-    builder
-        .add_set(crate::MODULE_NAME, EcsRelationSettings::DECL)
-        .map_err(RelationSettingsRefusal::Set)
-}
-
-/// Why the setting of the links was not inscribed.
-#[derive(Debug)]
-pub enum RelationSettingsRefusal {
-    /// Its keys.
-    Keys(RelationKeyRefusal),
-    /// Its set, refused by the builder.
-    Set(t3dd_settings::SettingsError),
-}
-
-impl fmt::Display for RelationSettingsRefusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Keys(refused) => refused.fmt(f),
-            Self::Set(refused) => write!(f, "{refused}"),
-        }
-    }
-}
-
-/// The set of the setting of the links, which a host inscribes with its keys: the one list the
-/// editor reads beside `inscribed_sets`.
+/// The set of the setting of the links, which a host inscribes once it declared its keys
+/// (`relation_keys` under `RELATION_KEYS`), as `t3dd_frame` does for its families: the one list
+/// of it, which the facade and the editor read beside `inscribed_sets`.
 pub const RELATION_SETS: &[&SettingSetDecl] = &[EcsRelationSettings::DECL];
 
 /// What becomes of a link when its target is destroyed, by the key of its type: one byte per
@@ -225,61 +194,103 @@ fn rule_of(decl: &ComponentDecl) -> OnTargetDestroyed {
     })
 }
 
+/// Where the key of each type of link of a world sits in its copy of `ecs.relation.*`: the
+/// stable name of the type and the rank of its key, in the order of the stable names, the order
+/// of `relations_by_name`. Made once from the names of the registry (`World::name_relation_keys`);
+/// a type of link without an entry (none named yet, its key unknown to the registry, a type
+/// renamed since) keeps the rule it declares.
+#[derive(Debug, Default)]
+pub(crate) struct RelationSlots(Vec<(&'static str, usize)>);
+
 impl World {
+    /// Learns where the key of each type of link of the world sits in its copy of
+    /// `ecs.relation.*`, by the name of its setting in `index` (the registry the copies come
+    /// from): the key of the type (`setting_key`, or its stable name), never its rank among the
+    /// links. Then takes the rules of the copy. Out of a step (`StepOpen` inside one), once per
+    /// world given copies, after `install_settings`; allocates the list once.
+    ///
+    /// # Errors
+    ///
+    /// `StepOpen` inside a step; `Busy` while the copies are borrowed.
+    pub fn name_relation_keys(&mut self, index: &DeclIndex) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let (head, tail) =
+            t3dd_settings::key_template_parts(EcsRelationSettings::ON_TARGET_DESTROYED_NAME);
+        let cells = &self.cells;
+        let parent = cells.types.key_of::<ParentLink>();
+        let mut slots = Vec::with_capacity(cells.relations_by_name.len());
+        let mut name = String::new();
+        for &relation in cells.relations_by_name.iter() {
+            if Some(relation) == parent {
+                continue;
+            }
+            let decl = cells.types.decl(relation)?;
+            let Ok(key) = key_of(decl) else {
+                continue;
+            };
+            name.clear();
+            name.push_str(head);
+            name.push_str(key.as_str());
+            name.push_str(tail);
+            let slot = match index.lookup(&name) {
+                Lookup::Found { key, .. } => index.key_slot(key),
+                Lookup::ModuleAbsent(_) | Lookup::Unknown => None,
+            };
+            if let Some(slot) = slot.and_then(|slot| usize::try_from(slot).ok()) {
+                slots.push((decl.desc.stable_name, slot));
+            }
+        }
+        self.relation_slots = RelationSlots(slots);
+        self.take_relation_rules()
+    }
+
     /// Takes the rules of the links from the copy of `ecs.relation.*` the world holds: each type
-    /// of link, the hierarchy apart, reads its key, in the order of their stable names, which is
-    /// the order of the keys; without a copy, or with a copy whose keys are not the links of the
-    /// world (said in the journal), each takes the rule its type declares. At the boundary
+    /// of link whose key the world named (`name_relation_keys`) reads the value of its key, the
+    /// others, and all of them without a copy, the rule their type declares. At the boundary
     /// (`StepOpen` inside a step), when the copies are installed or a version changes the set,
     /// and after the types took new keys: from the step that follows, the plan and the
-    /// destruction at once read it. Nothing allocated; a byte written only when it changes.
+    /// destruction at once read it. One walk of the links beside the list of the keys, both in
+    /// the order of the stable names; nothing allocated; a byte written only when it changes.
     pub(crate) fn take_relation_rules(&self) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
         let cells = &self.cells;
-        let parent = cells.types.key_of::<ParentLink>();
-        let keyed = cells
-            .relations_by_name
-            .iter()
-            .filter(|&&key| Some(key) != parent)
-            .count();
+        let slots = &self.relation_slots.0;
         let mut outcome = Ok(());
         let mut apply = |given: Option<&[OnTargetDestroyed]>| {
-            let mut rank = 0;
+            let mut next = 0;
             for &relation in cells.relations_by_name.iter() {
-                let declared = match declared_rule(&cells.types, relation) {
-                    Ok(rule) => rule,
+                let decl = match cells.types.decl(relation) {
+                    Ok(decl) => decl,
                     Err(refused) => {
                         outcome = Err(refused);
                         return;
                     }
                 };
-                let rule = if Some(relation) == parent {
-                    declared
-                } else {
-                    let rule = given.and_then(|rules| rules.get(rank)).copied();
-                    rank += 1;
-                    rule.unwrap_or(declared)
-                };
-                cells.relation_rules.set(relation, rule);
+                let name = decl.desc.stable_name;
+                // Both lists in the order of the stable names: the entry of `name`, if any, is
+                // at or past `next`.
+                while slots.get(next).is_some_and(|(held, _)| *held < name) {
+                    next += 1;
+                }
+                let slot = slots
+                    .get(next)
+                    .filter(|(held, _)| *held == name)
+                    .map(|&(_, slot)| slot);
+                let given = given.zip(slot).and_then(|(rules, slot)| rules.get(slot));
+                cells
+                    .relation_rules
+                    .set(relation, given.copied().unwrap_or_else(|| rule_of(decl)));
             }
         };
         let held = self.with_settings(EcsRelationSettings::DECL, &mut |copy, _| {
-            let given = t3dd_reflect::value_as::<EcsRelationSettings>(copy)
-                .map(|settings| settings.on_target_destroyed.as_slice());
-            match given {
-                Some(rules) if rules.len() == keyed => apply(Some(rules)),
-                _ => {
-                    t3dd_journal::journal!(
-                        warn,
-                        crate::CHANNEL,
-                        "ecs.relation.on_target_destroyed.*: the keys of the copy are not the {} types of link of the world: each takes the rule its type declares",
-                        keyed
-                    );
-                    apply(None);
-                }
-            }
+            apply(
+                t3dd_reflect::value_as::<EcsRelationSettings>(copy)
+                    .map(|settings| settings.on_target_destroyed.as_slice()),
+            );
         })?;
         if !held {
             apply(None);

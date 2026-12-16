@@ -157,47 +157,110 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
     .collect()
 }
 
-/// The setting of the links is inscribed with its keys, one per type of link of the main world
-/// (the hierarchy apart), each a setting of the registry found by its name: a host without a
-/// module has no type of link but the hierarchy, so none (docs/design/ecs.md amendment 52 point
-/// 4).
+/// A tie of the module of the links of the tests: its target gone, its source goes too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
+#[reflect(name = "bonds.tie")]
+#[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
+struct Tie;
+
+/// A thread of the module of the links of the tests, under a key of its own: kept dangling.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
+#[reflect(name = "bonds.thread")]
+#[component(relation(
+    targets = "many",
+    on_target_destroyed = "keep_dangling",
+    setting_key = "threads"
+))]
+struct Thread;
+
+/// The components of the module of the links of the tests.
+static BOND_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::component_set!(bonds: Tie, Thread);
+
+/// A module of the tests that declares two types of link, and nothing else.
+struct Bonds;
+
+impl t3dd_module::ModuleDefinition for Bonds {
+    fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
+        let mut declared = t3dd_module::ModuleDeclarations::new();
+        declared.components(&BOND_TYPES);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut t3dd_module::PrepareContext<'_>,
+    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
+        Err(t3dd_base::EngineError::new(
+            t3dd_module::codes::STEP_FAILED,
+            t3dd_base::message!("a module only declared is never prepared"),
+        ))
+    }
+}
+
+/// The module of the links of the tests, for a host of tools.
+static BONDS: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
+    t3dd_base::ModuleName("bonds"),
+    &[],
+    t3dd_base::HostSet::of(&[t3dd_base::HostKind::Tool]),
+    &Bonds,
+);
+
+/// The modules of the host of the test of the links.
+static WITH_BONDS: [&t3dd_module::PresentModule; 1] = [&BONDS];
+
+/// The setting of the links is inscribed with its keys, one per type of link the modules of the
+/// host declare (the hierarchy apart), each a setting of the registry found by its name, at
+/// the rule its type declares: here the two of the module of the tests, one under the key it
+/// gives (docs/design/ecs.md amendment 52 point 4, amendment 79 point 1).
 #[test]
 fn a_host_starts_with_the_relation_settings() {
     let _alone = alone();
     let project = Project::new(None);
-    let host = project.launch(&[], &PROBE_SETS);
+    let host = started(t3dd_engine::start_declaring(
+        project.launching(&[], &PROBE_SETS),
+        &WITH_BONDS,
+        t3dd_base::NO_MODULES,
+    ));
     let registry = host.settings();
-    assert!(
-        registry
-            .current(t3dd_ecs::settings::EcsRelationSettings::DECL, None)
-            .is_some(),
-        "the set of the links is inscribed"
-    );
-    let mut world = t3dd_ecs::TypeRegistry::new();
-    world.declare(&t3dd_frame::publish::DISPLAY_SET_TYPES);
-    let keys = match t3dd_ecs::settings::relation_keys(world.component_sets()) {
-        Ok(keys) => keys,
-        Err(refused) => panic!("{refused}"),
-    };
     let (head, tail) = t3dd_settings::key_template_parts(
         t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
     );
-    let lines = (0..registry.len())
+    let mut lines: Vec<String> = (0..registry.len())
         .filter_map(|rank| u32::try_from(rank).ok())
-        .map(|rank| registry.name(t3dd_settings::SettingKey(rank)))
+        .map(|rank| registry.name(t3dd_settings::SettingKey(rank)).to_owned())
         .filter(|name| name.starts_with(head) && name.ends_with(tail))
-        .count();
-    assert_eq!(lines, keys.len(), "one setting per key");
-    for key in &keys {
-        let name = format!("{head}{}{tail}", key.key.as_str());
+        .collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            format!("{head}bonds_tie{tail}"),
+            format!("{head}threads{tail}")
+        ],
+        "one setting per type of link, by its key"
+    );
+    for name in &lines {
         assert!(
             matches!(
-                registry.decl_index().lookup(&name),
+                registry.decl_index().lookup(name),
                 Lookup::Found { renamed: false, .. }
             ),
             "{name} is found by its name"
         );
     }
+    let copy = registry
+        .current(t3dd_ecs::settings::EcsRelationSettings::DECL, None)
+        .and_then(|copy| value_as::<t3dd_ecs::settings::EcsRelationSettings>(copy))
+        .unwrap_or_else(|| panic!("the set of the links is inscribed"));
+    // In the order of the stable names: `bonds.thread`, then `bonds.tie`.
+    assert_eq!(
+        copy.on_target_destroyed.as_slice(),
+        [
+            t3dd_ecs::OnTargetDestroyed::KeepDangling,
+            t3dd_ecs::OnTargetDestroyed::DestroySource
+        ],
+        "each key at the rule its type declares"
+    );
 }
 
 #[test]

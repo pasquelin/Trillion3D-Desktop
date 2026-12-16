@@ -178,27 +178,28 @@ impl World {
 
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
-    /// when the modules of the world are installed, out of a step. The rules of `ecs.spatial.*`
-    /// are taken from its copy, or are its defaults when the copies do not hold it, as at a
-    /// version that changes it.
+    /// when the modules of the world are installed, out of a step. Then each set of the socle
+    /// the world reads besides its own (`SOCLE_SETTINGS`: `ecs.spatial.*`, `ecs.relation.*`)
+    /// gives its rules, taken from its copy, or its defaults when the copies do not hold it, as
+    /// at a version that changes it: the same function, never a second writing of it here.
     pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
         let cells = &self.cells;
-        // The copies borrowed first: a refusal leaves the world as it was.
         let mut held = cells
             .settings
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        let rules = EcsSpatialSettings::of_copy(copies.get(EcsSpatialSettings::DECL));
-        crate::spatial::set_spatial_rules(cells, rules)?;
         *held = SettingsCopies::from_published(copies, self.version);
         cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         drop(held);
-        self.take_relation_rules()
+        for (_, apply) in SOCLE_SETTINGS {
+            apply(self)?;
+        }
+        Ok(())
     }
 
     /// The highest version at which a copy of the settings of the world changed: a version

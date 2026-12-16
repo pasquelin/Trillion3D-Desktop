@@ -442,9 +442,10 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
 
 /// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them. An
 /// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
-/// added here is a key the reading reads (point 29). The last, `frame_workers`, may be left out
-/// and reads as 0 (docs/design/reglages.md amendment 38 point 1): a fact written before it
-/// stays valid.
+/// added here is a key the reading reads (point 29). The last, `frame_workers`, the frame
+/// workers the scheduler puts on the level, is the one key that may be left out: it reads as 0
+/// (docs/design/reglages.md amendment 38 point 1, docs/design/ecs.md amendment 52 point 8), and
+/// a fact written before it stays valid; written, it is at most `max`.
 const LEVEL_KEY_NAMES: [&str; 7] = [
     "name",
     "available",
@@ -455,11 +456,14 @@ const LEVEL_KEY_NAMES: [&str; 7] = [
     "frame_workers",
 ];
 
-/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2`, made
-/// from their one list on the path of an error alone.
+/// The keys of a level, for a refusal: `name, available, …, l2_bytes and cores_per_l2, and
+/// optionally frame_workers`, made from their one list on the path of an error alone.
 fn level_keys_text() -> String {
-    let [head @ .., last] = LEVEL_KEY_NAMES;
-    format!("{} and {last}", head.join(", "))
+    let [head @ .., before, optional] = LEVEL_KEY_NAMES;
+    format!(
+        "{} and {before}, and optionally {optional}",
+        head.join(", ")
+    )
 }
 
 /// The level of the object at `index` of `document`, each key once, none other; the key and
@@ -537,7 +541,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         }
     }
     let missing = |key: &str| format!("`{key}`: missing");
-    Ok(CpuLevel {
+    let level = CpuLevel {
         name: name.ok_or_else(|| missing(name_key))?,
         available: available.ok_or_else(|| missing(available_key))?,
         max: max.ok_or_else(|| missing(max_key))?,
@@ -545,7 +549,15 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         l2_bytes: l2_bytes.ok_or_else(|| missing(l2_key))?,
         cores_per_l2: cores_per_l2.ok_or_else(|| missing(per_l2_key))?,
         frame_workers: frame_workers.unwrap_or(0),
-    })
+    };
+    // The frame workers of a level take cores of it: never more than the level has.
+    if level.frame_workers > level.max {
+        return Err(format!(
+            "`{frame_key}`: {}, more than the {} cores of the level (`{max_key}`)",
+            level.frame_workers, level.max
+        ));
+    }
+    Ok(level)
 }
 
 #[cfg(test)]
@@ -667,11 +679,27 @@ mod tests {
         };
         assert_eq!(without.first().map(|level| level.frame_workers), Some(0));
         let Ok(FactValue::Levels(with)) =
-            fact(&format!("cpu.levels=[{{{level}, \"frame_workers\": 6}}]"))
+            fact(&format!("cpu.levels=[{{{level}, \"frame_workers\": 1}}]"))
         else {
             panic!("a level with the field is read");
         };
-        assert_eq!(with.first().map(|level| level.frame_workers), Some(6));
+        assert_eq!(with.first().map(|level| level.frame_workers), Some(1));
+        // More frame workers than the cores of the level: refused, as an argument.
+        let past = read_fact(
+            &format!("cpu.levels=[{{{level}, \"frame_workers\": 2}}]"),
+            0,
+        );
+        let past = past.err();
+        assert_eq!(
+            past.as_ref().map(|error| error.code),
+            Some(codes::ARGUMENT_INVALID)
+        );
+        assert!(
+            past.is_some_and(|error| error
+                .message
+                .contains("level 0: `frame_workers`: 2, more than the 1 cores of the level")),
+            "the refusal says the level, the key and the bound"
+        );
         let twice = read_fact(
             &format!("cpu.levels=[{{{level}, \"frame_workers\": 1, \"frame_workers\": 2}}]"),
             0,

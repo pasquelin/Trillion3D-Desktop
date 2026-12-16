@@ -214,6 +214,10 @@ fn the_attributes_of_a_component_refuse_what_cannot_hold() {
             "this key is given twice",
         ),
         (
+            quote!(#[component(relation(targets = "one", on_target_destroyed = "remove", setting_key = "bond.ties"))]),
+            "is a name key (`base.name_key_invalid`)",
+        ),
+        (
             quote!(#[component(predicted, predicted)]),
             "this key is given twice",
         ),
