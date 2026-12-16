@@ -1,15 +1,17 @@
 //! The settings of the times of the card (`gpu.timing.*`): how far back the history of the
-//! times reaches, in milliseconds and in images. The history of the times of presentation of a
-//! surface takes its size here, at its creation. Each default and each bound is written once,
-//! here.
+//! times reaches, in milliseconds and in images; which ranges of timing the card times; how
+//! often its clock is calibrated on the monotonic clock of the engine. The history of the times
+//! of presentation of a surface takes its size here, at its creation. Each default and each
+//! bound is written once, here.
 
 use core::num::NonZeroU32;
 
 use t3dd_base::{MS_PER_SECOND, noise::real};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::fact_names::DISPLAY_MAX_REFRESH_HZ;
-use t3dd_settings::{FactView, SettingValue, Settings};
+use t3dd_settings::{FactView, SettingChoice, SettingSetValue, SettingValue, Settings};
 
+use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::within;
 
@@ -28,6 +30,13 @@ pub(crate) const HISTORY_IMAGES_HIGHEST: u32 = 1_048_576;
 /// rule counts while no set declares `frame.history.image_rate_ceiling_hz`, a commented copy of
 /// the default of that ceiling; read by the rule alone, and gone once the ceiling is declared.
 pub const HISTORY_RATE_UNTIL_CEILING: u32 = 1_000;
+
+/// Setting bound (gpu.timing.calibration_ms): `reasoning:` a hundredth of a second, past which a
+/// calibration every image would cost more than the drift it corrects.
+pub(crate) const CALIBRATION_MS_LOWEST: u32 = 10;
+/// Setting bound (gpu.timing.calibration_ms): `reasoning:` ten minutes, past which the two
+/// clocks may have drifted by more than a range of timing lasts.
+pub(crate) const CALIBRATION_MS_HIGHEST: u32 = 600_000;
 
 /// Fixed (format): the setting of the ceiling of the rate of the images, in hertz.
 const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
@@ -57,6 +66,47 @@ pub struct GpuTimingSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(resource("surface"), reason = "a surface takes the size of its history at its creation and keeps it"))]
     pub history_images: u32,
+
+    /// Which ranges of timing the card times: none (`off`), the outer range of each pass
+    /// (`passes`), or every range a tape opens, nested ones included (`labels`).
+    #[setting(default = TimingScopes::Passes, machine = none,
+              origin = "reasoning: one range per pass names where the time of the card goes at two timestamps a pass; the nested ranges are for a closer look; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author)]
+    pub scopes: TimingScopes,
+
+    /// How often the clock of the card is calibrated on the monotonic clock of the engine, at
+    /// the service point of the module: the times of the card are brought to the engine's clock
+    /// by the last two calibrations.
+    #[reflect(range(CALIBRATION_MS_LOWEST..=CALIBRATION_MS_HIGHEST), unit = "ms")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the two clocks drift slowly, a calibration a second keeps the timelines aligned; to_measure: the drift the test of time of gpu-L7 measures",
+              sources = "project, platform, user, session", writer = author)]
+    pub calibration_ms: u32,
+}
+
+/// Which ranges of timing the card times (`gpu.timing.scopes`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "gpu.timing_scopes_choice")]
+pub enum TimingScopes {
+    /// None: the ranges a tape opens are read and dropped.
+    Off,
+    /// The outer range of each pass: a range opened inside another is dropped.
+    #[default]
+    Passes,
+    /// Every range, nested ones included.
+    Labels,
+}
+
+impl TimingScopes {
+    /// Whether a range opened at `depth` ranges inside others is kept.
+    #[inline]
+    pub const fn keeps(self, depth: u32) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Passes => depth == 0,
+            Self::Labels => true,
+        }
+    }
 }
 
 impl GpuTimingSettings {
@@ -73,6 +123,29 @@ impl GpuTimingSettings {
         )?;
         // The lowest bound is eight: never zero once inside.
         Ok(NonZeroU32::new(images).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// How often the clock of the card is calibrated, `gpu.timing.calibration_ms`, checked
+    /// against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub fn calibration_ms(&self) -> Result<u32, GpuError> {
+        within(
+            Self::CALIBRATION_MS,
+            Self::CALIBRATION_MS_RANGE,
+            self.calibration_ms,
+        )
+    }
+}
+
+/// Carries a change of `gpu.timing.scopes` or of `gpu.timing.calibration_ms` to the times of the
+/// open `device`: at the service point of the module, once per change; the next service point
+/// reads it.
+pub(crate) fn carry_timing_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(timing) = value_as::<GpuTimingSettings>(values) {
+        device.timing.carry(timing);
     }
 }
 
