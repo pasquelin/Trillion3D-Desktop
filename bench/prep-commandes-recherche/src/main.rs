@@ -61,7 +61,7 @@ use prep_commandes_recherche_ranking::{
     Bm25, Document, Fingerprint, Index, Searcher, Synonyms, fingerprint_of,
 };
 use serde_json::{Map, Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
@@ -349,20 +349,32 @@ fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
 /// The part that holds the command table of the design whose parts are in `folder` (from the
 /// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`],
 /// as a path given the same way; refused when the folder cannot be read, or holds none or
-/// several.
-fn command_surface_part(root: &Path, folder: &str) -> Result<String, Stop> {
-    let entries = std::fs::read_dir(root.join(folder))
-        .map_err(|e| refused(DESIGNS_SETTING, folder, &e.to_string()))?;
+/// several; refused too when it names a file, the form the setting had before.
+fn command_surface_part(root: &Path, folder: &str) -> Result<PathBuf, Stop> {
+    let read = |e: std::io::Error| refused(DESIGNS_SETTING, folder, &e.to_string());
+    let found = root.join(folder);
+    if found.is_file() {
+        return Err(refused(
+            DESIGNS_SETTING,
+            folder,
+            "a file; the setting names the folder of the parts of a design (docs/design/<x>), \
+             in which the bench reads the part of its command table",
+        ));
+    }
     let mut parts = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(|e| refused(DESIGNS_SETTING, folder, &e.to_string()))?;
+    for entry in std::fs::read_dir(found).map_err(read)? {
+        let entry = entry.map_err(read)?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(COMMAND_SURFACE_SUFFIX) {
+        // Only the files of the folder, never a hidden one (an editor's lock, `.#…`).
+        if entry.file_type().map_err(read)?.is_file()
+            && !name.starts_with('.')
+            && name.ends_with(COMMAND_SURFACE_SUFFIX)
+        {
             parts.push(name);
         }
     }
     match parts.as_slice() {
-        [part] => Ok(format!("{}/{part}", folder.trim_end_matches('/'))),
+        [part] => Ok(Path::new(folder).join(part)),
         _ => Err(refused(
             DESIGNS_SETTING,
             folder,
@@ -395,7 +407,7 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let mut designs = Vec::new();
     let mut ends = Vec::new();
     for folder in &p.designs {
-        let design = command_surface_part(root, folder)?;
+        let design = command_surface_part(root, folder)?.display().to_string();
         let text = read_file(root, DESIGNS_SETTING, &design)?;
         let given = catalogue::add_design(&mut real, &design, &text).map_err(Stop::Usage)?;
         ends.push(format!(
@@ -942,24 +954,31 @@ mod tests {
         }
     }
 
-    /// A folder of design gives its one part of command surface; none, or two, are refused.
+    /// A folder of design gives its one part of command surface, an editor's lock and a folder
+    /// of that name not counted; none, or two, are refused, and so is a file named instead of
+    /// the folder.
     #[test]
     fn a_design_gives_its_one_part_of_command_surface() {
-        let folder =
-            std::env::temp_dir().join(format!("prep-recherche-parts-{}", std::process::id()));
-        let _cleared = std::fs::remove_dir_all(&folder).is_ok();
-        let made = std::fs::create_dir_all(&folder).is_ok()
-            && std::fs::write(folder.join("01-index.md"), "x").is_ok();
-        assert!(made);
-        let named = folder.display().to_string();
-        let part = |root: &Path| command_surface_part(root, &named).ok();
-        assert_eq!(part(Path::new("/")), None);
-        let one = folder.join("09-01-9-surface-de-commande.md");
-        assert!(std::fs::write(&one, "x").is_ok());
-        assert_eq!(part(Path::new("/")), Some(one.display().to_string()));
-        assert!(std::fs::write(folder.join("09-02-surface-de-commande.md"), "x").is_ok());
-        assert_eq!(part(Path::new("/")), None);
-        let _removed = std::fs::remove_dir_all(&folder).is_ok();
+        let root = bench_runner::test_support::TestFolder::with(
+            "prep-recherche-parts",
+            &[
+                ("design/01-index.md", "index"),
+                ("design/.#09-01-9-surface-de-commande.md", "lock"),
+                ("design/09-00-surface-de-commande.md/inside.md", "folder"),
+            ],
+        );
+        let part = || command_surface_part(&root, "design").ok();
+        assert_eq!(part(), None);
+        let one = root.join("design/09-01-9-surface-de-commande.md");
+        assert!(std::fs::write(&one, "table").is_ok());
+        assert_eq!(
+            part(),
+            Some(Path::new("design").join("09-01-9-surface-de-commande.md"))
+        );
+        let file = "design/09-01-9-surface-de-commande.md";
+        assert!(command_surface_part(&root, file).is_err());
+        assert!(std::fs::write(root.join("design/09-02-surface-de-commande.md"), "x").is_ok());
+        assert_eq!(part(), None);
     }
 
     #[test]

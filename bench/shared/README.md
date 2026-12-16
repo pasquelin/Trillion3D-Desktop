@@ -190,8 +190,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   aarch64 d'Apple et `M2_FEATURES`, les extensions de ce niveau que la plupart des essais
   vérifient, et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`) ;
-  `repository_root()`, la racine du dépôt, écrite une fois pour les essais des bancs et de
-  `tools/conformity`.
+  `repository_root()`, la racine du dépôt, écrite une fois pour les essais des bancs, de
+  `xtask` et de `tools/conformity` ; `TestFolder`, le dossier d'un essai sous le dossier
+  temporaire du système, vidé à sa création et retiré quand il part, l'essai passé ou non.
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à

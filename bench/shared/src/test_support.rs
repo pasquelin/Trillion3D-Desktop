@@ -75,13 +75,16 @@ pub fn windows_process_list(listing: &str) -> Result<ProcessList, String> {
 /// (`xtask`, `tools/conformity`).
 ///
 /// The path is clean, without `..`: a tool that compares it to the paths it reads finds them
-/// under it. A crate folder always has its two parents; were it not so, the same folder is given
-/// unresolved.
+/// under it.
+///
+/// # Panics
+///
+/// Never in this repository: this crate lies at `bench/shared`, two folders under its root.
 pub fn repository_root() -> &'static Path {
-    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-    here.ancestors()
-        .nth(2)
-        .unwrap_or_else(|| Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
+    let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) else {
+        panic!("bench/shared lies two folders under the root of the repository");
+    };
+    root
 }
 
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
@@ -89,16 +92,14 @@ pub fn owned(list: &[&str]) -> Vec<String> {
     list.iter().map(|text| (*text).to_owned()).collect()
 }
 
-/// A folder of its own for one test of the crate, under the system's temporary folder, named
-/// after the test and the process: made empty, and removed when it goes, the test passed or
-/// failed. The one cleaning of a folder of a test of the crate.
-#[cfg(test)]
-pub(crate) struct TestFolder(PathBuf);
+/// A folder of its own for one test, under the system's temporary folder, named after the test
+/// and the process: made empty, and removed when it goes, the test passed or failed. The one
+/// cleaning of a folder of a test of this crate and of the benches.
+pub struct TestFolder(PathBuf);
 
-#[cfg(test)]
 impl TestFolder {
     /// The folder of the test `test`, made empty.
-    pub(crate) fn new(test: &str) -> Self {
+    pub fn new(test: &str) -> Self {
         let folder =
             std::env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
         // Nothing to say when none was left.
@@ -112,7 +113,7 @@ impl TestFolder {
     }
 
     /// The folder of the test `test` holding `files`: each a path under it and its text.
-    pub(crate) fn with(test: &str, files: &[(&str, &str)]) -> Self {
+    pub fn with(test: &str, files: &[(&str, &str)]) -> Self {
         let folder = Self::new(test);
         for (path, text) in files {
             let file = folder.join(path);
@@ -126,7 +127,6 @@ impl TestFolder {
     }
 }
 
-#[cfg(test)]
 impl std::ops::Deref for TestFolder {
     type Target = std::path::Path;
 
@@ -135,14 +135,12 @@ impl std::ops::Deref for TestFolder {
     }
 }
 
-#[cfg(test)]
 impl AsRef<std::path::Path> for TestFolder {
     fn as_ref(&self) -> &std::path::Path {
         &self.0
     }
 }
 
-#[cfg(test)]
 impl Drop for TestFolder {
     fn drop(&mut self) {
         // Nothing to say when it is already gone.
