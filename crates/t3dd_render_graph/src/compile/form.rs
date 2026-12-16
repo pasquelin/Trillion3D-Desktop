@@ -234,15 +234,12 @@ impl CompiledRenderGraph {
     /// declarations are its own (`take_records`): `None` when every pass already holds the code
     /// it would take — nothing copied. Off the image, at the point of service; nothing compiled.
     pub(crate) fn with_records(&self, sets: &[crate::declare::PassSet]) -> Option<Self> {
-        if !self
+        let first = self
             .passes
             .iter()
-            .any(|pass| record_from(sets, pass).is_some())
-        {
-            return None;
-        }
+            .position(|pass| record_from(sets, pass).is_some())?;
         let mut form = self.clone();
-        form.take_records(sets);
+        form.take_records_from(sets, first);
         Some(form)
     }
 
@@ -250,8 +247,13 @@ impl CompiledRenderGraph {
     /// whose declarations are its own: each pass finds its code by its contribution, its rank in
     /// it and its name. Whether a pass took a code; nothing copied but the references taken.
     pub(crate) fn take_records(&mut self, sets: &[crate::declare::PassSet]) -> bool {
+        self.take_records_from(sets, 0)
+    }
+
+    /// `take_records` from the pass at `first` on: those before it take nothing.
+    fn take_records_from(&mut self, sets: &[crate::declare::PassSet], first: usize) -> bool {
         let mut taken = false;
-        for pass in &mut self.passes {
+        for pass in self.passes.iter_mut().skip(first) {
             if let Some(record) = record_from(sets, pass).map(Arc::clone) {
                 pass.record = record;
                 taken = true;

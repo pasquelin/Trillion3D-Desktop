@@ -686,6 +686,11 @@ impl Output {
                 .as_ref()
                 .is_some_and(|image| image.form().arena_bytes() > 0)
     }
+
+    /// Whether its form in place is the form of the words `words`.
+    fn holds_form_for(&self, words: [u64; SHAPE_WORDS]) -> bool {
+        self.image.is_some() && self.form_words == Some(words)
+    }
 }
 
 /// The outputs of the graph: the state of the module.
@@ -703,12 +708,10 @@ pub struct RenderGraphs {
     module: ModuleName,
     /// The clock of the engine, a copy of which each compilation dates itself by.
     clock: MonotonicClock,
-    /// The tickets of the compilations of outputs closed while in flight: cancelled at rest at
-    /// the next point of service.
-    orphans: Vec<BackgroundTicket>,
-    /// The compilations of outputs closed while in flight whose end has not come back: each holds
-    /// a case of the module until then.
-    orphans_in_flight: u32,
+    /// The tickets of the compilations of outputs closed while in flight, kept until their end
+    /// comes back — each holds a case of the module until then —, and whether their cancel at
+    /// rest was asked, once, at the next point of service.
+    orphans: Vec<(BackgroundTicket, bool)>,
     /// Every case of the module taken by its own works at the last post: no post is tried again
     /// before one of them ends (amendment 3 point 6 (a)).
     wait_for_end: bool,
@@ -774,7 +777,6 @@ impl RenderGraphs {
             module,
             clock,
             orphans: Vec::new(),
-            orphans_in_flight: 0,
             wait_for_end: false,
             said: Vec::new(),
             now_ns: 0,
@@ -1082,8 +1084,7 @@ impl RenderGraphs {
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::take) {
             if let Some(flight) = output.in_flight {
-                self.orphans.push(flight.ticket);
-                self.orphans_in_flight = self.orphans_in_flight.saturating_add(1);
+                self.orphans.push((flight.ticket, false));
                 ask_service(&self.service);
             }
             release_output(output);
@@ -1173,12 +1174,25 @@ impl RenderGraphs {
         self.now_ns = now_ns;
         let mut report = ServeReport::default();
         // The compilations of the outputs closed meanwhile: their ends are let go.
-        for ticket in self.orphans.drain(..) {
-            let _ = poster.cancel_idle(ticket);
+        for (ticket, cancel_tried) in &mut self.orphans {
+            if !*cancel_tried {
+                *cancel_tried = true;
+                let _ = poster.cancel_idle(*ticket);
+            }
         }
         while let Some((id, set)) = self.queue.pop() {
             report.applied += 1;
             if let Ok(output) = self.output_mut(id) {
+                output.code_deposited = true;
+                // A withdrawal of a contribution absent changes nothing: no copy.
+                if set.is_empty()
+                    && !output
+                        .sets
+                        .iter()
+                        .any(|other| other.contribution == set.contribution)
+                {
+                    continue;
+                }
                 // Copied only while a compilation in flight holds them.
                 let sets = Arc::make_mut(&mut output.sets);
                 // In place of the one before of its contribution, in its place: the order of the
@@ -1193,7 +1207,6 @@ impl RenderGraphs {
                 } else {
                     sets.push(set);
                 }
-                output.code_deposited = true;
             }
         }
         // The content of each output deposited into, once for all its deposits of this point.
@@ -1533,7 +1546,7 @@ impl RenderGraphs {
         // been passing (the card, the scheduler).
         let retried = deposited
             && (output.failed.is_some() || output.tried.is_some_and(|tried| tried.interrupted));
-        let in_place = output.image.is_some() && output.form_words == Some(words);
+        let in_place = output.holds_form_for(words);
         let tried = output.tried.is_some_and(|tried| tried.words == words);
         let flying = output.in_flight.is_some_and(|flight| flight.words == words);
         let nothing = output.sets.is_empty() && output.image.is_none();
@@ -1552,27 +1565,20 @@ impl RenderGraphs {
                 refused: false,
             });
             waiting.priority = higher(waiting.priority, priority);
-            // A newer demand during a flight: the work cancelled only if no step of it began;
-            // begun, it goes to its end and its form comes into place (no starvation).
-            if let Some(flight) = output.in_flight.as_mut()
-                && !flight.cancel_tried
-            {
-                flight.cancel_tried = true;
-                flight.cancel_asked = poster.cancel_idle(flight.ticket);
-            }
         } else {
             // The demand is the work in flight, the form in place, or none.
             output.waiting = None;
-            // Back to the form in place during a flight for other words: that flight is stale,
-            // cancelled at rest once; begun, its form is let go at its end (`compile_ended`).
-            if in_place
-                && let Some(flight) = output.in_flight.as_mut()
-                && flight.words != words
-                && !flight.cancel_tried
-            {
-                flight.cancel_tried = true;
-                flight.cancel_asked = poster.cancel_idle(flight.ticket);
-            }
+        }
+        // A flight for other words, under a newer demand or back to the form in place: cancelled
+        // at rest once, only if no step of it began; begun, it goes to its end — its form comes
+        // into place (no starvation), or is let go when stale (`compile_ended`).
+        if (wants || in_place)
+            && let Some(flight) = output.in_flight.as_mut()
+            && flight.words != words
+            && !flight.cancel_tried
+        {
+            flight.cancel_tried = true;
+            flight.cancel_asked = poster.cancel_idle(flight.ticket);
         }
         let rebinds = !wants
             && in_place
@@ -1676,20 +1682,19 @@ impl RenderGraphs {
                 continue;
             };
             if refusal != Refusal::Final {
-                self.hold_due(slot, refusal);
+                self.hold_due(refusal);
                 return;
             }
         }
     }
 
-    /// Every demand still due waits after a refusal of the kind `refusal` of the post of the
-    /// output at `refused`: for the next end of a work of the module when it holds one in flight
-    /// — of an output open or closed — and every case is taken, past
-    /// `render_graph.compile.retry_after_ms` otherwise. Only the demand refused counts its
-    /// refusal, once (amendment 3 point 6).
-    fn hold_due(&mut self, refused: usize, refusal: Refusal) {
+    /// Every demand still due waits after a refusal of the kind `refusal` of a post: for the next
+    /// end of a work of the module when it holds one in flight — of an output open or closed —
+    /// and every case is taken, past `render_graph.compile.retry_after_ms` otherwise (amendment 3
+    /// point 6).
+    fn hold_due(&mut self, refusal: Refusal) {
         let now = self.now_ns;
-        let in_flight = self.orphans_in_flight > 0
+        let in_flight = !self.orphans.is_empty()
             || self
                 .outputs
                 .iter()
@@ -1698,10 +1703,7 @@ impl RenderGraphs {
         let for_an_end = refusal == Refusal::Busy && in_flight;
         self.wait_for_end = for_an_end;
         let retry_at = (!for_an_end).then(|| now.saturating_add(self.settings.retry_after_ns));
-        for (slot, output) in self.outputs.iter_mut().enumerate() {
-            let Some(output) = output.as_mut() else {
-                continue;
-            };
+        for output in self.outputs.iter_mut().flatten() {
             if output.in_flight.is_some() {
                 continue;
             }
@@ -1710,10 +1712,6 @@ impl RenderGraphs {
             };
             if waiting.retry_at_ns.is_some_and(|at| at > now) {
                 continue;
-            }
-            if slot == refused && !waiting.refused {
-                waiting.refused = true;
-                output.flights.refused_to_post += 1;
             }
             waiting.retry_at_ns = retry_at;
         }
@@ -1794,6 +1792,13 @@ impl RenderGraphs {
             Err(error) => error,
         };
         output.last_refused = Some(error.code);
+        // A demand counts its refusal once, whatever its kind.
+        if let Some(waiting) = output.waiting.as_mut()
+            && !waiting.refused
+        {
+            waiting.refused = true;
+            output.flights.refused_to_post += 1;
+        }
         let refusal = if error.code == t3dd_module::codes::BACKGROUND_BUSY {
             Refusal::Busy
         } else if error.code == t3dd_tasks::codes::JOB_TABLE_FULL {
@@ -1805,15 +1810,8 @@ impl RenderGraphs {
         };
         if refusal == Refusal::Final {
             // Its words are not posted again of themselves: only a contribution deposited, or
-            // other words, ask again. A refusal for the cases or the reserve is counted by
-            // `hold_due`, which follows.
-            if output
-                .waiting
-                .take()
-                .is_some_and(|waiting| !waiting.refused)
-            {
-                output.flights.refused_to_post += 1;
-            }
+            // other words, ask again.
+            output.waiting = None;
             self.note_tried(slot, demand.words, true);
         }
         Some(refusal)
@@ -1840,13 +1838,8 @@ impl RenderGraphs {
         };
         let work = match end {
             CompileEnd::Finished(work) => work,
-            CompileEnd::Cancelled(work) => {
-                drop(work);
-                self.ended_without_form(slot, flight, true);
-                return report;
-            }
-            CompileEnd::Interrupted => {
-                self.ended_without_form(slot, flight, false);
+            other => {
+                self.ended_without_form(slot, flight, matches!(other, CompileEnd::Cancelled(_)));
                 return report;
             }
         };
@@ -1870,9 +1863,8 @@ impl RenderGraphs {
                     .get(slot)
                     .and_then(Option::as_ref)
                     .is_some_and(|output| {
-                        output.image.is_some()
-                            && output.form_words != Some(result.words)
-                            && output.form_words == Some(self.demand_of(output).words)
+                        output.form_words != Some(result.words)
+                            && output.holds_form_for(self.demand_of(output).words)
                     });
                 if stale {
                     return report;
@@ -1902,10 +1894,8 @@ impl RenderGraphs {
         let Some((slot, flight)) = self.take_flight(ticket) else {
             return;
         };
-        match end {
-            CompileEnd::Finished(_) => {}
-            CompileEnd::Cancelled(_) => self.ended_without_form(slot, flight, true),
-            CompileEnd::Interrupted => self.ended_without_form(slot, flight, false),
+        if !matches!(end, CompileEnd::Finished(_)) {
+            self.ended_without_form(slot, flight, matches!(end, CompileEnd::Cancelled(_)));
         }
     }
 
@@ -1915,7 +1905,9 @@ impl RenderGraphs {
     fn take_flight(&mut self, ticket: BackgroundTicket) -> Option<(usize, InFlight)> {
         self.wait_for_end = false;
         let Some(slot) = self.flight_of(ticket) else {
-            self.orphans_in_flight = self.orphans_in_flight.saturating_sub(1);
+            if let Some(orphan) = self.orphans.iter().position(|(held, _)| *held == ticket) {
+                self.orphans.swap_remove(orphan);
+            }
             return None;
         };
         let flight = self
@@ -1959,7 +1951,7 @@ impl RenderGraphs {
     fn arrive(
         &mut self,
         slot: usize,
-        form: CompiledRenderGraph,
+        mut form: CompiledRenderGraph,
         shape: ([u64; SHAPE_WORDS], [u32; t3dd_gpu::EXTENT_AXES], ArenaScope),
         compiler: &GraphCompiler,
         report: &mut ServeReport,
@@ -1969,7 +1961,6 @@ impl RenderGraphs {
         };
         let (words, capacity, scope) = shape;
         // The code before the post never comes into place over a code deposited since.
-        let mut form = form;
         if output.content == words[CONTENT_WORD] {
             form.take_records(&output.sets);
         }
