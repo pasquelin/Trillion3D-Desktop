@@ -18,6 +18,38 @@ use t3dd_frame::track::TrackState;
 use super::bench::{Bench, paused_at, result_of};
 use crate::l2_common::within;
 
+/// Fixed (test): the steps of time two tracks play before the pause.
+const PLAYED: u32 = 12;
+
+#[test]
+fn asleep_track_pauses_where_awake_would() {
+    within(|| {
+        let mut bench = Bench::new();
+        // Born together at the same rate: one kept awake, one of no system, which falls asleep.
+        let awake = bench.track("l6b.where.awake", false);
+        let asleep = bench.track_with("l6b.where.asleep", false, &[]);
+        bench.steps_of_time(PLAYED);
+        assert!(
+            matches!(bench.state(asleep), TrackState::Asleep { .. }),
+            "{:?}",
+            bench.state(asleep)
+        );
+        // Called at the same step of time: the call wakes the track asleep, which pauses at
+        // the step the track awake pauses at.
+        let first = bench.call(awake, FramePauseCommand::NAME, "{}");
+        let second = bench.call(asleep, FramePauseCommand::NAME, "{}");
+        let at_awake = paused_at(&bench.final_answer(first));
+        let at_asleep = paused_at(&bench.final_answer(second));
+        assert_eq!(at_asleep, at_awake);
+        assert_eq!(
+            bench.state(asleep),
+            TrackState::Paused {
+                at: TickIndex(at_awake)
+            }
+        );
+    });
+}
+
 #[test]
 fn status_says_the_hold_of_a_step() {
     within(|| {
