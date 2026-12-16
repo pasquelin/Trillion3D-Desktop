@@ -608,6 +608,10 @@ pub(crate) struct EngineSettings {
     kept_steps: KeptSteps,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
+    /// A page refused because the main track of the host was not open yet (or closed before it
+    /// was played): asked again from the first at the next look of the link ([`Self::serve`]),
+    /// once a look, never at once, so that a track still closed never turns the window round.
+    page_refused: bool,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
     /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
     /// in the session, which threads read).
@@ -735,6 +739,7 @@ impl EngineSettings {
             outbox: VecDeque::new(),
             kept_steps: KeptSteps::default(),
             asked: Vec::new(),
+            page_refused: false,
             absent: Some(absent),
             version: 0,
             reread: Vec::new(),
@@ -1937,6 +1942,9 @@ impl EngineSettings {
         let before = (self.version, self.seen);
         link.lower();
         self.take_schema(link);
+        if std::mem::take(&mut self.page_refused) {
+            self.ask_page(None);
+        }
         self.flush(link);
         self.take_answers(link);
         self.take_follows();
@@ -2158,7 +2166,14 @@ impl EngineSettings {
     fn answer(&mut self, asked: Asked, envelope: &Envelope) {
         match asked {
             Asked::Page => {
-                if let Some(page) = envelope.result_as::<ListResult>() {
+                if envelope.error_code().is_some_and(|code| {
+                    code == t3dd_command::codes::NOT_FOUND
+                        || code == t3dd_command::codes::UNAVAILABLE
+                }) {
+                    // No main track open to play it yet, or closed before it was played: the
+                    // values of the host are read again once the track is held.
+                    self.page_refused = true;
+                } else if let Some(page) = envelope.result_as::<ListResult>() {
                     let (mut moved, mut unknown) = (false, false);
                     for row in &page.rows {
                         if let Some(key) = self.key(&row.name)
@@ -4340,34 +4355,8 @@ mod tests {
                 String::from("7321"),
             ),
         ]);
-        let wake = crate::engine_host::HostWake::new();
-        let started = crate::engine_host::HostStart::begin(
-            crate::engine_host::arguments(&folder.project(), &given, &folder.facts()),
-            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
-            &FOLLOWED,
-            (
-                std::sync::Arc::clone(&wake),
-                crate::engine_host::EDITOR_PROGRAM,
-            ),
-        )
-        .join(TEST_WAIT_LIMIT);
-        let (mut link, mut served) = match started {
-            Ok(joined) => joined,
-            Err(absent) => panic!("the host starts: {}", absent.why),
-        };
-        let Some(opener) = served.track.take() else {
-            panic!("the editor holds the main track of its host");
-        };
-        let limits = match crate::session::track_limits_of_any_rate() {
-            Ok(limits) => limits,
-            Err(why) => panic!("the limits of the track: {why}"),
-        };
-        let mut held = match opener.open(&limits, &wake) {
-            Ok((_, held)) => held,
-            Err(why) => panic!("the window takes the track: {why}"),
-        };
-        let budget =
-            crate::session::step_budget(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT);
+        let (mut link, served, opener, wake) = host_of_the_editor(&folder, &given);
+        let (mut held, limits, budget) = track_taken(opener, &wake);
         let mut settings = EngineSettings::of_host(served.follows);
         let mut tick = 0_u64;
         let began = std::time::Instant::now();
@@ -4385,6 +4374,91 @@ mod tests {
             "read before the wait ran out: {:?}",
             began.elapsed()
         );
+        drop(held);
+        link.stop();
+    }
+
+    /// A host started on `folder` with `given`, its main track held by the program, the window's
+    /// opener of it, and the wake of the window: a host as the editor starts it.
+    fn host_of_the_editor(
+        folder: &crate::test_kit::HostTestFolder,
+        given: &[(&str, String)],
+    ) -> (
+        EngineHostLink,
+        crate::engine_host::Served,
+        crate::engine_host::TrackOpener,
+        std::sync::Arc<crate::engine_host::HostWake>,
+    ) {
+        let wake = crate::engine_host::HostWake::new();
+        let started = crate::engine_host::HostStart::begin(
+            crate::engine_host::arguments(&folder.project(), given, &folder.facts()),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
+            &FOLLOWED,
+            (
+                std::sync::Arc::clone(&wake),
+                crate::engine_host::EDITOR_PROGRAM,
+            ),
+        )
+        .join(TEST_WAIT_LIMIT);
+        let (link, mut served) = match started {
+            Ok(joined) => joined,
+            Err(absent) => panic!("the host starts: {}", absent.why),
+        };
+        let Some(opener) = served.track.take() else {
+            panic!("the editor holds the main track of its host");
+        };
+        (link, served, opener, wake)
+    }
+
+    /// The main track of `opener` taken by the window, its limits, and the budget of a boundary
+    /// played at the rate assumed.
+    fn track_taken(
+        opener: crate::engine_host::TrackOpener,
+        wake: &std::sync::Arc<crate::engine_host::HostWake>,
+    ) -> (
+        crate::engine_host::HeldTrack,
+        t3dd_command::PlayLimits,
+        t3dd_command::BoundaryBudget,
+    ) {
+        let limits = match crate::session::track_limits_of_any_rate() {
+            Ok(limits) => limits,
+            Err(why) => panic!("the limits of the track: {why}"),
+        };
+        let held = match opener.open(&limits, wake) {
+            Ok((_, held)) => held,
+            Err(why) => panic!("the window takes the track: {why}"),
+        };
+        let budget =
+            crate::session::step_budget(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT);
+        (held, limits, budget)
+    }
+
+    /// The values of the host reach the window even when its first page was asked before the
+    /// window held the main track: the page refused for want of a track is asked again at the next
+    /// look, and the window shows what the host holds once the track is played. Fault caught: a
+    /// page refused then forgotten, the window of settings left on the defaults for good.
+    #[test]
+    fn a_page_asked_before_the_track_is_held_is_asked_again() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let given = host_words(&[(
+            StopSettings::USER_FILES_BUDGET_MS_NAME,
+            String::from("7321"),
+        )]);
+        let (mut link, served, opener, wake) = host_of_the_editor(&folder, &given);
+        let mut settings = EngineSettings::of_host(served.follows);
+        // Its schema read and its first page asked while no track plays it: refused.
+        assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
+        assert_eq!(settings.stop_budget(), None, "no value without the track");
+        let (mut held, limits, budget) = track_taken(opener, &wake);
+        let mut tick = 0_u64;
+        let shown = crate::test_kit::until(|| {
+            settings.serve(&mut link);
+            held.play_alone(limits, budget, tick);
+            tick += 1;
+            settings.stop_budget() == Some(7_321)
+        });
+        assert!(shown, "the value of the host shown once the track is held");
         drop(held);
         link.stop();
     }

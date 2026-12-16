@@ -517,8 +517,11 @@ pub(crate) fn join_host(
         Ok((mut link, mut served)) => {
             let track = served.track.take();
             let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
-            // What came before the loop could hear it.
-            settings.serve(&mut link);
+            // What came before the loop could hear it; while the window has still to open the
+            // main track, read once it does (its first page asked then crosses the track).
+            if track.is_none() {
+                settings.serve(&mut link);
+            }
             (settings, Some(link), None, track)
         }
         Err(absent) => {
@@ -9011,7 +9014,7 @@ impl App {
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, host_link, host_end, track) = if self.options.host_project_differs() {
+        let (settings, mut host_link, host_end, track) = if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
@@ -9191,6 +9194,11 @@ impl App {
                 std::sync::Arc::clone(link.wake())
             });
         let (mut host, mut session) = Host::open(swarm, (rate, settings), track, &wake)?;
+        // What came before the loop, read once the session holds the main track of the host: the
+        // first page of the window asked then crosses it.
+        if let Some(link) = host_link.as_mut() {
+            session.settings.serve(link);
+        }
         // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), in the folder
         // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
