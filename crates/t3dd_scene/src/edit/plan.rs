@@ -3,6 +3,7 @@
 //! The dry run shows it; the application starts from it.
 
 use t3dd_base::StableId;
+use t3dd_collections::{FastHash, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 use t3dd_reflect::resolve;
 
@@ -110,12 +111,10 @@ pub fn plan(
                 .map(|parent| writable(document, parent))
                 .transpose()?;
             sibling_of(document, after, parent)?;
-            for (rank, object) in objects.iter().enumerate() {
+            let mut seen = FastSet::with_capacity_and_hasher(objects.len(), FastHash::default());
+            for object in objects {
                 // Taken in the document, or twice in the edit.
-                let twice = objects
-                    .get(..rank)
-                    .is_some_and(|before| before.iter().any(|other| other.id == object.id));
-                if twice || document.find(object.id).is_some() {
+                if !seen.insert(object.id) || document.find(object.id).is_some() {
                     return Err(DocumentError::IdTaken(object.id).into());
                 }
                 for value in object.components {
@@ -133,18 +132,21 @@ pub fn plan(
                 .map(|parent| writable(document, parent))
                 .transpose()?;
             sibling_of(document, after, parent)?;
-            for (rank, &source) in sources.iter().enumerate() {
+            let mut slots = FastSet::with_capacity_and_hasher(sources.len(), FastHash::default());
+            for &source in sources.iter() {
+                slots.insert(found(document, source)?);
+            }
+            for &source in sources.iter() {
                 let slot = found(document, source)?;
-                // A source under another source is copied with it, once.
+                // A source under another source is copied with it, once: one walk up per source.
+                let mut at = document.parent(slot);
                 let mut inside = false;
-                for &other in sources
-                    .iter()
-                    .take(rank)
-                    .chain(sources.iter().skip(rank + 1))
-                {
-                    if other != source && is_at_or_under(document, slot, found(document, other)?) {
+                while let Some(current) = at {
+                    if slots.contains(&current) {
                         inside = true;
+                        break;
                     }
+                    at = document.parent(current);
                 }
                 if !inside {
                     let under = document.descendants(slot).unwrap_or(0);

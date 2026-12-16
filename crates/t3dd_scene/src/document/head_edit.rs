@@ -198,7 +198,7 @@ impl Document {
 
     /// Makes the header a copy of `tree`; the header of before goes into `previous`.
     fn head_from(&mut self, tree: &SourceTree, previous: &mut HeadReplaced) {
-        previous.tree.clear();
+        // `copy_head` empties the buffer swapped in.
         core::mem::swap(&mut self.head, &mut previous.tree);
         copy_head(
             tree,
@@ -216,7 +216,7 @@ impl Document {
         each: &mut dyn FnMut(&SourceTree, &Table, &mut SourceTree),
         add: &mut dyn FnMut(&mut SourceTree),
     ) {
-        replaced.tree.clear();
+        // `copy_head` empties the buffer swapped in.
         core::mem::swap(&mut self.head, &mut replaced.tree);
         copy_head(&replaced.tree, &mut self.head, each, add);
     }
@@ -306,7 +306,7 @@ fn same_table(a: &SourceTree, ours: &Table, b: &SourceTree, theirs: &Table) -> b
         && a.name(ours) == b.name(theirs)
         && a.comment_range(ours.leading)
             .eq(b.comment_range(theirs.leading))
-        && comment_at(a, ours.trailing) == comment_at(b, theirs.trailing)
+        && a.comment(ours.trailing) == b.comment(theirs.trailing)
         && our_entries.len() == their_entries.len()
         && our_entries.iter().zip(their_entries).all(|(ours, theirs)| {
             a.key(ours) == b.key(theirs)
@@ -314,11 +314,6 @@ fn same_table(a: &SourceTree, ours: &Table, b: &SourceTree, theirs: &Table) -> b
                 && ours.shape() == theirs.shape()
                 && a.comment_range(ours.leading)
                     .eq(b.comment_range(theirs.leading))
-                && comment_at(a, ours.trailing) == comment_at(b, theirs.trailing)
+                && a.comment(ours.trailing) == b.comment(theirs.trailing)
         })
-}
-
-/// The comment of rank `at` of `tree`, when there is one.
-fn comment_at(tree: &SourceTree, at: u32) -> Option<&str> {
-    tree.comments.get(at as usize).map(|&span| tree.slice(span))
 }

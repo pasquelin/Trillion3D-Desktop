@@ -22,7 +22,7 @@ use crate::edit::changes::{ChangeSet, Edit, IdentityScope, NewObject, WorldValue
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, revert_changes, writable};
-use crate::edit::projection::{Mark, Projection};
+use crate::edit::projection::{Mark, Projection, column_for};
 use crate::edit::step::{
     Before, GestureGoesOn, KeysRedo, OneOrMore, Place, SceneStep, set_instance,
 };
@@ -186,11 +186,11 @@ impl EditedDocument {
         // The gesture goes on over the fields its step already holds: write, keep nothing.
         let open = self.open_gesture(gesture);
         if let Some(step) = open
+            && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. })
             && changes
                 .changes()
                 .iter()
                 .all(|change| self.gesture_keys.contains(&change.key))
-            && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. })
         {
             self.document.advance_revision();
             self.redo.clear();
@@ -363,7 +363,6 @@ impl EditedDocument {
                 Ok(Some(Before::Component {
                     object,
                     component,
-                    added: old.is_none(),
                     old,
                     replaced: self.take_replaced(),
                 }))
@@ -381,15 +380,14 @@ impl EditedDocument {
                     object,
                     component,
                     old,
-                    added: false,
                     replaced: self.take_replaced(),
                 }))
             }
             Edit::Rename { object, name } => {
                 let slot = writable(&self.document, object)?;
-                let old = self.document.name(slot).map(Box::from);
+                let old = keep.then(|| self.document.name(slot).map(Box::from));
                 self.document.set_name(slot, name)?;
-                Ok(keep.then_some(Before::Name { object, old }))
+                Ok(old.map(|old| Before::Name { object, old }))
             }
             Edit::Move {
                 object,
@@ -470,11 +468,11 @@ impl EditedDocument {
                 after,
             } => {
                 let place = Place { parent, after };
-                let tops = self.copy(sources, place, ids)?;
+                let (tops, renewed) = self.copy(sources, place, ids)?;
                 Ok(Some(Before::Added {
-                    tops: tops.0,
+                    tops,
                     place,
-                    renewed: tops.1,
+                    renewed,
                 }))
             }
             Edit::CreateInstance {
@@ -487,10 +485,12 @@ impl EditedDocument {
                 let place = Place { parent, after };
                 let renewed = self.create(object, place)?;
                 let made = writable(&self.document, object.id).and_then(|slot| {
-                    let mut keys = KeysReplaced::default();
-                    Ok(self
-                        .document
-                        .set_instance(slot, Some(source), variant, &mut keys)?)
+                    Ok(self.document.set_instance(
+                        slot,
+                        Some(source),
+                        variant,
+                        &mut self.work.keys,
+                    )?)
                 });
                 if let Err(error) = made {
                     self.take_away(&[object.id], &renewed)?;
@@ -510,11 +510,7 @@ impl EditedDocument {
                 let slot = writable(&self.document, object)?;
                 let mut keys = Box::<KeysReplaced>::default();
                 set_instance(&mut self.document, slot, source, variant, &mut keys)?;
-                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
-                    object,
-                    keys,
-                    redo: Box::new(redo),
-                }))
+                Ok(keys_before(edit, object, keys))
             }
             Edit::SetOverride {
                 object,
@@ -527,11 +523,7 @@ impl EditedDocument {
                 let mut keys = Box::<KeysReplaced>::default();
                 self.document
                     .set_override(slot, target, component, field, change, &mut keys)?;
-                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
-                    object,
-                    keys,
-                    redo: Box::new(redo),
-                }))
+                Ok(keys_before(edit, object, keys))
             }
             Edit::RemoveOverride { object, selector } => {
                 let slot = writable(&self.document, object)?;
@@ -541,11 +533,7 @@ impl EditedDocument {
                     // Nothing named: nothing changed, no step.
                     return Ok(None);
                 }
-                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
-                    object,
-                    keys,
-                    redo: Box::new(redo),
-                }))
+                Ok(keys_before(edit, object, keys))
             }
             // Several changes: made by `import` and `revert_to`, never one.
             Edit::ImportFromWorld { .. } | Edit::RevertTo { .. } => Ok(None),
@@ -554,16 +542,16 @@ impl EditedDocument {
                 hint,
                 present,
             } => {
-                let mut head = Box::<HeadReplaced>::default();
-                let changed = self
-                    .document
-                    .set_include(document, hint, present, &mut head)?;
-                Ok(changed.then_some(Before::Head(head)))
+                let changed =
+                    self.document
+                        .set_include(document, hint, present, &mut self.work.head)?;
+                Ok(changed.then(|| Before::Head(Box::new(core::mem::take(&mut self.work.head)))))
             }
             Edit::SetSetting { name, value } => {
-                let mut head = Box::<HeadReplaced>::default();
-                let changed = self.document.set_scene_setting(name, value, &mut head)?;
-                Ok(changed.then_some(Before::Head(head)))
+                let changed = self
+                    .document
+                    .set_scene_setting(name, value, &mut self.work.head)?;
+                Ok(changed.then(|| Before::Head(Box::new(core::mem::take(&mut self.work.head)))))
             }
             Edit::SetIdentity {
                 scope: IdentityScope::Document,
@@ -604,16 +592,8 @@ impl EditedDocument {
             }
             Edit::DestroyObject { object } => {
                 let slot = writable(&self.document, object)?;
-                let mut removed = self.work.removed.pop().unwrap_or_default();
-                if let Err(error) = self
-                    .document
-                    .remove_subtree(slot, &self.types, &mut removed)
-                {
-                    self.work.removed.push(removed);
-                    return Err(error.into());
-                }
                 Ok(Some(Before::Removed {
-                    removed: Box::new(removed),
+                    removed: Box::new(self.remove_kept(slot)?),
                 }))
             }
         }
@@ -692,8 +672,7 @@ impl EditedDocument {
             let brought = self
                 .document
                 .take_subtree_of(file, object, &self.types, &mut removed);
-            removed.clear();
-            self.work.removed.push(removed);
+            self.recycle(removed);
             brought?;
             parts.push(Before::Brought { object });
         }
@@ -737,15 +716,7 @@ impl EditedDocument {
             work,
             ..
         } = self;
-        let rank = match work.scratch.iter().position(|(key, _)| *key == component) {
-            Some(rank) => rank,
-            None => {
-                work.scratch
-                    .push((component, types.decl(component)?.detached()));
-                work.scratch.len() - 1
-            }
-        };
-        let column = &mut work.scratch[rank].1;
+        let (_, column) = column_for(&mut work.scratch, types, component)?;
         column.clear();
         let current = document
             .component(slot, component)
@@ -800,18 +771,48 @@ impl EditedDocument {
                 self.document
                     .set_component(slot, &self.types, *value, &mut self.work.replaced)
             {
-                let mut removed = self.work.removed.pop().unwrap_or_default();
-                let undone = self
-                    .document
-                    .remove_subtree(slot, &self.types, &mut removed);
-                removed.clear();
-                self.work.removed.push(removed);
-                undone?;
+                let undone = self.remove_kept(slot)?;
+                self.recycle(undone);
                 self.document.restore_order_keys(&mine)?;
                 return Err(error.into());
             }
         }
         Ok(mine)
+    }
+
+    /// Removes `slot` and what lies under it into a buffer drawn from the pool, given back to
+    /// the pool on a refusal.
+    fn remove_kept(&mut self, slot: ObjectSlot) -> Result<Removed, EditError> {
+        let mut removed = self.work.removed.pop().unwrap_or_default();
+        match self
+            .document
+            .remove_subtree(slot, &self.types, &mut removed)
+        {
+            Ok(()) => Ok(removed),
+            Err(error) => {
+                self.recycle(removed);
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Gives `removed` back to the pool, emptied, its capacity kept; one buffer is enough, since
+    /// each one drawn is given back or kept by a step before the next is drawn.
+    fn recycle(&mut self, mut removed: Removed) {
+        if self.work.removed.is_empty() {
+            removed.clear();
+            self.work.removed.push(removed);
+        }
+    }
+
+    /// Puts `removed` back where it was, after its recorded sibling.
+    fn restore_removed(&mut self, removed: &Removed) -> Result<(), EditError> {
+        let after = removed
+            .after()
+            .map(|after| found(&self.document, after))
+            .transpose()?;
+        self.document.restore_subtree(removed, after, &self.types)?;
+        Ok(())
     }
 
     /// Takes away the objects added `tops`, with what lies under them, after giving the
@@ -826,10 +827,7 @@ impl EditedDocument {
         let mut subtrees = Vec::with_capacity(tops.len());
         for &top in tops.iter().rev() {
             let slot = writable(&self.document, top)?;
-            let mut removed = Removed::default();
-            self.document
-                .remove_subtree(slot, &self.types, &mut removed)?;
-            subtrees.push(removed);
+            subtrees.push(self.remove_kept(slot)?);
         }
         Ok(subtrees)
     }
@@ -1060,7 +1058,6 @@ impl EditedDocument {
                 object,
                 component,
                 old,
-                added,
                 replaced,
             } => {
                 let slot = writable(&self.document, *object)?;
@@ -1073,7 +1070,6 @@ impl EditedDocument {
                 if !replaced.is_empty() {
                     self.document.restore_component(slot, replaced)?;
                 }
-                debug_assert_eq!(*added, old.is_none());
                 Ok(Some(After::Component(after)))
             }
             Before::Name { object, old } => {
@@ -1099,14 +1095,7 @@ impl EditedDocument {
                 object, renewed, ..
             } => {
                 let slot = writable(&self.document, *object)?;
-                let mut removed = self.work.removed.pop().unwrap_or_default();
-                if let Err(error) = self
-                    .document
-                    .remove_subtree(slot, &self.types, &mut removed)
-                {
-                    self.work.removed.push(removed);
-                    return Err(error.into());
-                }
+                let removed = self.remove_kept(slot)?;
                 self.document.restore_order_keys(renewed)?;
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
@@ -1115,11 +1104,7 @@ impl EditedDocument {
                 Ok(Some(After::Subtrees(subtrees)))
             }
             Before::Removed { removed } => {
-                let after = removed
-                    .after()
-                    .map(|after| found(&self.document, after))
-                    .transpose()?;
-                self.document.restore_subtree(removed, after, &self.types)?;
+                self.restore_removed(removed)?;
                 Ok(None)
             }
             Before::Keys { object, keys, .. } => {
@@ -1152,15 +1137,7 @@ impl EditedDocument {
             }
             Before::Brought { object } => {
                 let slot = writable(&self.document, *object)?;
-                let mut removed = self.work.removed.pop().unwrap_or_default();
-                if let Err(error) = self
-                    .document
-                    .remove_subtree(slot, &self.types, &mut removed)
-                {
-                    self.work.removed.push(removed);
-                    return Err(error.into());
-                }
-                Ok(Some(After::Subtree(Box::new(removed))))
+                Ok(Some(After::Subtree(Box::new(self.remove_kept(slot)?))))
             }
         }
     }
@@ -1210,7 +1187,7 @@ impl EditedDocument {
                 // The siblings take the keys the edit gave them, the same again.
                 let renewed = self.order_key(parent, after)?;
                 let restored = self.document.restore_subtree(&removed, after, &self.types);
-                self.work.removed.push(*removed);
+                self.recycle(*removed);
                 if let Err(error) = restored {
                     self.document.restore_order_keys(&renewed)?;
                     return Err(error.into());
@@ -1225,12 +1202,7 @@ impl EditedDocument {
                 // come back the first first, each after the one before it.
                 self.order_key(parent, after)?;
                 while let Some(removed) = subtrees.pop() {
-                    let after = removed
-                        .after()
-                        .map(|after| found(&self.document, after))
-                        .transpose()?;
-                    self.document
-                        .restore_subtree(&removed, after, &self.types)?;
+                    self.restore_removed(&removed)?;
                 }
             }
             Before::Keys { object, redo, .. } => {
@@ -1271,26 +1243,15 @@ impl EditedDocument {
                 let After::Subtree(removed) = self.pop_redo(number)? else {
                     return Err(EditError::StepLost);
                 };
-                let after = removed
-                    .after()
-                    .map(|after| found(&self.document, after))
-                    .transpose();
-                let restored = after.and_then(|after| {
-                    Ok(self
-                        .document
-                        .restore_subtree(&removed, after, &self.types)?)
-                });
-                self.work.removed.push(*removed);
+                let restored = self.restore_removed(&removed);
+                self.recycle(*removed);
                 restored?;
             }
             Before::Removed { removed } => {
                 let id = removed.ids().next().ok_or(EditError::StepLost)?;
                 let slot = writable(&self.document, id)?;
-                let mut again = self.work.removed.pop().unwrap_or_default();
-                let done = self.document.remove_subtree(slot, &self.types, &mut again);
-                again.clear();
-                self.work.removed.push(again);
-                done?;
+                let again = self.remove_kept(slot)?;
+                self.recycle(again);
             }
         }
         Ok(())
@@ -1326,6 +1287,16 @@ impl EditedDocument {
         }
         Ok(())
     }
+}
+
+/// The change of keys of `object`, `keys` of before, with what redoes `edit`; `None` when the
+/// edit holds nothing to redo.
+fn keys_before(edit: &Edit<'_>, object: StableId, keys: Box<KeysReplaced>) -> Option<Before> {
+    KeysRedo::of(edit).map(|redo| Before::Keys {
+        object,
+        keys,
+        redo: Box::new(redo),
+    })
 }
 
 /// The pairs of identities `pairs` (from, to) the other way: what gives them back.

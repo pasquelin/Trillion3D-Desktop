@@ -247,29 +247,9 @@ pub enum ChangeKind {
     IdentitySet,
 }
 
-/// The count of kinds of change, the length of `ChangeCounts`.
-const KINDS: usize = 13;
-
-impl ChangeKind {
-    /// Its rank among the kinds.
-    const fn rank(self) -> usize {
-        match self {
-            Self::FieldSet => 0,
-            Self::ComponentAdded => 1,
-            Self::ComponentReplaced => 2,
-            Self::ComponentRemoved => 3,
-            Self::ObjectRenamed => 4,
-            Self::ObjectMoved => 5,
-            Self::ObjectCreated => 6,
-            Self::ObjectRemoved => 7,
-            Self::OverrideSet => 8,
-            Self::OverrideRemoved => 9,
-            Self::InstanceSet => 10,
-            Self::HeadSet => 11,
-            Self::IdentitySet => 12,
-        }
-    }
-}
+/// The count of kinds of change, the length of `ChangeCounts`: each kind counts at its rank
+/// among them (`kind as usize`).
+const KINDS: usize = ChangeKind::IdentitySet as usize + 1;
 
 /// One change, with what it touches.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -318,7 +298,7 @@ impl ChangeSet {
 
     /// How many changes of `kind`.
     pub fn count(&self, kind: ChangeKind) -> u32 {
-        self.counts[kind.rank()]
+        self.counts[kind as usize]
     }
 
     /// The objects the edit adds or removes, every object under them counted.
@@ -351,7 +331,7 @@ impl ChangeSet {
     }
 
     pub(crate) fn push(&mut self, change: Change) {
-        self.counts[change.kind.rank()] = self.counts[change.kind.rank()].saturating_add(1);
+        self.counts[change.kind as usize] = self.counts[change.kind as usize].saturating_add(1);
         self.changes.push(change);
     }
 }

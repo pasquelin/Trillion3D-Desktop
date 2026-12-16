@@ -33,13 +33,12 @@ pub(crate) enum Before {
         old: KeptValue,
         replaced: Replaced,
     },
-    /// A component added (`old` is `None`), replaced or removed (`added` is false), and what
-    /// the change took away with it.
+    /// A component added (`old` is `None`), replaced or removed, and what the change took away
+    /// with it.
     Component {
         object: StableId,
         component: ComponentKey,
         old: Option<KeptValue>,
-        added: bool,
         replaced: Replaced,
     },
     /// A name.

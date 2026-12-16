@@ -11,11 +11,11 @@
 use t3dd_base::StableId;
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::compact::moved;
+use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::head_edit::same_tables;
 use crate::document::removed::Removed;
-use crate::document::store::{Document, KeptEntry, LooseBlock, ObjectSlot, TextRange, flag};
+use crate::document::store::{Document, LooseBlock, ObjectSlot, TextRange, flag};
 use crate::document::write::DocumentWriter;
 use crate::format::syntax::SourceTree;
 
@@ -249,36 +249,31 @@ impl Document {
             tail: our_tail,
             ..
         } = self;
-        for block in our_loose.iter() {
-            previous.loose.push(LooseBlock {
-                block: moved_entry(&block.block, ours, &mut previous.texts),
-                after: block.after,
-            });
-        }
-        for &comment in our_tail.iter() {
-            previous
-                .tail
-                .push(moved(ours, comment, &mut previous.texts));
-        }
+        copy_loose(
+            (ours.as_str(), our_loose.as_slice(), our_tail.as_slice()),
+            (&mut previous.texts, &mut previous.loose, &mut previous.tail),
+        );
         our_loose.clear();
         our_tail.clear();
-        for block in loose {
-            our_loose.push(LooseBlock {
-                block: moved_entry(&block.block, texts, ours),
-                after: block.after,
-            });
-        }
-        for &comment in tail {
-            our_tail.push(moved(texts, comment, ours));
-        }
+        copy_loose((texts, loose, tail), (ours, our_loose, our_tail));
     }
 }
 
-/// `entry`, its texts copied from `from` to the end of `to`.
-fn moved_entry(entry: &KeptEntry, from: &str, to: &mut String) -> KeptEntry {
-    KeptEntry {
-        type_name: moved(from, entry.type_name, to),
-        text: moved(from, entry.text, to),
-        ..*entry
+/// Appends the blocks `loose` and the comments `tail`, their texts in `texts`, to `to_loose`
+/// and `to_tail`, their texts copied to the end of `to_texts`.
+fn copy_loose(
+    (texts, loose, tail): (&str, &[LooseBlock], &[TextRange]),
+    (to_texts, to_loose, to_tail): (&mut String, &mut Vec<LooseBlock>, &mut Vec<TextRange>),
+) {
+    for block in loose {
+        to_loose.push(LooseBlock {
+            block: block
+                .block
+                .with_texts(|range| moved(texts, range, to_texts)),
+            after: block.after,
+        });
+    }
+    for &comment in tail {
+        to_tail.push(moved(texts, comment, to_texts));
     }
 }

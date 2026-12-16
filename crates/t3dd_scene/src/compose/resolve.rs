@@ -227,6 +227,18 @@ struct Mover {
     done: bool,
 }
 
+impl Mover {
+    /// The frame that walks it under the object at `parent`.
+    fn frame(self, parent: u32) -> Frame {
+        Frame::Object {
+            scope: self.scope,
+            slot: self.slot,
+            parent,
+            added: self.added,
+        }
+    }
+}
+
 /// Where a `parent` override puts its object, with the override chosen (`NONE`: none).
 #[derive(Clone, Copy, Debug)]
 enum Move {
@@ -325,6 +337,8 @@ pub struct Resolver {
     /// The `parent` overrides whose move failed: their object stays under its parent of the
     /// source.
     failed_moves: FastSet<u32>,
+    /// The final identities deferred or held, gathered once per settling of the moves.
+    stopped: FastSet<StableId>,
 }
 
 impl Resolver {
@@ -1343,23 +1357,8 @@ impl<'a> Walk<'_, 'a> {
                     });
                 }
                 Release::Hold(parent, root) => {
-                    let outer = self
-                        .scope(waiting.scope)
-                        .and_then(|scope| self.out.chain(scope.chain).first().copied());
-                    self.out.held_places.push(HeldPlace {
-                        parent,
-                        outer,
-                        root,
-                    });
                     let id = self.waiting_id(waiting);
-                    self.out.held.push(id);
-                    // What waits under it is held with it (amendment 16 point 4).
-                    self.resolver.hidden.push(Hidden {
-                        scope: waiting.scope,
-                        slot: waiting.slot,
-                        parent,
-                        root,
-                    });
+                    self.hold(waiting.scope, waiting.slot, id, parent, root);
                 }
             }
         }
@@ -1425,9 +1424,8 @@ impl<'a> Walk<'_, 'a> {
                 // Its overrides go back to wait with it.
                 let head = self.resolver.gathered_head;
                 self.resolver.pending.insert(id, head);
-                let next = self.resolver.moving.get(&to).copied().unwrap_or(NONE);
                 let rank = to_index(self.resolver.movers.len());
-                self.resolver.moving.insert(to, rank);
+                let next = core::mem::replace(self.resolver.moving.entry(to).or_insert(NONE), rank);
                 self.resolver.movers.push(Mover {
                     scope: at,
                     slot,
@@ -1589,13 +1587,8 @@ impl<'a> Walk<'_, 'a> {
                 continue;
             }
             mover.done = true;
-            let mover = *mover;
-            self.resolver.frames.push(Frame::Object {
-                scope: mover.scope,
-                slot: mover.slot,
-                parent: index,
-                added: mover.added,
-            });
+            let frame = mover.frame(index);
+            self.resolver.frames.push(frame);
         }
     }
 
@@ -1605,17 +1598,27 @@ impl<'a> Walk<'_, 'a> {
     /// last in the order of application (the force, then the identity of the target), so
     /// that in a cycle only the override that closes it fails. Whether anything was done.
     fn settle_moves(&mut self) -> bool {
+        if self.resolver.movers.is_empty() {
+            return false;
+        }
+        let mut stopped = core::mem::take(&mut self.resolver.stopped);
+        stopped.clear();
+        stopped.extend(self.out.deferred.iter().chain(&self.out.held).copied());
         let mut last: Option<(usize, MoveOrder)> = None;
         let mut done = false;
         for rank in 0..self.resolver.movers.len() {
-            let Some(mover) = self.resolver.movers.get(rank).copied() else {
+            let Some(mover) = self.resolver.movers.get_mut(rank) else {
                 continue;
             };
             if mover.done {
                 continue;
             }
-            if self.out.deferred.contains(&mover.to) || self.out.held.contains(&mover.to) {
-                self.hold_mover(rank, mover);
+            let mover = *mover;
+            if stopped.contains(&mover.to) {
+                self.finish_mover(rank);
+                // What waits under it is held with it.
+                self.hold(mover.scope, mover.slot, mover.id, mover.parent, mover.to);
+                stopped.insert(mover.id);
                 done = true;
             } else if self.resolver.removed.contains(&mover.to) {
                 self.fail_move(rank, mover);
@@ -1627,6 +1630,7 @@ impl<'a> Walk<'_, 'a> {
                 }
             }
         }
+        self.resolver.stopped = stopped;
         if done {
             return true;
         }
@@ -1649,40 +1653,39 @@ impl<'a> Walk<'_, 'a> {
             })
     }
 
-    /// Holds `mover` with its new parent, deferred: it waits with it.
-    fn hold_mover(&mut self, rank: usize, mover: Mover) {
-        if let Some(held) = self.resolver.movers.get_mut(rank) {
-            held.done = true;
-        }
+    /// Holds the object `id`, at `slot` of `scope`, with its parent `root`, deferred: it waits
+    /// with it, under `parent`, and what waits under it is held with it (amendment 16
+    /// point 4).
+    fn hold(&mut self, scope: u32, slot: ObjectSlot, id: StableId, parent: u32, root: StableId) {
         let outer = self
-            .scope(mover.scope)
+            .scope(scope)
             .and_then(|scope| self.out.chain(scope.chain).first().copied());
         self.out.held_places.push(HeldPlace {
-            parent: mover.parent,
+            parent,
             outer,
-            root: mover.to,
+            root,
         });
-        self.out.held.push(mover.id);
+        self.out.held.push(id);
         self.resolver.hidden.push(Hidden {
-            scope: mover.scope,
-            slot: mover.slot,
-            parent: mover.parent,
-            root: mover.to,
+            scope,
+            slot,
+            parent,
+            root,
         });
+    }
+
+    /// The mover at `rank` no longer waits.
+    fn finish_mover(&mut self, rank: usize) {
+        if let Some(mover) = self.resolver.movers.get_mut(rank) {
+            mover.done = true;
+        }
     }
 
     /// The move of `mover` fails: the object goes under its parent of the source.
     fn fail_move(&mut self, rank: usize, mover: Mover) {
-        if let Some(failed) = self.resolver.movers.get_mut(rank) {
-            failed.done = true;
-        }
+        self.finish_mover(rank);
         self.resolver.failed_moves.insert(mover.at);
-        self.resolver.frames.push(Frame::Object {
-            scope: mover.scope,
-            slot: mover.slot,
-            parent: mover.parent,
-            added: mover.added,
-        });
+        self.resolver.frames.push(mover.frame(mover.parent));
     }
 
     /// Says why each move that failed did: its new parent removed, met only under the
@@ -1700,18 +1703,20 @@ impl<'a> Walk<'_, 'a> {
             let Some(to) = entry.parent else {
                 continue;
             };
-            let outside = self
-                .out
-                .text(entry.value)
-                .rsplit('/')
-                .next()
-                .and_then(|last| StableId::parse(last).ok())
-                .is_some_and(|own| own != to && self.out.by_id.contains_key(&own));
+            // Parsed only when the first two causes are not the one.
+            let outside = || {
+                self.out
+                    .text(entry.value)
+                    .rsplit('/')
+                    .next()
+                    .and_then(|last| StableId::parse(last).ok())
+                    .is_some_and(|own| own != to && self.out.by_id.contains_key(&own))
+            };
             let state = if removed.contains(&to) {
                 OverrideState::Orphaned(OrphanReason::ParentRemoved)
             } else if self.out.by_id.contains_key(&to) {
                 OverrideState::Cycle
-            } else if outside {
+            } else if outside() {
                 OverrideState::Orphaned(OrphanReason::ParentOutside)
             } else {
                 OverrideState::Orphaned(OrphanReason::ParentMissing)

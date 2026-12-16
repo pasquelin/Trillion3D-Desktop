@@ -42,25 +42,22 @@ impl Document {
             let Some(record) = self.records.get_mut(at) else {
                 continue;
             };
-            if record.has(flag::LIVE) && map.contains_key(&record.id) {
-                record.id = renamed(record.id);
+            if record.has(flag::LIVE)
+                && let Some(&to) = map.get(&record.id)
+            {
+                record.id = to;
                 self.touch(to_u32(at));
             }
         }
-        let index: Vec<(StableId, u32)> = self.index.drain().collect();
-        self.index
-            .extend(index.into_iter().map(|(id, at)| (renamed(id), at)));
+        // Only the keys renamed move: a single identity costs as much as itself, not the map.
+        let mut staged = Vec::with_capacity(map.len());
+        rekey(&mut self.index, &map, &mut staged);
         // Every value, by its table of handles.
         for id in &mut self.references.ids {
             *id = renamed(*id);
         }
-        let numbers: Vec<(StableId, u32)> = self.references.numbers.drain().collect();
-        self.references.numbers.extend(
-            numbers
-                .into_iter()
-                .map(|(id, number)| (renamed(id), number)),
-        );
-        self.referrers.rename(&map);
+        rekey(&mut self.references.numbers, &map, &mut staged);
+        self.referrers.rename(&map, &mut staged);
         for aux in &mut self.aux {
             aux.written_parent = aux.written_parent.map(renamed);
         }
@@ -71,10 +68,7 @@ impl Document {
             node.id = renamed(node.id);
             node.parent = node.parent.map(renamed);
         }
-        let nodes: Vec<(StableId, u32)> = self.syntax.index.drain().collect();
-        self.syntax
-            .index
-            .extend(nodes.into_iter().map(|(id, node)| (renamed(id), node)));
+        rekey(&mut self.syntax.index, &map, &mut staged);
         // The targets of the tracks of the objects that can change.
         for at in 0..to_u32(self.records.len()) {
             let tracked = self.records.get(at as usize).is_some_and(|record| {
@@ -164,8 +158,7 @@ impl Document {
     /// Gives the object of identity `new` back the identity `id` it had, an occurrence of an
     /// identity held twice: the inverse of `reidentify_occurrence`.
     pub fn restore_occurrence(&mut self, new: StableId, id: StableId) -> Result<(), DocumentError> {
-        let at = *self.index.get(&new).ok_or(DocumentError::Stale)?;
-        self.index.remove(&new);
+        let at = self.index.remove(&new).ok_or(DocumentError::Stale)?;
         self.rename_record(at, id);
         if let Some(node) = self.syntax_node_of(at)
             && self.syntax.index.get(&new) == Some(&node)
@@ -232,4 +225,21 @@ impl Document {
         let node = self.aux_of(record)?.syntax;
         (node != NONE).then_some(node)
     }
+}
+
+/// Moves each key of `map` that `renamed` maps (from, to) to its new key, its value kept; the
+/// other keys stay. All are taken out before any goes back, so swapped pairs hold. `staged`,
+/// emptied first, ends with the keys moved (new key, value).
+pub(crate) fn rekey(
+    map: &mut FastMap<StableId, u32>,
+    renamed: &FastMap<StableId, StableId>,
+    staged: &mut Vec<(StableId, u32)>,
+) {
+    staged.clear();
+    for (from, to) in renamed {
+        if let Some(value) = map.remove(from) {
+            staged.push((*to, value));
+        }
+    }
+    map.extend(staged.iter().copied());
 }

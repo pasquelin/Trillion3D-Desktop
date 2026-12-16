@@ -7,6 +7,7 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{RawHandle, StableId};
+use t3dd_collections::FastMap;
 use t3dd_ecs::spatial::ParentLink;
 use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, Role, World};
 
@@ -93,6 +94,8 @@ pub(crate) struct Projection {
     columns: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     /// The identities the values copied refer to.
     ids: Vec<StableId>,
+    /// The rank in `ids` of each identity there.
+    id_ranks: FastMap<StableId, u32>,
     /// The handle in the world of each identity of `ids`.
     handles: Vec<RawHandle>,
     /// The objects taken away, for the scene node.
@@ -168,31 +171,21 @@ impl Projection {
         else {
             return Ok(What::Absent(component));
         };
-        let column = match self.columns.iter().position(|(key, _)| *key == component) {
-            Some(rank) => rank,
-            None => {
-                self.columns
-                    .push((component, types.decl(component)?.detached()));
-                self.columns.len() - 1
-            }
-        };
-        let Some((_, held)) = self.columns.get_mut(column) else {
-            return Err(EditError::StepLost);
-        };
+        let (column, held) = column_for(&mut self.columns, types, component)?;
         let row = held.push_reflected(value)?;
         if types.may_hold_references(component)
             && let Some(copy) = held.row_mut(row)
         {
-            let ids = &mut self.ids;
+            let (ids, id_ranks) = (&mut self.ids, &mut self.id_ranks);
             renumber_held(copy, true, &mut |handle| {
                 document
                     .referenced(handle)
                     .map_or(EntityHandle::DANGLING.raw(), |id| {
-                        let index = ids.iter().position(|held| *held == id).unwrap_or_else(|| {
+                        let index = *id_ranks.entry(id).or_insert_with(|| {
                             ids.push(id);
-                            ids.len() - 1
+                            t3dd_base::saturated_u32(ids.len() - 1)
                         });
-                        RawHandle::new(t3dd_base::saturated_u32(index), BUFFERED)
+                        RawHandle::new(index, BUFFERED)
                     })
             });
         }
@@ -318,10 +311,29 @@ impl Projection {
             column.clear();
         }
         self.ids.clear();
+        self.id_ranks.clear();
         self.handles.clear();
         self.removed.clear();
         self.changes.clear();
     }
+}
+
+/// The column of `columns` that holds values of the type `component`, made when there is none,
+/// with its rank.
+pub(crate) fn column_for<'c>(
+    columns: &'c mut Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
+    types: &FrozenTypes,
+    component: ComponentKey,
+) -> Result<(usize, &'c mut dyn DetachedColumn), EditError> {
+    let rank = match columns.iter().position(|(key, _)| *key == component) {
+        Some(rank) => rank,
+        None => {
+            columns.push((component, types.decl(component)?.detached()));
+            columns.len() - 1
+        }
+    };
+    let (_, column) = columns.get_mut(rank).ok_or(EditError::StepLost)?;
+    Ok((rank, column.as_mut()))
 }
 
 /// Whether the world holds components of the type of `key` for the objects of a document: a
