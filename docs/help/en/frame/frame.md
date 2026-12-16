@@ -680,6 +680,13 @@ track acts on both, and its answer comes once the group is where the call asked.
   `frame.control_superseded`.
 - A track that leaves its group during a control stops at its next step, and the calls it
   received answer `frame.control_group_changed`.
+- A step that fails during a control ends it: every track of the group stops at its next step,
+  and the calls answer `frame.control_lot_failed`.
+- A control of a group whose tracks all wait for what will not come (an image no stage draws, the beat of
+  an external source that is not there) ends after `frame.command.hold_stall_ms` (5 000 ms by
+  default): the tracks are paused where they are, and the calls answer `frame.control_stalled`.
+  A slow control never stalls: waiting for the time of a step, at any time scale, is not a
+  stall.
 
 ```sh
 t3dd call frame.pause
@@ -723,6 +730,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.control_lot_failed` | a step failed while a `frame.step` played, or while a group stopped: the track is paused at its fault, and the call says the step |
 | `frame.control_superseded` | a `frame.pause` came while the check of a group ran: the group stays paused, and the resume or the steps it was checked for do not happen |
 | `frame.control_group_changed` | the track left its group, or the group was undone, during the control: the track is paused at its next step |
+| `frame.control_stalled` | no track of the control advanced for `frame.command.hold_stall_ms`, each waiting for an image, a beat or a place that does not come: the tracks are paused where they are; show a stage, give back the source, or raise the setting |
 | `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
