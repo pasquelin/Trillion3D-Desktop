@@ -91,12 +91,6 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     CpuTopology::from_description(&description).ok()
 }
 
-/// The real setting `name` a rule reads, or its declared default when the view does not
-/// give it (a test of a rule on facts alone).
-fn real_setting(view: &FactView<'_>, name: &str, default: f64) -> f64 {
-    view.setting_float(name).unwrap_or(default)
-}
-
 /// The values of the rule of §3.3 (`task.rule.*`) that `value` gives by the name of each
 /// setting, each its declared default where `value` gives none: the one reading of the five,
 /// from a view (`rules_of`) or from a registry (`rules_in`).
@@ -589,11 +583,10 @@ fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// when the ratio is.
 fn slowdown_factor_rule(view: &FactView<'_>) -> SettingValue {
     let ratio = view.setting_float(TaskThrottleSettings::LEVEL_RATIO_NAME);
-    let margin = real_setting(
-        view,
-        TaskThrottleSettings::FACTOR_MARGIN_NAME,
-        TaskThrottleSettings::FACTOR_MARGIN_DEFAULT,
-    );
+    // The declared default where the view does not give it (a test of a rule on facts alone).
+    let margin = view
+        .setting_float(TaskThrottleSettings::FACTOR_MARGIN_NAME)
+        .unwrap_or(TaskThrottleSettings::FACTOR_MARGIN_DEFAULT);
     optional_float(throttle_factor_rule(ratio, margin))
 }
 

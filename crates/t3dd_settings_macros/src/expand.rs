@@ -19,10 +19,10 @@ use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, PathArguments, Type};
-use t3dd_macro_support::{Refusals, check_at, local, optional};
+use t3dd_macro_support::{Refusals, TextOrPath, check_at, local, optional};
 
 use crate::attrs::{
-    BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReadAttr, ReflectFieldAttrs,
+    BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs,
     ReloadTargetAttr, ScopeWord, SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr,
     WriterWord, has_description,
 };
@@ -2049,8 +2049,8 @@ fn text_checks(field: &SettingField, (domain, owner): (&str, &Ident)) -> TokenSt
     if let Some(DefaultAttr::Derived { reads, .. }) = attrs.default_rule() {
         for read in reads {
             checks.extend(match read {
-                ReadAttr::Text(text) => dotted(text, NameForm::Family, "read"),
-                ReadAttr::Named(path) => named_read_check(path, name),
+                TextOrPath::Text(text) => dotted(text, NameForm::Family, "read"),
+                TextOrPath::Declared(path) => named_read_check(path, name),
             });
         }
     }

@@ -14,7 +14,7 @@ use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
-use t3dd_macro_support::{TextOrPath, text_or_path};
+use t3dd_macro_support::{TextOrPath, optional, text_or_path};
 
 use crate::names::{
     both, canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
@@ -361,9 +361,11 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let decl = format_ident!("{}", plain.to_uppercase(), span = ident.span());
     let after = attrs.after.iter();
     let before = attrs.before.iter();
-    let phase = attrs.phase.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |phase| quote!(::core::option::Option::Some(::t3dd_ecs::PhaseName(#phase))),
+    let phase = optional(
+        attrs
+            .phase
+            .as_ref()
+            .map(|phase| quote!(::t3dd_ecs::PhaseName(#phase))),
     );
     let exclusive = attrs.exclusive.is_some();
     let always = attrs.always;
@@ -434,24 +436,17 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             });
         }
     }
-    let family = attrs.family.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |family| quote!(::core::option::Option::Some(#family)),
-    );
+    let family = optional(attrs.family.as_ref().map(|family| quote!(#family)));
     let touches = declared_types(attrs.touches.as_deref());
     let destroys_with = declared_types(attrs.destroys_with.as_deref());
-    let passes = match &attrs.passes {
-        None => quote!(::core::option::Option::None),
-        Some(TextOrPath::Text(text)) => quote!(::core::option::Option::Some(#text)),
-        Some(TextOrPath::Declared(path)) => {
-            checks.extend(engine_check(
-                path.span(),
-                &quote!(#support::is_dotted_name(#path)),
-                &passes_key_refusal(),
-            ));
-            quote!(::core::option::Option::Some(#path))
-        }
-    };
+    if let Some(TextOrPath::Declared(path)) = &attrs.passes {
+        checks.extend(engine_check(
+            path.span(),
+            &quote!(#support::is_dotted_name(#path)),
+            &passes_key_refusal(),
+        ));
+    }
+    let passes = optional(attrs.passes.as_ref().map(|passes| quote!(#passes)));
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
@@ -489,15 +484,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
 /// The declarations of the types of `paths`, each checked a component where it is written;
 /// `None` when the attribute is not given.
 fn declared_types(paths: Option<&[Path]>) -> TokenStream {
-    match paths {
-        None => quote!(::core::option::Option::None),
-        Some(paths) => {
-            let decls = paths.iter().map(|path| {
-                quote_spanned! {path.span()=> <#path as ::t3dd_ecs::Component>::DECL }
-            });
-            quote!(::core::option::Option::Some(&[#(#decls,)*]))
-        }
-    }
+    optional(paths.map(|paths| {
+        let decls = paths.iter().map(|path| {
+            quote_spanned! {path.span()=> <#path as ::t3dd_ecs::Component>::DECL }
+        });
+        quote!(&[#(#decls,)*])
+    }))
 }
 
 /// The call of the function on `arguments`: its result when it returns one, `Ok(())` after it

@@ -128,9 +128,10 @@ fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
     let fraction = view
         .setting_float(EcsChunkSettings::L1_FRACTION_NAME)
         .unwrap_or(EcsChunkSettings::L1_FRACTION_DEFAULT);
-    let unread = view
-        .setting_u32(EcsChunkSettings::UNREAD_L1D_BYTES_NAME)
-        .unwrap_or(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT);
+    let unread = view.setting_u32_or(
+        EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+        EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT,
+    );
     // A page the system does not say: the smallest page of the systems aimed at, the lower
     // bound of the setting.
     let page = view
