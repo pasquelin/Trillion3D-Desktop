@@ -2630,6 +2630,17 @@ struct DatingHook<'r> {
     routed: u32,
 }
 
+impl<'r> DatingHook<'r> {
+    /// A hook that has dated nothing yet; its date set before each boundary.
+    fn new(registry: &'r Registry) -> Self {
+        Self {
+            registry,
+            at: TickIndex(0),
+            routed: 0,
+        }
+    }
+}
+
 impl t3dd_command::BoundaryHook for DatingHook<'_> {
     fn before_input(
         &mut self,
@@ -2699,11 +2710,7 @@ fn a_marked_answer_by_the_boundary_waits_for_its_end() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
     let caller = player_added(&gate, &Arc::default());
-    let mut hook = DatingHook {
-        registry: &registry,
-        at: TickIndex(0),
-        routed: 0,
-    };
+    let mut hook = DatingHook::new(&registry);
     routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
     // Its `pending`, marked, is never the answer: the call waits for the boundary that ends it.
     until("the end of the change of players", || {
@@ -2725,11 +2732,7 @@ fn a_held_answer_past_its_deadline_answers_pending_without_mark() -> Outcome {
     let (registry, mut boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
     let caller = player_added(&gate, &Arc::default());
-    let mut hook = DatingHook {
-        registry: &registry,
-        at: TickIndex(0),
-        routed: 0,
-    };
+    let mut hook = DatingHook::new(&registry);
     routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
     // No boundary more: only the deadline of the wait that holds it answers it.
     let answer = json_of(&joined(caller, "the answer at the deadline")?)?;
@@ -2747,11 +2750,7 @@ fn a_cancelled_held_call_gives_its_place_back_at_once() -> Outcome {
     let gate = gate(&registry)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let caller = player_added(&gate, &cancelled);
-    let mut hook = DatingHook {
-        registry: &registry,
-        at: TickIndex(0),
-        routed: 0,
-    };
+    let mut hook = DatingHook::new(&registry);
     routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
     // Cancelled while held, or before its marked answer came: it leaves without a boundary
     // more, and without an answer.
@@ -2779,11 +2778,7 @@ fn a_marked_answer_by_the_boundary_waits_for_its_end_through_the_plan_b() -> Out
     let (mut serving, gate) = served_gate(&registry, settings)?;
     serving.send(&call(1, PLAYER_ADD, json!({})))?;
     serving.end();
-    let mut hook = DatingHook {
-        registry: &registry,
-        at: TickIndex(0),
-        routed: 0,
-    };
+    let mut hook = DatingHook::new(&registry);
     routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
     // The server waits for the end of the call, which the boundary of its step puts out.
     for _ in 0..=STEPS_AHEAD {

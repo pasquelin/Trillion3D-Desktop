@@ -127,6 +127,11 @@ impl Awaits {
     fn leaves_when_cancelled(&self) -> bool {
         !matches!(self, Self::Boundary)
     }
+
+    /// Whether a wait of the source holds the end of its marked answer.
+    fn holds_end(&self) -> bool {
+        matches!(self, Self::End(_))
+    }
 }
 
 /// One place of the table of the answers.
@@ -170,10 +175,9 @@ impl Slot {
         if !awaits.leaves_when_cancelled() {
             return false;
         }
-        let held = matches!(awaits, Awaits::End(_));
         *self = Self::Left {
             invocation: *invocation,
-            held,
+            held: awaits.holds_end(),
         };
         true
     }
@@ -582,13 +586,7 @@ impl Answers {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 // An answer that comes later finds no call, and is counted: its key keeps it.
-                let held = matches!(
-                    table.slots[rank],
-                    Slot::Waiting {
-                        awaits: Awaits::End(_),
-                        ..
-                    }
-                );
+                let held = awaits.holds_end();
                 if held {
                     table.slots[rank] = Slot::Reserved;
                 } else {
@@ -632,7 +630,7 @@ impl Answers {
         }
         let waiting = table.slots.iter().position(|slot| {
             matches!(slot, Slot::Waiting { invocation, awaits, .. }
-                if *invocation == envelope.invocation && !matches!(awaits, Awaits::End(_)))
+                if *invocation == envelope.invocation && !awaits.holds_end())
         });
         let Some(rank) = waiting else {
             // No call waits for it yet (held for the call on its way through the gate), or none

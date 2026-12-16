@@ -991,7 +991,7 @@ pub(crate) struct DatedChanges {
 impl DatedChanges {
     /// The changes of a place of `max_players` players, one place at least.
     pub(crate) fn new(max_players: u32) -> Self {
-        let places = core::num::NonZeroU32::new(max_players).unwrap_or(NonZeroU32::MIN);
+        let places = NonZeroU32::new(max_players).unwrap_or(NonZeroU32::MIN);
         let queue_places =
             core::num::NonZeroUsize::try_from(places).unwrap_or(core::num::NonZeroUsize::MIN);
         Self {
