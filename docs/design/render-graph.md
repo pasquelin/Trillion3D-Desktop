@@ -547,7 +547,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](render-graph/amendements/README.md) | 1-4 (4 en brouillon) | 637 |
+| [amendements/README.md](render-graph/amendements/README.md) | 1-4 | 637 |
 
 ## 16. Validation
 
