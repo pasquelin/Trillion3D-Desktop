@@ -32,6 +32,7 @@ Une entrée neuve s'écrit **ici, sous « Maintenant »** (en tête, une ligne p
 
 (entrées neuves ici ; les entrées ouvertes plus anciennes sont dans `ETAT/01-maintenant-ouvert.md`)
 
+- 2026-12-16, `frame-L5b` **FUSIONNÉ** : une piste dort jusqu'à l'échéance de ses systèmes dans chaque mode d'horloge (temps réel, au plus vite, source externe, pas variable, lockstep) ; `frame.idle.verify` dit pourquoi une partie n'a pas pu dormir (structure, événement, ressource écrite hors des systèmes) ; relecture complète (quatre tours), conformité et `tools/check.sh` passés ; amendements frame 63 et ecs 77 validés par l'agent qui conduit (DEC-233).
 - 2026-12-16, `commandes-L13` **FUSIONNÉ** (`2227cd281`) : le changement de joueurs daté d'un groupe (dépôt sans allocation ni verrou, une ouverture de piste attend les dépôts et les prises en vol), la réponse gardée par `GateHost` ; relecture complète (cinq tours), conformité et `tools/check.sh` passés ; amendement commandes 108 validé par l'agent qui conduit (DEC-233). L'obligation de `frame-L9` (son crochet passe sa propre piste) est inscrite dans sa ligne du plan.
 - 2026-12-16, vu par `frame-L5b`, à corriger par le lot des familles de `frame` : une piste qui a un système de famille ne dort jamais (`StepQuota` lit une ressource qui change à chaque pas) ; le pas de réouverture (ecs 77 point 7) est prêt pour ce jour-là.
 - 2026-12-16, `commandes` 110 (b) : porté par `frame-L6b`, première étape.
