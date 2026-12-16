@@ -57,6 +57,7 @@ use crate::settings::tape::{
     TapeOptions, carry_tape_setting, check_reservoir,
 };
 use crate::settings::timing::GpuTimingSettings;
+use crate::settings::validate::GpuValidateSettings;
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, WatchOptions, carry_watch_setting,
@@ -120,6 +121,7 @@ const SETTING_SETS: &[&SettingSetDecl] = &[
     GpuMetalTimesSettings::DECL,
     GpuPipelineSettings::DECL,
     GpuPipelineCacheSettings::DECL,
+    GpuValidateSettings::DECL,
 ];
 
 /// Fixed (format): the name of the thread that opens a device (amendment 52).
@@ -628,6 +630,7 @@ struct Values {
     watch: WatchOptions,
     surfaces: SurfaceOptions,
     pipelines: PipelineOptions,
+    validate: GpuValidateSettings,
     /// The clock of the engine the preparation gives; none outside a preparation.
     clock: Option<MonotonicClock>,
 }
@@ -680,6 +683,7 @@ impl Values {
                 context.settings_or_default(GpuPipelineCacheSettings::DECL),
                 context.facts(),
             ),
+            validate: context.settings_or_default(GpuValidateSettings::DECL),
             clock: Some(context.clock()),
         }
     }
@@ -719,6 +723,7 @@ impl Values {
             watch: self.watch.clone(),
             surfaces: self.surfaces.clone(),
             pipelines: self.pipelines.clone(),
+            validate: self.validate.clone(),
         };
         // The places of the reserves checked before any opening: refused here by the name of
         // the setting to change, as every opening refuses them again.

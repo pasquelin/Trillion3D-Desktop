@@ -201,6 +201,21 @@ t3dd_base::error_codes! {
     /// A pipeline that writes more targets of color than the device carries; refused before any
     /// native call. What to do: write at most the targets the refusal names, or split the pass.
     pub TARGETS_BEYOND_LIMIT = "gpu.targets_beyond_limit";
+    /// An access declared by a pass that neither the cut at the border of its pass nor a wait of
+    /// its submission orders after the last access of its resource; the submission is refused
+    /// whole, before any native call. What to do: read the pass, the access and the last access
+    /// the refusal names, and declare the cut (or the wait, across queues) that orders them.
+    pub CUT_MISSING = "gpu.cut_missing";
+    /// A command names a resource its pass did not declare with a compatible access (a target
+    /// not declared written, a buffer of indirect arguments, of vertices or of indices not
+    /// declared read, the source or the destination of a copy); the command is skipped and said.
+    /// What to do: declare the access of the resource in the header of its pass.
+    pub ACCESS_UNDECLARED = "gpu.access_undeclared";
+    /// The table of the records of the check of the declared accesses is full: the buffer or the
+    /// texture is not made. What to do: give resources back, or raise
+    /// `gpu.validate.access_memory_permille`, the share of the memory budget given to the
+    /// records, which takes effect at the next opening.
+    pub ACCESS_RECORDS_FULL = "gpu.access_records_full";
 }
 
 // The codes a boundary gives that the layer does not declare (yet): each written once, here, in
@@ -208,7 +223,8 @@ t3dd_base::error_codes! {
 // the layer stays the one its design declares (`docs/design/gpu.md` amendment 68 line 4). The
 // realization turns each into a refusal of the layer; `gpu-L5` and `metal-dessin` move theirs into
 // the list above, with what to do, when they declare them (`gpu-L6` moved those of the seal and of
-// the stencil, which the reference backend gives too).
+// the stencil, which the reference backend gives too; `gpu-L5` those of the check of the declared
+// accesses).
 t3dd_base::error_codes! {
     list BRIDGE_CODES;
     /// The process opened as many devices as a device tag of a boundary can tell apart. What to
@@ -233,15 +249,6 @@ t3dd_base::error_codes! {
     /// that is not finite, or a plan that keeps the buttons a call just made. What to do: give a
     /// plan of finite values that the row can hold.
     pub SURFACE_BUTTON_ROW_INVALID = "gpu.surface.button_row_invalid";
-    /// An access declared to a submission not ordered after the last one of its resource. What to
-    /// do: declare the cut that orders it.
-    pub CUT_MISSING = "gpu.cut_missing";
-    /// A resource named by a command of a pass whose declaration does not hold it with a
-    /// compatible access. What to do: declare the access of the resource in its pass.
-    pub ACCESS_UNDECLARED = "gpu.access_undeclared";
-    /// The table of the records of the check of the declared accesses is full. What to do: raise
-    /// `gpu.validate.access_memory_permille`, the share of the memory budget given to the records.
-    pub ACCESS_RECORDS_FULL = "gpu.access_records_full";
 }
 
 #[cfg(test)]
@@ -330,6 +337,9 @@ mod tests {
             "gpu.stencil_or_samples_unsupported",
             "gpu.pipeline_not_ready",
             "gpu.targets_beyond_limit",
+            "gpu.cut_missing",
+            "gpu.access_undeclared",
+            "gpu.access_records_full",
         ];
         assert_eq!(texts(ALL), layer);
         let bridge = [
@@ -340,9 +350,6 @@ mod tests {
             "gpu.not_watch_thread",
             "gpu.pool_mismatch",
             "gpu.surface.button_row_invalid",
-            "gpu.cut_missing",
-            "gpu.access_undeclared",
-            "gpu.access_records_full",
         ];
         assert_eq!(texts(BRIDGE_CODES.codes), bridge);
     }

@@ -211,6 +211,31 @@ pub(crate) fn open(
             })
         })
         .collect::<Result<Box<[_]>, _>>()?;
+    // The check of the declared accesses, reserved before any buffer or texture (§3.9, F2;
+    // amendment 62 line 5 (d)): the native queue under each logical queue given once.
+    let check = if options.validate.declared_accesses {
+        let native_of = |role: QueueRole| {
+            let native = map.native(role);
+            queues
+                .get(widen(native.0))
+                .copied()
+                .ok_or(GpuError::UnknownQueue { queue: native.0 })
+        };
+        // In the order of the logical queues, by their index.
+        let [main, compute, copy, background] = QueueRole::ALL;
+        bridge::AccessCheck::On {
+            memory_permille: options.validate.access_memory_permille()?,
+            queues: [
+                native_of(main)?,
+                native_of(compute)?,
+                native_of(copy)?,
+                native_of(background)?,
+            ],
+        }
+    } else {
+        bridge::AccessCheck::Off
+    };
+    device.reserve_access_check(check).map_err(refusal)?;
     let cases = ImageCases::new(
         &device,
         &queues,
@@ -392,19 +417,25 @@ pub(crate) fn refusal(error: bridge::BridgeError) -> GpuError {
         B::ButtonRowInvalid => GpuError::InvalidDescription {
             reason: "the row of the buttons of the system",
         },
-        // The check of the declared accesses, the seal of the artifacts and the stencil and the
-        // samples not made yet, of the boundary (`docs/design/gpu.md` amendment 62): no call of
-        // this realization meets them before `gpu-L5` and `metal-dessin`, which declare their
-        // codes and give them their own forms (amendment 65 line 18).
-        B::AccessUndeclared { .. } => GpuError::InvalidDescription {
-            reason: "a resource a command names, which its pass did not declare",
+        // The check of the declared accesses (`docs/design/gpu.md` §3.9, amendment 65 line 18):
+        // the boundary names the slot of the resource, which only it reads; the encoding, which
+        // knows the handle, names it in the command it skips.
+        B::AccessUndeclared { .. } => GpuError::AccessUndeclared { resource: None },
+        B::CutMissing { pass, access, last } => GpuError::CutMissing {
+            pass,
+            access,
+            last: t3dd_gpu::LastAccess {
+                queue: last.queue,
+                value: last.value,
+                stages: last.stages,
+                access: last.access,
+                write: last.write,
+            },
         },
-        B::CutMissing { .. } => GpuError::InvalidDescription {
-            reason: "an access declared without the cut or the wait that orders it",
-        },
-        B::AccessRecordsFull { .. } => GpuError::NativeRefused {
-            object: "a record of the check of the declared accesses, its table full",
-        },
+        B::AccessRecordsFull { capacity } => GpuError::AccessRecordsFull { capacity },
+        // The seal of the artifacts and the stencil and the samples not made yet, of the boundary
+        // (`docs/design/gpu.md` amendment 62): no call of this realization meets them before
+        // `metal-dessin`, which gives them their own forms (amendment 65 line 18).
         B::ArtifactUnsealed => GpuError::InvalidDescription {
             reason: "bytes of a shader outside their seal",
         },

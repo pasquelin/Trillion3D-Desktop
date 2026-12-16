@@ -773,6 +773,8 @@ setting gpu.timing.history_ms
 setting gpu.upload.background_regions
 setting gpu.upload.bytes_per_image
 setting gpu.upload.memory_permille
+setting gpu.validate.access_memory_permille
+setting gpu.validate.declared_accesses
 setting gpu.vulkan.binding
 setting gpu.wait.max_ms
 setting gpu.wait.max_waiters

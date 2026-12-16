@@ -12,8 +12,10 @@ use t3dd_collections::NameError;
 
 use t3dd_gpu_words::PathSet;
 
+use crate::memory::kinds::DeviceObject;
 use crate::model::handles::{AdapterAsked, AdapterId};
 use crate::settings::base::BackendChoice;
+use crate::verify::LastAccess;
 
 /// The codes of the domain `gpu` that the device and its adapters give, written once for the
 /// layer and its boundaries.
@@ -316,6 +318,26 @@ pub enum GpuError {
         /// The targets the device carries.
         carried: u32,
     },
+    /// `gpu.cut_missing`: a declared access not ordered after the last access of its resource.
+    CutMissing {
+        /// The pass, by its index in the submission.
+        pass: u32,
+        /// The access, by its index among the accesses its pass declares.
+        access: u32,
+        /// The last access of the resource it is not ordered after.
+        last: LastAccess,
+    },
+    /// `gpu.access_undeclared`: a command names a resource its pass did not declare with a
+    /// compatible access.
+    AccessUndeclared {
+        /// The resource, when the realization that skipped the command names it.
+        resource: Option<DeviceObject>,
+    },
+    /// `gpu.access_records_full`: the table of the records of the declared accesses is full.
+    AccessRecordsFull {
+        /// The records of the table.
+        capacity: u32,
+    },
 }
 
 impl HasErrorCode for GpuError {
@@ -377,6 +399,9 @@ impl HasErrorCode for GpuError {
             Self::StencilOrSamplesUnsupported => codes::STENCIL_OR_SAMPLES_UNSUPPORTED,
             Self::PipelineNotReady { .. } => codes::PIPELINE_NOT_READY,
             Self::TargetsBeyondLimit { .. } => codes::TARGETS_BEYOND_LIMIT,
+            Self::CutMissing { .. } => codes::CUT_MISSING,
+            Self::AccessUndeclared { .. } => codes::ACCESS_UNDECLARED,
+            Self::AccessRecordsFull { .. } => codes::ACCESS_RECORDS_FULL,
         }
     }
 }
@@ -685,6 +710,33 @@ impl GpuError {
                 f,
                 "{asked} targets of color asked, the device carries {carried}; write at most {carried}"
             ),
+            Self::CutMissing { pass, access, last } => {
+                write!(
+                    f,
+                    "the access {access} of the pass {pass} is not ordered after the last {kind} of its resource, on the queue {queue}",
+                    kind = if last.write { "write" } else { "read" },
+                    queue = last.queue.as_str(),
+                )?;
+                if last.value != LastAccess::PENDING {
+                    write!(f, " at the value {value}", value = last.value)?;
+                }
+                f.write_str("; declare the cut at the border of the pass, or the wait across queues, that orders them")
+            }
+            Self::AccessUndeclared {
+                resource: Some(resource),
+            } => write!(
+                f,
+                "a command names {resource:?}, which its pass did not declare with a compatible access; the command is skipped, declare the access in the header of its pass"
+            ),
+            Self::AccessUndeclared { resource: None } => write!(
+                f,
+                "a command names a resource its pass did not declare with a compatible access; the command is skipped, declare the access in the header of its pass"
+            ),
+            Self::AccessRecordsFull { capacity } => write!(
+                f,
+                "the {capacity} records of the declared accesses are taken, the resource is not made; give resources back or raise {setting}",
+                setting = crate::GpuValidateSettings::ACCESS_MEMORY_PERMILLE_NAME
+            ),
         }
     }
 }
@@ -822,6 +874,19 @@ mod tests {
                 asked: 9,
                 carried: 8,
             },
+            GpuError::CutMissing {
+                pass: 2,
+                access: 1,
+                last: LastAccess {
+                    queue: crate::QueueRole::Compute,
+                    value: 7,
+                    stages: crate::StageMask::COMPUTE,
+                    access: crate::AccessMask::SHADER_WRITE,
+                    write: true,
+                },
+            },
+            GpuError::AccessUndeclared { resource: None },
+            GpuError::AccessRecordsFull { capacity: 4_096 },
         ];
         assert_eq!(refusals.len(), codes::ALL.len());
         for (refusal, code) in refusals.iter().zip(codes::ALL) {

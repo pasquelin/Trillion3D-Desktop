@@ -72,6 +72,7 @@ mod settings {
     pub(crate) mod surface;
     pub(crate) mod tape;
     pub(crate) mod timing;
+    pub(crate) mod validate;
     pub(crate) mod watch;
 }
 mod surface;
@@ -91,6 +92,7 @@ pub mod test_support;
 // rule of the test aids: the option `test-support` alone, see the head of the module).
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_images;
+mod verify;
 mod watch;
 
 pub use backend::objects::{EpochHold, GrowthRefusal, NativeTableReading, ServiceNote};
@@ -183,6 +185,7 @@ pub use settings::tape::{
     PUSH_DATA_BYTES, PUSH_DATA_DEFAULT, PUSH_DATA_HIGHEST, PoolCounts, TapeOptions, TapeSizes,
 };
 pub use settings::timing::GpuTimingSettings;
+pub use settings::validate::GpuValidateSettings;
 pub use settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, MetalWatchMode, WatchOptions,
@@ -209,4 +212,5 @@ pub use tape::recorder::{
     CommandTape, DeclaredAccess, DeclaredAccesses, PassHeader, PassKind, PassRecorder, PassRegion,
     TapeChunks, TapeReader,
 };
+pub use verify::LastAccess;
 pub use watch::ReserveCount;

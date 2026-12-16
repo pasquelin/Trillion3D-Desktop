@@ -25,6 +25,7 @@ use crate::settings::memory::{GpuFlightSettings, ObjectOptions, within};
 use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
+use crate::settings::validate::GpuValidateSettings;
 use crate::settings::watch::WatchOptions;
 
 pub use objects::{
@@ -85,6 +86,8 @@ pub struct DeviceOptions {
     pub surfaces: SurfaceOptions,
     /// How its pipelines are made, and the folder of the cache of its driver.
     pub pipelines: PipelineOptions,
+    /// The check of the declared accesses its boundary reserves at the opening.
+    pub validate: GpuValidateSettings,
 }
 
 impl DeviceOptions {
