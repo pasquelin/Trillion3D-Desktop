@@ -150,7 +150,10 @@ reprises comptées dans chacun). Ne sont pas dans le catalogue les commandes que
 courant ou la table de `commandes.md` §9.2 cite (`project.validate`, les commandes `dev.*` de
 `workspace.md` hors `dev.math_*`). L'empreinte du catalogue et celle de chaque design lu sont
 dans le résultat, avec la provenance de chaque commande, le design qui la nomme le premier
-(`real_catalogue.first_named_in`).
+(`real_catalogue.first_named_in`). Un design y est nommé par la partie lue, écrite avec `/` sur
+tout système (`designs[].file` et `real_catalogue.first_named_in`, par exemple
+`docs/design/core/09-01-p1-9-surface-de-commande.md`), et l'empreinte d'un design porte sur
+cette partie seule, pas sur son index ni sur ses autres parties.
 
 ### Les résumés anglais (`data/summaries.tsv`)
 
