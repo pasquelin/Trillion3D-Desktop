@@ -9,7 +9,9 @@ pub use set::{
     HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult, IdleWriterEntry,
     LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED,
     OutputActivityList, OutputEntry, PauseResult, ResumeResult, SET, SourceEntry, StatusArgs,
-    StepArgs, StepResult, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_TICKED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -28,8 +30,10 @@ mod set {
     use t3dd_base::TrackId;
     use t3dd_collections::NameId;
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan, published,
+        Applied, CommandError, ControlCtx, EventRecord, HandlerResult, NoArgs, ObserveCtx, Plan,
+        TopicCondition, TopicId, TopicWait, TopicWaitWords, published,
     };
+    use t3dd_reflect::Reflect;
 
     use super::super::control::codes::{
         CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED,
@@ -927,6 +931,51 @@ mod set {
     #[event_topic(name = "frame.late_overflow")]
     pub type LateOverflow;
 
+    /// A track played steps in a cycle of the loop.
+    ///
+    /// Said once per cycle where it advanced, never once per step.
+    ///
+    /// Its words: `{track, first, last}`, the first and the last step played.
+    #[event_topic(name = "frame.tick")]
+    pub type TrackTicked;
+
+    /// A track paused.
+    ///
+    /// The event carries the call that paused it; a pause of the host or on a fault carries
+    /// none.
+    ///
+    /// Its words: `{track, at, group, members}`: the step it is paused at (its next step), its
+    /// group (2⁶⁴ − 1 for none) and the tracks of its group that are paused (0 for a track
+    /// alone).
+    #[event_topic(name = "frame.paused")]
+    pub type TrackPaused;
+
+    /// A paused track plays again.
+    ///
+    /// Its words: `{track, at}`: the step it plays from.
+    #[event_topic(name = "frame.resumed")]
+    pub type TrackResumed;
+
+    /// A track fell asleep: nothing changes in its world, its steps are skipped and counted.
+    ///
+    /// Its words: `{track, since, until}`: the step it fell asleep at, and the step it sleeps
+    /// until (2⁶⁴ − 1 for none: until something wakes it).
+    #[event_topic(name = "frame.slept")]
+    pub type TrackSlept;
+
+    /// An asleep track woke.
+    ///
+    /// Its words: `{track, at}`: its next step.
+    #[event_topic(name = "frame.woke")]
+    pub type TrackWoke;
+
+    /// The rate of the steps of a track changed.
+    ///
+    /// Its words: `{track, num, den, from_tick}`: the new rate as a fraction, and the step it
+    /// governs from.
+    #[event_topic(name = "frame.rate_changed")]
+    pub type TrackRateChanged;
+
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
         ctx.owner_state()
@@ -963,11 +1012,13 @@ mod set {
             }
             Err(_) => None,
         };
+        let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask,
             held,
             retry_after_ms,
             stall_after_ms,
+            by,
         });
         Ok(if held.is_some() {
             Applied::Pending
@@ -1078,11 +1129,13 @@ mod set {
             result.paused_at = at.0;
             return Ok(Applied::Unchanged);
         }
+        let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Pause,
             held: None,
             retry_after_ms: 0,
             stall_after_ms: 0,
+            by,
         });
         result.paused_at = tick.0;
         Ok(Applied::Done)
@@ -1165,11 +1218,13 @@ mod set {
             ControlState::Paused { .. } => {}
         }
         let held = ctx.site().hold_answer()?;
+        let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Step { steps: args.steps },
             held: Some(held),
             retry_after_ms: 0,
             stall_after_ms,
+            by,
         });
         Ok(Applied::Pending)
     }
@@ -1269,11 +1324,13 @@ mod set {
             ControlState::Paused { .. } => {}
         }
         let held = ctx.site().hold_answer()?;
+        let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::IdleCheck { ticks: args.ticks },
             held: Some(held),
             retry_after_ms: 0,
             stall_after_ms,
+            by,
         });
         Ok(Applied::Pending)
     }
@@ -1341,11 +1398,13 @@ mod set {
             ControlState::Paused { at } => at,
             ControlState::Stepping { .. } => tick,
         };
+        let by = ctx.site().invocation();
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Resume,
             held: None,
             retry_after_ms: 0,
             stall_after_ms: 0,
+            by,
         });
         result.resumed_at = at.0;
         Ok(Applied::Done)
@@ -1786,6 +1845,224 @@ mod set {
             lost: read.lost,
         })
     }
+
+    /// The arguments of `frame.wait`: exactly one condition.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.wait_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct WaitArgs {
+        /// The track, by its name or its number, as `frame.track.list` gives them; the main
+        /// track when absent.
+        pub track: Option<String>,
+        /// Wait until the next step of the track is this step or later.
+        #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub until_tick: Option<u64>,
+        /// Wait until the track has played this many steps more than at the call.
+        #[reflect(range(1..=t3dd_reflect::EXACT_JSON_INTEGER))]
+        pub ticks: Option<u64>,
+        /// Wait until the track is asleep.
+        pub until_asleep: bool,
+        /// Wait until the track is paused.
+        pub until_paused: bool,
+        /// How long to wait, in milliseconds: 0 answers at once with the state read now; at
+        /// most `event.read_wait_max_ms`.
+        pub wait_ms: u32,
+    }
+
+    /// What `frame.wait` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.wait_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct WaitResult {
+        /// Whether the condition holds.
+        pub reached: bool,
+        /// The next step of the track.
+        pub tick: u64,
+        /// Whether it plays: `awake`, `asleep` or `paused`.
+        pub state: String,
+        /// The events of the loop lost while the call waited: a short pause that fell into
+        /// such a gap may have passed unseen.
+        pub lost: u64,
+    }
+
+    /// Fixed (format): the conditions of `frame.wait`, as the words of its wait hold them.
+    const WAIT_UNTIL_TICK: u64 = 0;
+    const WAIT_UNTIL_ASLEEP: u64 = 1;
+    const WAIT_UNTIL_PAUSED: u64 = 2;
+
+    /// The condition of `frame.wait`, judged on the board the host published
+    /// (`docs/design/frame.md` amendment 17 point 159): words `{track, condition, step}`;
+    /// what it finds, `{next step, state, reached}`.
+    struct WaitCondition;
+
+    /// The one condition of `frame.wait`.
+    static WAIT_CONDITION: WaitCondition = WaitCondition;
+
+    impl WaitCondition {
+        /// The next step and the state of the track of `args` on the board now, and whether
+        /// the condition holds; none for a board or a track not there.
+        fn read(
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Option<(u64, StateWord, bool)> {
+            let raw = u16::try_from(args[0]).ok()?;
+            let record = published::<StatusReader>(registry)?.track(TrackId::from_raw(raw))?;
+            let next = record.progress.next_tick;
+            let reached = match args[1] {
+                WAIT_UNTIL_TICK => next >= args[2],
+                WAIT_UNTIL_ASLEEP => record.state == StateWord::Asleep,
+                _ => record.state == StateWord::Paused,
+            };
+            Some((next, record.state, reached))
+        }
+
+        /// The words of what `read` found.
+        fn words((next, state, reached): (u64, StateWord, bool)) -> TopicWaitWords {
+            [
+                next,
+                WAIT_STATES
+                    .iter()
+                    .position(|held| *held == state)
+                    .map_or(0, |at| u64::try_from(at).unwrap_or(0)),
+                u64::from(reached),
+                0,
+            ]
+        }
+    }
+
+    /// The states of a track, by the word a wait keeps them as.
+    const WAIT_STATES: [StateWord; 3] = [StateWord::Awake, StateWord::Asleep, StateWord::Paused];
+
+    impl TopicCondition for WaitCondition {
+        fn holds(
+            &self,
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Option<TopicWaitWords> {
+            Self::read(registry, args)
+                .filter(|(_, _, reached)| *reached)
+                .map(Self::words)
+        }
+
+        fn met(
+            &self,
+            registry: &t3dd_command::Registry,
+            _event: &EventRecord,
+            args: &TopicWaitWords,
+        ) -> Option<TopicWaitWords> {
+            // The board is written before its events are said: the state read now is at least
+            // the state the event says.
+            self.holds(registry, args)
+        }
+
+        fn answer(
+            &self,
+            found: Option<TopicWaitWords>,
+            lost: u64,
+            registry: &t3dd_command::Registry,
+            args: &TopicWaitWords,
+        ) -> Box<dyn Reflect + Send> {
+            let state = |word: u64| {
+                usize::try_from(word)
+                    .ok()
+                    .and_then(|at| WAIT_STATES.get(at))
+                    .copied()
+                    .unwrap_or(StateWord::Awake)
+            };
+            // Not reached: the state read now, as the condition judged it last.
+            let [next, word, reached, _] =
+                found.unwrap_or_else(|| Self::read(registry, args).map_or([0; 4], Self::words));
+            Box::new(WaitResult {
+                reached: reached != 0,
+                tick: next,
+                state: state(word).as_str().to_owned(),
+                lost,
+            })
+        }
+    }
+
+    /// The field of the argument at `rank` of `frame.wait`.
+    fn wait_field(rank: u32) -> t3dd_base::FieldPath {
+        let mut field = t3dd_base::FieldPath::EMPTY;
+        // A rank under 128 takes one byte: it always fits.
+        let _ = field.push(rank);
+        field
+    }
+
+    /// Wait for a track to reach a step, to fall asleep or to pause.
+    ///
+    /// Exactly one of `until_tick`, `ticks` (that many steps from its next one at the call),
+    /// `until_asleep` and `until_paused`; the main track unless `track` names one. With
+    /// `wait_ms` 0 (the default), the answer says at once whether the condition holds; longer,
+    /// the call answers as soon as it holds, or at the end of the wait with what it reads then.
+    /// Never a false answer: `lost` says the events lost while it waited.
+    #[command(
+        name = "frame.wait",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(UNKNOWN_TRACK),
+        example(args = "{\"ticks\":60,\"wait_ms\":2000}"),
+    )]
+    fn frame_wait(
+        args: &WaitArgs,
+        out: &mut WaitResult,
+        ctx: &mut ObserveCtx<'_>,
+    ) -> HandlerResult {
+        let asked = [
+            args.until_tick.is_some(),
+            args.ticks.is_some(),
+            args.until_asleep,
+            args.until_paused,
+        ];
+        if asked.iter().filter(|asked| **asked).count() != 1 {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "give exactly one of until_tick, ticks, until_asleep and until_paused"
+                ),
+            )
+            .at_field(wait_field(1)));
+        }
+        let reader = reader_of(ctx)?;
+        let record = match args.track.as_deref() {
+            Some(text) => find_track(&reader, text)?,
+            None => conductor_of(&reader)?
+                .main_track
+                .and_then(|raw| reader.track(TrackId::from_raw(raw)))
+                .ok_or_else(|| {
+                    CommandError::new(
+                        UNKNOWN_TRACK,
+                        t3dd_base::message!("the frame loop has no main track: name a track"),
+                    )
+                })?,
+        };
+        let (condition, step) = match (args.until_tick, args.ticks) {
+            (Some(tick), _) => (WAIT_UNTIL_TICK, tick),
+            (None, Some(ticks)) => (
+                WAIT_UNTIL_TICK,
+                record.progress.next_tick.saturating_add(ticks),
+            ),
+            (None, None) if args.until_asleep => (WAIT_UNTIL_ASLEEP, 0),
+            (None, None) => (WAIT_UNTIL_PAUSED, 0),
+        };
+        let registry = ctx.registry();
+        let topic = |name: &str| registry.topic(name);
+        let topics: Vec<TopicId> = [TRACK_TICKED.name, TRACK_SLEPT.name, TRACK_PAUSED.name]
+            .into_iter()
+            .filter_map(topic)
+            .collect();
+        ctx.wait_on_topics(
+            TopicWait {
+                topics: &topics,
+                wait_ms: args.wait_ms,
+                args: [u64::from(record.track), condition, step, 0],
+                condition: &WAIT_CONDITION,
+            },
+            out,
+        )
+    }
 }
 
 /// The public names of the commands `frame.*`, written in clear: besides their declarations, the
@@ -1794,7 +2071,7 @@ mod set {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 12] = [
+    const NAMES: [&str; 13] = [
         "frame.channel.list",
         "frame.consumer.list",
         "frame.history.read",
@@ -1807,6 +2084,7 @@ mod declared_names {
         "frame.step",
         "frame.track.describe",
         "frame.track.list",
+        "frame.wait",
     ];
 
     #[test]

@@ -12,7 +12,7 @@
 
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::InlineVec;
-use t3dd_command::{CommandError, HeldCall};
+use t3dd_command::{CommandError, HeldCall, InvocationId};
 
 use crate::track::{GROUP_TRACKS, GroupId};
 
@@ -87,6 +87,9 @@ pub struct ControlOrder {
     /// `frame.command.hold_stall_ms` as the boundary read it: how long a control this order
     /// begins may wait for what will not come before it ends `frame.control_stalled`.
     pub stall_after_ms: u64,
+    /// The call that asked it, the null invocation for none: what `frame.paused` says of
+    /// whoever paused the track (`frame.md` amendment 17 point 161 (b)).
+    pub by: InvocationId,
 }
 
 /// The step each track of a group is paused at, or played from, in the order of the group: a
@@ -369,6 +372,12 @@ pub(crate) struct StepHold {
 }
 
 impl StepHold {
+    /// The call whose steps these are, the null invocation for a call no answer is held for.
+    #[inline]
+    pub(crate) fn by(&self) -> InvocationId {
+        self.held.map_or(InvocationId::NONE, |held| held.call())
+    }
+
     /// The steps a lot of the track may still plan from its next step `next`: its lots are
     /// capped there, so that the track pauses at `until`.
     #[inline]

@@ -105,6 +105,7 @@ impl TopicCondition for AtLeast {
         found: Option<TopicWaitWords>,
         lost: u64,
         registry: &Registry,
+        _args: &TopicWaitWords,
     ) -> Box<dyn Reflect + Send> {
         let published = Waited::of(registry)
             .map(|waited| waited.published.load(Ordering::Acquire))

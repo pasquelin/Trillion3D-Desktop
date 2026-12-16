@@ -661,6 +661,34 @@ runs is numbered as a run starts, what the last cycle of a run emitted as the ru
 the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
 A cycle that emitted nothing pays a read or two for all of this.
 
+The loop says what it sees change on its tracks at the end of a cycle, once each, after its state
+is written, so that whoever hears an event reads that state in `frame.status`:
+
+| Topic | Said when | Words |
+|-------|-----------|-------|
+| `frame.tick` | a track played steps in the cycle: once per cycle, never once per step | `{track, first, last}` |
+| `frame.paused` | a track paused; the event carries the call that paused it (none for a pause of the host or on a fault) | `{track, at, group, members}`: the step it is paused at, its group (2⁶⁴ − 1 for none), the tracks of its group paused |
+| `frame.resumed` | a paused track plays again | `{track, at}` |
+| `frame.slept` | a track fell asleep | `{track, since, until}` (until 2⁶⁴ − 1: until something wakes it) |
+| `frame.woke` | an asleep track woke | `{track, at}` |
+| `frame.rate_changed` | the rate of a track changed | `{track, num, den, from_tick}` |
+
+Nobody listening, a topic costs the loop one atomic read when something changed; a cycle where
+nothing changed costs nothing.
+
+`frame.wait` waits for a track (`track`, the main track by default) to reach a step
+(`until_tick`, or `ticks` steps from its next one at the call), to fall asleep (`until_asleep`)
+or to pause (`until_paused`): exactly one of them. With `wait_ms` 0, the default, it answers at
+once whether the condition holds; longer (at most `event.read_wait_max_ms`), it answers as soon
+as it holds, or at the end of the wait with what it reads then. The answer is `{reached, tick,
+state, lost}`: never false, `lost` says the events lost while it waited, through which a short
+pause may have passed unseen. A wait takes no subscription; it counts among the waits of its
+caller (`command.max_waiting_calls`).
+
+```sh
+t3dd call frame.wait --args '{"ticks":60,"wait_ms":2000}'
+```
+
 ## Pausing, stepping, resuming
 
 Three commands stop a track, play it step by step and let it play again. Each acts at the

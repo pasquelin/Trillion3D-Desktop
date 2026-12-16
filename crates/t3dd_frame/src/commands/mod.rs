@@ -42,6 +42,7 @@ pub use declared::{
     HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult, IdleWriterEntry,
     LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED,
     OutputActivityList, OutputEntry, PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry,
-    StatusArgs, StepArgs, StepResult, TrackArgs, TrackEntry, TrackList, TrackListEntry,
-    ViewRunEntry,
+    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
+    TRACK_TICKED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    WaitArgs, WaitResult,
 };

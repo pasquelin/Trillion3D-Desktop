@@ -362,6 +362,11 @@ impl HeldCall {
     pub(crate) fn new(call: crate::ids::InvocationId, place: u32) -> Self {
         Self { call, place }
     }
+
+    /// The call held: what a holder says of whoever asked what it did.
+    pub fn call(&self) -> crate::ids::InvocationId {
+        self.call
+    }
 }
 
 /// How a call held ends (`HeldEnd`).

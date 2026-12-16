@@ -10,6 +10,7 @@ use t3dd_base::{
     ErrorCode, FrameIndex, HasErrorCode, ModuleName, MonotonicClock, NameKey, NanoDuration, Nanos,
     Rate, TickIndex, TrackId,
 };
+use t3dd_command::InvocationId;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
@@ -241,6 +242,9 @@ struct TrackEntry {
     /// The highest rank in the ring of a view that waits for a complete publication: the complete
     /// slots that wait for a stage up to it are kept (amendment 38 point 2 (g)).
     awaiting_last: Option<u16>,
+    /// The call that paused the track last, the null invocation for a pause of the host or on
+    /// a fault: what `frame.paused` says (`frame.md` amendment 17 point 161 (b)).
+    paused_by: InvocationId,
     /// By stage, its run of publications on the track (amendment 38 point 2 (a)), read for a
     /// stage that may skip. One place per stage, made when the stage or the track is added.
     runs: Vec<ViewRun>,
@@ -1447,6 +1451,15 @@ impl FrameConductor {
         self.cycle_ns
     }
 
+    /// The call that paused `track` last, the null invocation for a pause of the host or on a
+    /// fault, or for a track that is not there.
+    pub(crate) fn paused_by(&self, track: TrackId) -> InvocationId {
+        self.entries
+            .get(usize::from(track.to_raw()))
+            .and_then(Option::as_ref)
+            .map_or(InvocationId::NONE, |entry| entry.paused_by)
+    }
+
     /// The tracks and stages changed since the board last read them.
     pub(crate) fn touched(&self) -> &TouchedMarks {
         &self.touched
@@ -2294,6 +2307,7 @@ impl FrameConductor {
             carry: None,
             awaiting_last: None,
             through: None,
+            paused_by: InvocationId::NONE,
             runs: vec![ViewRun::Awaiting; self.stages.len()],
             completes: vec![0; self.stages.len()],
             run_read: None,
@@ -4648,6 +4662,7 @@ impl FrameConductor {
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause(self.last_now);
+            entry.paused_by = InvocationId::NONE;
         }
         // A track of a group with an order or a fault, or one a hold of its group counts, or one
         // paused at its fault, is judged by the hold of its group (`hold`), once its lot is home:
@@ -4659,6 +4674,12 @@ impl FrameConductor {
         // The order of control the lot carried, and the steps of a `frame.step`: a test of two
         // empty fields on an ordinary return.
         let stepping = entry.hold.is_some();
+        // Who pauses the track if this order or the end of its steps does (`frame.md` amendment
+        // 17 point 161 (b)): the call of the order, or of the steps that end.
+        let was_paused = matches!(sim.state, TrackState::Paused { .. });
+        let by = control_order
+            .map(|order| order.by)
+            .or_else(|| entry.hold.map(|hold| hold.by()));
         if (control_order.is_some() || stepping)
             && apply_order(
                 sim,
@@ -4673,6 +4694,9 @@ impl FrameConductor {
             self.finishes_due += 1;
         }
         count_change(&mut self.alone_holds, stepping, entry.hold.is_some());
+        if !was_paused && matches!(sim.state, TrackState::Paused { .. }) {
+            entry.paused_by = by.unwrap_or(InvocationId::NONE);
+        }
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
@@ -4864,6 +4888,7 @@ impl FrameConductor {
             let before = sim.state;
             // At the instant of this cycle: an asleep track leaves its sleep first.
             sim.pause(self.last_now);
+            entry.paused_by = InvocationId::NONE;
             self.rest.moved(before, sim.state);
         }
         if authority != entry.authority_told {
@@ -5073,6 +5098,7 @@ impl FrameConductor {
             entry.step_kept = Some(refused.graph);
             let before = sim.state;
             sim.pause(now);
+            entry.paused_by = InvocationId::NONE;
             rest.moved(before, sim.state);
             if !retried {
                 t3dd_journal::journal!(

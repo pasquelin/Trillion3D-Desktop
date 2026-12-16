@@ -31,6 +31,8 @@ use crate::conductor::{
 };
 use crate::history::HistoryPost;
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
+use t3dd_base::TickIndex;
+use t3dd_command::{InvocationId, Registry, TopicId};
 
 /// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
 /// and the ones written meanwhile; only the newest is ever read.
@@ -990,6 +992,138 @@ pub struct StatusBoard {
     /// The rings of the runs of the views, by track, then by the rank of the stage among those
     /// that may skip: as many as there are such stages.
     views: Vec<Vec<Written<ViewRecord>>>,
+    /// The topics it says what it sees change on, once the host gave their registry.
+    topics: Option<BoardTopics>,
+}
+
+/// The topics of the loop the board says (`docs/design/frame.md` amendment 14 point 133,
+/// amendment 17 point 161), found once in the registry the host gives: a topic the registry
+/// does not declare is never said.
+struct BoardTopics {
+    registry: Arc<Registry>,
+    ticked: Option<TopicId>,
+    paused: Option<TopicId>,
+    resumed: Option<TopicId>,
+    slept: Option<TopicId>,
+    woke: Option<TopicId>,
+    rate_changed: Option<TopicId>,
+}
+
+/// Fixed (format): the word of a value an event does not hold (no group, no end to a sleep).
+const NO_WORD: u64 = u64::MAX;
+
+impl BoardTopics {
+    /// The topics of `registry`.
+    fn of(registry: Arc<Registry>) -> Self {
+        let topic = |name: &str| registry.topic(name);
+        Self {
+            ticked: topic(super::TRACK_TICKED.name),
+            paused: topic(super::TRACK_PAUSED.name),
+            resumed: topic(super::TRACK_RESUMED.name),
+            slept: topic(super::TRACK_SLEPT.name),
+            woke: topic(super::TRACK_WOKE.name),
+            rate_changed: topic(super::TRACK_RATE_CHANGED.name),
+            registry,
+        }
+    }
+
+    /// Says what changed on the track `id` of `conductor` from the record `before`, written
+    /// last, to `now`, written just before: a step played, a state left or entered, a rate.
+    /// A full barrier before the first read of the readers of a topic in the cycle
+    /// (`fenced`), so that a wait that counted itself sees the record or hears the event. No
+    /// allocation; one atomic read for a topic nobody reads.
+    fn say(
+        &self,
+        conductor: &FrameConductor,
+        (id, sim): (TrackId, &SimTrack),
+        before: &TrackRecord,
+        now: &TrackRecord,
+        fenced: &mut bool,
+    ) {
+        let track = u64::from(now.track);
+        let next = now.progress.next_tick;
+        let mut emit = |topic: Option<TopicId>, invocation, words: [u64; 4]| {
+            let Some(topic) = topic else {
+                return;
+            };
+            if !*fenced {
+                std::sync::atomic::fence(Ordering::SeqCst);
+                *fenced = true;
+            }
+            let [first, second, third, fourth] = words;
+            let _ = self.registry.emit(
+                topic,
+                id,
+                TickIndex(next),
+                invocation,
+                [first, second, third, fourth, 0, 0],
+            );
+        };
+        if next > before.progress.next_tick {
+            emit(
+                self.ticked,
+                InvocationId::NONE,
+                [track, before.progress.next_tick, next - 1, 0],
+            );
+        }
+        if now.state != before.state {
+            match before.state {
+                StateWord::Paused => emit(self.resumed, InvocationId::NONE, [track, next, 0, 0]),
+                StateWord::Asleep => emit(self.woke, InvocationId::NONE, [track, next, 0, 0]),
+                StateWord::Awake => {}
+            }
+            match now.state {
+                StateWord::Paused => {
+                    let at = now.progress.state_tick.unwrap_or(next);
+                    let group = sim.group();
+                    // The tracks of its group paused: a walk of the tracks, on a pause only.
+                    let members = group.map_or(0, |group| {
+                        conductor
+                            .tracks()
+                            .iter()
+                            .filter(|(_, other)| {
+                                other.group() == Some(group)
+                                    && matches!(other.state, TrackState::Paused { .. })
+                            })
+                            .count()
+                    });
+                    emit(
+                        self.paused,
+                        conductor.paused_by(id),
+                        [
+                            track,
+                            at,
+                            now.group.map_or(NO_WORD, u64::from),
+                            u64::try_from(members).unwrap_or(u64::MAX),
+                        ],
+                    );
+                }
+                StateWord::Asleep => emit(
+                    self.slept,
+                    InvocationId::NONE,
+                    [
+                        track,
+                        now.progress.state_tick.unwrap_or(next),
+                        now.progress.wakes_at.unwrap_or(NO_WORD),
+                        0,
+                    ],
+                ),
+                StateWord::Awake => {}
+            }
+        }
+        if now.rate != before.rate {
+            emit(
+                self.rate_changed,
+                InvocationId::NONE,
+                [
+                    track,
+                    u64::from(now.rate.num()),
+                    u64::from(now.rate.den()),
+                    next,
+                ],
+            );
+        }
+    }
 }
 
 impl StatusBoard {
@@ -1019,9 +1153,16 @@ impl StatusBoard {
                 tracks: Vec::new(),
                 outputs: Vec::new(),
                 views: Vec::new(),
+                topics: None,
             },
             reader,
         )
+    }
+
+    /// Gives the board the registry the topics of the loop are said in: the host, once, before
+    /// the board is set on the conductor. The topics are found here, never in a cycle.
+    pub fn with_topics(&mut self, registry: Arc<Registry>) {
+        self.topics = Some(BoardTopics::of(registry));
     }
 
     /// Writes the state `conductor` holds at the cycle at `now`, which sleeps until
@@ -1045,6 +1186,8 @@ impl StatusBoard {
             .cycle
             .store(&cycle_counts(conductor, &status, source, now, deadline));
         let marks = conductor.touched();
+        // Whether the barrier before the first event of the cycle was set.
+        let mut fenced = false;
         for at in marks.tracks.iter() {
             let Ok(raw) = u16::try_from(at) else {
                 break;
@@ -1055,7 +1198,16 @@ impl StatusBoard {
                     #[cfg(test)]
                     self.shared.built.fetch_add(1, Ordering::Relaxed);
                     let record = track_record(conductor, id, track);
+                    let before = self
+                        .tracks
+                        .get(at)
+                        .and_then(Option::as_ref)
+                        .map(|written| written.last);
                     write_at(&mut self.tracks, &self.shared.tracks, at, record);
+                    // Said once the record is written: a wait that hears it reads the state.
+                    if let (Some(topics), Some(before)) = (&self.topics, before) {
+                        topics.say(conductor, (id, track), &before, &record, &mut fenced);
+                    }
                     self.write_views(conductor, id, at);
                 }
                 // Removed: said once.

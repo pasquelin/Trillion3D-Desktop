@@ -81,7 +81,7 @@ pub(super) struct Bench {
     now: u64,
     answers: KeptAnswers,
     /// The registry the board of the state is published with, for `frame.track.describe`.
-    status: Registry,
+    pub(super) status: Arc<Registry>,
 }
 
 impl Bench {
@@ -98,11 +98,13 @@ impl Bench {
     /// A bench of `workers` workers whose conductor runs at `settings`.
     pub(super) fn with(workers: u32, settings: &FrameSettings) -> Self {
         let mut rig = Rig::new(workers, settings);
-        let (board, reader) = StatusBoard::new();
-        rig.conductor.set_status_board(Some(Box::new(board)));
-        let status =
+        let (mut board, reader) = StatusBoard::new();
+        let status = Arc::new(
             t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
-                .unwrap_or_else(|said| panic!("{said}"));
+                .unwrap_or_else(|said| panic!("{said}")),
+        );
+        board.with_topics(Arc::clone(&status));
+        rig.conductor.set_status_board(Some(Box::new(board)));
         let now = rig.conductor.time().0;
         let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
         assert!(rig.wake_for_calls_of(&registry));

@@ -4294,7 +4294,8 @@ impl Registry {
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
                     envelope.track = wait.track;
-                    envelope.result = Some(wait.condition.answer(found, wait.lost, self));
+                    envelope.result =
+                        Some(wait.condition.answer(found, wait.lost, self, &wait.args));
                     answered.push(envelope);
                     false
                 }
@@ -4552,7 +4553,7 @@ impl Registry {
         let (Some(deadline), Some(source)) = (self.event_wait_deadline(wait.wait_ms), source)
         else {
             let found = condition.holds(self, &wait.args);
-            return write_topic_answer(out, &*condition.answer(found, 0, self));
+            return write_topic_answer(out, &*condition.answer(found, 0, self, &wait.args));
         };
         if !self.wait_has_room(source) {
             return Err(self.busy(track));
@@ -4572,7 +4573,7 @@ impl Registry {
         );
         if let Some(found) = condition.holds(self, &wait.args) {
             drop(waiting);
-            return write_topic_answer(out, &*condition.answer(Some(found), 0, self));
+            return write_topic_answer(out, &*condition.answer(Some(found), 0, self, &wait.args));
         }
         condition.nudge(self);
         Self::hold_wait(source, waiting);

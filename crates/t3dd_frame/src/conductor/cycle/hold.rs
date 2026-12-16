@@ -11,7 +11,7 @@
 
 use t3dd_base::{NS_PER_MS, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
-use t3dd_command::{CommandError, HeldCall};
+use t3dd_command::{CommandError, HeldCall, InvocationId};
 use t3dd_tasks::RunInput;
 
 use super::{FrameConductor, entry_in};
@@ -993,6 +993,19 @@ impl FrameConductor {
         }
         self.rest.moved(before, sim.state);
         self.touched.track(track);
+        // Paused by the hold of its group: by the call of its first receipt, the null invocation
+        // for a hold on a fault (`frame.md` amendment 17 point 161 (b)).
+        if pause && !matches!(before, TrackState::Paused { .. }) {
+            let by = self
+                .hold_of(track)
+                .and_then(|at| self.holds.get(at))
+                .filter(|hold| !matches!(hold.kind, HoldKind::Failing { .. }))
+                .and_then(|hold| hold.receipts.first())
+                .map_or(InvocationId::NONE, |receipt| receipt.held.call());
+            if let Some(entry) = entry_in(&mut self.entries, track) {
+                entry.paused_by = by;
+            }
+        }
     }
 
     /// `end` posted for the call of `receipt`, given back by the next lot of no step of its
