@@ -100,7 +100,8 @@ impl ClockSample {
     /// The middle of the two readings of the monotonic clock: the instant taken for the card's
     /// reading.
     pub const fn middle(&self) -> u64 {
-        self.before.0 + self.deviation_ns() / 2
+        // Half the deviation: a shift by one.
+        self.before.0 + (self.deviation_ns() >> 1)
     }
 }
 

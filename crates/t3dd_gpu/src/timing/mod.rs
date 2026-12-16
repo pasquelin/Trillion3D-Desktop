@@ -197,8 +197,24 @@ impl KeptRange {
     }
 }
 
+/// Fixed (format): the words of a range kept: its head (label, queue, depth), value, beginning,
+/// end, image, submitter.
+const KEPT_RANGE_WORDS: usize = 6;
+
+/// Fixed (format): the words of a mark of an image: its head (queue, submitter), value, image.
+const IMAGE_MARK_WORDS: usize = 3;
+
+/// The words of `words`, as many as `N`, missing ones zero.
+fn words_of<const N: usize>(words: &[u64]) -> [u64; N] {
+    let mut all = [0; N];
+    for (to, from) in all.iter_mut().zip(words) {
+        *to = *from;
+    }
+    all
+}
+
 impl FixedRecord for KeptRange {
-    const WORDS: usize = 6;
+    const WORDS: usize = KEPT_RANGE_WORDS;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -219,18 +235,17 @@ impl FixedRecord for KeptRange {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let word = |at: usize| words.get(at).copied().unwrap_or(0);
-        let head = word(0);
+        let [head, value, begin, end, image, submitter] = words_of::<KEPT_RANGE_WORDS>(words);
         let short = |shift: u32| u32::try_from(head >> shift & SHORT_MASK).unwrap_or(0);
         Self {
             label: u32::try_from(head & LABEL_MASK).unwrap_or(0),
             queue: short(QUEUE_SHIFT),
-            value: word(1),
-            submitter: u32::try_from(word(5)).unwrap_or(0),
-            image: word(4),
+            value,
+            submitter: u32::try_from(submitter).unwrap_or(0),
+            image,
             depth: short(DEPTH_SHIFT),
-            begin: word(2),
-            end: word(3),
+            begin,
+            end,
         }
     }
 }
@@ -248,7 +263,7 @@ struct ImageMark {
 }
 
 impl FixedRecord for ImageMark {
-    const WORDS: usize = 3;
+    const WORDS: usize = IMAGE_MARK_WORDS;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -264,14 +279,13 @@ impl FixedRecord for ImageMark {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let word = |at: usize| words.get(at).copied().unwrap_or(0);
-        let head = word(0);
+        let [head, value, number] = words_of::<IMAGE_MARK_WORDS>(words);
         Self {
             queue: u32::try_from(head & LABEL_MASK).unwrap_or(0),
-            value: word(1),
+            value,
             image: NumberedImage {
                 submitter: u32::try_from(head >> QUEUE_SHIFT).unwrap_or(0),
-                number: FrameIndex(word(2)),
+                number: FrameIndex(number),
             },
         }
     }
@@ -568,8 +582,8 @@ impl DeviceTiming {
     /// `gpu.timing.scopes` as carried.
     pub(crate) fn scopes(&self) -> TimingScopes {
         match self.scopes.load(Ordering::Relaxed) {
-            0 => TimingScopes::Off,
-            1 => TimingScopes::Passes,
+            SCOPES_OFF => TimingScopes::Off,
+            SCOPES_PASSES => TimingScopes::Passes,
             _ => TimingScopes::Labels,
         }
     }
@@ -601,7 +615,8 @@ impl DeviceTiming {
             // A sequence lock: odd while written, the fence keeping every word after the odd
             // number, the even number published last.
             let sequence = self.last_sequence.load(Ordering::Relaxed);
-            self.last_sequence.store(sequence + 1, Ordering::Relaxed);
+            self.last_sequence
+                .store(sequence + WRITING, Ordering::Relaxed);
             fence(Ordering::Release);
             self.last_value.store(image.value, Ordering::Relaxed);
             self.last_number
@@ -610,7 +625,8 @@ impl DeviceTiming {
                 .store(image.image.submitter, Ordering::Relaxed);
             self.last_gpu_ns.store(image.gpu_ns, Ordering::Relaxed);
             self.last_gpu_end.store(image.end.0, Ordering::Relaxed);
-            self.last_sequence.store(sequence + 2, Ordering::Release);
+            self.last_sequence
+                .store(sequence + WRITING + WRITING, Ordering::Release);
         }
     }
 
@@ -767,7 +783,7 @@ impl DeviceTiming {
             if sequence == 0 {
                 return None;
             }
-            if sequence % 2 == 1 {
+            if sequence & WRITING == WRITING {
                 core::hint::spin_loop();
                 continue;
             }
@@ -879,13 +895,17 @@ fn set_timelines(
 /// Fixed (format): nanoseconds in a millisecond.
 const NANOS_PER_MS: u64 = 1_000_000;
 
-/// The word `scopes` is kept in.
+/// Fixed (structure): the bit of the sequence of the last image set while it is written.
+const WRITING: u64 = 1;
+
+/// Fixed (structure): the word of `gpu.timing.scopes` = `off`.
+const SCOPES_OFF: u8 = TimingScopes::Off as u8;
+/// Fixed (structure): the word of `gpu.timing.scopes` = `passes`.
+const SCOPES_PASSES: u8 = TimingScopes::Passes as u8;
+
+/// The word `scopes` is kept in: its rank among the choices.
 const fn scopes_word(scopes: TimingScopes) -> u8 {
-    match scopes {
-        TimingScopes::Off => 0,
-        TimingScopes::Passes => 1,
-        TimingScopes::Labels => 2,
-    }
+    scopes as u8
 }
 
 #[cfg(test)]
