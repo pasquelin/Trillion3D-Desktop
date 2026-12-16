@@ -11,7 +11,7 @@ use core::num::NonZeroUsize;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
-use t3dd_ecs::{Resource, ResourceSet, World};
+use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
     PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
@@ -133,11 +133,6 @@ struct Prepared {
     emitters: Emitters,
 }
 
-/// Takes the state out of `world`.
-fn remove_state(world: &mut World) -> bool {
-    matches!(world.remove_resource::<RenderGraphState>(), Ok(Some(_)))
-}
-
 impl PreparedModule for Prepared {
     fn install(
         self: Box<Self>,
@@ -150,10 +145,7 @@ impl PreparedModule for Prepared {
                 t3dd_base::message!("the module render_graph could not place its state"),
             )
         })?;
-        output.resource(HeldResource {
-            name: STATE_RESOURCE,
-            remove: remove_state,
-        });
+        output.resource(HeldResource::of::<RenderGraphState>(STATE_RESOURCE));
         Ok(Box::new(Running {
             opener: self.opener,
             clock: self.clock,

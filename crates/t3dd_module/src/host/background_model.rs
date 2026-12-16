@@ -26,45 +26,15 @@ use t3dd_base::Nanos;
 use t3dd_command::JobPriority;
 use t3dd_tasks::JobTraits;
 
+use crate::kit::{self, Queue as _};
+
 use super::{
     BackgroundContext, BackgroundEnd, BackgroundStep, BackgroundTicket, BackgroundWork, Ended,
-    KitFlag, KitLock, KitQueue, KitWord, ModuleLook, Shelf, ShelfKit, TakenEnd, look_at_ends_on,
+    KitLock, ModuleLook, Shelf, ShelfKit, TakenEnd, look_at_ends_on,
 };
 
 /// The atomics, locks and queues of the model checker.
 struct Explored;
-
-impl KitFlag for AtomicBool {
-    fn new(value: bool) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> bool {
-        Self::load(self, order)
-    }
-
-    fn store(&self, value: bool, order: Ordering) {
-        Self::store(self, value, order);
-    }
-}
-
-impl KitWord for AtomicU64 {
-    fn new(value: u64) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u64 {
-        Self::load(self, order)
-    }
-
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
-        Self::fetch_add(self, value, order)
-    }
-
-    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64> {
-        Self::compare_exchange(self, current, new, order, Ordering::Relaxed)
-    }
-}
 
 impl<T: Send> KitLock<T> for Mutex<T> {
     fn new(value: T) -> Self {
@@ -90,7 +60,7 @@ struct LockedQueue<T> {
     capacity: usize,
 }
 
-impl<T: Send> KitQueue<T> for LockedQueue<T> {
+impl<T: Send> kit::Queue<T> for LockedQueue<T> {
     fn with_capacity(capacity: NonZeroUsize) -> Self {
         Self {
             values: Mutex::new(VecDeque::with_capacity(capacity.get())),

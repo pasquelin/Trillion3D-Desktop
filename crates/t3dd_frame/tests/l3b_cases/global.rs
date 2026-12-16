@@ -4,6 +4,7 @@
 //! accepted it, never the next one.
 
 use std::sync::Arc;
+use t3dd_frame::step::StepSystem;
 
 use t3dd_base::TrackId;
 use t3dd_command::{CallRecordEntry, CallRequest, CallSource, InvocationId, Registry, Status};
@@ -16,7 +17,7 @@ use super::boundary::{AWAKE, tally_of, tally_world};
 use super::service::serve_settings;
 use super::tally::calls::AddGlobalDigitCommand;
 use super::tally::{TALLY_READER, tally_commands_on};
-use super::trial::{add_track_in, core, play, service_graph};
+use super::trial::{add_track_in, play, service_graph};
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, within};
 
@@ -55,7 +56,7 @@ fn served_rig_of(
         &mut rig,
         "l3b.global",
         template,
-        &[core(&AWAKE)],
+        &[StepSystem::core(&AWAKE)],
         false,
         service,
         world,

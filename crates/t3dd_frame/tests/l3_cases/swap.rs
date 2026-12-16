@@ -6,6 +6,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
+use t3dd_frame::step::StepSystem;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, TrackId};
@@ -16,7 +17,7 @@ use t3dd_frame::track::FrameError;
 use t3dd_settings::SettingValue;
 
 use super::commands::test_commands;
-use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
+use super::trial::{SECOND, TestSettings, add_served_track, ran, service_graph};
 use crate::l2_common::{Rig, STEP_120, wait_for, within, within_alone};
 use t3dd_base::test_support::Lift;
 
@@ -93,7 +94,13 @@ fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
     // The registry on the clock of the scheduler, as the facade builds it.
     let main_service = ServiceTemplate::main(Arc::new(test_commands(Some(rig.scheduler.clock()))));
     let service = service_graph(&rig, main_service);
-    let (main, world) = add_served_track(&mut rig, "l3.swap", &[core(&SECOND)], false, service);
+    let (main, world) = add_served_track(
+        &mut rig,
+        "l3.swap",
+        &[StepSystem::core(&SECOND)],
+        false,
+        service,
+    );
     let mut settings = TestSettings::new(&[("frame", FrameReloadSettings::DECL)]);
     settings.born(&mut rig, main, "main");
     (rig, main, world, settings)

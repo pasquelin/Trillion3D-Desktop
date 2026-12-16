@@ -84,3 +84,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [059.md](059.md) | 11 | Amendement 59, « Le canal du journal de la boucle des images nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence … |
 | [060.md](060.md) | 13 | Amendement 60, « Le contexte de service de la piste principale sans tableau des sorties, écrit une fois pour les essais » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [061.md](061.md) | 9 | Amendement 61, « Les commandes `frame.*` nommées par leur déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [063.md](063.md) | 13 | Amendement 63, « Un système du cœur du moteur, écrit une fois : StepSystem::core » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |

@@ -30,18 +30,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use t3dd_alloc::{CacheAligned, ZeroedRefused, zeroed_atomics_u32};
 
-/// An atomic word of 64 bits of a memory model.
-trait Word64: Send + Sync {
-    fn new(value: u64) -> Self;
-    fn load(&self, order: Ordering) -> u64;
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64>;
-}
+use crate::atomics::Word64;
 
 /// An atomic word of 32 bits of a memory model.
 trait Word32: Send + Sync {
@@ -68,29 +57,6 @@ trait MemoryModel {
 
 /// The machine's atomics.
 struct Hardware;
-
-impl Word64 for AtomicU64 {
-    #[inline]
-    fn new(value: u64) -> Self {
-        AtomicU64::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        AtomicU64::load(self, order)
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        AtomicU64::compare_exchange(self, current, new, success, failure)
-    }
-}
 
 impl Word32 for AtomicU32 {
     #[inline]

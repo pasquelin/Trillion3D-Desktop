@@ -3,6 +3,7 @@
 //! the graph is compiled; without the settings of the build, refused.
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use t3dd_frame::step::StepSystem;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_ecs::{World, system};
@@ -15,7 +16,7 @@ use t3dd_settings::{
 };
 use t3dd_tasks::OrderConstraint;
 
-use super::trial::{core, idle, trial_world};
+use super::trial::{idle, trial_world};
 use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::{Rig, STEP_120, spec, within};
 
@@ -54,7 +55,7 @@ fn assemble(world: &World, registry: &SettingsRegistry) -> StepGraph {
         count: &count,
     };
     let target = StepTarget::of(world).with_settings(settings);
-    match StepTemplate::ordinary().assemble(&target, &[core(&SPREAD)]) {
+    match StepTemplate::ordinary().assemble(&target, &[StepSystem::core(&SPREAD)]) {
         Ok(graph) => graph,
         Err(error) => panic!("the step is assembled: {error}"),
     }
@@ -104,7 +105,8 @@ fn passes_system_runs_n_nodes_in_order() {
             );
         }
         // Without the settings of the build, the system is refused.
-        let refused = StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[core(&SPREAD)]);
+        let refused = StepTemplate::ordinary()
+            .assemble(&StepTarget::of(&world), &[StepSystem::core(&SPREAD)]);
         let Err(error) = refused else {
             panic!("a system in passes without the settings of the build is refused");
         };

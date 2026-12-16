@@ -25,7 +25,7 @@
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 
 use serde_json::Value;
 use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
@@ -244,6 +244,20 @@ fn progress_of(line: &str) -> Option<u32> {
             .min(u64::from(crate::settings::PERMILLE_WHOLE));
         u32::try_from(permille).ok()
     })
+}
+
+/// What wakes the service of a registry when one of its providers answers: through a weak
+/// reference to the registry, its wake (`Registry::wake_service`); nothing once the registry is
+/// gone. The waker a program that holds the registry gives a provider it declares
+/// (docs/design/commandes.md amendment 108).
+pub struct WakeThroughRegistry(pub Weak<Registry>);
+
+impl ServiceWaker for WakeThroughRegistry {
+    fn wake(&self) {
+        if let Some(registry) = self.0.upgrade() {
+            registry.wake_service();
+        }
+    }
 }
 
 /// A provider as the program that holds the host declares it.
@@ -2561,12 +2575,6 @@ mod declared_names {
 
     #[test]
     fn the_names_of_the_set_are_pinned() {
-        let mut names: Vec<&str> = super::declared::SET
-            .commands
-            .iter()
-            .map(|decl| decl.name)
-            .collect();
-        names.sort_unstable();
-        assert_eq!(names, NAMES);
+        crate::test_support::assert_names_pinned(&super::declared::SET, &NAMES);
     }
 }

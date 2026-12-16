@@ -96,6 +96,7 @@ use t3dd_command::JobStep;
 use t3dd_tasks::{JobHandle, JobTraits, SteppedJob, TaskContext};
 
 use crate::host::{BoardEntry, ModuleBoard};
+use crate::kit::{self, Flag, Queue as _, Word};
 
 /// The names of the settings this crate cites under their declaration by the facade, which checks
 /// each against it (`t3dd_base::named_below!`).
@@ -219,28 +220,6 @@ impl core::fmt::Debug for BackgroundEnd {
     }
 }
 
-/// A flag of the shelf.
-pub(crate) trait KitFlag: Send + Sync {
-    /// A flag holding `value`.
-    fn new(value: bool) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> bool;
-    /// Stores it.
-    fn store(&self, value: bool, order: Ordering);
-}
-
-/// A word of the shelf.
-pub(crate) trait KitWord: Send + Sync {
-    /// A word holding `value`.
-    fn new(value: u64) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> u64;
-    /// Adds `value`: the word before.
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64;
-    /// Exchanges `current` for `new`: the word seen.
-    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64>;
-}
-
 /// The lock of a case.
 pub(crate) trait KitLock<T>: Send + Sync {
     /// A lock holding `value`.
@@ -251,29 +230,17 @@ pub(crate) trait KitLock<T>: Send + Sync {
     fn try_with<R>(&self, with: impl FnOnce(&mut T) -> R) -> Option<R>;
 }
 
-/// A queue of the shelf, bounded.
-pub(crate) trait KitQueue<T>: Send + Sync {
-    /// A queue of `capacity` places.
-    fn with_capacity(capacity: NonZeroUsize) -> Self;
-    /// Pushes `value`; gives it back when full.
-    fn push(&self, value: T) -> Result<(), T>;
-    /// The oldest value.
-    fn pop(&self) -> Option<T>;
-    /// The values it holds now.
-    fn len(&self) -> usize;
-}
-
 /// What a shelf is made of: the atomics, the locks and the queues of the engine, or those of the
 /// model checker (`background_model.rs`), which explores the engine's own protocol.
 pub(crate) trait ShelfKit: Sized + 'static {
     /// A flag.
-    type Flag: KitFlag;
+    type Flag: Flag;
     /// A word.
-    type Word: KitWord;
+    type Word: Word;
     /// The lock of a case.
     type Lock<T: Send>: KitLock<T>;
     /// A queue.
-    type Queue<T: Send>: KitQueue<T>;
+    type Queue<T: Send>: kit::Queue<T>;
     /// What names a job in the scheduler.
     type Job: Copy + Send + Sync + 'static;
     /// A barrier.
@@ -282,38 +249,6 @@ pub(crate) trait ShelfKit: Sized + 'static {
 
 /// The atomics, locks and queues of the engine.
 pub(crate) struct Hardware;
-
-impl KitFlag for AtomicBool {
-    fn new(value: bool) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> bool {
-        Self::load(self, order)
-    }
-
-    fn store(&self, value: bool, order: Ordering) {
-        Self::store(self, value, order);
-    }
-}
-
-impl KitWord for AtomicU64 {
-    fn new(value: u64) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u64 {
-        Self::load(self, order)
-    }
-
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
-        Self::fetch_add(self, value, order)
-    }
-
-    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64> {
-        Self::compare_exchange(self, current, new, order, Ordering::Relaxed)
-    }
-}
 
 impl<T: Send> KitLock<T> for Mutex<T> {
     fn new(value: T) -> Self {
@@ -328,24 +263,6 @@ impl<T: Send> KitLock<T> for Mutex<T> {
         // A panic under the lock left a value that stays whole: nothing panics between the writes
         // of a case.
         self.try_locked().map(|mut held| with(&mut held))
-    }
-}
-
-impl<T: Send> KitQueue<T> for BoundedQueue<T> {
-    fn with_capacity(capacity: NonZeroUsize) -> Self {
-        Self::new(capacity)
-    }
-
-    fn push(&self, value: T) -> Result<(), T> {
-        Self::push(self, value)
-    }
-
-    fn pop(&self) -> Option<T> {
-        Self::pop(self)
-    }
-
-    fn len(&self) -> usize {
-        Self::len(self)
     }
 }
 
@@ -539,13 +456,16 @@ impl<K: ShelfKit> Shelf<K> {
             // Out of the post: a work that falls from now on pushes its end itself.
             let fell = case
                 .posting
-                .compare_exchange(posting, 0, Ordering::SeqCst)
+                .compare_exchange(posting, 0, Ordering::SeqCst, Ordering::Relaxed)
                 .is_err();
             if fell {
                 // It fell during the post: the word holds the mark, taken out here.
-                let _ =
-                    case.posting
-                        .compare_exchange(posting | DROPPED_IN_POST, 0, Ordering::SeqCst);
+                let _ = case.posting.compare_exchange(
+                    posting | DROPPED_IN_POST,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                );
             }
             (spawned, fell)
         });
@@ -587,7 +507,12 @@ impl<K: ShelfKit> Shelf<K> {
         let posting = u64::from(ticket.sequence);
         self.case_of(ticket.case)
             .posting
-            .compare_exchange(posting, posting | DROPPED_IN_POST, Ordering::SeqCst)
+            .compare_exchange(
+                posting,
+                posting | DROPPED_IN_POST,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            )
             .is_ok()
     }
 

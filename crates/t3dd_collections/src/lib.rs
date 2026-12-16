@@ -15,6 +15,7 @@
 //! atomic words.
 
 mod atomic_bits;
+mod atomics;
 mod bit_set;
 pub mod codes;
 mod content_hash;

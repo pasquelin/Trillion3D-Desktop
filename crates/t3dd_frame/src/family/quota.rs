@@ -1082,10 +1082,7 @@ mod tests {
 
     #[test]
     fn single_pass_family_shares_its_quota_among_its_members() -> Outcome {
-        let systems = [&SINGLE_A, &SINGLE_B, &SINGLE_C].map(|decl| StepSystem {
-            decl,
-            presence: None,
-        });
+        let systems = [&SINGLE_A, &SINGLE_B, &SINGLE_C].map(StepSystem::core);
         let probe = world(0)?;
         let families = one("frame_test_single", FamilyCadence::EveryStep)?;
         let graph = StepTemplate::ordinary()
@@ -1124,10 +1121,7 @@ mod tests {
     #[test]
     fn quota_outside_a_family_says_why_at_assembly() -> Outcome {
         let probe = world(0)?;
-        let systems = [StepSystem {
-            decl: &LONELY,
-            presence: None,
-        }];
+        let systems = [StepSystem::core(&LONELY)];
         let refused = StepTemplate::ordinary().assemble(&StepTarget::of(&probe), &systems);
         let Err(error) = refused else {
             return Err("a quota outside a family is refused".into());

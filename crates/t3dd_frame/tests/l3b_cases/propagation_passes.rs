@@ -13,11 +13,12 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
+use t3dd_frame::step::StepSystem;
 use t3dd_frame::step::{StepSettings, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
 use super::STEP_RESOURCES;
-use super::trial::{core, idle, node_names, play};
+use super::trial::{idle, node_names, play};
 use crate::l2_common::facts::{registry_of, test_rules};
 use crate::l2_common::{Rig, spec, within, world_of};
 
@@ -93,7 +94,7 @@ fn played_on(workers: u32) -> Vec<GlobalPlacement> {
     };
     let target = StepTarget::of(&world).with_settings(settings);
     let graph = StepTemplate::ordinary()
-        .assemble(&target, &[core(&KEEP_AWAKE)])
+        .assemble(&target, &[StepSystem::core(&KEEP_AWAKE)])
         .unwrap_or_else(|error| panic!("the step is assembled: {error}"));
     let passes = EcsSpatialSettings::default().depth_passes;
     let nodes = node_names(&graph);

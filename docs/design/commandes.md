@@ -58,7 +58,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p2-reponses-aux-attendu-de-commandes-md.md](commandes/13-01-p2-reponses-aux-attendu-de-commandes-md.md) | 159 | Réponses aux « Attendu de commandes.md » des autres designs … À trancher par la mesure (DEC-223, 2026-11-19) |
 | [13-01-p3-questions-pour-le-mainteneur.md](commandes/13-01-p3-questions-pour-le-mainteneur.md) | 241 | Questions pour le mainteneur … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](commandes/14-01-14-decoupage-en-lots.md) | 115 | 14. Découpage en lots |
-| [amendements/README.md](commandes/amendements/README.md) | 138 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-107 : un fichier par amendement, une ligne chacun dans cet index (130 fichiers) |
+| [amendements/README.md](commandes/amendements/README.md) | 139 | amendements 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-108 : un fichier par amendement, une ligne chacun dans cet index (131 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -567,7 +567,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-107 | 138 |
+| [amendements/README.md](commandes/amendements/README.md) | 2-42, 43-52, 55-67, 69, 71-76, 78-86, 87-108 | 139 |
 
 ## 16. Validation
 

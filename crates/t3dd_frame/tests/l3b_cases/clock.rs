@@ -11,6 +11,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_frame::step::StepSystem;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
@@ -40,7 +41,7 @@ use super::service::{
     two_tracks_with,
 };
 use super::trial::{
-    HOLD, HOLDER, SECOND, TestSettings, add_served_track, born_copies, core, install_copies, play,
+    HOLD, HOLDER, SECOND, TestSettings, add_served_track, born_copies, install_copies, play,
     service_graph,
 };
 use crate::l2_common::facts::named_session_write;
@@ -71,7 +72,7 @@ fn two_tracks_born() -> (Rig, TestSettings, TrackId, TrackId) {
     let mut settings = TestSettings::new(&SETS);
     let mut add = |rig: &mut Rig, name: &str| {
         let service = service_graph(rig, ServiceTemplate::track());
-        let (track, _) = add_served_track(rig, name, &[core(&AWAKE)], false, service);
+        let (track, _) = add_served_track(rig, name, &[StepSystem::core(&AWAKE)], false, service);
         settings.born(rig, track, name);
         track
     };
@@ -383,7 +384,7 @@ fn master_moved_with_a_reload_waiting() {
                 assert!(service.push(entry).is_ok());
             },
             None,
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             |rig| service_opening_a_step(rig, &open),
         );
         // Paused: no lot of steps meets the step its lot of service leaves open.
@@ -420,7 +421,7 @@ fn master_moved_with_steps_out() {
             &SETS,
             |_| {},
             None,
-            &[core(&SECOND), core(&HOLDER)],
+            &[StepSystem::core(&SECOND), StepSystem::core(&HOLDER)],
             |rig| service_graph(rig, ServiceTemplate::track()),
         );
         let images = Arc::new(ImageProbe::default());
@@ -559,7 +560,7 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         let (mut rig, main, other) = two_tracks_served(
             &SETS,
             (|_: &mut SettingsService| {}, None),
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             |rig, template| service_held(rig, template, true, &hold),
             |rig| service_graph(rig, ServiceTemplate::track()),
         );
@@ -587,8 +588,13 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
                 let name = format!("added{}", tracks.len());
                 let service = service_graph(&rig, ServiceTemplate::track());
                 let label = format!("l3b.{name}");
-                let (track, _) =
-                    add_served_track(&mut rig, &label, &[core(&SECOND)], false, service);
+                let (track, _) = add_served_track(
+                    &mut rig,
+                    &label,
+                    &[StepSystem::core(&SECOND)],
+                    false,
+                    service,
+                );
                 tracks.push(track);
                 names.push(name);
             }
@@ -625,7 +631,7 @@ fn a_reload_said_leaves_with_the_first_main_lot_launched_after_a_refusal() {
                 assert!(service.push(entry).is_ok());
             },
             None,
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
         );
         let start = rig.conductor.time();
@@ -794,7 +800,7 @@ fn stage_added_while_a_ring_reload_waits() {
             assert!(service.push(entry).is_ok());
         },
         None,
-        &[core(&SECOND)],
+        &[StepSystem::core(&SECOND)],
         |rig| service_opening_a_step(rig, &open),
     );
     // Paused: no lot of steps meets the step its lot of service leaves open.
@@ -827,7 +833,7 @@ fn stage_added_while_a_ring_reload_is_out() {
         &SETS,
         |_| {},
         None,
-        &[core(&AWAKE)],
+        &[StepSystem::core(&AWAKE)],
         |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
     );
     let first = Arc::new(ImageProbe::default());
@@ -958,7 +964,7 @@ fn written_while_out(values: [u32; 2]) -> Written {
         &SETS,
         |_| {},
         None,
-        &[core(&SECOND)],
+        &[StepSystem::core(&SECOND)],
         |rig| service_held(rig, ServiceTemplate::track(), false, &hold),
     );
     let start = rig.conductor.time();
@@ -1124,7 +1130,7 @@ fn reload_said_while_the_main_lot_is_out(
     let (rig, main, track) = two_tracks_served(
         &SETS,
         (|_: &mut SettingsService| {}, None),
-        &[core(&SECOND)],
+        &[StepSystem::core(&SECOND)],
         |rig, template| service_held(rig, template, true, &holds.main),
         |rig| service_held(rig, ServiceTemplate::track(), false, &holds.track),
     );
@@ -1287,7 +1293,7 @@ fn a_refused_reload_waits_for_the_next_lot_of_service() {
                 assert!(service.push(entry).is_ok());
             },
             None,
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             |rig| service_opening_a_step(rig, &open),
         );
         // Paused: no lot of steps meets the step its lot of service leaves open.

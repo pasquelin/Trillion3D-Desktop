@@ -163,7 +163,7 @@ pub use events::{
 #[cfg(feature = "federation")]
 pub use federation::{
     FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
-    ProviderReply, ProviderTransport,
+    ProviderReply, ProviderTransport, WakeThroughRegistry,
 };
 pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
 pub use history::{

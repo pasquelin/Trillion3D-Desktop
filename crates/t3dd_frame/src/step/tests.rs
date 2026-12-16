@@ -275,10 +275,7 @@ fn counted_lots(
 
 /// Systems of the core, placed in a graph without a flag of presence.
 fn core_systems<const N: usize>(decls: [&'static t3dd_ecs::SystemDecl; N]) -> [StepSystem; N] {
-    decls.map(|decl| StepSystem {
-        decl,
-        presence: None,
-    })
+    decls.map(StepSystem::core)
 }
 
 /// Nothing to do around a lot.
