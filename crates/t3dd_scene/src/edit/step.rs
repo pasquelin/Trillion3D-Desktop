@@ -64,9 +64,9 @@ pub(crate) enum Before {
     },
     /// A subtree removed, all it held, and the sibling it came after.
     Removed { removed: Box<Removed> },
-    /// Copies added at `place`, the top of each, in order, with the order keys of the
-    /// siblings their keys renewed.
-    Copied {
+    /// Objects added at `place`, copies or new ones, the top of each, in order, with the order
+    /// keys of the siblings their keys renewed.
+    Added {
         tops: Vec<StableId>,
         place: Place,
         renewed: OrderKeys,
@@ -270,7 +270,7 @@ impl Before {
             Self::Name { old, .. } => old.as_ref().map_or(0, |name| name.len()),
             Self::Place { old_order, .. } => old_order.len(),
             Self::Created { .. } => 0,
-            Self::Copied { tops, .. } => tops.len() * size_of::<StableId>(),
+            Self::Added { tops, .. } => tops.len() * size_of::<StableId>(),
             Self::Removed { removed } => {
                 size_of::<Removed>() + removed.len() * size_of::<StableId>()
             }

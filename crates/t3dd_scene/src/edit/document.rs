@@ -13,8 +13,10 @@ use t3dd_command::{
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
 
-use crate::document::{Document, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced};
-use crate::edit::changes::{ChangeSet, Edit};
+use crate::document::{
+    Document, DocumentError, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced,
+};
+use crate::edit::changes::{ChangeSet, Edit, NewObject};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, writable};
@@ -373,17 +375,57 @@ impl EditedDocument {
                     renewed,
                 }))
             }
-            Edit::CreateObject {
-                id,
+            Edit::CreateObjects {
                 parent,
                 after,
-                name,
-                components,
+                objects: &[ref object],
             } => {
                 let place = Place { parent, after };
-                let renewed = self.create(id, place, name, components)?;
+                let renewed = self.create(object, place)?;
                 Ok(Some(Before::Created {
-                    object: id,
+                    object: object.id,
+                    place,
+                    renewed,
+                }))
+            }
+            Edit::CreateObjects {
+                parent,
+                after,
+                objects,
+            } => {
+                let place = Place { parent, after };
+                let mut renewed = OrderKeys::default();
+                let mut tops: Vec<StableId> = Vec::with_capacity(objects.len());
+                for object in objects {
+                    let at = Place {
+                        parent,
+                        after: tops.last().copied().or(after),
+                    };
+                    let made = match self.create(object, at) {
+                        Ok(mine) if tops.is_empty() => {
+                            renewed = mine;
+                            Ok(())
+                        }
+                        Ok(mine) if mine.is_empty() => Ok(()),
+                        // Right after an object just made, whose key lies strictly below the
+                        // next: a key always lies between two different keys, so nothing is
+                        // renewed. Were it, the step could not give it back: refused.
+                        Ok(mine) => {
+                            tops.push(object.id);
+                            self.document.restore_order_keys(&mine)?;
+                            Err(DocumentError::OrderAnchor.into())
+                        }
+                        Err(error) => Err(error),
+                    };
+                    if let Err(error) = made {
+                        // All or nothing: the ones made go, the keys come back.
+                        self.take_away(&tops, &renewed)?;
+                        return Err(error);
+                    }
+                    tops.push(object.id);
+                }
+                Ok(Some(Before::Added {
+                    tops,
                     place,
                     renewed,
                 }))
@@ -395,7 +437,7 @@ impl EditedDocument {
             } => {
                 let place = Place { parent, after };
                 let tops = self.copy(sources, place, ids)?;
-                Ok(Some(Before::Copied {
+                Ok(Some(Before::Added {
                     tops: tops.0,
                     place,
                     renewed: tops.1,
@@ -519,27 +561,22 @@ impl EditedDocument {
         Ok(renewed)
     }
 
-    /// Adds the object `id` at `place`, named `name`, with `components`: all or nothing.
-    fn create(
-        &mut self,
-        id: StableId,
-        place: Place,
-        name: Option<&str>,
-        components: &[&dyn Reflect],
-    ) -> Result<OrderKeys, EditError> {
+    /// Adds `object` at `place`: the order keys of the siblings renewed to make room come
+    /// back. All or nothing.
+    fn create(&mut self, object: &NewObject<'_>, place: Place) -> Result<OrderKeys, EditError> {
         let (parent, after) = self.slots_of(place)?;
-        let renewed = self.order_key(parent, after)?;
-        let made = self
-            .document
-            .insert_object(id, parent, after, name, &self.work.order);
+        let mine = self.order_key(parent, after)?;
+        let made =
+            self.document
+                .insert_object(object.id, parent, after, object.name, &self.work.order);
         let slot = match made {
             Ok(slot) => slot,
             Err(error) => {
-                self.document.restore_order_keys(&renewed)?;
+                self.document.restore_order_keys(&mine)?;
                 return Err(error.into());
             }
         };
-        for value in components {
+        for value in object.components {
             if let Err(error) =
                 self.document
                     .set_component(slot, &self.types, *value, &mut self.work.replaced)
@@ -551,11 +588,31 @@ impl EditedDocument {
                 removed.clear();
                 self.work.removed.push(removed);
                 undone?;
-                self.document.restore_order_keys(&renewed)?;
+                self.document.restore_order_keys(&mine)?;
                 return Err(error.into());
             }
         }
-        Ok(renewed)
+        Ok(mine)
+    }
+
+    /// Takes away the objects added `tops`, with what lies under them, after giving the
+    /// siblings their order keys of before: the undo of an addition.
+    fn take_away(
+        &mut self,
+        tops: &[StableId],
+        renewed: &OrderKeys,
+    ) -> Result<Vec<Removed>, EditError> {
+        // The keys first: a key renewed may be one of an object added.
+        self.document.restore_order_keys(renewed)?;
+        let mut subtrees = Vec::with_capacity(tops.len());
+        for &top in tops.iter().rev() {
+            let slot = writable(&self.document, top)?;
+            let mut removed = Removed::default();
+            self.document
+                .remove_subtree(slot, &self.types, &mut removed)?;
+            subtrees.push(removed);
+        }
+        Ok(subtrees)
     }
 
     /// Copies `sources` to `place`, identities drawn from `ids`: the top of each copy, in order,
@@ -670,7 +727,7 @@ impl EditedDocument {
                     Mark::Removed(object)
                 }
             }
-            Before::Copied { tops, .. } => {
+            Before::Added { tops, .. } => {
                 for &top in tops {
                     self.mark(if undone {
                         Mark::Removed(top)
@@ -824,16 +881,8 @@ impl EditedDocument {
                 self.document.restore_order_keys(renewed)?;
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
-            Before::Copied { tops, renewed, .. } => {
-                let mut subtrees = Vec::with_capacity(tops.len());
-                for &top in tops.iter().rev() {
-                    let slot = writable(&self.document, top)?;
-                    let mut removed = Removed::default();
-                    self.document
-                        .remove_subtree(slot, &self.types, &mut removed)?;
-                    subtrees.push(removed);
-                }
-                self.document.restore_order_keys(renewed)?;
+            Before::Added { tops, renewed, .. } => {
+                let subtrees = self.take_away(tops, renewed)?;
                 Ok(Some(After::Subtrees(subtrees)))
             }
             Before::Removed { removed } => {
@@ -903,7 +952,7 @@ impl EditedDocument {
                     return Err(error.into());
                 }
             }
-            Before::Copied { place, .. } => {
+            Before::Added { place, .. } => {
                 let After::Subtrees(mut subtrees) = self.pop_redo(number)? else {
                     return Err(EditError::StepLost);
                 };

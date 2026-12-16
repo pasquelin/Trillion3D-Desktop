@@ -110,24 +110,28 @@ pub fn plan(
             sibling_of(document, after, parent)?;
             changes.push(object_change(ChangeKind::ObjectMoved, object, 0));
         }
-        Edit::CreateObject {
-            id,
+        Edit::CreateObjects {
             parent,
             after,
-            components,
-            ..
+            objects,
         } => {
-            if document.find(id).is_some() {
-                return Err(DocumentError::IdTaken(id).into());
-            }
             let parent = parent
                 .map(|parent| writable(document, parent))
                 .transpose()?;
             sibling_of(document, after, parent)?;
-            for value in components {
-                types.type_by_name(value.type_desc().stable_name)?;
+            for (rank, object) in objects.iter().enumerate() {
+                // Taken in the document, or twice in the edit.
+                let twice = objects
+                    .get(..rank)
+                    .is_some_and(|before| before.iter().any(|other| other.id == object.id));
+                if twice || document.find(object.id).is_some() {
+                    return Err(DocumentError::IdTaken(object.id).into());
+                }
+                for value in object.components {
+                    types.type_by_name(value.type_desc().stable_name)?;
+                }
+                changes.push(object_change(ChangeKind::ObjectCreated, object.id, 1));
             }
-            changes.push(object_change(ChangeKind::ObjectCreated, id, 1));
         }
         Edit::CopyObjects {
             sources,

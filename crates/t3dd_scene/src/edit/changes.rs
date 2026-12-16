@@ -56,19 +56,15 @@ pub enum Edit<'a> {
         /// The sibling it comes after.
         after: Option<StableId>,
     },
-    /// Adds the object `id` under `parent`, right after `after`, named `name`, holding
-    /// `components`.
-    CreateObject {
-        /// Its identity, drawn by the caller (the same on replay, §3.8).
-        id: StableId,
-        /// Its parent.
+    /// Adds `objects` under `parent`, right after `after`, in their order, each right after
+    /// the one before it (`scene.object.create`). All or nothing.
+    CreateObjects {
+        /// Their parent.
         parent: Option<StableId>,
-        /// The sibling it comes after.
+        /// The sibling the first comes after.
         after: Option<StableId>,
-        /// Its name.
-        name: Option<&'a str>,
-        /// Its components.
-        components: &'a [&'a dyn Reflect],
+        /// The objects.
+        objects: &'a [NewObject<'a>],
     },
     /// Copies `sources`, with every object under them, under `parent` right after `after`, in
     /// their order (`scene.object.create {copy_of}`): the copies take identities drawn from the
@@ -110,6 +106,18 @@ pub enum Edit<'a> {
         /// Which.
         selector: OverrideAddress<'a>,
     },
+}
+
+/// An object an edit adds: its identity, its name, its components.
+#[derive(Clone, Copy)]
+pub struct NewObject<'a> {
+    /// Its identity, drawn by the caller from the source of its call (the same on replay,
+    /// §3.8).
+    pub id: StableId,
+    /// Its name.
+    pub name: Option<&'a str>,
+    /// Its components.
+    pub components: &'a [&'a dyn Reflect],
 }
 
 /// What a change does.

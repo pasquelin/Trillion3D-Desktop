@@ -29,7 +29,7 @@ use t3dd_command::{
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
 use t3dd_scene::document::{Document, OverrideAddress, OverrideEdit, codes as document_codes};
-use t3dd_scene::edit::{Applied, ChangeKind, ChangeSet, Edit, EditedDocument, codes};
+use t3dd_scene::edit::{Applied, ChangeKind, ChangeSet, Edit, EditedDocument, NewObject, codes};
 use t3dd_scene::settings::SceneEditSettings;
 
 use t3dd_scene::migrate::MigrationRegistry;
@@ -351,12 +351,30 @@ fn every_kind_of_edit_undoes_and_redoes() -> Outcome {
             parent: None,
             after: None,
         },
-        Edit::CreateObject {
-            id: new_id,
+        Edit::CreateObjects {
             parent: Some(FLOOR),
             after: Some(CRATE),
-            name: Some("Made"),
-            components: &components,
+            objects: &[NewObject {
+                id: new_id,
+                name: Some("Made"),
+                components: &components,
+            }],
+        },
+        Edit::CreateObjects {
+            parent: None,
+            after: None,
+            objects: &[
+                NewObject {
+                    id: StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x9a),
+                    name: Some("First"),
+                    components: &components,
+                },
+                NewObject {
+                    id: StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x9b),
+                    name: Some("Second"),
+                    components: &[],
+                },
+            ],
         },
         Edit::CopyObjects {
             sources: &[FLOOR, CRATE],
@@ -780,6 +798,11 @@ fn any_sequence_of_edits_undone_gives_the_document_back() -> Outcome {
             let position = [draw.below(100) as f64, 0.0, 0.0];
             let mass = draw.below(50) as f32;
             let new_id = StableId::from_parts(0x5eed, 0x1000 + made);
+            let new_objects = [NewObject {
+                id: new_id,
+                name: None,
+                components: &[],
+            }];
             let object = [CRATE, CRATE_2][draw.below(2) as usize];
             let edit = match draw.below(5) {
                 0 => move_to(object, &position, placement)?,
@@ -800,12 +823,10 @@ fn any_sequence_of_edits_undone_gives_the_document_back() -> Outcome {
                 },
                 _ => {
                     made += 1;
-                    Edit::CreateObject {
-                        id: new_id,
+                    Edit::CreateObjects {
                         parent: Some(FLOOR),
                         after: None,
-                        name: None,
-                        components: &[],
+                        objects: &new_objects,
                     }
                 }
             };
@@ -939,5 +960,64 @@ fn override_edits_undo_and_redo() -> Outcome {
         bench.redo()?;
         assert_eq!(&bench.text()?, text, "redo of edit {}", at - 1);
     }
+    Ok(())
+}
+
+#[test]
+fn several_new_objects_are_one_step_in_their_order() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let ids = [0xa0_u64, 0xa1, 0xa2].map(|rank| StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank));
+    let objects = [
+        NewObject {
+            id: ids[0],
+            name: Some("First"),
+            components: &[],
+        },
+        NewObject {
+            id: ids[1],
+            name: Some("Second"),
+            components: &[],
+        },
+        NewObject {
+            id: ids[2],
+            name: Some("Third"),
+            components: &[],
+        },
+    ];
+    let edit = Edit::CreateObjects {
+        parent: Some(FLOOR),
+        after: Some(CRATE),
+        objects: &objects,
+    };
+    let before = bench.text()?;
+    assert!(bench.call(&edit, StepGroup::Call)?);
+    let after = bench.text()?;
+    // In their order, between the crate and the second crate.
+    let at = |name: &str| after.find(&format!("name = \"{name}\"")).ok_or("written");
+    assert!(at("Crate")? < at("First")?);
+    assert!(at("First")? < at("Second")? && at("Second")? < at("Third")?);
+    assert!(at("Third")? < at("Crate 2")?);
+    // One step: one undo takes all three away.
+    bench.undo()?;
+    assert_eq!(bench.text()?, before);
+    bench.redo()?;
+    assert_eq!(bench.text()?, after);
+    // An identity given twice: refused, nothing made.
+    bench.undo()?;
+    let twice = [objects[0], objects[0]];
+    let refused = Edit::CreateObjects {
+        parent: None,
+        after: None,
+        objects: &twice,
+    };
+    let (edited, source, changes) = bench.edited_with_ids()?;
+    let answer = edited
+        .apply(&refused, "scene.test", None, source, changes)
+        .map(drop);
+    assert_eq!(
+        answer.map_err(|error| error.code()),
+        Err(t3dd_command::codes::ID_CONFLICT)
+    );
+    assert_eq!(bench.text()?, before);
     Ok(())
 }
