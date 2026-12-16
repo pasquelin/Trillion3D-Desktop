@@ -14,10 +14,11 @@
 //! compiles and never enters a program; `dev.crate_graph.check` refuses a game that reaches it
 //! otherwise.
 //!
-//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`], [`known_word`] and
-//! [`set_once`] are generic in a public interface between crates: the rule that forbids it
-//! serves the rebuilds of the engine and of a game, which this crate never touches; one copy
-//! per type of value would multiply the functions for nothing.
+//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`], [`known_word`], [`set_once`]
+//! and [`Refusals::at`] (whose text is any `Display`, as `syn::Error::new` takes it) are generic
+//! in a public interface between crates: the rule that forbids it serves the rebuilds of the
+//! engine and of a game, which this crate never touches; one copy per type of value would
+//! multiply the functions for nothing.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
 use quote::{ToTokens, quote, quote_spanned};
