@@ -6,7 +6,7 @@
 //! starting value, which the reader fills (arguments) or the handler fills (result).
 
 use proc_macro2::{Span, TokenStream};
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
@@ -155,7 +155,7 @@ pub(crate) fn command_type(
     let path = LitStr::new(MACRO_SUPPORT, Span::call_site());
     let check = check_at(
         ident.span(),
-        &quote!(<#ident as #r::Reflected>::TYPE_DESC.default_value.is_some()),
+        &quote_spanned!(ident.span()=> <#ident as #r::Reflected>::TYPE_DESC.default_value.is_some()),
         &refusal,
     );
     Ok(quote! {
