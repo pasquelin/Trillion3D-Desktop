@@ -1148,9 +1148,7 @@ pub mod commands {
             chosen_index,
             chosen_generation,
             tool: String::from(if kept.moving { "move" } else { "choose" }),
-            document: shown
-                .and_then(|place| crate::sample_data::DOCUMENTS.get(place))
-                .map_or_else(String::new, |(_, name)| (*name).to_owned()),
+            document: shown.and_then(document_name).unwrap_or_default().to_owned(),
             document_rank: shown.map_or(0, t3dd_base::saturated_u32),
             readout: readout.to_owned(),
             settings_open: kept.settings_open,
@@ -2373,6 +2371,16 @@ pub mod commands {
             .and_then(|world| world.as_any().downcast_ref::<Session>())
     }
 
+    /// The name of the document at `place`: one of the project, or the calibrator past them; none
+    /// past it.
+    fn document_name(place: usize) -> Option<&'static str> {
+        match crate::sample_data::DOCUMENTS.get(place) {
+            Some((_, name)) => Some(*name),
+            None if place == crate::calibrator::CALIBRATOR_DOCUMENT => Some("calibrator"),
+            None => None,
+        }
+    }
+
     /// The refusal of a number that names nothing: `what` of `number`.
     fn unknown(what: &'static str, number: u32) -> CommandError {
         refuse(
@@ -2435,11 +2443,7 @@ pub mod commands {
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let place = usize::try_from(args.document).unwrap_or(usize::MAX);
-        let name = match crate::sample_data::DOCUMENTS.get(place) {
-            Some((_, name)) => *name,
-            None if place == crate::calibrator::CALIBRATOR_DOCUMENT => "calibrator",
-            None => return Err(unknown("document", args.document)),
-        };
+        let name = document_name(place).ok_or_else(|| unknown("document", args.document))?;
         Ok(plan_of(format!("the document {name} opens in front")))
     }
 
@@ -7254,6 +7258,40 @@ mod tests {
             let top = place == usize::from(tree);
             assert_eq!(session.editor.kept().tree_first == 0, top, "search {place}");
         }
+    }
+
+    /// The state of the editor names the document in front: one of the project, and the calibrator
+    /// when its tab is in front, as the plan of `editor.document.open` names it. Fault caught: the
+    /// calibrator in front read as no document.
+    #[test]
+    fn the_state_names_the_calibrator_in_front() {
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let document = |host: &mut crate::session::Host, session: &mut crate::session::Session| {
+            let envelope = match host.call_json("editor.state.get", "{}") {
+                Some(envelope) => envelope,
+                None => {
+                    host.boundary(session);
+                    match host.answer() {
+                        Some(envelope) => envelope,
+                        None => panic!("editor.state.get answers"),
+                    }
+                }
+            };
+            match envelope.result_as::<EditorState>() {
+                Some(state) => state.document.clone(),
+                None => panic!("editor.state.get gives the state: {:?}", envelope.error),
+            }
+        };
+        assert_eq!(document(&mut host, &mut session), "Main");
+        assert_eq!(
+            code_of(
+                (&mut host, &mut session),
+                "editor.calibrator.open",
+                r#"{"name": "idle-core"}"#
+            ),
+            None
+        );
+        assert_eq!(document(&mut host, &mut session), "calibrator");
     }
 
     /// The code `name` answers the arguments `json` with, sent as a terminal sends them, once
