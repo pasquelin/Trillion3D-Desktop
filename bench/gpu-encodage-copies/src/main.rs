@@ -134,7 +134,7 @@ impl Bench for GpuCopies {
             rule: rules::RULE,
             words: rules::words(),
             launch_fields: rules::LAUNCH_FIELDS,
-            noise_rule: rules::noise_rule(),
+            own_rule: rules::OWN_RULE,
         };
         self.command.run(context, &rules, &|launches, _| Fields {
             after_paths: vec![(

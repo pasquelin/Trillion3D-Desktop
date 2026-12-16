@@ -824,8 +824,7 @@ mod tests {
         );
         directory.write("witness/src/lib.rs", &format!("//! A witness.\n{source}"));
         // The configuration of the analysis for the web, as the repository writes it.
-        let configuration = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
+        let configuration = bench_runner::test_support::repository_root()
             .join(WEB_ANALYSIS_CONFIGURATION)
             .join("clippy.toml");
         let text = std::fs::read_to_string(&configuration)
@@ -933,7 +932,7 @@ mod tests {
             "{arguments:?}"
         );
         let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let root = tool.join("..");
+        let root = bench_runner::test_support::repository_root();
         let mut read = vec![
             root.join("tools/check.sh"),
             root.join(".github/workflows/ci.yml"),

@@ -125,7 +125,11 @@ dans les questions à l'architecte (question 6).
 
 Tiré, à chaque lancement, des tables « Commande ou requête » des sept designs de P1
 (`commandes.md`, `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md`, `reglages.md`,
-`scene.md`, réglage `T3DD_PREP_RECHERCHE_DESIGNS`) :
+`scene.md`). Chaque design est un index et des parties : le réglage
+`T3DD_PREP_RECHERCHE_DESIGNS` nomme le dossier des parties de chacun (`docs/design/<x>`, par
+défaut les sept), et le banc y lit la seule partie dont le nom finit par
+`-surface-de-commande.md`, celle de son §9, qui porte sa table ; un dossier qui n'en a aucune,
+ou plusieurs, arrête le banc avec une erreur qui les nomme :
 
 - une ligne de la table donne à chaque nom cité **en tête** de sa première cellule (entre
   accents graves, séparés par des espaces, des virgules ou des barres obliques) le texte des
@@ -146,7 +150,10 @@ reprises comptées dans chacun). Ne sont pas dans le catalogue les commandes que
 courant ou la table de `commandes.md` §9.2 cite (`project.validate`, les commandes `dev.*` de
 `workspace.md` hors `dev.math_*`). L'empreinte du catalogue et celle de chaque design lu sont
 dans le résultat, avec la provenance de chaque commande, le design qui la nomme le premier
-(`real_catalogue.first_named_in`).
+(`real_catalogue.first_named_in`). Un design y est nommé par la partie lue, écrite avec `/` sur
+tout système (`designs[].file` et `real_catalogue.first_named_in`, par exemple
+`docs/design/core/09-01-p1-9-surface-de-commande.md`), et l'empreinte d'un design porte sur
+cette partie seule, pas sur son index ni sur ses autres parties.
 
 ### Les résumés anglais (`data/summaries.tsv`)
 
@@ -263,7 +270,7 @@ avant le moindre build. Le résultat écrit les réglages effectifs (`bench_sett
 | `T3DD_PREP_RECHERCHE_INTENTIONS` | `bench/prep-commandes-recherche/data/intentions.tsv` | le jeu d'intentions (depuis la racine, ou absolu) |
 | `T3DD_PREP_RECHERCHE_SUMMARIES` | `bench/prep-commandes-recherche/data/summaries.tsv` | les résumés anglais du catalogue réel |
 | `T3DD_PREP_RECHERCHE_SYNONYMS` | non posé | la table de synonymes ; non posé ou vide : parties 2 et 3 (synonymes) bloquées |
-| `T3DD_PREP_RECHERCHE_DESIGNS` | les sept designs de P1 | les designs dont les tables font le catalogue réel |
+| `T3DD_PREP_RECHERCHE_DESIGNS` | les sept designs de P1 | les dossiers des parties des designs dont les tables font le catalogue réel : dans chacun, la seule partie dont le nom finit par `-surface-de-commande.md` |
 | `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 (la demande) | taille du catalogue synthétique, réel compris ; refusée sous la taille du réel et au-delà du réel plus les 249 600 noms de la grammaire |
 | `T3DD_PREP_RECHERCHE_SEED` | 20261119 | graine du catalogue synthétique |
 | `T3DD_PREP_RECHERCHE_BM25_K1` | 1,2 | paramètre `k1` de BM25 (au moins 0) |

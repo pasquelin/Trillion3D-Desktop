@@ -23,6 +23,10 @@ prep-commandes-common = { path = "../prep-commandes-common" }
 prep-commandes-recherche-ranking = { path = "ranking" }
 serde_json = "=1.0.154"
 
+[dev-dependencies]
+# The pieces the tests of the benches share (`bench_runner::test_support`).
+bench-runner = { path = "../shared", features = ["test-support"] }
+
 # The lints of the engine's workspace (root Cargo.toml), restated.
 [lints.rust]
 unsafe_code = "forbid"

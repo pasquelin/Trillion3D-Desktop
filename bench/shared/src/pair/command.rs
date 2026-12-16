@@ -31,7 +31,7 @@ pub struct PairSettings {
 }
 
 /// The rule of a bench: how the step of a path is read, its words, the fields each launch writes
-/// of each path, the text of its rule.
+/// of each path, what the text of its rule says of its own.
 pub struct Rules {
     /// How the step of a path is read.
     pub rule: TickRule,
@@ -39,8 +39,10 @@ pub struct Rules {
     pub words: Words,
     /// What each launch writes of each path ([`Launch::written`]).
     pub launch_fields: &'static [&'static str],
-    /// The noise rule as the result writes it.
-    pub noise_rule: String,
+    /// What the bench's rule says of its own (how the step of a path is given), which the noise
+    /// rule as the result writes it holds between the common text and the reading of the two
+    /// builds (`noise_rule`).
+    pub own_rule: &'static str,
 }
 
 /// The command of a bench of two builds: its settings once read, and its two builds.
@@ -115,7 +117,7 @@ impl PairCommand {
             words: &rules.words,
             launch_fields: rules.launch_fields,
             bench_commit: &s.session.bench_commit,
-            noise_rule: rules.noise_rule.clone(),
+            own_rule: rules.own_rule,
         };
         self.pair.run(context, &run, own)
     }

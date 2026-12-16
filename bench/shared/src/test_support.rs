@@ -1,13 +1,14 @@
 //! What the tests of the benches share, written once, behind two barriers: the option
 //! `test-support` (a bench asks it in its `[dev-dependencies]`: no build of a bench carries it)
 //! and the debug assertions, which no build of a measure has: a level of CPU and the
-//! description of a build made by hand, and the check that a bench pins the profile its
-//! manifest writes.
+//! description of a build made by hand, the check that a bench pins the profile its manifest
+//! writes, the root of the repository and the folder of a test.
 
 use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
-use crate::{CpuLevel, ProcessList};
+use crate::{CpuLevel, ProcessList, SplitMix64};
+use core::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
 
@@ -70,35 +71,91 @@ pub fn windows_process_list(listing: &str) -> Result<ProcessList, String> {
     crate::windows_list(listing)
 }
 
+/// The root of the repository: two folders above this crate (`bench/shared`), wherever the test
+/// that reads it lies. The one writing of it for the tests of the benches and of the tooling
+/// (`xtask`, `tools/conformity`).
+///
+/// The path is clean, without `..`: a tool that compares it to the paths it reads finds them
+/// under it.
+///
+/// # Panics
+///
+/// Never in this repository: this crate lies at `bench/shared`, two folders under its root.
+pub fn repository_root() -> &'static Path {
+    let Some(root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2) else {
+        panic!("bench/shared lies two folders under the root of the repository");
+    };
+    root
+}
+
+/// Fixed (format): the file, never made, that git run by a test reads as the configuration of the
+/// person and of the system, under the folder of the test: none of theirs reaches the test.
+pub const ABSENT_GIT_CONFIGURATION: &str = ".git-absent-configuration";
+
+/// git as the tools run it ([`crate::git_command`]) in `folder`, with none of the configuration of
+/// whoever runs the test: the one writing of that isolation for the tests of the tooling (`xtask`,
+/// `tools/conformity`); each adds its own `-c` settings.
+pub fn isolated_git(folder: &Path) -> std::process::Command {
+    let mut command = crate::git_command(folder);
+    command
+        .env("GIT_CONFIG_GLOBAL", folder.join(ABSENT_GIT_CONFIGURATION))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.
 pub fn owned(list: &[&str]) -> Vec<String> {
     list.iter().map(|text| (*text).to_owned()).collect()
 }
 
-/// A folder of its own for one test of the crate, under the system's temporary folder, named
-/// after the test and the process: made empty, and removed when it goes, the test passed or
-/// failed. The one cleaning of a folder of a test of the crate.
-#[cfg(test)]
-pub(crate) struct TestFolder(PathBuf);
+/// Numbers the folders of the tests of a process apart, mixed into the token of each.
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(test)]
+/// Fixed (structure): the names a new folder of a test tries before the test fails: each meets a
+/// folder already there only when another process, or another test of this one, drew the same
+/// token, or a folder was left by a process stopped short.
+const NAME_TRIES: u32 = 64;
+
+/// A folder of its own for one test, new and empty, under the system's temporary folder, named
+/// `t3dd-bench-test-<test>-<token>`, the token drawn for it; removed when it goes, the test passed
+/// or failed. The one writing of the folder of a test of this crate, of the benches and of
+/// `tools/conformity` (core.md amendment 109), made as the engine's is (amendment 69 point 7 (b)):
+/// `create_dir` refuses a name already there, and nothing is removed before.
+#[must_use = "the folder is removed when the value goes"]
+pub struct TestFolder(PathBuf);
+
 impl TestFolder {
-    /// The folder of the test `test`, made empty.
-    pub(crate) fn new(test: &str) -> Self {
-        let folder =
-            std::env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
-        // Nothing to say when none was left.
-        let _absent = std::fs::remove_dir_all(&folder);
-        assert!(
-            std::fs::create_dir_all(&folder).is_ok(),
-            "{}",
-            folder.display()
-        );
-        Self(folder)
+    /// A new, empty folder for the test `test`.
+    ///
+    /// # Panics
+    ///
+    /// When the folder cannot be made, or every name tried is already there.
+    pub fn new(test: &str) -> Self {
+        let base = std::env::temp_dir();
+        let instant = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos() as u64);
+        let start = instant ^ (u64::from(std::process::id()) << 32);
+        for _ in 0..NAME_TRIES {
+            // Each token drawn from the start and the count of this try: a name already there is
+            // refused by `create_dir`, and the next count draws another.
+            let count = FOLDERS.fetch_add(1, Ordering::Relaxed);
+            let token = SplitMix64::new(start ^ count).next_u64() as u32;
+            let path = base.join(format!("t3dd-bench-test-{test}-{token:08x}"));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("the folder of a test {} is made: {error}", path.display()),
+            }
+        }
+        panic!(
+            "no new folder of a test in {} after {NAME_TRIES} names",
+            base.display()
+        )
     }
 
     /// The folder of the test `test` holding `files`: each a path under it and its text.
-    pub(crate) fn with(test: &str, files: &[(&str, &str)]) -> Self {
+    pub fn with(test: &str, files: &[(&str, &str)]) -> Self {
         let folder = Self::new(test);
         for (path, text) in files {
             let file = folder.join(path);
@@ -112,7 +169,6 @@ impl TestFolder {
     }
 }
 
-#[cfg(test)]
 impl std::ops::Deref for TestFolder {
     type Target = std::path::Path;
 
@@ -121,14 +177,12 @@ impl std::ops::Deref for TestFolder {
     }
 }
 
-#[cfg(test)]
 impl AsRef<std::path::Path> for TestFolder {
     fn as_ref(&self) -> &std::path::Path {
         &self.0
     }
 }
 
-#[cfg(test)]
 impl Drop for TestFolder {
     fn drop(&mut self) {
         // Nothing to say when it is already gone.
