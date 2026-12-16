@@ -174,8 +174,8 @@ impl GpuDevice {
             image_requests: OnceLock::new(),
             pipelines,
             timing: DeviceTiming::new(
-                natives,
-                objects_main,
+                (natives, objects_main),
+                identity.api,
                 NonZeroUsize::new(widen(options.watch.readback_slots()?.get()))
                     .unwrap_or(NonZeroUsize::MIN),
                 &options.surfaces.timing,

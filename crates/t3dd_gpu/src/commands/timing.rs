@@ -33,6 +33,19 @@ fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<usize, Comman
     }
 }
 
+/// `range` as `gpu.timing.get` says it.
+fn line_of(range: &TimedRange) -> set::TimingRangeLine {
+    set::TimingRangeLine {
+        label: range.label.0.text().to_owned(),
+        queue: range.queue.0,
+        value: range.value,
+        depth: range.depth,
+        begin_ns: range.begin.0,
+        end_ns: range.end.0,
+        gpu_ns: range.nanos(),
+    }
+}
+
 /// Whether `range` is among `labels`; every range when `labels` is empty.
 fn named(range: &TimedRange, labels: &[String]) -> bool {
     labels.is_empty() || labels.iter().any(|label| label == range.label.0.text())
@@ -42,7 +55,7 @@ fn named(range: &TimedRange, labels: &[String]) -> bool {
 mod set {
     use t3dd_command::{CommandError, ObserveCtx};
 
-    use super::{LABEL_ARG_MAX_BYTES, LABELS_ARG_MAX, images_asked, named};
+    use super::{LABEL_ARG_MAX_BYTES, LABELS_ARG_MAX, images_asked, line_of, named};
     use crate::commands::memory::observe_device;
     use crate::settings::timing::{HISTORY_IMAGES_HIGHEST, TimingScopes};
     use crate::timing::{TickPeriod, TimedRange};
@@ -69,6 +82,10 @@ mod set {
         /// Its label.
         #[reflect(trusted)]
         pub(crate) label: String,
+        /// The rank of the native queue it ran on.
+        pub(crate) queue: u32,
+        /// The value its submission signals on that queue.
+        pub(crate) value: u64,
         /// The ranges it was opened inside of.
         pub(crate) depth: u32,
         /// The instant the card began it, on the monotonic clock of the engine.
@@ -79,16 +96,17 @@ mod set {
         pub(crate) gpu_ns: u64,
     }
 
-    /// The ranges of one submission, as `gpu.timing.get` says them.
+    /// The ranges of one image of the conductor, as `gpu.timing.get` says them.
     #[t3dd_command::command_result]
     #[reflect(name = "gpu.timing_image", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingImage {
-        /// The rank of its native queue.
-        pub(crate) queue: u32,
-        /// The value its submission signals on that queue.
-        pub(crate) value: u64,
-        /// The nanoseconds of its ranges of the outer depth.
+        /// The node that submitted it: each output numbers its own images.
+        pub(crate) submitter: u32,
+        /// The number the conductor gave it.
+        pub(crate) image: u64,
+        /// The nanoseconds of its ranges of the outer depth on the main queue: its time of the
+        /// card.
         pub(crate) gpu_ns: u64,
         /// Its ranges, in the order the card ended them.
         pub(crate) ranges: Vec<TimingRangeLine>,
@@ -120,18 +138,21 @@ mod set {
         /// The time of the card of the last image (its outer ranges on the main queue): what
         /// feeds `FrameLoad::gpu_ns`; absent before the first.
         pub(crate) last_image_gpu_ns: Option<u64>,
-        /// The submissions, oldest first.
+        /// The images, oldest first.
         pub(crate) images: Vec<TimingImage>,
+        /// The ranges of the submissions outside an image (background work), oldest first.
+        pub(crate) outside_images: Vec<TimingRangeLine>,
     }
 
     /// The times of the card by range and by image, on the engine's clock, and its calibration.
     ///
     /// The ranges of timing the history holds (`gpu.timing.history_images` images), grouped by
-    /// the submission that ran them, oldest first, the last `images` only when given, and only
+    /// the image of the conductor that ran them, by its number, oldest first, the last `images` only when given, and only
     /// those of `labels` when given; each with its label, depth, beginning and end on the
     /// monotonic clock of the engine. Then what the calibration of the clock of the card says
     /// (carried or not, count, drift, deviation, period), the ranges kept and dropped, and the
-    /// time of the card of the last image. Read without lock, off the frame.
+    /// time of the card of the last image; the ranges of submissions outside an image apart.
+    /// Read without lock, off the frame.
     #[command(
         name = "gpu.timing.get",
         when_module_off = answers_blocked,
@@ -161,36 +182,36 @@ mod set {
         }
         observe_device(ctx, |device| {
             let images = images_asked(device, args.images)?;
+            let main = device.queues().native(crate::queue::QueueRole::Main);
             let mut grouped: Vec<TimingImage> = Vec::new();
+            let mut outside: Vec<TimingRangeLine> = Vec::new();
             device.read_timed_ranges(|range: TimedRange| {
                 if !named(&range, &args.labels) {
                     return;
                 }
-                let place = grouped
-                    .iter()
-                    .rposition(|image| image.queue == range.queue.0 && image.value == range.value);
+                let Some(numbered) = range.image else {
+                    outside.push(line_of(&range));
+                    return;
+                };
+                let place = grouped.iter().rposition(|image| {
+                    image.submitter == numbered.submitter && image.image == numbered.number.0
+                });
                 let image = match place {
                     Some(place) => &mut grouped[place],
                     None => {
                         grouped.push(TimingImage {
-                            queue: range.queue.0,
-                            value: range.value,
+                            submitter: numbered.submitter,
+                            image: numbered.number.0,
                             ..TimingImage::default()
                         });
                         let last = grouped.len() - 1;
                         &mut grouped[last]
                     }
                 };
-                if range.depth == 0 {
+                if range.depth == 0 && range.queue == main {
                     image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
                 }
-                image.ranges.push(TimingRangeLine {
-                    label: range.label.0.text().to_owned(),
-                    depth: range.depth,
-                    begin_ns: range.begin.0,
-                    end_ns: range.end.0,
-                    gpu_ns: range.nanos(),
-                });
+                image.ranges.push(line_of(&range));
             });
             let skipped = grouped.len().saturating_sub(images);
             grouped.drain(..skipped);
@@ -206,6 +227,7 @@ mod set {
                 dropped: counts.dropped,
                 last_image_gpu_ns: device.last_image_gpu_time().map(|image| image.gpu_ns),
                 images: grouped,
+                outside_images: outside,
             })
         })
     }

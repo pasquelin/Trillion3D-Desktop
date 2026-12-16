@@ -13,11 +13,23 @@
 //! `gpu.readback.slots` open ranges per native queue, reserved at the opening; a range is brought
 //! to the monotonic clock and, if `gpu.timing.scopes` keeps its depth, written in the history, a
 //! ring of one writer read without lock (`SequencedRing`), of `gpu.timing.history_images` ×
-//! `gpu.readback.slots` ranges. The ranges of the outer depth on the main queue, summed by
-//! submission, give the time of the card of the last image (`GpuDevice::last_image_gpu_time`),
-//! which feeds `FrameLoad::gpu_ns`. A range always lies in one tape, so in one batch: a begin
-//! left open when its queue moves to another submission lost its end, and is dropped and
-//! counted.
+//! `gpu.timing.ranges_per_image` ranges. The tape records no range `gpu.timing.scopes` drops
+//! (`PassRecorder::begin_timing`): `off` costs nothing on the card. The ranges of the outer
+//! depth on the main queue, summed by image, give the time of the card of the last image
+//! (`GpuDevice::last_image_gpu_time`), which `SubmitTask` deposits as `FrameLoad::gpu_ns`. A
+//! range always lies in one tape, so in one batch: a begin left open when its queue moves to
+//! another submission lost its end, and is dropped and counted.
+//!
+//! **The image of a range.** The node that submits an image notes, for each native queue it
+//! submitted on, the value of the submission and the number of the image the conductor gave
+//! (`note_image`, a ring of `gpu.readback.slots` marks of one writer); the service point reads
+//! the mark when a queue moves to a new submission, so each range carries the image it timed,
+//! and the time of an image sums its ranges by that number. A submission outside an image (a
+//! background one) has no number.
+//!
+//! **The profiler.** One timeline per native queue, made at the first calibration and set again
+//! at each one; each range kept opens and closes its zone there, by its label, with the ticks of
+//! the card. Without the option `instrumentation` of the profiler, all of it is nothing.
 //!
 //! Nothing here allocates once the device is open, nothing locks: the part of the service point
 //! is borrowed without waiting (a second service point at once, which the module never makes,
@@ -29,8 +41,9 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{MonotonicClock, Nanos};
+use t3dd_base::{FrameIndex, MonotonicClock, Nanos};
 use t3dd_collections::{FixedRecord, NameId, RingReader, SequencedRing};
+use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
 pub use calibrate::{ClockSample, TickPeriod};
 
@@ -38,6 +51,8 @@ use crate::backend::DeviceBackend;
 use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
+use crate::model::identity::GpuApiLevel;
+use crate::queue::QueueRole;
 use crate::retire::widen;
 use crate::settings::timing::{GpuTimingSettings, TimingScopes};
 use crate::tape::format::TimingLabel;
@@ -75,6 +90,16 @@ impl GpuTimestamp {
     };
 }
 
+/// An image of the conductor, as the node that submitted it numbers it: the number the
+/// conductor gave the image, and the node, since each output numbers its own images.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct NumberedImage {
+    /// The node that submitted it (`SubmitTask`), one number per node.
+    pub submitter: u32,
+    /// The number of the image.
+    pub number: FrameIndex,
+}
+
 /// One range of timing closed, on the monotonic clock of the engine.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TimedRange {
@@ -84,6 +109,8 @@ pub struct TimedRange {
     pub queue: NativeQueue,
     /// The value of the submission of its batch on that queue.
     pub value: u64,
+    /// The image it timed; `None` for a submission outside an image.
+    pub image: Option<NumberedImage>,
     /// The ranges it was opened inside of.
     pub depth: u32,
     /// The instant the card began it.
@@ -107,6 +134,8 @@ const DEPTH_SHIFT: u32 = 48;
 const SHORT_MASK: u64 = 0xFFFF;
 /// Fixed (format): the bits of the label in that word.
 const LABEL_MASK: u64 = 0xFFFF_FFFF;
+/// Fixed (format): the number of the image of a range outside an image.
+const NO_IMAGE: u64 = u64::MAX;
 
 /// A range as the history keeps it: its label by its number, read back by `TimedRange::kept`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,6 +146,10 @@ struct KeptRange {
     queue: u32,
     /// The value of the submission of its batch.
     value: u64,
+    /// The node that submitted its image.
+    submitter: u32,
+    /// The number of its image, `NO_IMAGE` outside an image.
+    image: u64,
     /// Its depth.
     depth: u32,
     /// Its beginning, in nanoseconds.
@@ -132,6 +165,14 @@ impl KeptRange {
             label: range.label.0.raw(),
             queue: range.queue.0,
             value: range.value,
+            submitter: match range.image {
+                Some(image) => image.submitter,
+                None => 0,
+            },
+            image: match range.image {
+                Some(image) => image.number.0,
+                None => NO_IMAGE,
+            },
             depth: range.depth,
             begin: range.begin.0,
             end: range.end.0,
@@ -145,6 +186,10 @@ impl KeptRange {
             label: TimingLabel(NameId::from_raw(self.label)?),
             queue: NativeQueue(self.queue),
             value: self.value,
+            image: (self.image != NO_IMAGE).then_some(NumberedImage {
+                submitter: self.submitter,
+                number: FrameIndex(self.image),
+            }),
             depth: self.depth,
             begin: Nanos(self.begin),
             end: Nanos(self.end),
@@ -153,7 +198,7 @@ impl KeptRange {
 }
 
 impl FixedRecord for KeptRange {
-    const WORDS: usize = 4;
+    const WORDS: usize = 6;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -165,6 +210,8 @@ impl FixedRecord for KeptRange {
             self.value,
             self.begin,
             self.end,
+            self.image,
+            u64::from(self.submitter),
         ];
         for (out, word) in out.iter_mut().zip(words) {
             *out = word;
@@ -179,6 +226,8 @@ impl FixedRecord for KeptRange {
             label: u32::try_from(head & LABEL_MASK).unwrap_or(0),
             queue: short(QUEUE_SHIFT),
             value: word(1),
+            submitter: u32::try_from(word(5)).unwrap_or(0),
+            image: word(4),
             depth: short(DEPTH_SHIFT),
             begin: word(2),
             end: word(3),
@@ -186,9 +235,70 @@ impl FixedRecord for KeptRange {
     }
 }
 
+/// What the node that submits an image notes per native queue: the value of the submission and
+/// the image it carries.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ImageMark {
+    /// The native queue.
+    queue: u32,
+    /// The value of the submission on it.
+    value: u64,
+    /// The image.
+    image: NumberedImage,
+}
+
+impl FixedRecord for ImageMark {
+    const WORDS: usize = 3;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+    fn to_words(&self, out: &mut [u64]) {
+        let words = [
+            u64::from(self.queue) | u64::from(self.image.submitter) << QUEUE_SHIFT,
+            self.value,
+            self.image.number.0,
+        ];
+        for (out, word) in out.iter_mut().zip(words) {
+            *out = word;
+        }
+    }
+
+    fn from_words(words: &[u64]) -> Self {
+        let word = |at: usize| words.get(at).copied().unwrap_or(0);
+        let head = word(0);
+        Self {
+            queue: u32::try_from(head & LABEL_MASK).unwrap_or(0),
+            value: word(1),
+            image: NumberedImage {
+                submitter: u32::try_from(head >> QUEUE_SHIFT).unwrap_or(0),
+                number: FrameIndex(word(2)),
+            },
+        }
+    }
+}
+
+/// Fixed (format): the name of the timeline of each native queue in the profiler, by its rank.
+const TIMELINE_NAMES: [&str; QueueRole::COUNT] = [
+    "gpu native queue 0",
+    "gpu native queue 1",
+    "gpu native queue 2",
+    "gpu native queue 3",
+];
+
+/// The interface whose zones the profiler lays out like those of `api`.
+const fn profiler_api(api: GpuApiLevel) -> GpuApi {
+    match api {
+        GpuApiLevel::Metal4 | GpuApiLevel::Metal3 => GpuApi::Metal,
+        GpuApiLevel::D3d12Sm66 => GpuApi::Direct3D12,
+        GpuApiLevel::Vulkan13 | GpuApiLevel::Vulkan14 | GpuApiLevel::Reference => GpuApi::Vulkan,
+    }
+}
+
 /// The time of the card of one image: its ranges of the outer depth on the main queue, summed.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct GpuImageTime {
+    /// The image.
+    pub image: NumberedImage,
     /// The value of the submission of the image on the main queue.
     pub value: u64,
     /// The nanoseconds the card spent in its ranges.
@@ -226,13 +336,56 @@ const NOT_CARRIED: u8 = 2;
 
 /// The open ranges of one native queue, and the submission they belong to.
 struct QueueRanges {
-    /// The begins not ended yet, outermost first: their label and ticks. `gpu.readback.slots`
-    /// places, reserved at the opening.
-    open: Vec<(TimingLabel, u64)>,
+    /// The begins not ended yet, outermost first: their label, ticks, and whether a zone of the
+    /// profiler was opened for it. `gpu.readback.slots` places, reserved at the opening.
+    open: Vec<OpenRange>,
     /// The begins past the places, ended by the next ends before any open one.
     beyond: u32,
     /// The value of the submission the open ranges belong to.
     value: u64,
+    /// The image of that submission, read from the marks.
+    image: Option<NumberedImage>,
+    /// Its timeline in the profiler, made at the first calibration.
+    timeline: Option<GpuTimeline>,
+}
+
+/// A range begun and not ended yet.
+#[derive(Clone, Copy)]
+struct OpenRange {
+    /// Its label.
+    label: TimingLabel,
+    /// The ticks of its beginning.
+    ticks: u64,
+    /// Whether a zone of the profiler is open for it.
+    zone: bool,
+}
+
+impl QueueRanges {
+    /// Opens a zone of the profiler for a range of `label` begun at `ticks`; whether one opened.
+    fn open_zone(&mut self, label: TimingLabel, ticks: u64) -> bool {
+        let Some(timeline) = self.timeline.as_mut() else {
+            return false;
+        };
+        let Some(slot) = timeline.begin_named_zone(label.0.text()) else {
+            return false;
+        };
+        let _ = timeline.resolve(slot, ticks_of(ticks));
+        true
+    }
+
+    /// Closes the innermost zone of the profiler at `ticks`.
+    fn close_zone(&mut self, ticks: u64) {
+        if let Some(timeline) = self.timeline.as_mut()
+            && let Some(slot) = timeline.end_zone()
+        {
+            let _ = timeline.resolve(slot, ticks_of(ticks));
+        }
+    }
+}
+
+/// Ticks of the card as the profiler takes them; past its range, its highest.
+fn ticks_of(ticks: u64) -> i64 {
+    i64::try_from(ticks).unwrap_or(i64::MAX)
 }
 
 /// The part of the service point: borrowed by it alone, without waiting.
@@ -251,6 +404,8 @@ struct TimingServe {
     image: Option<GpuImageTime>,
     /// Whether it changed since it was published.
     image_changed: bool,
+    /// The interface the profiler lays the timelines out as.
+    api: GpuApi,
 }
 
 /// The times of the card of a device: made at its opening, served at the service point of the
@@ -260,6 +415,11 @@ pub(crate) struct DeviceTiming {
     serve: AtomicRefCell<TimingServe>,
     /// The history, read without lock.
     history: RingReader<KeptRange>,
+    /// The marks of the images, written by the node that submits an image, borrowed without
+    /// waiting.
+    marks: AtomicRefCell<SequencedRing<ImageMark>>,
+    /// The marks, read by the service point.
+    marks_read: RingReader<ImageMark>,
     /// The native queue of the main queue, whose ranges time an image.
     main: NativeQueue,
     /// `gpu.timing.history_images` at the opening: the images the history was made for.
@@ -273,6 +433,10 @@ pub(crate) struct DeviceTiming {
     last_sequence: AtomicU64,
     /// The last image timed: the value of its submission.
     last_value: AtomicU64,
+    /// Its number.
+    last_number: AtomicU64,
+    /// The node that submitted it.
+    last_submitter: AtomicU32,
     /// Its nanoseconds.
     last_gpu_ns: AtomicU64,
     /// The instant its last range ended.
@@ -294,30 +458,36 @@ pub(crate) struct DeviceTiming {
 }
 
 impl DeviceTiming {
-    /// The times of a device of `natives` native queues whose main queue is `main`, with
-    /// `slots` places of timestamps and of open ranges per queue (`gpu.readback.slots`) and
-    /// `settings`: every place reserved now.
+    /// The times of a device of `natives` native queues whose main queue is `main`, spoken in
+    /// `api`, with `slots` places of timestamps, of open ranges per queue and of marks of images
+    /// (`gpu.readback.slots`) and `settings`: every place reserved now.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` for a setting outside its range.
     pub(crate) fn new(
-        natives: u32,
-        main: NativeQueue,
+        (natives, main): (u32, NativeQueue),
+        api: GpuApiLevel,
         slots: NonZeroUsize,
         settings: &GpuTimingSettings,
     ) -> Result<Self, GpuError> {
         let images = settings.history_images()?;
+        let per_image = settings.ranges_per_image()?;
         let calibration_ms = settings.calibration_ms()?;
-        let capacity = slots
-            .saturating_mul(NonZeroUsize::new(widen(images.get())).unwrap_or(NonZeroUsize::MIN));
+        let capacity = NonZeroUsize::new(widen(images.get()))
+            .unwrap_or(NonZeroUsize::MIN)
+            .saturating_mul(NonZeroUsize::new(widen(per_image.get())).unwrap_or(NonZeroUsize::MIN));
         let history = SequencedRing::new(capacity);
         let reader = history.reader();
+        let marks = SequencedRing::new(slots);
+        let marks_read = marks.reader();
         let queues = (0..natives)
             .map(|_| QueueRanges {
                 open: Vec::with_capacity(slots.get()),
                 beyond: 0,
                 value: 0,
+                image: None,
+                timeline: None,
             })
             .collect();
         Ok(Self {
@@ -329,14 +499,19 @@ impl DeviceTiming {
                 history,
                 image: None,
                 image_changed: false,
+                api: profiler_api(api),
             }),
             history: reader,
+            marks: AtomicRefCell::new(marks),
+            marks_read,
             main,
             history_images: images.get(),
             scopes: AtomicU8::new(scopes_word(settings.scopes)),
             calibration_ms: AtomicU32::new(calibration_ms),
             last_sequence: AtomicU64::new(0),
             last_value: AtomicU64::new(0),
+            last_number: AtomicU64::new(0),
+            last_submitter: AtomicU32::new(0),
             last_gpu_ns: AtomicU64::new(0),
             last_gpu_end: AtomicU64::new(0),
             calibration_carried: AtomicU8::new(CARRIED_UNKNOWN),
@@ -357,6 +532,32 @@ impl DeviceTiming {
         if let Ok(ms) = settings.calibration_ms() {
             self.calibration_ms.store(ms, Ordering::Relaxed);
         }
+    }
+
+    /// Notes that the submission of `value` on `queue` carries `image`: by the node that
+    /// submits an image, once per native queue it submitted on. One push, no wait; a second
+    /// writer at once, which the image never makes, finds the marks borrowed and notes nothing.
+    pub(crate) fn note_image(&self, queue: NativeQueue, value: u64, image: NumberedImage) {
+        if let Ok(mut marks) = self.marks.try_borrow_mut() {
+            marks.push(ImageMark {
+                queue: queue.0,
+                value,
+                image,
+            });
+        }
+    }
+
+    /// The image the submission of `value` on `queue` carries, if the marks still hold it.
+    fn image_of(&self, queue: NativeQueue, value: u64) -> Option<NumberedImage> {
+        let newest = self.marks_read.newest();
+        let after = newest.saturating_sub(self.marks_read.capacity() as u64);
+        let mut found = None;
+        self.marks_read.read_after(after, |_, mark| {
+            if mark.queue == queue.0 && mark.value == value {
+                found = Some(mark.image);
+            }
+        });
+        found
     }
 
     /// The images the history was made for, `gpu.timing.history_images` at the opening.
@@ -403,6 +604,10 @@ impl DeviceTiming {
             self.last_sequence.store(sequence + 1, Ordering::Relaxed);
             fence(Ordering::Release);
             self.last_value.store(image.value, Ordering::Relaxed);
+            self.last_number
+                .store(image.image.number.0, Ordering::Relaxed);
+            self.last_submitter
+                .store(image.image.submitter, Ordering::Relaxed);
             self.last_gpu_ns.store(image.gpu_ns, Ordering::Relaxed);
             self.last_gpu_end.store(image.end.0, Ordering::Relaxed);
             self.last_sequence.store(sequence + 2, Ordering::Release);
@@ -430,9 +635,11 @@ impl DeviceTiming {
         }
         match backend.calibrate_clocks(clock) {
             Ok(sample) => {
+                let first = part.calibration.is_none();
                 let calibration = part
                     .calibration
                     .map_or_else(|| Calibration::first(&sample), |last| last.next(&sample));
+                set_timelines(part, &sample, &calibration, first);
                 part.calibration = Some(calibration);
                 part.calibrated_at = Some(now);
                 self.calibration_carried.store(CARRIED, Ordering::Relaxed);
@@ -459,19 +666,31 @@ impl DeviceTiming {
             return;
         };
         if stamp.value != queue.value {
-            // A range lies in one batch: what stays open of the submission before lost its end.
+            // A range lies in one batch: what stays open of the submission before lost its end;
+            // its zones are closed where they began.
             let lost = queue.open.len() as u64 + u64::from(queue.beyond);
             if lost > 0 {
                 self.dropped.fetch_add(lost, Ordering::Relaxed);
             }
-            queue.open.clear();
+            while let Some(open) = queue.open.pop() {
+                if open.zone {
+                    queue.close_zone(open.ticks);
+                }
+            }
             queue.beyond = 0;
             queue.value = stamp.value;
+            queue.image = self.image_of(stamp.queue, stamp.value);
         }
         let begun = match stamp.mark {
             TimestampMark::Begin(label) => {
                 if queue.open.len() < queue.open.capacity() {
-                    queue.open.push((label, stamp.ticks));
+                    let depth = u32::try_from(queue.open.len()).unwrap_or(u32::MAX);
+                    let zone = scopes.keeps(depth) && queue.open_zone(label, stamp.ticks);
+                    queue.open.push(OpenRange {
+                        label,
+                        ticks: stamp.ticks,
+                        zone,
+                    });
                 } else {
                     queue.beyond += 1;
                     self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -484,10 +703,18 @@ impl DeviceTiming {
             }
             TimestampMark::End => queue.open.pop(),
         };
-        let Some((label, begin)) = begun else {
+        let Some(OpenRange {
+            label,
+            ticks: begin,
+            zone,
+        }) = begun
+        else {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return;
         };
+        if zone {
+            queue.close_zone(stamp.ticks);
+        }
         let depth = u32::try_from(queue.open.len()).unwrap_or(u32::MAX);
         if !scopes.keeps(depth) {
             return;
@@ -500,22 +727,29 @@ impl DeviceTiming {
             label,
             queue: stamp.queue,
             value: stamp.value,
+            image: queue.image,
             depth,
             begin: calibration.nanos_of(begin),
             end: calibration.nanos_of(stamp.ticks),
         };
         part.history.push(KeptRange::of(&range));
         self.ranges.fetch_add(1, Ordering::Relaxed);
-        if depth == 0 && stamp.queue == self.main {
+        // The time of an image: its outer ranges on the main queue, summed by its number.
+        if let Some(numbered) = range
+            .image
+            .filter(|_| depth == 0 && stamp.queue == self.main)
+        {
             let image = match part.image {
-                Some(image) if image.value == stamp.value => image,
+                Some(image) if image.image == numbered => image,
                 _ => GpuImageTime {
+                    image: numbered,
                     value: stamp.value,
                     gpu_ns: 0,
                     end: Nanos(0),
                 },
             };
             part.image = Some(GpuImageTime {
+                image: image.image,
                 value: image.value,
                 gpu_ns: image.gpu_ns.saturating_add(range.nanos()),
                 end: Nanos(image.end.0.max(range.end.0)),
@@ -538,6 +772,10 @@ impl DeviceTiming {
                 continue;
             }
             let image = GpuImageTime {
+                image: NumberedImage {
+                    submitter: self.last_submitter.load(Ordering::Relaxed),
+                    number: FrameIndex(self.last_number.load(Ordering::Relaxed)),
+                },
                 value: self.last_value.load(Ordering::Relaxed),
                 gpu_ns: self.last_gpu_ns.load(Ordering::Relaxed),
                 end: Nanos(self.last_gpu_end.load(Ordering::Relaxed)),
@@ -584,6 +822,18 @@ impl GpuDevice {
         self.timing.last_image()
     }
 
+    /// What the submission node `submitter` deposits in its image as `ImageInput::gpu_ns`, which
+    /// held `held`: the time of the card of the last image of its own timed, else what it held;
+    /// none while `gpu.timing.scopes` is `off`. A few loads.
+    pub(crate) fn image_gpu_ns(&self, submitter: u32, held: Option<u64>) -> Option<u64> {
+        if self.timing.scopes() == TimingScopes::Off {
+            return None;
+        }
+        self.last_image_gpu_time()
+            .filter(|last| last.image.submitter == submitter)
+            .map_or(held, |last| Some(last.gpu_ns))
+    }
+
     /// The counts of the clock of the card and of its ranges of timing.
     pub fn timing_counts(&self) -> TimingCounts {
         self.timing.counts()
@@ -598,6 +848,31 @@ impl GpuDevice {
     /// the timestamps handed back paired and kept. Off the image.
     pub(crate) fn serve_timing(&self) {
         self.timing.serve(self.backend.as_ref(), &self.clock);
+    }
+}
+
+/// Makes the timelines of the profiler at the `first` calibration, one per native queue, on the
+/// clock `sample` read; at the others, sets them again on it. Nothing without the option
+/// `instrumentation` of the profiler; a timeline the profiler refuses (too many) stays absent.
+fn set_timelines(
+    part: &mut TimingServe,
+    sample: &ClockSample,
+    calibration: &Calibration,
+    first: bool,
+) {
+    let ticks = ticks_of(sample.gpu_ticks);
+    let api = part.api;
+    for (queue, name) in part.queues.iter_mut().zip(TIMELINE_NAMES) {
+        if first {
+            let clock = GpuClock {
+                now_ticks: ticks,
+                // The profiler takes the period in single precision.
+                nanoseconds_per_tick: calibration.period().nanos() as f32,
+            };
+            queue.timeline = GpuTimeline::new(name, api, clock).ok();
+        } else if let Some(timeline) = queue.timeline.as_mut() {
+            timeline.resynchronize(ticks);
+        }
     }
 }
 

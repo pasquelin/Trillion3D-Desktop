@@ -47,6 +47,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, f
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode};
 use t3dd_collections::BoundedQueue;
+use t3dd_frame::conductor::ImageInput;
 use t3dd_journal::journal;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
@@ -69,14 +70,27 @@ use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
+use crate::timing::NumberedImage;
 use crate::watch::image_thread;
+
+/// The number the next submission node takes: each output numbers its own images, so the
+/// image of a range of timing is its number and its node.
+static NEXT_SUBMITTER: AtomicU32 = AtomicU32::new(1);
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
 /// holds its device through the gate of the image only, for the time of its run: the gate
 /// closed, it does nothing.
+///
+/// In an image of the conductor, it notes the number of the image with each submission, for the
+/// ranges of timing (`docs/design/gpu.md` §3.21), and deposits in the image the time of the card
+/// of the last image of its own the service point timed (`ImageInput::gpu_ns`, which feeds
+/// `FrameLoad::gpu_ns`): an image some images in flight back, never a wait for the card; none
+/// while `gpu.timing.scopes` is `off`.
 #[derive(Debug)]
 pub struct SubmitTask {
     access: ImageAccess,
+    /// Its number among the submission nodes.
+    submitter: u32,
 }
 
 impl SubmitTask {
@@ -84,6 +98,7 @@ impl SubmitTask {
     pub fn new(access: &ImageAccess) -> Self {
         Self {
             access: access.clone(),
+            submitter: NEXT_SUBMITTER.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
@@ -92,11 +107,20 @@ impl ExclusiveTask for SubmitTask {
     fn run(
         &self,
         _ctx: &TaskContext<'_>,
-        _input: &mut dyn RunInput,
+        input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        if let Some(device) = self.access.enter() {
-            device.submit_image();
-        }
+        let Some(device) = self.access.enter() else {
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let Some(input) = input.as_any_mut().downcast_mut::<ImageInput>() else {
+            device.submit_image(None);
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        device.submit_image(Some(NumberedImage {
+            submitter: self.submitter,
+            number: input.image,
+        }));
+        input.gpu_ns = device.image_gpu_ns(self.submitter, input.gpu_ns);
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -461,8 +485,9 @@ impl GpuDevice {
     }
 
     /// Submits the batches and the kept forms of the image in progress, one submission per
-    /// native queue: no wait, no allocation.
-    pub(crate) fn submit_image(&self) {
+    /// native queue: no wait, no allocation. Each submission notes `image`, the image of the
+    /// conductor it carries, for the ranges of timing.
+    pub(crate) fn submit_image(&self, image: Option<NumberedImage>) {
         let work = &self.image;
         // Relaxed: written by `claim_image_cases` before the image, which the graph orders.
         let region = work.region.load(Ordering::Relaxed);
@@ -542,6 +567,9 @@ impl GpuDevice {
                 Sent::Value(value) => {
                     if let Some(sent) = values.get_mut(widen(queue.0)) {
                         *sent = Some(value);
+                    }
+                    if let Some(image) = image {
+                        self.timing.note_image(queue, value, image);
                     }
                 }
                 Sent::Deposited => deposited |= queue_bit(queue),
@@ -2090,17 +2118,17 @@ pub(crate) mod tests {
         // The first images settle what is made once.
         for _ in 0..2 {
             encode(&device);
-            device.submit_image();
+            device.submit_image(None);
             assert!(device.take_back_image_tapes().is_some());
         }
         encode(&device);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
         assert_eq!(counted, 0, "the submission allocates nothing");
         assert!(device.take_back_image_tapes().is_some());
         // The token held: the deposit, then its drain, allocate nothing either.
         reference(&device).hold_token(main, true);
         encode(&device);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
         assert_eq!(counted, 0, "the deposit allocates nothing");
         assert!(device.take_back_image_tapes().is_some());
         reference(&device).hold_token(main, false);
@@ -2124,7 +2152,7 @@ pub(crate) mod tests {
                 ],
             );
             encoding.run();
-            let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+            let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
             if round > 0 {
                 assert_eq!(counted, 0, "a form resubmitted allocates nothing");
             }
@@ -2281,7 +2309,7 @@ pub(crate) mod tests {
         // main queue deposited behind its case, nothing submitted there, the region not sealed.
         reference(&device).hold_token(copy, true);
         let before = device.last_submitted(main);
-        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image(None));
         assert_eq!(counted, 0, "the deposits allocate nothing");
         assert!(device.take_back_image_tapes().is_some());
         assert_eq!(device.image_case_word(copy, 0), Some(PENDING));

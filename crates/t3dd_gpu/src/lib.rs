@@ -211,6 +211,7 @@ pub use tape::recorder::{
     TapeChunks, TapeReader,
 };
 pub use timing::{
-    ClockSample, GpuImageTime, GpuTimestamp, TickPeriod, TimedRange, TimestampMark, TimingCounts,
+    ClockSample, GpuImageTime, GpuTimestamp, NumberedImage, TickPeriod, TimedRange, TimestampMark,
+    TimingCounts,
 };
 pub use watch::ReserveCount;
