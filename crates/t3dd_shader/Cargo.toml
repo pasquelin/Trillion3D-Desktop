@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_shader"
-description = "Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache."
+description = "The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
