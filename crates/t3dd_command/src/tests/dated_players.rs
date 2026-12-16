@@ -616,9 +616,6 @@ fn each_world_tells_its_hook_its_outcome() -> Outcome {
 struct RacedHook<'r> {
     registry: &'r Registry,
     at: TickIndex,
-    /// The change pushed marked with the generation before the one open, no place taken: as a
-    /// hook that deposits for a table it does not run in.
-    stale: bool,
 }
 
 #[cfg(feature = "paired-tracks")]
@@ -646,12 +643,7 @@ impl BoundaryHook for RacedHook<'_> {
             at: self.at,
             answered_by: TrackId::MAIN,
         };
-        let pushed = if self.stale {
-            changes.push(dated, generation.saturating_sub(1))
-        } else {
-            changes.take_place(generation) && changes.push(dated, generation)
-        };
-        if !pushed {
+        if !(changes.take_place(generation) && changes.push(dated)) {
             return Err(crate::gate::internal());
         }
         Ok(ChangeRoute::DatedForGroup(DepositedChange {
@@ -671,7 +663,6 @@ fn a_late_change_applies_at_the_first_step_opened() -> Outcome {
     let mut hook = RacedHook {
         registry: &registry,
         at: TickIndex(0),
-        stale: false,
     };
     let pending = routed(
         &registry,
@@ -977,39 +968,6 @@ fn a_change_dated_at_the_step_to_open_applies_on_time() -> Outcome {
 
 #[cfg(feature = "paired-tracks")]
 #[test]
-fn a_change_pushed_while_a_place_forgets_stays_counted() -> Outcome {
-    let changes = std::sync::Arc::new(crate::play::DatedChanges::new(4));
-    let dated = DatedPlayerChange {
-        call: InvocationId::NONE,
-        change: PlayerChange::Add,
-        at: TickIndex(0),
-        answered_by: TrackId::MAIN,
-    };
-    assert!(changes.push(dated, 0));
-    // A push between the emptying of the queue and the rest of the forgetting: it stays in the
-    // queue, counted, never there with a count that the boundary reads as empty.
-    let pushing = std::sync::Arc::clone(&changes);
-    crate::boundary::AFTER_FORGETTING.with(|pause| {
-        *pause.borrow_mut() = Some(Box::new(move || {
-            let _ = pushing.push(dated, 1);
-        }));
-    });
-    changes.forget(1);
-    crate::boundary::AFTER_FORGETTING.with(|pause| *pause.borrow_mut() = None);
-    assert!(changes.any(), "the change pushed meanwhile is counted");
-    assert_eq!(
-        changes.pop(),
-        Some(crate::play::QueuedChange {
-            dated,
-            generation: 1
-        })
-    );
-    assert!(!changes.any());
-    Ok(())
-}
-
-#[cfg(feature = "paired-tracks")]
-#[test]
 fn a_track_to_answer_out_of_the_group_is_refused_before_any_place() -> Outcome {
     let registry = registry()?;
     let _first = Track::open(&registry, TrackId::MAIN)?;
@@ -1037,13 +995,6 @@ fn a_track_to_answer_out_of_the_group_is_refused_before_any_place() -> Outcome {
     Ok(())
 }
 
-/// The generation of the table of `track` open now.
-#[cfg(feature = "paired-tracks")]
-fn generation_open(registry: &Registry, track: TrackId) -> Outcome<u64> {
-    let (_, state) = registry.track_open(track).ok_or("open")?;
-    Ok(crate::registry::generation_of(state))
-}
-
 /// The changes of players dated for `track`, at its place, open or not.
 #[cfg(feature = "paired-tracks")]
 fn changes_of(registry: &Registry, track: TrackId) -> Option<&crate::play::DatedChanges> {
@@ -1054,80 +1005,22 @@ fn changes_of(registry: &Registry, track: TrackId) -> Option<&crate::play::Dated
 
 #[cfg(feature = "paired-tracks")]
 #[test]
-fn a_change_of_a_replaced_generation_is_dropped_with_its_place() -> Outcome {
-    let registry = registry()?;
-    let _before = track_with(&registry, TrackId::MAIN, 4)?;
-    let replaced = generation_open(&registry, TrackId::MAIN)?;
-    let mut track = track_with(&registry, TrackId::MAIN, 4)?;
-    // A change marked with the table replaced, in the queue of the new one.
-    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
-    let dated = DatedPlayerChange {
-        call: InvocationId::NONE,
-        change: PlayerChange::Add,
-        at: TickIndex(0),
-        answered_by: TrackId::MAIN,
-    };
-    assert!(changes.push(dated, replaced));
-    for _ in 0..2 {
-        track.step(&registry);
-    }
-    // Dropped by the boundary of the new generation: never applied, no place of it counted.
-    assert_eq!(playing(&mut track)?, [0]);
-    assert_eq!(changes.taken(), 0);
-    assert!(!changes.any());
-    Ok(())
-}
-
-#[cfg(feature = "paired-tracks")]
-#[test]
-fn a_held_call_whose_change_is_of_a_replaced_generation_is_cancelled() -> Outcome {
-    let registry = registry()?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let mut hook = RacedHook {
-        registry: &registry,
-        at: TickIndex(1),
-        stale: true,
-    };
-    let pending = routed(
-        &registry,
-        &mut track,
-        CallRequest::json("play.player.add", "{}"),
-        &mut hook,
-    )?;
-    assert!(pending.answer_follows, "{pending:?}");
-    for _ in 0..2 {
-        track.step(&registry);
-    }
-    // Its change dropped: the call answered as those of a table replaced, held no more.
-    let mut kept = KeptAnswers::default();
-    let ended = kept.take(&registry, pending.invocation).ok_or(NO_ANSWER)?;
-    assert_eq!(ended.error_code(), Some(codes::CANCELLED), "{ended:?}");
-    for _ in 0..2 {
-        track.step(&registry);
-    }
-    assert!(
-        kept.take(&registry, pending.invocation).is_none(),
-        "answered once"
-    );
-    assert_eq!(playing(&mut track)?, [0]);
-    Ok(())
-}
-
-#[cfg(feature = "paired-tracks")]
-#[test]
 fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
     use std::sync::atomic::{AtomicBool, Ordering};
+    use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until, until_within};
     let registry = std::sync::Arc::new(registry()?);
     let _before = track_with(&registry, TrackId::MAIN, 4)?;
     let (in_flight, flying) = std::sync::mpsc::channel();
-    let (go, gone) = std::sync::mpsc::channel::<()>();
-    // A deposit held between the take of its place and its push.
+    // A deposit held between the take of its place and its push, let go when the test ends.
+    let pushing = std::sync::Arc::new(AtomicBool::new(false));
+    let release = Lift::releasing(&pushing);
+    let go = std::sync::Arc::clone(&pushing);
     let depositing = std::sync::Arc::clone(&registry);
     let depositor = std::thread::spawn(move || {
         crate::boundary::BEFORE_DATED_PUSH.with(|pause| {
             *pause.borrow_mut() = Some(Box::new(move || {
                 let _ = in_flight.send(());
-                let _ = gone.recv();
+                held_until(&go);
             }));
         });
         deposit_on_main(&depositing, PlayerChange::Add, TickIndex(0))
@@ -1140,22 +1033,18 @@ fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
     let seen = std::sync::Arc::clone(&waited);
     let opening = std::sync::Arc::clone(&registry);
     let opener = std::thread::spawn(move || {
-        crate::boundary::WHILE_DEPOSITS_IN_FLIGHT.with(|pause| {
+        crate::boundary::WHILE_ANSWERING.with(|pause| {
             *pause.borrow_mut() = Some(Box::new(move || seen.store(true, Ordering::Release)));
         });
         track_with(&opening, TrackId::MAIN, 4)
             .map(|_| ())
             .map_err(|error| error.to_string())
     });
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !waited.load(Ordering::Acquire)
-        && !opener.is_finished()
-        && std::time::Instant::now() < deadline
-    {
-        std::thread::yield_now();
-    }
+    let _came = until_within(TEST_WAIT_LIMIT, core::time::Duration::ZERO, &mut || {
+        waited.load(Ordering::Acquire) || opener.is_finished()
+    });
     assert!(waited.load(Ordering::Acquire), "the opening waits");
-    go.send(()).map_err(|_| "the push")?;
+    drop(release);
     assert_eq!(depositor.join().map_err(|_| "the depositor")?, Ok(()));
     opener.join().map_err(|_| "the opener")??;
     // The change went with the table replaced, emptied by the opening: nothing of it in the
@@ -1190,6 +1079,66 @@ fn a_new_generation_takes_a_change_in_each_of_its_places() -> Outcome {
     }
     assert_eq!(playing(&mut track)?, [1, 2, 3]);
     let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
+    assert_eq!(changes.taken(), 0);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn an_opening_waits_for_a_boundary_that_takes() -> Outcome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let registry = std::sync::Arc::new(registry()?);
+    let mut before = track_with(&registry, TrackId::MAIN, 4)?;
+    deposit_on_main(&registry, PlayerChange::Add, TickIndex(8))?;
+    // While the boundary of the table takes the change, the track is opened again on another
+    // thread: the opening waits for the boundary, which takes the changes of its own table.
+    let waited = std::sync::Arc::new(AtomicBool::new(false));
+    let opener = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (seen, opened, opening) = (
+        std::sync::Arc::clone(&waited),
+        std::sync::Arc::clone(&opener),
+        std::sync::Arc::clone(&registry),
+    );
+    crate::boundary::WHILE_TAKING_DATED.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            let flag = std::sync::Arc::clone(&seen);
+            let opening = std::sync::Arc::clone(&opening);
+            let thread = std::thread::spawn(move || {
+                crate::boundary::WHILE_ANSWERING.with(|pause| {
+                    *pause.borrow_mut() =
+                        Some(Box::new(move || flag.store(true, Ordering::Release)));
+                });
+                track_with(&opening, TrackId::MAIN, 4)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !seen.load(Ordering::Acquire)
+                && !thread.is_finished()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::yield_now();
+            }
+            if let Ok(mut opened) = opened.lock() {
+                *opened = Some(thread);
+            }
+        }));
+    });
+    before.step(&registry);
+    crate::boundary::WHILE_TAKING_DATED.with(|pause| *pause.borrow_mut() = None);
+    let thread = opener
+        .lock()
+        .map_err(|_| "the opener")?
+        .take()
+        .ok_or("the opener")?;
+    thread.join().map_err(|_| "the opening")??;
+    assert!(
+        waited.load(Ordering::Acquire),
+        "the opening waits for the boundary"
+    );
+    // The change went with the table replaced: nothing of it in the queue of the new one.
+    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
+    assert!(!changes.any());
     assert_eq!(changes.taken(), 0);
     Ok(())
 }

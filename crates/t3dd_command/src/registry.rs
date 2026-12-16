@@ -272,11 +272,13 @@ pub(crate) struct TrackInbound {
     /// generation never wraps: a place opened a billion times a second would take nearly three
     /// centuries to.
     pub(crate) state: AtomicU64,
-    /// How many emptyings of the queue in the name of a closed table are under way
-    /// (`Registry::answer_left`): raised before each looks at the table, lowered after it.
-    /// While the table is open, its boundary is the one consumer of the queue (the stop of the
-    /// host, the order of the calls of a source): an emptying never pops once a later generation
-    /// opens. With `opening`, the two sides of that exclusion (`open_inbound`).
+    /// How many emptyings of the queue in the name of a closed table (`Registry::answer_left`),
+    /// and deposits of changes of players dated for a group (`TrackInbound::enter_deposit`), are
+    /// under way: raised before each looks at the table, lowered after it. While the table is
+    /// open, its boundary is the one consumer of the queue (the stop of the host, the order of
+    /// the calls of a source): an emptying never pops once a later generation opens, and a
+    /// deposit never pushes a change of the generation before once its queue is emptied. With
+    /// `opening`, the two sides of that exclusion (`open_inbound`).
     pub(crate) answering: AtomicU32,
     /// Up while an opening empties the queue before it opens the next generation: an emptying
     /// that sees it leaves the queue to the opening.
@@ -386,6 +388,43 @@ impl TrackInbound {
     /// The generation of the table of the track at this place.
     pub(crate) fn generation(&self) -> u64 {
         generation_of(self.state())
+    }
+
+    /// A deposit of a change of players dated for a group enters, before it reads the table:
+    /// counted in flight (`answering`), then the flag of an opening read, both in one total
+    /// order with the opening, which raises its flag then reads the count. Whether it may go
+    /// on: an opening under way refuses it, its count let go.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn enter_deposit(&self) -> bool {
+        self.answering.fetch_add(1, Ordering::SeqCst);
+        if self.opening.load(Ordering::SeqCst) {
+            self.leave_answering();
+            return false;
+        }
+        true
+    }
+
+    /// The boundary of the table of the generation `generation` enters, to take the changes of
+    /// players dated for a group from the queue: counted (`answering`) as a deposit is, then the
+    /// flag of an opening and the generation read, in the same total order with the opening.
+    /// Whether it may take: an opening under way, or a table the place no longer holds, refuses
+    /// it, its count let go. While it takes, an opening waits for it.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn enter_take(&self, generation: u64) -> bool {
+        if !self.enter_deposit() {
+            return false;
+        }
+        if self.generation() != generation {
+            self.leave_answering();
+            return false;
+        }
+        true
+    }
+
+    /// A deposit, or a boundary that takes, entered and leaves.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn leave_answering(&self) {
+        self.answering.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Whether this thread holds the track (`own_waker`): one relaxed read, enough, since only
@@ -2569,27 +2608,21 @@ impl Registry {
         let closed = inbound.state();
         inbound.opening.store(true, Ordering::SeqCst);
         let gone = crate::gate::track_closed(track);
+        // A deposit of changes of players dated in flight is waited for the same way
+        // (`TrackInbound::enter_deposit`): its change is in the queue before it is emptied.
         loop {
             self.empty_left(inbound, &gone);
             if inbound.answering.load(Ordering::SeqCst) == 0 {
                 break;
             }
+            #[cfg(all(test, feature = "paired-tracks"))]
+            crate::boundary::test_pause(&crate::boundary::WHILE_ANSWERING);
             std::thread::yield_now();
         }
         // The next generation starts at its first step, without the changes of players dated
         // for the table before (whose table answers the calls it held, `close_track_for_good`):
         // both set before the exchange that opens it, so that a deposit that sees it open never
         // reads the step of the generation before, nor finds its places taken by changes gone.
-        // The deposits of changes of players dated for a group in flight, counted before the
-        // flag rose, are waited for too, by the same total order (`DatedChanges::enter_deposit`):
-        // their change is in the queue before it is emptied, never pushed after. A deposit holds
-        // no lock and waits for nothing: the wait lasts a few pushes, at a birth, never in a frame.
-        #[cfg(feature = "paired-tracks")]
-        while inbound.dated_changes.deposits_in_flight() {
-            #[cfg(test)]
-            crate::boundary::test_pause(&crate::boundary::WHILE_DEPOSITS_IN_FLIGHT);
-            std::thread::yield_now();
-        }
         let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
         #[cfg(feature = "paired-tracks")]

@@ -360,6 +360,18 @@ struct DatedChangeTables {
     held: Vec<Box<Envelope>>,
 }
 
+/// A boundary counted in the place of its track while it takes the changes of players dated for
+/// a group (`TrackInbound::enter_take`): it leaves when dropped, whatever way the take ends.
+#[cfg(feature = "paired-tracks")]
+struct Taking<'i>(&'i TrackInbound);
+
+#[cfg(feature = "paired-tracks")]
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        self.0.leave_answering();
+    }
+}
+
 /// What the boundary of the main track follows of the calls before the stop of the host held
 /// in its place (`Registry::stop_state`), from the first boundary that finds it held to the
 /// one that releases it: the stop is released once none of them waits in the tables of the
@@ -718,10 +730,8 @@ impl TrackCommands {
     /// (`command.internal`): never a call that waits without end. A deposit refuses a track that
     /// answers other than the one the hook says received the call
     /// (`Registry::date_player_change`): a hook that passes its own track there never sees a
-    /// receipt of a deposit made for this call refused here. The hook of `frame-L9` must pass its
-    /// own track; `frame-L9` writes the test `the_group_hook_passes_its_own_track` (amendment 108
-    /// point 3). The one allocation of the
-    /// path: the envelope handed over, on a change routed to a group only.
+    /// receipt of a deposit made for this call refused here. The one allocation of the path: the
+    /// envelope handed over, on a change routed to a group only.
     fn hold_for_its_change(
         &mut self,
         registry: &Registry,
@@ -750,46 +760,41 @@ impl TrackCommands {
     }
 
     /// Takes into the table of the boundary the changes of players dated for a group deposited
-    /// for this world since the last boundary: one atomic read when none is in flight. Its table
-    /// has a place for every change whose place its generation counts. A table the place no
-    /// longer holds takes nothing. A change of another generation than this table's (never from
-    /// a deposit, which an opening waits for, but from a hook that deposits for a table it does
-    /// not run in, amendment 108 point 4) is dropped, its place given back in its own
-    /// generation, and a call of it held here is answered as those of a table replaced.
+    /// for this world since the last boundary: one atomic read when none is in flight. The
+    /// boundary counts itself in the place while it takes (`TrackInbound::enter_take`), so that
+    /// an opening waits for it, and a table the place no longer holds takes nothing (amendment
+    /// 108 point 4): every change in the queue is of this table's generation, and its table has
+    /// a place for each. A change past them, which the places make impossible, is a count gone
+    /// wrong: seen by the tests, and its call held here answered `command.internal`, never left
+    /// waiting.
     #[cfg(feature = "paired-tracks")]
     fn take_dated_changes(&mut self, registry: &Registry, inbound: &TrackInbound) {
         let queue = &inbound.dated_changes;
-        // A table the place no longer holds (opened again since) leaves the queue to the table
-        // of the place: the read of its generation, only when a change waits.
-        if !queue.any() || inbound.generation() != self.generation {
+        if !queue.any() || !inbound.enter_take(self.generation) {
             return;
         }
-        while let Some(queued) = queue.pop() {
+        let _taking = Taking(inbound);
+        #[cfg(test)]
+        test_pause(&WHILE_TAKING_DATED);
+        while let Some(dated) = queue.pop() {
             let tables = &mut self.dated_changes;
-            if queued.generation != self.generation {
-                // Of the table this one replaced: dropped, its place given back in its own
-                // generation, and a call of it held here answered as those of a table replaced.
-                queue.give_place(queued.generation);
-                if let Some(rank) = tables
-                    .held
-                    .iter()
-                    .position(|envelope| envelope.invocation == queued.dated.call)
-                {
-                    let envelope = tables.held.swap_remove(rank);
-                    registry.answer_gone(envelope, &held_change_cancelled());
-                }
-                continue;
-            }
-            // A place of the table for every change its generation counts.
             debug_assert!(
                 tables.changes.len() < tables.changes.capacity(),
                 "a change of players dated past the places of its generation"
             );
             if tables.changes.len() < tables.changes.capacity() {
-                tables.changes.push(queued.dated);
+                tables.changes.push(dated);
                 tables.sorted = false;
-            } else {
-                queue.give_place(queued.generation);
+                continue;
+            }
+            queue.give_place(self.generation);
+            if let Some(rank) = tables
+                .held
+                .iter()
+                .position(|envelope| envelope.invocation == dated.call)
+            {
+                let envelope = tables.held.swap_remove(rank);
+                registry.answer_gone(envelope, &crate::gate::internal());
             }
         }
     }
@@ -4146,16 +4151,14 @@ thread_local! {
     /// A pause of the tests, on the thread that opens a track, once the exchange opened its
     /// place, before the opening goes on (`open_inbound`).
     pub(crate) static AFTER_OPENING: TestPause = const { core::cell::RefCell::new(None) };
-    /// A pause of the tests, on the thread that opens a track again, once the queue of its
-    /// changes of players dated was emptied, before its places go back to zero
-    /// (`DatedChanges::forget`).
+    /// A pause of the tests, on the thread of the boundary of a track, while it is counted in the
+    /// place to take the changes of players dated for a group (`take_dated_changes`).
     #[cfg(feature = "paired-tracks")]
-    pub(crate) static AFTER_FORGETTING: TestPause = const { core::cell::RefCell::new(None) };
+    pub(crate) static WHILE_TAKING_DATED: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that opens a track, at each look of its wait for the
-    /// deposits of changes of players dated in flight (`open_inbound`).
+    /// emptyings, deposits and takes of the boundary in flight (`open_inbound`).
     #[cfg(feature = "paired-tracks")]
-    pub(crate) static WHILE_DEPOSITS_IN_FLIGHT: TestPause =
-        const { core::cell::RefCell::new(None) };
+    pub(crate) static WHILE_ANSWERING: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a change of players dated for a group,
     /// once its places are taken, before its pushes (`Registry::date_player_change`).
     #[cfg(feature = "paired-tracks")]
