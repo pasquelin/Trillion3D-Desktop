@@ -82,7 +82,7 @@ fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> 
         if let Some(slot) = end {
             timeline.resolve(slot, i64::from(frame))?;
         }
-        let named = timeline.begin_named_zone("probe named pass");
+        let named = timeline.begin_named_zone(1, "probe named pass");
         let named_end = timeline.end_zone();
         if let Some(slot) = named {
             timeline.resolve(slot, i64::from(frame))?;

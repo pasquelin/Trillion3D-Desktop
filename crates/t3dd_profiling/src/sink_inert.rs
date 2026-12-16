@@ -57,7 +57,11 @@ impl GpuTimeline {
     }
 
     #[inline(always)]
-    pub const fn begin_named_zone(&mut self, _name: &'static str) -> Option<TimestampSlot> {
+    pub const fn begin_named_zone(
+        &mut self,
+        _key: u32,
+        _name: &'static str,
+    ) -> Option<TimestampSlot> {
         None
     }
 

@@ -123,8 +123,11 @@ cap = { version = "0.1.2", features = ["stats"] }
 libm = { version = "0.2.16", default-features = false }
 # Imposed stack, not a key of core.md: kept for the work package that first uses it.
 rkyv = "0.8"
-# Profiling (P0)
-tracy-client = { version = "0.19", default-features = false }
+# Profiling (P0). Pinned to its exact release: `t3dd_profiling` makes the site of a GPU zone
+# named at run time with `tracy_client::internal::make_span_location`, hidden from the
+# documentation of the crate and outside its promise of compatibility; a new release is
+# read again before the pin moves.
+tracy-client = { version = "=0.19.0", default-features = false }
 # Commands (P1, rule 3): the keys of docs/design/commandes.md, §10, with its versions and
 # options, written by the lot L0 of core.md. `getrandom` is declared once, above.
 # No UTCP crate: `rs-utcp` pulls in a dependency under MPL-2.0, refused (DEC-061).

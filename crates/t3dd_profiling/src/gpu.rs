@@ -147,19 +147,19 @@ impl GpuTimeline {
     }
 
     /// Begins a zone named `name`, a name known only at run time and kept for the whole run
-    /// (the label of a range of timing of the card, an interned name), and returns the slot of
-    /// its starting instant.
+    /// (the label of a range of timing of the card, an interned name), whose number is `key`
+    /// (one number per name, the caller's), and returns the slot of its starting instant.
     ///
-    /// As [`begin_zone`](Self::begin_zone) otherwise. With instrumentation, the site of a name
-    /// is made once per run, at its first zone, and kept: every later zone of that name copies
-    /// nothing and allocates nothing (a lookup under a lock of the process, held for the lookup
-    /// alone; an instrumented build only, never on the path of an image). Without
+    /// As [`begin_zone`](Self::begin_zone) otherwise. With instrumentation, the timeline makes
+    /// the site of a key once, at its first zone, and keeps it, by its key, without lock: every
+    /// later zone of that key copies nothing and allocates nothing. A name the client cannot
+    /// carry (a zero byte inside) is refused once, and that refusal kept too. Without
     /// instrumentation, it is nothing.
     #[inline(always)]
     #[must_use = "the GPU must sample its clock for the returned slot"]
-    pub fn begin_named_zone(&mut self, name: &'static str) -> Option<GpuTimestampSlot> {
+    pub fn begin_named_zone(&mut self, key: u32, name: &'static str) -> Option<GpuTimestampSlot> {
         self.timeline
-            .begin_named_zone(name)
+            .begin_named_zone(key, name)
             .map(|slot| GpuTimestampSlot { slot })
     }
 
@@ -268,13 +268,19 @@ mod tests {
     fn a_named_zone_is_recorded_exactly_when_instrumented() -> Result<(), GpuTimelineError> {
         let mut timeline = GpuTimeline::new("test named", GpuApi::Metal, TEST_CLOCK)?;
         let name: &'static str = "test pass named at run time";
-        let begin = timeline.begin_named_zone(name);
-        let end = timeline.end_zone();
-        assert_eq!(begin.is_some(), INSTRUMENTED);
-        if let (Some(begin), Some(end)) = (begin, end) {
-            timeline.resolve(begin, 10)?;
-            timeline.resolve(end, 20)?;
+        for round in 0..2 {
+            let begin = timeline.begin_named_zone(1, name);
+            let end = timeline.end_zone();
+            assert_eq!(begin.is_some(), INSTRUMENTED);
+            if let (Some(begin), Some(end)) = (begin, end) {
+                timeline.resolve(begin, 10 + round)?;
+                timeline.resolve(end, 20 + round)?;
+            }
         }
+        // A name the client cannot carry: refused, each time, and nothing left open.
+        assert_eq!(timeline.begin_named_zone(2, "test \0 zero byte"), None);
+        assert_eq!(timeline.begin_named_zone(2, "test \0 zero byte"), None);
+        assert_eq!(timeline.end_zone(), None);
         Ok(())
     }
 
