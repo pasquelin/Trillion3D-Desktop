@@ -297,6 +297,9 @@ mod set {
         pub compilations_interrupted: u64,
         /// Demands of a compilation whose post was refused since the output opened, once each.
         pub compilations_refused_to_post: u64,
+        /// Compilations finished since the output opened whose graph was dropped: the shape had
+        /// gone back to the graph in place meanwhile.
+        pub compilations_stale: u64,
         /// How long its last compilation took, in microseconds; 0 before one.
         pub last_compile_us: u64,
     }
@@ -316,6 +319,7 @@ mod set {
             compilations_cancelled: facts.compilations_cancelled,
             compilations_interrupted: facts.compilations_interrupted,
             compilations_refused_to_post: facts.compilations_refused_to_post,
+            compilations_stale: facts.compilations_stale,
             last_compile_us: facts.last_compile_ns / t3dd_base::NS_PER_US,
             ..ImageCountsEntry::default()
         });

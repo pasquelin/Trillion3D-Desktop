@@ -25,7 +25,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [09-01-9-surface-de-commande.md](render-graph/09-01-9-surface-de-commande.md) | 115 | 9. Surface de commande … Dans l'éditeur |
 | [12-01-12-plan-de-tests-et-de-mesures.md](render-graph/12-01-12-plan-de-tests-et-de-mesures.md) | 90 | 12. Plan de tests et de mesures |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](render-graph/13-01-13-ecarts-risques-questions-ouvertes.md) | 119 | 13. Écarts, risques, questions ouvertes … 13.6 Ce que ce design demande aux autres designs |
-| [amendements/README.md](render-graph/amendements/README.md) | 628 | amendements 1-4 : un fichier par amendement, une ligne chacun dans cet index (7 fichiers) |
+| [amendements/README.md](render-graph/amendements/README.md) | 637 | amendements 1-4 : un fichier par amendement, une ligne chacun dans cet index (7 fichiers) |
 
 ## Résumé pour le mainteneur (une page)
 
@@ -547,7 +547,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](render-graph/amendements/README.md) | 1-4 (4 en brouillon) | 628 |
+| [amendements/README.md](render-graph/amendements/README.md) | 1-4 (4 en brouillon) | 637 |
 
 ## 16. Validation
 

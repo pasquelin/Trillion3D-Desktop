@@ -195,6 +195,9 @@ pub struct OutputFacts {
     pub compilations_interrupted: u64,
     /// The demands of a compilation whose post was refused since it opened, once each.
     pub compilations_refused_to_post: u64,
+    /// The compilations finished since it opened whose form was let go, stale: the shape had gone
+    /// back to the form in place during their flight.
+    pub compilations_stale: u64,
     /// How long its last compilation took, in nanoseconds; 0 before one.
     pub last_compile_ns: u64,
 }
@@ -484,8 +487,8 @@ struct Output {
     desc: OutputDesc,
     hooks: Box<dyn OutputHooks>,
     extent: OutputExtent,
-    /// Its contributions, shared with the compilation in flight: copied at a deposit only while
-    /// a work holds them (amendment 4).
+    /// Its contributions, shared with its compilation in flight until it ran: copied at a deposit
+    /// only while that work holds them (amendment 4).
     sets: Arc<Vec<PassSet>>,
     /// The content word of its contributions (`content_word`), computed at each deposit: the same
     /// declarations deposited again give the same word, and compile nothing.
@@ -588,6 +591,7 @@ struct FlightCounts {
     cancelled: u64,
     interrupted: u64,
     refused_to_post: u64,
+    stale: u64,
     last_ns: u64,
 }
 
@@ -823,6 +827,7 @@ impl RenderGraphs {
             compilations_cancelled: output.flights.cancelled,
             compilations_interrupted: output.flights.interrupted,
             compilations_refused_to_post: output.flights.refused_to_post,
+            compilations_stale: output.flights.stale,
             last_compile_ns: output.flights.last_ns,
         })
     }
@@ -1193,7 +1198,8 @@ impl RenderGraphs {
                 {
                     continue;
                 }
-                // Copied only while a compilation in flight holds them.
+                // Copied only while a compilation posted and not run yet holds them: a work lets
+                // them go as soon as it ran (`CompileWork::run`).
                 let sets = Arc::make_mut(&mut output.sets);
                 // In place of the one before of its contribution, in its place: the order of the
                 // contributions, and so their content, does not change with a deposit again.
@@ -1568,6 +1574,10 @@ impl RenderGraphs {
         } else {
             // The demand is the work in flight, the form in place, or none.
             output.waiting = None;
+            // Answered by the form in place or the flight, a refusal no longer stands.
+            if in_place || flying {
+                output.last_refused = None;
+            }
         }
         // A flight for other words, under a newer demand or back to the form in place: cancelled
         // at rest once, only if no step of it began; begun, it goes to its end — its form comes
@@ -1759,16 +1769,18 @@ impl RenderGraphs {
             block_align: u64::from(profile.limits.upload_align_bytes),
         };
         drop(device);
-        let work = Box::new(CompileWork::new(CompileOrder {
-            sets: Arc::clone(&output.sets),
-            input,
-            footprints: Arc::clone(&self.footprints),
-            words: demand.words,
-            capacity: demand.capacity,
-            scope: demand.scope,
-            priority,
-            clock: self.clock,
-        }));
+        let work = Box::new(CompileWork::new(
+            Arc::clone(&output.sets),
+            CompileOrder {
+                input,
+                footprints: Arc::clone(&self.footprints),
+                words: demand.words,
+                capacity: demand.capacity,
+                scope: demand.scope,
+                priority,
+                clock: self.clock,
+            },
+        ));
         let traits = work.traits();
         let posted = poster.post(work, traits);
         let now = self.now_ns;
@@ -1820,8 +1832,8 @@ impl RenderGraphs {
     /// The end of the compilation of `ticket`, at node S3 before the point of service that
     /// follows (amendment 3 point 4 (d)): finished, its form made, bound and given the code of the
     /// contributions deposited meanwhile with the same declarations, its graph ready for the
-    /// owner — let go when the shape went back to the form in place meanwhile —; refused, the
-    /// refusal said; cancelled by the module, nothing; cancelled by the command, interrupted, or
+    /// owner; refused, the refusal said — either let go, counted stale, when the shape went back
+    /// to the form in place meanwhile —; cancelled by the module, nothing; cancelled by the command, interrupted, or
     /// finished without its form, its words not posted again of themselves. The form in place
     /// stays on every refusal. An end of an output closed meanwhile is let go.
     pub fn compile_ended(
@@ -1851,24 +1863,25 @@ impl RenderGraphs {
             self.ended_without_form(slot, flight, false);
             return report;
         };
+        // The shape went back to the form in place during the flight: what arrives — a form or
+        // its refusal — answers words no one asks any more; let go, counted, its words not noted.
+        let stale = self
+            .outputs
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|output| {
+                output.form_words != Some(result.words)
+                    && output.holds_form_for(self.demand_of(output).words)
+            });
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
             output.flights.last_ns = result.took_ns;
+            output.flights.stale += u64::from(stale);
+        }
+        if stale {
+            return report;
         }
         match made {
             Ok(form) => {
-                // The shape went back to the form in place during the flight: the form that
-                // arrives is stale, let go, and its words are not noted.
-                let stale = self
-                    .outputs
-                    .get(slot)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|output| {
-                        output.form_words != Some(result.words)
-                            && output.holds_form_for(self.demand_of(output).words)
-                    });
-                if stale {
-                    return report;
-                }
                 self.arrive(
                     slot,
                     form,
@@ -1887,16 +1900,25 @@ impl RenderGraphs {
     }
 
     /// Lets go the compilation of `ticket`, ended `end` without a board of the outputs to make
-    /// its form with: finished, its demand posted again at the first point of service that has
-    /// one; cancelled or interrupted, as `compile_ended` does. The service is asked.
+    /// its form with: finished with a form or its refusal, its demand posted again at the first
+    /// point of service that has one; cancelled, interrupted, or finished without its form, as
+    /// `compile_ended` does. The service is asked.
     pub(crate) fn let_go_compilation(&mut self, ticket: BackgroundTicket, end: CompileEnd) {
         ask_service(&self.service);
         let Some((slot, flight)) = self.take_flight(ticket) else {
             return;
         };
-        if !matches!(end, CompileEnd::Finished(_)) {
-            self.ended_without_form(slot, flight, matches!(end, CompileEnd::Cancelled(_)));
-        }
+        let cancelled = match end {
+            CompileEnd::Finished(work) => {
+                if work.into_result().form.is_some() {
+                    return;
+                }
+                false
+            }
+            CompileEnd::Interrupted => false,
+            CompileEnd::Cancelled(_) => true,
+        };
+        self.ended_without_form(slot, flight, cancelled);
     }
 
     /// Takes back the compilation of `ticket` from its output: the output and the flight. One of

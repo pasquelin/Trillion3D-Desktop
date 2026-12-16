@@ -25,6 +25,9 @@ const WORK_NAME: &str = "render_graph.compile";
 /// The compilation of the form of one output, posted by the module: what it reads, and, once it
 /// ran, the form or the refusal and how long it took.
 pub struct CompileWork {
+    /// The contributions of the output, shared with it until its next deposit (amendment 4);
+    /// let go as soon as it ran, so that a deposit before its end is taken copies nothing.
+    sets: Option<Arc<Vec<PassSet>>>,
     order: CompileOrder,
     form: Option<Result<CompiledRenderGraph, RenderGraphError>>,
     took_ns: u64,
@@ -33,7 +36,7 @@ pub struct CompileWork {
 impl core::fmt::Debug for CompileWork {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CompileWork")
-            .field("sets", &self.order.sets.len())
+            .field("sets", &self.sets.as_ref().map_or(0, |sets| sets.len()))
             .field("priority", &self.order.priority)
             .field("ran", &self.form.is_some())
             .finish_non_exhaustive()
@@ -42,8 +45,6 @@ impl core::fmt::Debug for CompileWork {
 
 /// What the module gives a compilation at its post, read at its point of service.
 pub(crate) struct CompileOrder {
-    /// The contributions of the output, shared with it until its next deposit (amendment 4).
-    pub(crate) sets: Arc<Vec<PassSet>>,
     pub(crate) input: CompileInput,
     pub(crate) footprints: Arc<dyn FootprintSource + Send + Sync>,
     pub(crate) words: [u64; SHAPE_WORDS],
@@ -63,9 +64,10 @@ pub(crate) struct CompileResult {
 }
 
 impl CompileWork {
-    /// The work of `order`, not run yet.
-    pub(crate) const fn new(order: CompileOrder) -> Self {
+    /// The work of the contributions `sets` and of `order`, not run yet.
+    pub(crate) const fn new(sets: Arc<Vec<PassSet>>, order: CompileOrder) -> Self {
         Self {
+            sets: Some(sets),
             order,
             form: None,
             took_ns: 0,
@@ -98,18 +100,20 @@ impl CompileWork {
     /// The work itself, as its step runs it and the fake poster of the tests: cancelled, nothing
     /// is compiled; otherwise the form, or its refusal, and how long it took on the clock of the
     /// engine.
+    /// The contributions are let go here, run or not: the output that deposits again before the
+    /// end is taken writes its own in place.
     pub(crate) fn run(&mut self, cancelled: bool) {
+        let Some(sets) = self.sets.take() else {
+            return;
+        };
         if cancelled {
             return;
         }
         let _zone = t3dd_profiling::cpu_zone!("render_graph.compile");
         let order = &self.order;
         let began = order.clock.now();
-        self.form = Some(compile(
-            &order.sets,
-            &order.input,
-            order.footprints.as_ref(),
-        ));
+        self.form = Some(compile(&sets, &order.input, order.footprints.as_ref()));
+        drop(sets);
         self.took_ns = order.clock.now().saturating_since(began).0;
     }
 }
@@ -342,6 +346,11 @@ mod tests {
 
     /// A compilation of one transient, its footprints counted by `calls`.
     fn work(calls: &Arc<AtomicU32>) -> CompileWork {
+        work_of(calls, declarations())
+    }
+
+    /// The contributions of one transient.
+    fn declarations() -> Arc<Vec<crate::declare::PassSet>> {
         let mut builder = crate::declare::PassSetBuilder::new(crate::declare::ContributionId(1), 0);
         let scene = builder.texture(
             t3dd_base::test_support::name_key("scene"),
@@ -371,19 +380,26 @@ mod tests {
             block: None,
         }));
         let set = builder.finish().unwrap_or_else(|error| panic!("{error}"));
-        CompileWork::new(CompileOrder {
-            sets: Arc::new(vec![set]),
-            input: CompileInput {
+        Arc::new(vec![set])
+    }
+
+    /// The compilation of the contributions `sets`, its footprints counted by `calls`.
+    fn work_of(calls: &Arc<AtomicU32>, sets: Arc<Vec<crate::declare::PassSet>>) -> CompileWork {
+        CompileWork::new(
+            sets,
+            CompileOrder {
+                input: CompileInput {
+                    capacity: [16, 16],
+                    ..crate::image_tests::small_input(t3dd_gpu::ApiFamily::Vulkan)
+                },
+                footprints: Arc::new(Counted(Arc::clone(calls))),
+                words: [0; SHAPE_WORDS],
                 capacity: [16, 16],
-                ..crate::image_tests::small_input(t3dd_gpu::ApiFamily::Vulkan)
+                scope: ArenaScope::Device,
+                priority: JobPriority::Interactive,
+                clock: MonotonicClock::start(),
             },
-            footprints: Arc::new(Counted(Arc::clone(calls))),
-            words: [0; SHAPE_WORDS],
-            capacity: [16, 16],
-            scope: ArenaScope::Device,
-            priority: JobPriority::Interactive,
-            clock: MonotonicClock::start(),
-        })
+        )
     }
 
     /// A work of another type.
@@ -430,5 +446,20 @@ mod tests {
             "the work runs when not cancelled"
         );
         assert!(matches!(ran.into_result().form, Some(Ok(_))));
+    }
+
+    /// A work lets its contributions go as soon as it ran, cancelled or not: the output that
+    /// deposits before its end is taken holds them alone and copies nothing. Fault seen failing:
+    /// the contributions held until the end is taken, two holders after the run.
+    #[test]
+    fn a_work_lets_its_contributions_go_once_it_ran() {
+        let calls = Arc::new(AtomicU32::new(0));
+        for cancelled in [false, true] {
+            let sets = declarations();
+            let mut work = work_of(&calls, Arc::clone(&sets));
+            assert_eq!(Arc::strong_count(&sets), 2);
+            work.run(cancelled);
+            assert_eq!(Arc::strong_count(&sets), 1, "cancelled: {cancelled}");
+        }
     }
 }

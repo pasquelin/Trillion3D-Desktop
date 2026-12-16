@@ -3003,6 +3003,14 @@ fn a_flight_the_shape_went_back_from_is_cancelled_or_let_go() {
         };
         assert_eq!(report.compiled, 0, "the stale form never comes into place");
         assert!(graphs.take_ready_graph(id).is_none());
+        let facts = graphs
+            .output_facts(id)
+            .unwrap_or_else(|| panic!("the output"));
+        assert_eq!(
+            (facts.compilations_cancelled, facts.compilations_stale),
+            if begun { (0, 1) } else { (1, 0) },
+            "every flight counted"
+        );
         assert_eq!(
             graphs.serve(&compiler, 4, &mut poster).posted,
             0,
@@ -3219,4 +3227,106 @@ fn a_closed_output_in_flight_is_waited_by_its_end() {
     let _ = poster.take(ticket);
     let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 2);
     assert_eq!(graphs.serve(&compiler, 2, &mut poster).posted, 1);
+}
+
+/// A refusal of a compilation whose shape went back to the form in place during its flight
+/// answers words no one asks any more: let go and counted stale, never said nor noted. Fault seen
+/// failing: the stale refusal said, counted refused, its words noted.
+#[test]
+fn a_stale_refusal_is_let_go_and_counted() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    // One pass at most: the two passes of the contribution are refused.
+    let mut narrow = settings();
+    narrow.limit_passes = 1;
+    graphs.apply_settings(narrow);
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+    poster.start(last_ticket(&poster));
+    graphs.apply_settings(settings());
+    assert_eq!(graphs.serve(&compiler, 2, &mut poster).posted, 0);
+    let _ = graphs.take_said().count();
+    let report = end_last(&mut graphs, &mut poster, &compiler, 3);
+    assert_eq!((report.compiled, report.failed), (0, 0));
+    assert_eq!(graphs.take_said().count(), 0, "nothing said");
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!((facts.refused, facts.compilations_stale), (0, 1));
+    assert!(graphs.image(id).is_some(), "the form in place stays");
+}
+
+/// The code of a refused post stands while its demand does: once the form in place answers the
+/// shape again, the status shows none. Fault seen failing: the code of a refusal kept after its
+/// demand went away.
+#[test]
+fn a_refusal_answered_by_the_form_in_place_no_longer_stands() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([400, 400]);
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::JOB_TABLE_FULL),
+        ..FakePoster::default()
+    };
+    let _ = graphs.serve(&compiler, 1, &mut poster);
+    let refused = |graphs: &RenderGraphs| graphs.compilation(id, 2).and_then(|facts| facts.refused);
+    assert_eq!(refused(&graphs), Some(t3dd_tasks::codes::JOB_TABLE_FULL));
+    extent.write([16, 16]);
+    let _ = graphs.serve(&compiler, 2, &mut poster);
+    assert_eq!(refused(&graphs), None);
+}
+
+/// A compilation finished without its form and ended without a board of the outputs counts as
+/// interrupted, and is not posted again of itself. Fault seen failing: its words posted again at
+/// the next point of service.
+#[test]
+fn a_work_without_its_form_and_without_a_board_is_not_posted_again() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let mut work = poster
+        .take(ticket)
+        .unwrap_or_else(|| panic!("the work posted"));
+    work.run(true);
+    graphs.let_go_compilation(ticket, CompileEnd::Finished(work));
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 0);
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.compilations_interrupted, 1);
 }
