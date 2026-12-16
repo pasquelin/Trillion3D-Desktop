@@ -80,9 +80,15 @@ macro_rules! synonyms_setting {
 const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
-/// catalogue the demand names.
-const DEFAULT_DESIGNS: &str = "docs/design/commandes.md,docs/design/core.md,docs/design/ecs.md,\
-     docs/design/frame.md,docs/design/ordonnanceur.md,docs/design/reglages.md,docs/design/scene.md";
+/// catalogue the demand names: each design is an index and its parts (`docs/design/<x>/`), and
+/// its one command table lives in the part of its §9, « Surface de commande », read here.
+const DEFAULT_DESIGNS: &str = "docs/design/commandes/09-01-p1-9-surface-de-commande.md,\
+     docs/design/core/09-01-p1-9-surface-de-commande.md,\
+     docs/design/ecs/09-01-9-surface-de-commande.md,\
+     docs/design/frame/09-01-p1-9-surface-de-commande.md,\
+     docs/design/ordonnanceur/09-01-9-surface-de-commande.md,\
+     docs/design/reglages/09-01-9-surface-de-commande.md,\
+     docs/design/scene/09-01-p1-9-surface-de-commande.md";
 /// The size of the synthetic catalogue the demand and the design name (`commandes.md` §3.12.2).
 const DEFAULT_SYNTHETIC: u64 = 2000;
 const DEFAULT_SEED: u64 = 20_261_119;

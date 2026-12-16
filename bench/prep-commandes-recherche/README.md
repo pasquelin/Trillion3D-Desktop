@@ -125,7 +125,9 @@ dans les questions à l'architecte (question 6).
 
 Tiré, à chaque lancement, des tables « Commande ou requête » des sept designs de P1
 (`commandes.md`, `core.md`, `ecs.md`, `frame.md`, `ordonnanceur.md`, `reglages.md`,
-`scene.md`, réglage `T3DD_PREP_RECHERCHE_DESIGNS`) :
+`scene.md`, réglage `T3DD_PREP_RECHERCHE_DESIGNS`). Chaque design est un index et des
+parties (`docs/design/<x>/`) : sa table vit dans la partie de son §9, « Surface de commande »
+(`docs/design/<x>/09-01-…-surface-de-commande.md`), seule lue par défaut :
 
 - une ligne de la table donne à chaque nom cité **en tête** de sa première cellule (entre
   accents graves, séparés par des espaces, des virgules ou des barres obliques) le texte des
