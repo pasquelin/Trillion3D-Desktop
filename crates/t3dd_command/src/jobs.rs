@@ -1538,6 +1538,11 @@ struct ReadyJob {
     task: JobTask,
 }
 
+/// The job of a call gone on as a job at a boundary, at node 2 or at node S2, readied and not
+/// spawned: it is spawned once its `pending` is sent (`Registry::send_then_launch`).
+#[must_use = "a job readied is spawned after its pending is sent"]
+pub(crate) struct ContinuedJob(ReadyJob);
+
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
 /// once its `pending`, when one goes, is in the outbound queue (`Registry::launch_prepared`);
 /// given back only when it can wait nowhere (`Registry::unready_prepared`).
@@ -2663,15 +2668,59 @@ impl Registry {
         }
     }
 
-    /// Goes on as a job with a call whose handler reached files on a thread of a frame: the
-    /// handler runs again in the job, from its start, with a fresh result.
+    /// Goes on as a job with a call whose handler reached files on the thread of its caller: the
+    /// handler runs again in the job, from its start, with a fresh result. The caller holds the
+    /// `pending` in hand, ahead of anything the job sends.
     pub(crate) fn continue_as_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
+        self.fresh_for_job(envelope, decl);
+        self.start_job(envelope, decl);
+    }
+
+    /// Readies the job of a call whose handler reached files at a boundary, at node 2 or at
+    /// node S2, without starting it: `envelope` becomes its `pending`, which goes out first
+    /// (`send_then_launch`), so that the end of the job, sent by its thread, can never pass it.
+    /// `None`: the job did not ready, and the envelope says why.
+    pub(crate) fn ready_continued(
+        &self,
+        envelope: &mut Envelope,
+        decl: &'static CommandDecl,
+    ) -> Option<ContinuedJob> {
+        self.fresh_for_job(envelope, decl);
+        let args_json = self.checkpoint_args(envelope, decl);
+        match self.reserve_job(envelope.track) {
+            Ok(place) => self
+                .ready_job(envelope, decl, place, args_json)
+                .map(ContinuedJob),
+            Err(error) => {
+                envelope.fail(error);
+                None
+            }
+        }
+    }
+
+    /// Sends the `pending` of a call gone on as a job, then starts its job: the `pending` by
+    /// `send_out`, which keeps the order through the overflow of the outbound queue, never left
+    /// in a table that waits for room; the end of the job goes by the same way, after it.
+    /// Refused by the runner, its place goes back free and the job's own envelope, failed, is
+    /// its end. Off the frame's usual path: only a call that reached files comes here.
+    pub(crate) fn send_then_launch(&self, pending: Box<Envelope>, job: ContinuedJob) {
+        self.send_out(pending);
+        if let Err(refused) = self.launch_ready(job.0) {
+            let SpawnRefused { task, error } = *refused;
+            let mut end = task.envelope;
+            end.job = None;
+            end.fail(error);
+            self.send_out(end);
+        }
+    }
+
+    /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
+    /// of a local source whose declaration announced no job, the place of the end of its job,
+    /// when its source has one (amendment 82 point 10).
+    fn fresh_for_job(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
         envelope.result = decl.result.default_value.map(|make| make());
         envelope.warnings = Warnings::default();
-        // A call of a local source whose declaration announced no job: the place of the end of
-        // its job, when its source has one (amendment 82 point 10).
         self.promise_one_more(envelope, decl);
-        self.start_job(envelope, decl);
     }
 
     /// Gives back, in memory, what the case of a resume still holds: the mark of the point it

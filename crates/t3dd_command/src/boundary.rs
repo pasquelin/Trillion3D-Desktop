@@ -343,6 +343,9 @@ pub struct TrackCommands {
     /// the holder of the boundary gives it (`TrackCommands::answer_held`): as many places as the
     /// opener asked, reserved at the opening, whatever the options of the crate.
     held_answers: HeldAnswers,
+    /// The job of the call node 1 just applied, gone on as a job, readied and not started: it
+    /// starts once that call's `pending` is sent (`TrackCommands::out`). `None` between calls.
+    job_to_launch: Option<crate::jobs::ContinuedJob>,
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
@@ -1084,6 +1087,12 @@ impl TrackCommands {
     /// (`release_place`).
     fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
         self.release_place(&mut envelope);
+        // A call gone on as a job: its `pending` is sent before its job starts, never left in
+        // the table that waits for room, so that the end of the job never passes it.
+        if let Some(job) = self.job_to_launch.take() {
+            registry.send_then_launch(envelope, job);
+            return;
+        }
         put_out(registry, &mut self.waiting, envelope, woke);
     }
 
@@ -1425,6 +1434,7 @@ impl Registry {
                 held: Vec::with_capacity(dated_places),
             },
             held_answers: HeldAnswers::new(held_places),
+            job_to_launch: None,
         })
     }
 
@@ -2815,7 +2825,7 @@ fn apply_one(
     }
     if is_files_in_job(&outcome) {
         commands.release_place(envelope);
-        registry.continue_as_job(envelope, decl);
+        commands.job_to_launch = registry.ready_continued(envelope, decl);
         return Ran::Over;
     }
     envelope.result = Some(result);
@@ -3037,8 +3047,13 @@ pub fn play_boundary_reads(
             let Some(mut envelope) = reads.pending.pop() else {
                 break;
             };
-            play_read(registry, &mut envelope, world);
+            let job = play_read(registry, &mut envelope, world);
             report.played += 1;
+            // A read gone on as a job: its `pending` sent, then its job started.
+            if let Some(job) = job {
+                registry.send_then_launch(envelope, job);
+                continue;
+            }
             let Err(envelope) = registry.send_local(envelope) else {
                 continue;
             };
@@ -3062,19 +3077,24 @@ pub fn play_boundary_reads(
     report
 }
 
-/// Plays one read.
-fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead) {
+/// Plays one read: the job of a read gone on as a job, readied, to start once its `pending`
+/// is sent.
+fn play_read(
+    registry: &Registry,
+    envelope: &mut Envelope,
+    world: &dyn WorldRead,
+) -> Option<crate::jobs::ContinuedJob> {
     let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
         envelope.fail(crate::gate::internal());
-        return;
+        return None;
     };
     if envelope.dry_run {
         registry.plan_now(envelope, decl, Some(world));
-        return;
+        return None;
     }
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
         envelope.fail(crate::gate::internal());
-        return;
+        return None;
     };
     let mut warnings = Warnings::default();
     let outcome = match decl.entry {
@@ -3108,11 +3128,11 @@ fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead
     envelope.warnings = warnings;
     envelope.args = Some(args);
     if is_files_in_job(&outcome) {
-        registry.continue_as_job(envelope, decl);
-        return;
+        return registry.ready_continued(envelope, decl);
     }
     envelope.result = Some(result);
     finish(envelope, outcome);
+    None
 }
 
 impl Registry {
@@ -4376,7 +4396,12 @@ impl<'w> ServicePass<'w> {
         envelope.warnings = warnings;
         envelope.args = Some(args);
         if is_files_in_job(&outcome) {
-            registry.continue_as_job(&mut envelope, decl);
+            // Its `pending` sent, then its job started: the end of the job never passes it.
+            if let Some(job) = registry.ready_continued(&mut envelope, decl) {
+                self.applied(&mut envelope);
+                registry.send_then_launch(envelope, job);
+                return;
+            }
         } else {
             envelope.result = Some(result);
             finish(&mut envelope, outcome);

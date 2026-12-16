@@ -2057,11 +2057,11 @@ fn a_provider_line_is_refused_without_the_federation() -> Outcome {
     Ok(())
 }
 
-/// A call gone on as a job at a boundary whose `pending` waited for room when its track closed
-/// for good: the closing sends that `pending` before anything else of the track, so the end of
-/// its job comes after it.
+/// A call gone on as a job at a boundary, the outbound queue full, its job finished at once:
+/// its `pending` is sent before the job starts, never left in the table of the track that waits
+/// for room, so the end of the job, sent by its thread, comes after it, and no lot is needed.
 #[test]
-fn a_closing_sends_the_pending_of_a_job_before_its_end() -> Outcome {
+fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
     let mut values = settings();
     values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
     let mut session = Session::with(&values)?;
@@ -2075,21 +2075,14 @@ fn a_closing_sends_the_pending_of_a_job_before_its_end() -> Outcome {
             .call(&mut source, CallRequest::json("gi.import", "{}")),
     )?;
     session.step();
-    assert_eq!(
-        session.main.commands.waiting(),
-        1,
-        "its pending waits for room"
-    );
-    let Session {
-        registry,
-        jobs,
-        main,
-        ..
-    } = session;
-    registry.close_track_for_good(main.commands, None);
-    jobs.finish(&registry);
-    let statuses: Vec<_> = KeptAnswers::default()
-        .take_all(&registry)
+    assert_eq!(session.main.commands.waiting(), 0, "its pending was sent");
+    session.jobs.finish(&session.registry);
+    // What the client receives, in its order: then what a step after sends of what waited.
+    let mut kept = KeptAnswers::default();
+    let mut received = kept.take_all(&session.registry);
+    session.step();
+    received.extend(kept.take_all(&session.registry));
+    let statuses: Vec<_> = received
         .iter()
         .filter(|envelope| envelope.invocation == invocation)
         .map(|envelope| envelope.status)
