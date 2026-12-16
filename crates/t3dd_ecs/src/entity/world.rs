@@ -359,27 +359,20 @@ impl WorldTally {
         }
     }
 
-    /// Counts `n` identities refused, the first of them `entity` held by `holder`, written by
-    /// the system `system` (empty for none): the first refusal since the last
-    /// `world.identity_refused` keeps its three words; one more piece of news.
-    pub(crate) fn identities_refused(
+    /// Counts one identity refused, `entity` held by `holder`, written by the system `system`
+    /// (empty for none): the first refusal since the last `world.identity_refused` keeps its
+    /// three words; one more piece of news.
+    pub(crate) fn identity_refused(
         &self,
-        n: u64,
         entity: EntityHandle,
-        holder: Option<EntityHandle>,
+        holder: EntityHandle,
         system: &str,
     ) {
-        if n == 0 {
-            return;
-        }
-        let before = self.identities_refused.fetch_add(n, Ordering::Relaxed);
+        let before = self.identities_refused.fetch_add(1, Ordering::Relaxed);
         if before == self.identity_told.load(Ordering::Relaxed) {
             let [refused, held, author] = &self.identity_first;
             refused.store(entity.raw().to_word(), Ordering::Relaxed);
-            held.store(
-                holder.map_or(0, |holder| holder.raw().to_word()),
-                Ordering::Relaxed,
-            );
+            held.store(holder.raw().to_word(), Ordering::Relaxed);
             author.store(
                 if system.is_empty() {
                     0

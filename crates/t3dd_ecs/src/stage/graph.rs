@@ -48,18 +48,29 @@ impl GraphSlot {
 /// classes and the events it reads and emits. Replaced whole when its rank is.
 struct GraphEntry {
     rank: NodeRank,
-    /// The stable name of the system; empty for a node that is not one.
-    name: &'static str,
     /// What a system is, as the view of the systems reads it; `None` for a node that is not
     /// one.
     system: Option<SystemOfEntry>,
-    classes: SystemClasses,
     shared: Vec<SharedUse>,
     writer: Option<WriterCell>,
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
     readers: Vec<ReaderRequest>,
     deadline: Option<Arc<DeadlineCell>>,
+}
+
+impl GraphEntry {
+    /// The stable name of the system; empty for a node that is not one.
+    fn name(&self) -> &'static str {
+        self.system.as_ref().map_or("", |system| system.decl.name)
+    }
+
+    /// The classes of the system; none for a node that is not one.
+    fn classes(&self) -> SystemClasses {
+        self.system
+            .as_ref()
+            .map_or_else(SystemClasses::default, |system| system.decl.classes)
+    }
 }
 
 /// What the view of the systems keeps of a system of the graph: its declaration, what its
@@ -233,7 +244,6 @@ impl GraphSystems {
         };
         self.put(GraphEntry {
             rank,
-            name: decl.name,
             system: Some(SystemOfEntry {
                 decl,
                 rewind: Arc::clone(&built.rewind),
@@ -241,7 +251,6 @@ impl GraphSystems {
                 authority_only: built.authority_only,
                 accesses: built.accesses.clone(),
             }),
-            classes: built.classes,
             shared: built.shared.clone(),
             writer: built.writer.clone(),
             components,
@@ -264,9 +273,7 @@ impl GraphSystems {
     ) -> Result<(), EcsError> {
         self.put(GraphEntry {
             rank,
-            name: "",
             system: None,
-            classes: SystemClasses::default(),
             shared: Vec::new(),
             writer: None,
             components: components.to_vec(),
@@ -292,7 +299,7 @@ impl GraphSystems {
     pub fn check(&self) -> Result<(), EcsError> {
         let written_by_cosmetic = |key| {
             self.entries.iter().any(|entry| {
-                entry.classes.cosmetic
+                entry.classes().cosmetic
                     && entry
                         .shared
                         .iter()
@@ -304,14 +311,18 @@ impl GraphSystems {
             AccessKey::Event(_) => used.mode == AccessMode::Read,
             _ => true,
         };
-        for entry in self.entries.iter().filter(|entry| entry.classes.predicted) {
+        for entry in self
+            .entries
+            .iter()
+            .filter(|entry| entry.classes().predicted)
+        {
             if let Some(read) = entry
                 .shared
                 .iter()
                 .find(|used| reads(used) && written_by_cosmetic(used.key))
             {
                 return Err(EcsError::CosmeticSourceReadByPredicted {
-                    system: entry.name,
+                    system: entry.name(),
                     ty: read.name,
                 });
             }
@@ -462,7 +473,7 @@ impl World {
         }
         for entry in &systems.entries {
             if let Some(cell) = &entry.writer {
-                let writer = self.add_graph_writer(graph, SystemId(entry.rank), entry.name)?;
+                let writer = self.add_graph_writer(graph, SystemId(entry.rank), entry.name())?;
                 // Checked above: unset, or set to this very writer.
                 let _ = cell.get_or_init(|| (graph, writer));
             }

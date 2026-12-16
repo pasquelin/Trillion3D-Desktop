@@ -1878,7 +1878,7 @@ impl Planner<'_> {
             self.refused();
             self.cells
                 .tally
-                .identities_refused(1, handle, Some(holder), self.writer_name);
+                .identity_refused(handle, holder, self.writer_name);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -2028,7 +2028,7 @@ impl Planner<'_> {
             if let Err(EcsError::IdentityTaken { existing }) = self.index.check_free(id, target) {
                 self.cells
                     .tally
-                    .identities_refused(1, target, Some(existing), self.writer_name);
+                    .identity_refused(target, existing, self.writer_name);
                 self.refused();
                 t3dd_journal::journal!(
                     warn,

@@ -31,13 +31,10 @@ type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 /// (`SettingSetDecl::address`), once per set applied.
 const SOCLE_SETTINGS: &[(&SettingSetDecl, SocleRules)] = &[
     (EcsSpatialSettings::DECL, crate::spatial::take_spatial_rules),
-    (EcsRelationSettings::DECL, take_relation_rules),
+    (EcsRelationSettings::DECL, |world| {
+        world.take_relation_rules()
+    }),
 ];
-
-/// The rules of the links, taken from their copy.
-fn take_relation_rules(world: &mut World) -> Result<(), EcsError> {
-    world.take_relation_rules()
-}
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed (`PublishedCopies`, written once in

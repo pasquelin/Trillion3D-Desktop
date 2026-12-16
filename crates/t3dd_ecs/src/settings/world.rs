@@ -124,12 +124,12 @@ fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
             .ok()
             .filter(|bytes| *bytes > 0)
     };
-    if levels.iter().any(|level| level.frame_workers > 0) {
-        return levels
-            .iter()
-            .filter(|level| level.frame_workers > 0)
-            .filter_map(cache)
-            .min();
+    let mut carrying = levels
+        .iter()
+        .filter(|level| level.frame_workers > 0)
+        .peekable();
+    if carrying.peek().is_some() {
+        return carrying.filter_map(cache).min();
     }
     levels
         .iter()

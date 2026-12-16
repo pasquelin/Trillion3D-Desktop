@@ -1060,18 +1060,15 @@ pub(crate) fn types_reload_plan(
         ReloadOutlook::PairRunning => String::from(
             "refused: the world is one side of a running pair (world.pair_running); stop the pair first",
         ),
-        ReloadOutlook::Refused { ty, reason } => match ty {
-            Some(ty) => format!(
-                "refused, nothing would change: the type `{ty}` {}; {}",
+        ReloadOutlook::Refused { ty, reason } => {
+            let subject =
+                ty.map_or_else(|| String::from("a type"), |ty| format!("the type `{ty}`"));
+            format!(
+                "refused, nothing would change: {subject} {}; {}",
                 reason.cause(),
                 reason.remedy()
-            ),
-            None => format!(
-                "refused, nothing would change: a type {}; {}",
-                reason.cause(),
-                reason.remedy()
-            ),
-        },
+            )
+        }
         ReloadOutlook::Rekeys {
             kept,
             added,
@@ -1218,7 +1215,7 @@ pub(crate) fn event_list(
             module: module.to_owned(),
             bytes: u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX),
             presentation: decl.presentation,
-            steps_kept: u32::try_from(queued.len()).unwrap_or(u32::MAX),
+            steps_kept: t3dd_base::saturated_u32(queued.len()),
             queued,
             readers,
         });

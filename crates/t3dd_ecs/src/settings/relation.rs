@@ -28,7 +28,7 @@ use crate::spatial::{PARENT_LINK_NAME, ParentLink};
 pub const RELATION_KEYS: &str = "relation_types";
 
 /// Fixed (format): what a stable name becomes in a key of the setting: each `.` made `_`.
-const KEY_SEPARATOR: (char, char) = ('.', '_');
+const KEY_SEPARATOR: (char, &str) = ('.', "_");
 
 /// The settings of the domain `ecs.relation`: the rule of each type of link.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -100,7 +100,7 @@ fn key_of(decl: &'static ComponentDecl) -> Result<NameKey, RelationKeyRefusal> {
     let given = decl.relation.and_then(|relation| relation.setting_key);
     let made = match given {
         Some(key) => NameKey::new(key),
-        None => NameKey::new(&ty.replace(KEY_SEPARATOR.0, &KEY_SEPARATOR.1.to_string())),
+        None => NameKey::new(&ty.replace(KEY_SEPARATOR.0, KEY_SEPARATOR.1)),
     };
     made.map_err(|_| RelationKeyRefusal::NotAName {
         ty,
@@ -126,9 +126,7 @@ pub fn relation_keys(
                 second: decl.desc.stable_name,
             });
         }
-        let rule = decl.relation.map_or(OnTargetDestroyed::Remove, |relation| {
-            relation.on_target_destroyed
-        });
+        let rule = rule_of(decl);
         keys.push(DeclaredKey::with_default(
             key,
             KeyDefault {
@@ -179,22 +177,6 @@ impl fmt::Display for RelationSettingsRefusal {
 /// editor reads beside `inscribed_sets`.
 pub const RELATION_SETS: &[&SettingSetDecl] = &[EcsRelationSettings::DECL];
 
-/// Fixed (format): the byte of each rule in `RelationRules`.
-const RULE_BYTES: [OnTargetDestroyed; 3] = [
-    OnTargetDestroyed::Remove,
-    OnTargetDestroyed::DestroySource,
-    OnTargetDestroyed::KeepDangling,
-];
-
-/// The byte of `rule`: its rank in `RULE_BYTES`.
-fn byte_of(rule: OnTargetDestroyed) -> u8 {
-    RULE_BYTES
-        .iter()
-        .position(|&held| held == rule)
-        .and_then(|rank| u8::try_from(rank).ok())
-        .unwrap_or_default()
-}
-
 /// What becomes of a link when its target is destroyed, by the key of its type: one byte per
 /// type of the world, written at the boundary only (relaxed: no task runs then), read by the
 /// plan, the destruction at once, the extraction and the dry run of `entity.destroy`, on the
@@ -207,7 +189,7 @@ impl RelationRules {
     pub(crate) fn declared(types: &FrozenTypes) -> Result<Self, EcsError> {
         types
             .keys()
-            .map(|key| Ok(AtomicU8::new(byte_of(declared_rule(types, key)?))))
+            .map(|key| Ok(AtomicU8::new(declared_rule(types, key)?.byte())))
             .collect::<Result<_, EcsError>>()
             .map(Self)
     }
@@ -216,15 +198,14 @@ impl RelationRules {
     pub(crate) fn of(&self, key: ComponentKey) -> OnTargetDestroyed {
         self.0
             .get(key.index())
-            .and_then(|byte| RULE_BYTES.get(usize::from(byte.load(Ordering::Relaxed))))
-            .copied()
+            .and_then(|byte| OnTargetDestroyed::from_byte(byte.load(Ordering::Relaxed)))
             .unwrap_or_default()
     }
 
     /// Writes the rule of `key`, only when it changes.
     fn set(&self, key: ComponentKey, rule: OnTargetDestroyed) {
         if let Some(byte) = self.0.get(key.index()) {
-            let rule = byte_of(rule);
+            let rule = rule.byte();
             if byte.load(Ordering::Relaxed) != rule {
                 byte.store(rule, Ordering::Relaxed);
             }
@@ -234,12 +215,14 @@ impl RelationRules {
 
 /// The rule the type of `key` declares; `Remove` for a type that is no link.
 fn declared_rule(types: &FrozenTypes, key: ComponentKey) -> Result<OnTargetDestroyed, EcsError> {
-    Ok(types
-        .decl(key)?
-        .relation
-        .map_or(OnTargetDestroyed::Remove, |relation| {
-            relation.on_target_destroyed
-        }))
+    Ok(rule_of(types.decl(key)?))
+}
+
+/// The rule `decl` declares; `Remove` for a type that is no link.
+fn rule_of(decl: &ComponentDecl) -> OnTargetDestroyed {
+    decl.relation.map_or(OnTargetDestroyed::Remove, |relation| {
+        relation.on_target_destroyed
+    })
 }
 
 impl World {

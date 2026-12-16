@@ -254,18 +254,15 @@ impl World {
             return;
         };
         let mut kinds = [KindTally::default(); LOG_TOPICS];
-        let mut note = |_: WorldVersion, record: &StructureRecord| {
+        // From the record past the last said; the first call from the version 0, the making
+        // of the world included.
+        let walked = log.read_from_while(at, &mut |_, record: &StructureRecord| {
             if let Some(rank) = log_topic(record.kind())
                 && let Some(kind) = kinds.get_mut(rank)
                 && wanted.get(rank).is_some_and(Option::is_some)
             {
                 kind.note(record.entity());
             }
-        };
-        // From the record past the last said; the first call from the version 0, the making
-        // of the world included.
-        let walked = log.read_from_while(at, &mut |version, record| {
-            note(version, record);
             true
         });
         let gap = u64::from(walked.gap.is_some());

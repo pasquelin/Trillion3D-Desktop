@@ -1111,7 +1111,7 @@ impl World {
         progress.handles_refused = progress.handles_refused.saturating_add(handles_refused);
         progress.values_refused = progress.values_refused.saturating_add(values_refused);
         // The identities refused are counted row by row, with the first of them
-        // (`WorldTally::identities_refused`).
+        // (`WorldTally::identity_refused`).
         WorldTally::add(&self.cells.tally.values_refused, u64::from(values_refused));
         outcome
     }
@@ -1320,7 +1320,7 @@ fn apply_row<const COMPANIONS: bool>(
             cells.entities_mut()?.release(handle)?;
             refused = handle;
         }
-        cells.tally.identities_refused(1, refused, Some(holder), "");
+        cells.tally.identity_refused(refused, holder, "");
         refuse_row(section, row_index, position)?;
         return Ok(RowDone::Refused);
     }

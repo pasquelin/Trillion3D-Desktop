@@ -64,6 +64,7 @@ pub enum RelationTargets {
 /// `ecs.relation.on_target_destroyed.*` its type declares, and the choices of that setting.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
 #[reflect(name = "ecs.on_target_destroyed", version = 1, default)]
+#[setting_choice(table, read, byte, crate)]
 pub enum OnTargetDestroyed {
     /// The link is removed.
     #[default]

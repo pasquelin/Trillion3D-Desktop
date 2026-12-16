@@ -850,7 +850,7 @@ impl StructureLog {
         });
         LogPosition {
             version: WorldVersion(version),
-            rank: u32::try_from(rank).unwrap_or(u32::MAX),
+            rank: t3dd_base::saturated_u32(rank),
         }
     }
 
