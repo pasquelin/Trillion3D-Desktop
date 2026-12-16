@@ -240,11 +240,10 @@ pub trait RecordSink {
         let _ = (place, text);
     }
     /// The next component was brought by its steps from `version`: its block as the file had
-    /// it, which a save writes again while the object is not touched (`scene.save.migrate`);
-    /// `whole` when the text is the bytes of the file, comments of its fields included, not a
-    /// block of several tables written again from its values.
-    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str, whole: bool) {
-        let _ = (component, version, text, whole);
+    /// it, its comments in its text, which a save writes again while the object is not touched
+    /// (`scene.save.migrate`).
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
+        let _ = (component, version, text);
     }
 }
 
@@ -1030,6 +1029,106 @@ fn table_text(
     Place::Own(start, to_u32(texts.len()))
 }
 
+/// The text of the block `node` as its file had it, every comment with it: the bytes of the
+/// file for a block of one table (its leading comments included); for a block of several
+/// tables, which other blocks may cut, its tables written again one after the other, each with
+/// the comments before it and on its header line, each entry with those before it and at the
+/// end of its line. Kept for an object a save writes again as read (`scene.save.migrate`).
+fn origin_text(
+    file: &str,
+    values: &ValueTree,
+    node: u32,
+    walk: &mut Vec<WalkFrame>,
+    texts: &mut String,
+) -> Place {
+    let Some(found) = values.node(node).copied() else {
+        return Place::Own(0, 0);
+    };
+    let one_table = found.flags & flag::HEADER != 0
+        && values.children(node).all(|child| {
+            values
+                .node(child)
+                .is_some_and(|inner| inner.flags & flag::HEADER == 0)
+        });
+    if one_table {
+        return table_text(file, values, node, walk, texts);
+    }
+    let start = to_u32(texts.len());
+    let mut path = String::from("object.");
+    write_key(values.key(node), &mut path);
+    write_table_again(values, node, &mut path, false, walk, texts);
+    Place::Own(start, to_u32(texts.len()))
+}
+
+/// Writes the table `node` under the header `path` (`[[path]]` for an item of a list of
+/// tables), with its comments: its values first, then its tables, each under its own header.
+fn write_table_again(
+    values: &ValueTree,
+    node: u32,
+    path: &mut String,
+    item: bool,
+    walk: &mut Vec<WalkFrame>,
+    texts: &mut String,
+) {
+    let Some(found) = values.node(node).copied() else {
+        return;
+    };
+    let comments = |texts: &mut String, leading: (u32, u32)| {
+        for index in leading.0..leading.1 {
+            texts.push_str(values.comment(index));
+            texts.push('\n');
+        }
+    };
+    let trailing = |texts: &mut String, at: u32| {
+        if at != NONE {
+            texts.push(' ');
+            texts.push_str(values.comment(at));
+        }
+    };
+    comments(texts, found.leading);
+    texts.push_str(if item { "[[" } else { "[" });
+    texts.push_str(path);
+    texts.push_str(if item { "]]" } else { "]" });
+    trailing(texts, found.trailing);
+    texts.push('\n');
+    let is_table = |child: u32| {
+        values.node(child).is_some_and(|inner| match inner.kind {
+            NodeKind::Table => inner.flags & flag::INLINE == 0,
+            NodeKind::List => inner.flags & flag::TABLE_ARRAY != 0,
+            _ => false,
+        })
+    };
+    for child in values.children(node).filter(|&child| !is_table(child)) {
+        let Some(entry) = values.node(child).copied() else {
+            continue;
+        };
+        comments(texts, entry.leading);
+        write_key(values.key(child), texts);
+        texts.push_str(" = ");
+        values.write_value(child, true, walk, texts);
+        trailing(texts, entry.trailing);
+        texts.push('\n');
+    }
+    for child in values.children(node).filter(|&child| is_table(child)) {
+        let length = path.len();
+        path.push('.');
+        write_key(values.key(child), path);
+        if values
+            .node(child)
+            .is_some_and(|inner| inner.kind == NodeKind::List)
+        {
+            for each in values.children(child) {
+                texts.push('\n');
+                write_table_again(values, each, path, true, walk, texts);
+            }
+        } else {
+            texts.push('\n');
+            write_table_again(values, child, path, false, walk, texts);
+        }
+        path.truncate(length);
+    }
+}
+
 /// What a classification of a component header gives.
 #[derive(Clone, Copy)]
 enum Route {
@@ -1804,7 +1903,7 @@ impl RecordReader {
         if migrate && component.version < desc.version {
             // The text of the block before its steps: the file's only while no step of the
             // object ran; kept by the block it is when its steps fail.
-            let origin = table_text(file, values, node, walk, texts);
+            let origin = origin_text(file, values, node, walk, texts);
             if from_file && let Some(found) = components.get_mut(rank) {
                 found.origin = origin;
             }
@@ -2382,8 +2481,7 @@ impl RecordReader {
             }
             let origin = place(component.origin);
             if !origin.is_empty() {
-                let whole = matches!(component.origin, Place::File(..));
-                sink.migrated_from(component.key, component.version, origin, whole);
+                sink.migrated_from(component.key, component.version, origin);
             }
             sink.component(component.key, value)?;
             report.components += 1;

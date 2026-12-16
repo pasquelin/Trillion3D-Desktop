@@ -535,11 +535,10 @@ impl RecordSink for Builder<'_> {
         });
     }
 
-    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str, whole: bool) {
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
         if self.limits.keep_origins {
             let open = self.reading.open;
-            let origin = (component, version, whole);
-            self.document.origins.keep(open, origin, text);
+            self.document.origins.keep(open, (component, version), text);
         }
     }
 

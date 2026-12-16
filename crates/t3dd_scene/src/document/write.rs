@@ -9,7 +9,6 @@
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 
 use crate::document::read::RECORD_KEYS;
-use crate::document::snapshot::write_origin;
 use crate::document::splice::splice_unknown;
 use crate::document::store::{
     AS_READ, CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text,
@@ -231,9 +230,10 @@ impl DocumentWriter {
             else {
                 continue;
             };
-            if as_read && let Some(origin) = document.origins.of(to_u32(at), link.key) {
-                let mine = slice(&document.comments, comments);
-                write_origin(document, mine, link.key, origin, out);
+            // A block migrated at the reading, its object not touched since: as its file had
+            // it, its comments in its text.
+            if as_read && let Some((text, version)) = document.origins.of(to_u32(at), link.key) {
+                out.begin_table(TableKind::Kept, text, version);
                 self.origin_names.push(value.type_desc().stable_name);
                 continue;
             }

@@ -18,7 +18,7 @@ use crate::index::{DocumentIndex, DocumentResolver};
 /// read-only object (a duplicate of an identity) is left as read. Each object brought up to
 /// date and its new hint go to `refreshed` (emptied first). The count of links brought up to
 /// date.
-pub fn refresh_path_hints(
+pub(crate) fn refresh_path_hints(
     document: &mut Document,
     index: &DocumentIndex,
     refreshed: &mut Vec<(StableId, Box<str>)>,

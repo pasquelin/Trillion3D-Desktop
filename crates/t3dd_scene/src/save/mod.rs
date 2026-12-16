@@ -25,7 +25,6 @@ mod shards;
 pub use crate::document::SaveSnapshot;
 pub use error::{SaveError, codes};
 pub use files::{ReadSceneFile, SaveFile, check_unchanged, play_snapshot_path, read_scene_file};
-pub use hints::refresh_path_hints;
 pub use reload::{ReloadOptions, ReloadWork, Reloaded, ReloadedDocument, begin_reload};
 pub use run::{
     FileStamp, SaveAs, SaveBegin, SaveOptions, SaveRun, SaveStorage, SaveWork, Saved, SavedState,

@@ -25,15 +25,15 @@ use t3dd_ecs::{ComponentKey, FrozenTypes};
 use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
-    AS_READ, CommentEntry, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange,
-    flag, id_text, slice,
+    AS_READ, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag, id_text,
+    slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
+use crate::format::syntax::SourceTree;
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::{ROOT, ValueTree, to_u32};
-use crate::format::syntax::{SourceTree, TableKind};
 use crate::settings::SceneSaveSettings;
 
 /// The snapshot of a document for a save: its copy, filled page by page.
@@ -440,16 +440,14 @@ impl Renewed {
     }
 }
 
-/// A block as its file had it: its object, its type, its version, its text in the arena, and
-/// whether the text holds the comments of its fields (the bytes of the file) or not (a block of
-/// several tables written again from its values).
+/// A block as its file had it: its object, its type, its version, and its text in the arena,
+/// its comments in it.
 #[derive(Clone, Copy, Debug)]
 struct Origin {
     at: u32,
     key: ComponentKey,
     version: u32,
     text: (u32, u32),
-    whole: bool,
 }
 
 /// The text of each block a reading brought to the version of the code by its steps, as the
@@ -464,13 +462,9 @@ pub(crate) struct MigratedOrigins {
     texts: String,
 }
 
-/// A block as its file had it, given to `MigratedOrigins::keep`: its type, its version, and
-/// whether its text holds the comments of its fields.
-pub(crate) type OriginOf = (ComponentKey, u32, bool);
-
 impl MigratedOrigins {
     /// Keeps the text of the block `key` of the record `at`, read at `version`.
-    pub(crate) fn keep(&mut self, at: u32, (key, version, whole): OriginOf, text: &str) {
+    pub(crate) fn keep(&mut self, at: u32, (key, version): (ComponentKey, u32), text: &str) {
         let start = to_u32(self.texts.len());
         self.texts.push_str(text);
         let origin = Origin {
@@ -478,7 +472,6 @@ impl MigratedOrigins {
             key,
             version,
             text: (start, to_u32(self.texts.len())),
-            whole,
         };
         // The records come in their order: a reading, a copy page after page.
         let place = self.origins.partition_point(|kept| kept.at <= at);
@@ -490,16 +483,15 @@ impl MigratedOrigins {
         self.origins.is_empty()
     }
 
-    /// The block `key` of the record `at` as its file had it: its text, its version, and
-    /// whether the text holds the comments of its fields.
-    pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32, bool)> {
+    /// The block `key` of the record `at` as its file had it: its text and its version.
+    pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32)> {
         let first = self.origins.partition_point(|kept| kept.at < at);
         self.origins
             .get(first..)?
             .iter()
             .take_while(|kept| kept.at == at)
             .find(|kept| kept.key == key)
-            .map(|kept| (self.text(kept), kept.version, kept.whole))
+            .map(|kept| (self.text(kept), kept.version))
     }
 
     fn text(&self, origin: &Origin) -> &str {
@@ -518,11 +510,7 @@ impl MigratedOrigins {
             .iter()
             .take_while(|kept| kept.at == at)
         {
-            self.keep(
-                at,
-                (origin.key, origin.version, origin.whole),
-                from.text(origin),
-            );
+            self.keep(at, (origin.key, origin.version), from.text(origin));
         }
     }
 
@@ -533,52 +521,13 @@ impl MigratedOrigins {
         }
         let old = core::mem::take(self);
         for origin in old.origins.iter().filter(|origin| keep(origin.at)) {
-            self.keep(
-                origin.at,
-                (origin.key, origin.version, origin.whole),
-                old.text(origin),
-            );
+            self.keep(origin.at, (origin.key, origin.version), old.text(origin));
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.origins.clear();
         self.texts.clear();
-    }
-}
-
-/// Writes the block `key` of an object not touched since the reading as its file had it
-/// (`text`, at `version`), as a kept table, with its comments: before its header those of the
-/// header; when the text does not hold those of its fields (`whole` false, a block written
-/// again from its values), those too, before its header, and the comment of its header line
-/// after it — never lost.
-pub(crate) fn write_origin(
-    document: &Document,
-    comments: &[CommentEntry],
-    key: ComponentKey,
-    (text, version, whole): (&str, u32, bool),
-    out: &mut SourceTree,
-) {
-    out.begin_table(TableKind::Kept, text, version);
-    let first = to_u32(out.comments.len());
-    let mine = || comments.iter().filter(|comment| comment.key == key);
-    for comment in mine() {
-        let header = comment.field.is_none();
-        if (header && !comment.trailing) || (!header && !whole) {
-            out.store_comment(document.text(comment.text));
-        }
-    }
-    let leading = (first, to_u32(out.comments.len()));
-    let trailing = mine()
-        .find(|comment| !whole && comment.field.is_none() && comment.trailing)
-        .map_or(NONE, |comment| {
-            out.store_comment(document.text(comment.text))
-        });
-    if let Some(last) = out.tables.last_mut() {
-        last.leading = leading;
-        if trailing != NONE {
-            last.trailing = trailing;
-        }
     }
 }
 
@@ -671,4 +620,123 @@ fn copy_record(
     to.index.entry(record.id).or_insert(at);
     to.records.push(copy);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::Outcome;
+
+    use super::*;
+    use crate::document::read::{DocumentLimits, DocumentRead};
+    use crate::document::things;
+    use crate::format::syntax::{SyntaxReader, TreeWriter};
+    use crate::format::{ReadReport, RecordReader};
+    use crate::migrate::MigrationRegistry;
+
+    /// Two objects of one value each.
+    const TWO: &str = "format = \"t3dd.scene.v1\"\n\n[[object]]\n\
+        id = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\n[object.\"test.thing@1\"]\nlevel = 1\n\n\
+        [[object]]\nid = \"1f2c4a1b7e3d5f60-0000000000000002\"\n\n[object.\"test.thing@1\"]\n\
+        level = 2\n";
+
+    fn opened(text: &str) -> Outcome<Document> {
+        let types = things()?;
+        let migrations = MigrationRegistry::new();
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits::default(),
+        };
+        let mut document = Document::new();
+        document.read(
+            text,
+            &context,
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )?;
+        Ok(document)
+    }
+
+    /// The blocks as their file had them go with the objects removed or touched, at the end of a
+    /// save: none is kept for nothing, the arena built again without them.
+    #[test]
+    fn origins_go_with_the_objects_touched_or_removed() -> Outcome {
+        let mut document = opened(TWO)?;
+        let key = document.links.first().ok_or("a value")?.key;
+        for at in 0..2 {
+            document
+                .origins
+                .keep(at, (key, 0), "[object.\"test.thing@0\"]\n");
+        }
+        document.purge_origins();
+        assert!(document.origins.of(0, key).is_some());
+        assert!(document.origins.of(1, key).is_some());
+        let second = document.records.get_mut(1).ok_or("the second")?;
+        second.revision = AS_READ + 2;
+        document.purge_origins();
+        assert!(document.origins.of(0, key).is_some());
+        assert!(document.origins.of(1, key).is_none());
+        let first = document.records.get_mut(0).ok_or("the first")?;
+        first.flags &= !flag::LIVE;
+        document.purge_origins();
+        assert!(document.origins.is_empty());
+        assert!(document.origins.texts.is_empty());
+        Ok(())
+    }
+
+    /// A reload keeps the bound of the compaction of the document it replaces, as its revision.
+    #[test]
+    fn a_reload_keeps_the_bound_of_compaction() -> Outcome {
+        let mut document = opened(TWO)?;
+        document.compact_dead_factor = 7;
+        let revision = document.revision();
+        let after = document.replace_with(opened(TWO)?);
+        assert!(after > revision);
+        assert_eq!(document.compact_dead_factor, 7);
+        Ok(())
+    }
+
+    /// A new identity of the document goes to the key `id` of its header alone: a table of the
+    /// header with a key `id` of its own keeps it.
+    #[test]
+    fn the_identity_goes_to_the_keys_of_the_header_only() -> Outcome {
+        let text = "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000001\"\n\n\
+                    [settings]\nid = \"kept\"\n";
+        let mut head = SourceTree::new();
+        SyntaxReader::new().read(text, &mut head)?;
+        let mut copy = SourceTree::new();
+        copy_head_tree(&head, Some("0bb0bb0bb0bb0bb0-0000000000000002"), &mut copy);
+        let mut written = String::new();
+        TreeWriter::new().write_head(&copy, &mut written);
+        assert!(
+            written.contains("id = \"0bb0bb0bb0bb0bb0-0000000000000002\""),
+            "{written}"
+        );
+        assert!(written.contains("id = \"kept\""), "{written}");
+        assert!(!written.contains("0aa0aa0aa0aa0aa0"), "{written}");
+        Ok(())
+    }
+
+    /// An identity is renumbered wherever its text stands, never a run of hexadecimal digits
+    /// longer than an identity, nor one the renewal does not name.
+    #[test]
+    fn identities_in_text_are_renumbered_in_place() -> Outcome {
+        let old = StableId::parse("bbbb000000000000-0000000000000020")?;
+        let new = StableId::parse("cccc000000000000-0000000000000099")?;
+        let renewed: FastMap<StableId, StableId> = [(old, new)].into_iter().collect();
+        let mut text = String::from(
+            "target = \"bbbb000000000000-0000000000000020/aaaa000000000000-0000000000000010\"\n\
+             longer = \"fbbbb000000000000-0000000000000020\"\n\
+             other = \"aaaa000000000000-0000000000000010\"\n",
+        );
+        let length = text.len();
+        renumber_ids(&mut text, &renewed, &mut Vec::new());
+        assert_eq!(text.len(), length);
+        assert!(text.contains(
+            "target = \"cccc000000000000-0000000000000099/aaaa000000000000-0000000000000010\""
+        ));
+        assert!(text.contains("longer = \"fbbbb000000000000-0000000000000020\""));
+        assert!(text.contains("other = \"aaaa000000000000-0000000000000010\""));
+        Ok(())
+    }
 }
