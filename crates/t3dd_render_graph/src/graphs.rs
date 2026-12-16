@@ -586,22 +586,32 @@ struct FlightCounts {
     last_ns: u64,
 }
 
-/// The rank of `priority`: the first is posted first.
-const fn priority_rank(priority: JobPriority) -> u8 {
-    match priority {
-        JobPriority::Interactive => 0,
-        JobPriority::Normal => 1,
-        JobPriority::Background => 2,
+/// Whether a demand of `first` is posted before one of `second`: `Interactive`, then `Normal`,
+/// then `Background`.
+const fn before(first: JobPriority, second: JobPriority) -> bool {
+    matches!(
+        (first, second),
+        (
+            JobPriority::Interactive,
+            JobPriority::Normal | JobPriority::Background
+        ) | (JobPriority::Normal, JobPriority::Background)
+    )
+}
+
+/// The order of posting of two priorities.
+const fn priority_order(first: JobPriority, second: JobPriority) -> core::cmp::Ordering {
+    if before(first, second) {
+        core::cmp::Ordering::Less
+    } else if before(second, first) {
+        core::cmp::Ordering::Greater
+    } else {
+        core::cmp::Ordering::Equal
     }
 }
 
 /// The higher of two priorities: a person waits as soon as one of the causes says so.
 const fn higher(first: JobPriority, second: JobPriority) -> JobPriority {
-    if priority_rank(second) < priority_rank(first) {
-        second
-    } else {
-        first
-    }
+    if before(second, first) { second } else { first }
 }
 
 /// What the shape of an output asks at a point of service: its capacity, its cuts and scope,
@@ -1622,11 +1632,15 @@ impl RenderGraphs {
                 let due = waiting.retry_at_ns.is_none_or(|at| at <= now);
                 (output.in_flight.is_none() && due).then_some((
                     slot,
-                    priority_rank(waiting.priority),
+                    waiting.priority,
                     waiting.since_ns,
                 ))
             })
-            .min_by_key(|&(slot, rank, since)| (rank, since, slot))
+            .min_by(|first, second| {
+                priority_order(first.1, second.1)
+                    .then(first.2.cmp(&second.2))
+                    .then(first.0.cmp(&second.0))
+            })
             .map(|(slot, _, _)| slot)
     }
 
@@ -1774,7 +1788,10 @@ impl RenderGraphs {
             waiting.refused = Some(error.code);
         }
         if refusal == Refusal::Final {
+            // Its words are not posted again of themselves: only a contribution deposited, or
+            // other words, ask again.
             output.waiting = None;
+            self.note_tried(slot, demand.words, true);
         }
         Some((error.code, refusal))
     }
@@ -2153,6 +2170,8 @@ impl RenderGraphs {
         output.skipped_said = 0;
         output.failed = None;
         output.capacity = capacity;
+        // The wait of a capacity too large begins again from this form.
+        output.oversized_since = None;
         output.scope = scope;
         output.arena_generation = generation;
         output.rebound = generation;

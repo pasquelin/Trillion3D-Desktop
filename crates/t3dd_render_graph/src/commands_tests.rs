@@ -10,7 +10,8 @@ use super::set::{
     GraphResult, MemoryResult, OutputList, PassEntry, PassList, PolicyList, ResourceEntry,
     ResourceList as ResourceListResult, StatsResult, StatusResult, Switched, TimingResult, Trimmed,
 };
-use crate::compile_work::fake::serve_through;
+use crate::compile_work::CompileEnd;
+use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::graphs_tests::{contribution, graphs, open, with_glow};
 use crate::module::RenderGraphState;
 use crate::nodes_tests::{Log, play, reference};
@@ -22,8 +23,8 @@ struct Rig {
     world: ResourceList,
     output: String,
     // Dropped last: the device outlives the state that holds its objects.
-    _device: Arc<GpuDevice>,
-    _scheduler: t3dd_tasks::Scheduler,
+    device: Arc<GpuDevice>,
+    scheduler: t3dd_tasks::Scheduler,
 }
 
 impl Rig {
@@ -64,8 +65,8 @@ impl Rig {
             gate,
             world: ResourceList::new(vec![Box::new(state)]),
             output: id.to_text(),
-            _device: device,
-            _scheduler: scheduler,
+            device,
+            scheduler,
         }
     }
 
@@ -82,6 +83,30 @@ impl Rig {
             .answer(&mut self.world, t3dd_command::CallRequest::json(name, args))
             .unwrap_or_else(|error| panic!("{name} {args}: {error}"))
             .error_code()
+    }
+
+    /// Deposits the scene of the tests at `permille` on the output, then serves the state with
+    /// `poster`: the works it posted.
+    fn demand(&mut self, permille: u32, poster: &mut FakePoster) -> u32 {
+        let log: Log = Arc::default();
+        let set = contribution(&self.device, &log, permille);
+        let compiler = self.scheduler.graph_compiler();
+        let state = self.state();
+        let id = state
+            .graphs
+            .outputs()
+            .next()
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| panic!("the output"));
+        assert!(state.graphs.sink().deposit(id, set).is_ok());
+        state.graphs.serve(&compiler, 0, poster).posted
+    }
+
+    /// The state of the module in the world of the rig.
+    fn state(&mut self) -> &mut RenderGraphState {
+        self.world
+            .resource::<RenderGraphState>()
+            .unwrap_or_else(|| panic!("the state"))
     }
 
     /// `{"output":"<the output>"}` and `more`.
@@ -341,4 +366,95 @@ fn memory_trim_gives_back_only_what_no_form_needs() {
     let mut rig = Rig::new(false, 0);
     let trimmed: Trimmed = rig.call("render_graph.memory.trim", "{}");
     assert_eq!(trimmed.bytes, 0);
+}
+
+/// `render_graph.status` says the compilation in flight of an output: its state, its priority, its
+/// ticket as `module.background.list` shows it, and an age that grows. Fault seen failing: the
+/// status of the form in place alone, the work in flight unsaid.
+#[test]
+fn status_says_the_compilation_in_flight() {
+    let mut rig = Rig::new(false, 0);
+    let at_rest: StatusResult = rig.call("render_graph.status", "{}");
+    assert_eq!(at_rest.outputs[0].compilation.state, "idle");
+    let mut poster = FakePoster::default();
+    assert_eq!(rig.demand(500, &mut poster), 1);
+    let ticket = poster.posted[0].ticket;
+    let first: StatusResult = rig.call("render_graph.status", "{}");
+    let compilation = &first.outputs[0].compilation;
+    assert_eq!(compilation.state, "in_flight");
+    assert_eq!(compilation.priority, "interactive");
+    assert_eq!(
+        (compilation.ticket_case, compilation.ticket_sequence),
+        (ticket.case(), ticket.sequence())
+    );
+    assert!(!compilation.waiting && !compilation.cancel_asked);
+    let grown = t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_RUN_LIMIT,
+        t3dd_base::test_support::TEST_PAUSE,
+        &mut || {
+            let later: StatusResult = rig.call("render_graph.status", "{}");
+            later.outputs[0].compilation.age_ms > compilation.age_ms
+        },
+    );
+    assert!(grown, "its age grows");
+}
+
+/// `render_graph.stats.read` counts the compilations posted, cancelled, interrupted and refused,
+/// and the time of the last one. Fault seen failing: a count never raised.
+#[test]
+fn stats_read_counts_posted_cancelled_interrupted_and_refused() {
+    let mut rig = Rig::new(false, 0);
+    let compiler = rig.scheduler.graph_compiler();
+    let mut poster = FakePoster::default();
+    // Posted, then cancelled at rest by a newer demand.
+    assert_eq!(rig.demand(500, &mut poster), 1);
+    assert_eq!(rig.demand(600, &mut poster), 0);
+    let (ticket, work) = poster
+        .cancelled
+        .pop()
+        .unwrap_or_else(|| panic!("the work cancelled"));
+    let _ = rig
+        .state()
+        .graphs
+        .compile_ended(ticket, CompileEnd::Cancelled(work), &compiler, 0);
+    // Posted again, then interrupted.
+    let id = rig
+        .state()
+        .graphs
+        .outputs()
+        .next()
+        .map(|(id, _)| id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(
+        rig.state().graphs.serve(&compiler, 0, &mut poster).posted,
+        1
+    );
+    let ticket = poster.posted[0].ticket;
+    let _ = rig
+        .state()
+        .graphs
+        .compile_ended(ticket, CompileEnd::Interrupted, &compiler, 0);
+    // A demand refused, twice tried, counted once.
+    poster.posted.clear();
+    poster.refuse = Some(t3dd_tasks::codes::JOB_TABLE_FULL);
+    assert_eq!(rig.demand(700, &mut poster), 0);
+    let due = rig
+        .state()
+        .graphs
+        .next_due()
+        .unwrap_or_else(|| panic!("a delay"));
+    let _ = rig.state().graphs.serve(&compiler, due, &mut poster);
+    assert_eq!(poster.asked, 4);
+    let facts = rig
+        .state()
+        .graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert!(facts.last_compile_ns > 0, "the time of the first form");
+    let stats: StatsResult = rig.call("render_graph.stats.read", &rig.args(""));
+    let counts = &stats.counts;
+    assert_eq!(counts.compilations_posted, 3, "{counts:?}");
+    assert_eq!(counts.compilations_cancelled, 1);
+    assert_eq!(counts.compilations_interrupted, 1);
+    assert_eq!(counts.compilations_refused_to_post, 1);
 }

@@ -12,7 +12,8 @@ use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
-use crate::compile_work::fake::serve_through;
+use crate::compile_work::CompileEnd;
+use crate::compile_work::fake::{self, FakePoster, serve_through};
 use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
@@ -1291,56 +1292,6 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
     assert_ne!(scene(0), scene(1), "each case its scene");
 }
 
-/// A compilation at the point of service leaves the graph in place running: its images keep
-/// leaving with the old form, nothing lost, until the owner takes the new one. Fault seen failing:
-/// the objects of the form in place destroyed by the compilation, its next image lost.
-#[test]
-fn compilation_never_stalls_the_image() {
-    let (scheduler, device) = reference();
-    let log: Log = Arc::default();
-    let mut graphs = graphs(4);
-    let id = open(&mut graphs, &device, "window", [16, 16], &log);
-    let compiler = scheduler.graph_compiler();
-    let sink = graphs.sink();
-    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    let _ = serve_through(&mut graphs, &compiler, 0);
-    let graph = graphs
-        .take_ready_graph(id)
-        .unwrap_or_else(|| panic!("a graph"));
-    let old = graphs.image(id).unwrap_or_else(|| panic!("a form"));
-    let mut me = attach(&scheduler);
-    let slot = install(&scheduler, graph);
-    run_once(&mut me, slot);
-    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
-    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
-    // The new graph not taken: the stage still runs the old one.
-    for _ in 0..3 {
-        run_once(&mut me, slot);
-    }
-    assert_eq!(
-        old.counts
-            .images
-            .load(core::sync::atomic::Ordering::Relaxed),
-        4
-    );
-    // Its objects are held for it: none retires while its graph is in the stage.
-    let held = old.bound().case(0, 0).is_some_and(|case| {
-        case.bound.iter().all(|bound| match bound {
-            crate::record::Bound::Texture { texture, .. } => device
-                .resource(t3dd_gpu::DeviceObject::Texture(*texture))
-                .is_none_or(|entry| !entry.retiring),
-            crate::record::Bound::Buffer { .. } => true,
-        })
-    });
-    assert!(held, "the objects of the old form held");
-    assert_eq!(
-        old.counts
-            .images_lost
-            .load(core::sync::atomic::Ordering::Relaxed),
-        0
-    );
-}
-
 /// The guard band of the reprojection enlarges the extent rendered on each side of each axis:
 /// the capacity of the form holds it. Fault seen failing: the band ignored, the image rendered at
 /// the extent of the surface, nothing for the reprojection to rotate in.
@@ -2141,4 +2092,752 @@ fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_plac
         "B tried again and refused again, nothing grafted"
     );
     assert!(graphs.take_ready_graph(id).is_none(), "no new graph of A");
+}
+
+/// The footprints of the tests, held while `gate` is shut by the compilation that asks them, the
+/// thread that asks noted: a compilation that lasts as long as the test wants.
+struct HeldFootprints {
+    gate: Arc<core::sync::atomic::AtomicBool>,
+    entered: Arc<core::sync::atomic::AtomicBool>,
+    thread: Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>,
+}
+
+impl FootprintSource for HeldFootprints {
+    fn footprint(&self, shape: &ResourceShape) -> Footprint {
+        if !self.gate.load(core::sync::atomic::Ordering::Acquire) {
+            if let Ok(mut thread) = self.thread.lock() {
+                *thread = Some(std::thread::current().id());
+            }
+            self.entered
+                .store(true, core::sync::atomic::Ordering::Release);
+            t3dd_base::test_support::held_until(&self.gate);
+        }
+        Generous.footprint(shape)
+    }
+}
+
+/// The outputs of the tests, their footprints read by `footprints`.
+fn graphs_with(footprints: Arc<dyn FootprintSource + Send + Sync>) -> RenderGraphs {
+    RenderGraphs::new(
+        ModuleName("render_graph"),
+        settings(),
+        (
+            NonZeroUsize::MIN.saturating_add(3),
+            t3dd_alloc::declare_account("render_graph.tests")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        ),
+        footprints,
+        MonotonicClock::start(),
+    )
+}
+
+/// The traits of the last work posted to `poster`.
+fn last_traits(poster: &FakePoster) -> t3dd_module::JobTraits {
+    poster
+        .posted
+        .last()
+        .map(|posted| posted.traits)
+        .unwrap_or_else(|| panic!("a work posted"))
+}
+
+/// Plays the work of `ticket` taken from `poster` and hands its end: what that did.
+fn end_of(
+    graphs: &mut RenderGraphs,
+    poster: &mut FakePoster,
+    ticket: t3dd_module::BackgroundTicket,
+    compiler: &t3dd_tasks::GraphCompiler,
+    now: u64,
+) -> crate::graphs::ServeReport {
+    let mut work = poster
+        .take(ticket)
+        .unwrap_or_else(|| panic!("the work of {ticket:?}"));
+    fake::run(&mut work, false);
+    graphs.compile_ended(ticket, CompileEnd::Finished(work), compiler, now)
+}
+
+/// Plays the last work posted to `poster` and hands its end: what that did.
+fn end_last(
+    graphs: &mut RenderGraphs,
+    poster: &mut FakePoster,
+    compiler: &t3dd_tasks::GraphCompiler,
+    now: u64,
+) -> crate::graphs::ServeReport {
+    let ticket = last_ticket(poster);
+    end_of(graphs, poster, ticket, compiler, now)
+}
+
+/// The ticket of the last work posted to `poster`.
+fn last_ticket(poster: &FakePoster) -> t3dd_module::BackgroundTicket {
+    poster
+        .posted
+        .last()
+        .map(|posted| posted.ticket)
+        .unwrap_or_else(|| panic!("a work posted"))
+}
+
+/// A compilation that lasts leaves the image running with the form in place: the point of
+/// service posts it and makes no form; it runs on another thread, held in its middle; images
+/// leave meanwhile with the old form, its objects held; once it ends, the new graph is ready.
+/// Fault seen failing: the compilation made in `serve` (a form compiled, nothing posted, on the
+/// thread of the point of service).
+#[test]
+fn compilation_never_stalls_the_image() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let gate = Arc::new(core::sync::atomic::AtomicBool::new(true));
+    let footprints = HeldFootprints {
+        gate: Arc::clone(&gate),
+        entered: Arc::default(),
+        thread: Arc::default(),
+    };
+    let (entered, thread) = (
+        Arc::clone(&footprints.entered),
+        Arc::clone(&footprints.thread),
+    );
+    let mut graphs = graphs_with(Arc::new(footprints));
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let old = graphs.image(id).unwrap_or_else(|| panic!("a form"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    gate.store(false, core::sync::atomic::Ordering::Release);
+    let opened = t3dd_base::test_support::Lift::releasing(&gate);
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    let mut poster = FakePoster::default();
+    let report = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!((report.compiled, report.posted), (0, 1), "posted, not made");
+    let ticket = last_ticket(&poster);
+    let mut work = poster.take(ticket).unwrap_or_else(|| panic!("the work"));
+    let compiling = std::thread::spawn(move || {
+        fake::run(&mut work, false);
+        work
+    });
+    assert!(t3dd_base::test_support::until_within(
+        t3dd_base::test_support::TEST_RUN_LIMIT,
+        t3dd_base::test_support::TEST_PAUSE,
+        &mut || entered.load(core::sync::atomic::Ordering::Acquire),
+    ));
+    // The compilation held: the images leave with the old form, and the point of service posts
+    // nothing more.
+    for _ in 0..3 {
+        run_once(&mut me, slot);
+    }
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 0);
+    assert!(
+        graphs.take_ready_graph(id).is_none(),
+        "no form before its end"
+    );
+    let read = |counter: &core::sync::atomic::AtomicU64| {
+        counter.load(core::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(read(&old.counts.images), 4);
+    assert_eq!(read(&old.counts.images_lost), 0);
+    let held = old.bound().case(0, 0).is_some_and(|case| {
+        case.bound.iter().all(|bound| match bound {
+            crate::record::Bound::Texture { texture, .. } => device
+                .resource(t3dd_gpu::DeviceObject::Texture(*texture))
+                .is_none_or(|entry| !entry.retiring),
+            crate::record::Bound::Buffer { .. } => true,
+        })
+    });
+    assert!(held, "the objects of the old form held");
+    drop(opened);
+    let work = compiling
+        .join()
+        .unwrap_or_else(|_| panic!("the compilation ended"));
+    let report = graphs.compile_ended(ticket, CompileEnd::Finished(work), &compiler, 0);
+    assert_eq!(report.compiled, 1);
+    assert!(graphs.take_ready_graph(id).is_some(), "the new graph ready");
+    let compiled_on = thread.lock().ok().and_then(|thread| *thread);
+    assert!(compiled_on.is_some());
+    assert_ne!(
+        compiled_on,
+        Some(std::thread::current().id()),
+        "compiled off the thread of the point of service"
+    );
+}
+
+/// Three demands during a flight post nothing more: one work in flight, the last demand waiting
+/// for its end. Fault seen failing: a post per demand, three works in flight for one output.
+#[test]
+fn at_most_one_compilation_in_flight_per_output() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    poster.start(last_ticket(&poster));
+    for permille in [500, 600, 700] {
+        assert!(
+            sink.deposit(id, contribution(&device, &log, permille))
+                .is_ok()
+        );
+        assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 0);
+    }
+    assert_eq!(poster.asked, 1, "one post");
+    assert_eq!(poster.cancels.len(), 1, "its cancel at rest asked once");
+    let facts = graphs
+        .compilation(id, 0)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.state, crate::graphs::CompilationState::InFlight);
+    assert!(facts.waiting.is_some(), "the last demand waits");
+    // Its end: the demand waiting is posted at the point of service that follows.
+    let _ = end_of(
+        &mut graphs,
+        &mut poster,
+        facts.ticket.unwrap_or_else(|| panic!("a ticket")),
+        &compiler,
+        0,
+    );
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+}
+
+/// A new demand cancels by its ticket a compilation that has not begun: its form never comes into
+/// place, and the new demand is posted. Fault seen failing: the cancel of another ticket; the work
+/// before runs and its form comes into place.
+#[test]
+fn a_new_demand_cancels_an_idle_compilation_by_its_ticket() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let first = last_ticket(&poster);
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!(poster.cancels, [first], "cancelled by its own ticket");
+    assert!(
+        poster.posted.is_empty(),
+        "the work before taken by its cancel"
+    );
+    let (ticket, work) = poster
+        .cancelled
+        .pop()
+        .unwrap_or_else(|| panic!("the work cancelled"));
+    let report = graphs.compile_ended(ticket, CompileEnd::Cancelled(work), &compiler, 0);
+    assert_eq!(report.compiled, 0);
+    assert!(
+        graphs.image(id).is_none(),
+        "the form cancelled never in place"
+    );
+    // The point of service the end calls posts the last demand.
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let report = end_last(&mut graphs, &mut poster, &compiler, 0);
+    assert_eq!(report.compiled, 1);
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(
+        (facts.compilations_posted, facts.compilations_cancelled),
+        (2, 1)
+    );
+}
+
+/// A compilation cancelled by the module is dropped: what it found never comes into place, the
+/// form in place stays, and its copy of the source of the footprints is let go with it. Fault seen
+/// failing: `Cancelled` taken as `Finished`; the form of the work cancelled comes into place.
+#[test]
+fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let footprints: Arc<dyn FootprintSource + Send + Sync> = Arc::new(Generous);
+    let mut graphs = graphs_with(Arc::clone(&footprints));
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let before = graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let mut poster = FakePoster::default();
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    assert!(sink.deposit(id, contribution(&device, &log, 700)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let (ticket, mut work) = poster
+        .cancelled
+        .pop()
+        .unwrap_or_else(|| panic!("the work cancelled"));
+    // Even a result found in a work cancelled is never used.
+    fake::run(&mut work, false);
+    assert_eq!(
+        Arc::strong_count(&footprints),
+        3,
+        "the test, the module, the work"
+    );
+    let report = graphs.compile_ended(ticket, CompileEnd::Cancelled(work), &compiler, 0);
+    assert_eq!(report.compiled, 0);
+    assert_eq!(graphs.image(id).map(|image| Arc::as_ptr(&image)), before);
+    assert!(graphs.take_ready_graph(id).is_none());
+    drop(poster);
+    assert_eq!(Arc::strong_count(&footprints), 2, "the works let go");
+}
+
+/// A compilation cancelled by `module.background.cancel` keeps the form in place and is not
+/// posted again of itself; a new demand posts it. Fault seen failing: the work cancelled by the
+/// command posted again at once.
+#[test]
+fn a_cancel_by_command_keeps_the_form_until_a_new_demand() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let before = graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let mut poster = FakePoster::default();
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let ticket = last_ticket(&poster);
+    let work = poster.take(ticket).unwrap_or_else(|| panic!("the work"));
+    let _ = graphs.compile_ended(ticket, CompileEnd::Cancelled(work), &compiler, 0);
+    for at in 1..=5 {
+        assert_eq!(graphs.serve(&compiler, at, &mut poster).posted, 0);
+    }
+    assert_eq!(poster.asked, 1, "never posted again of itself");
+    assert_eq!(graphs.image(id).map(|image| Arc::as_ptr(&image)), before);
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(
+        graphs.serve(&compiler, 6, &mut poster).posted,
+        1,
+        "a new demand"
+    );
+}
+
+/// An interrupted compilation keeps the form in place; its words are not posted again of
+/// themselves, but a contribution deposited — even of equal declarations — posts them, and any
+/// demand of other words posts at once; a demand that came during the flight is posted at its
+/// end. Faults seen failing: the words posted again at `Interrupted`; every demand blocked after
+/// it.
+#[test]
+fn an_interrupted_compilation_keeps_the_form_and_waits_for_a_new_demand() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let before = graphs.image(id).map(|image| Arc::as_ptr(&image));
+    let mut poster = FakePoster::default();
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let ticket = last_ticket(&poster);
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 0);
+    for at in 1..=10 {
+        assert_eq!(graphs.serve(&compiler, at, &mut poster).posted, 0);
+    }
+    assert_eq!(graphs.image(id).map(|image| Arc::as_ptr(&image)), before);
+    // The same declarations deposited again: posted.
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(graphs.serve(&compiler, 11, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 11);
+    // An extent past the capacity: other words, posted at once.
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([64, 64]);
+    assert_eq!(graphs.serve(&compiler, 12, &mut poster).posted, 1);
+    // A demand during the flight, of other words: posted at the end interrupted.
+    let ticket = last_ticket(&poster);
+    poster.start(ticket);
+    extent.write([128, 128]);
+    assert_eq!(graphs.serve(&compiler, 13, &mut poster).posted, 0);
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 13);
+    assert_eq!(graphs.serve(&compiler, 13, &mut poster).posted, 1);
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.compilations_interrupted, 3);
+}
+
+/// A new demand at each point of service, each compilation lasting three of them: the work
+/// begun goes to its end and its form comes into place, the last demand posted after it. Fault
+/// seen failing: the cancel of a work begun; no form comes in thirty points of service.
+#[test]
+fn steady_demands_never_starve_the_form() {
+    const SERVICES: u32 = 30;
+    const LASTS: u32 = 3;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    let mut posted_at = 0;
+    let mut forms = 0;
+    for service in 0..SERVICES {
+        let now = u64::from(service);
+        assert!(
+            sink.deposit(id, contribution(&device, &log, 100 + service * 10))
+                .is_ok()
+        );
+        if graphs.serve(&compiler, now, &mut poster).posted > 0 {
+            posted_at = service;
+            // Its step begins at once.
+            poster.start(last_ticket(&poster));
+        }
+        if let Some(flight) = poster.posted.last().map(|posted| posted.ticket)
+            && service == posted_at + LASTS
+        {
+            forms += end_of(&mut graphs, &mut poster, flight, &compiler, now).compiled;
+            if graphs.serve(&compiler, now, &mut poster).posted > 0 {
+                posted_at = service;
+                poster.start(last_ticket(&poster));
+            }
+        }
+    }
+    assert!(forms >= 7, "{forms} forms in {SERVICES} points of service");
+}
+
+/// The priority follows what a person sees: a new output, an extent past the capacity, a
+/// contribution changed, a setting of shape give `Interactive`; the capacity given back after its
+/// wait gives `Normal`; both causes in one demand give `Interactive`. Fault seen failing: every
+/// demand `Normal`.
+#[test]
+fn compile_priority_follows_what_the_person_sees() {
+    use t3dd_module::JobPriority::{Interactive, Normal};
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [200, 200], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    let mut posted = |graphs: &mut RenderGraphs, now: u64| {
+        assert_eq!(graphs.serve(&compiler, now, &mut poster).posted, 1);
+        let priority = last_traits(&poster).priority;
+        let _ = end_last(graphs, &mut poster, &compiler, now);
+        priority
+    };
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(posted(&mut graphs, 0), Interactive, "a new output");
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([400, 400]);
+    assert_eq!(posted(&mut graphs, 0), Interactive, "past the capacity");
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(
+        posted(&mut graphs, 0),
+        Interactive,
+        "a contribution changed"
+    );
+    graphs.apply_settings(GraphSettings {
+        order: OrderMode::Declared,
+        ..settings()
+    });
+    assert_eq!(posted(&mut graphs, 0), Interactive, "a setting of shape");
+    extent.write([64, 64]);
+    let mut idle = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 10, &mut idle).posted, 0, "its wait");
+    assert_eq!(
+        posted(&mut graphs, 2_000),
+        Normal,
+        "the capacity given back"
+    );
+    extent.write([16, 16]);
+    assert_eq!(
+        graphs.serve(&compiler, 3_000, &mut idle).posted,
+        0,
+        "its wait"
+    );
+    assert!(sink.deposit(id, contribution(&device, &log, 700)).is_ok());
+    assert_eq!(posted(&mut graphs, 5_000), Interactive, "two causes");
+}
+
+/// Every case of the module taken while one of its works is in flight: no delay is armed and no
+/// post is tried before an end; the demand is posted at the point of service that follows the
+/// end. Fault seen failing: a delay armed while a work is in flight, a post tried at each point of
+/// service.
+#[test]
+fn a_busy_module_posts_again_at_its_next_service() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let first = open(&mut graphs, &device, "first", [16, 16], &log);
+    let second = open(&mut graphs, &device, "second", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    assert!(
+        sink.deposit(first, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let flight = last_ticket(&poster);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    assert!(
+        sink.deposit(second, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 0);
+    assert_eq!(poster.asked, 2);
+    assert_eq!(
+        graphs.next_due(),
+        None,
+        "no delay while a work is in flight"
+    );
+    for at in 2..=5 {
+        let _ = graphs.serve(&compiler, at, &mut poster);
+    }
+    assert_eq!(poster.asked, 2, "no post tried before an end");
+    poster.refuse = None;
+    let _ = end_of(&mut graphs, &mut poster, flight, &compiler, 6);
+    assert_eq!(graphs.serve(&compiler, 6, &mut poster).posted, 1);
+    let facts = graphs
+        .output_facts(second)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.compilations_refused_to_post, 1);
+}
+
+/// Every case of the module taken by the works of a life that ended, none of its own in flight:
+/// the demand waits `render_graph.compile.retry_after_ms`, then is posted again, one post per
+/// delay. Fault seen failing: no delay armed; the demand never posted again.
+#[test]
+fn cases_held_by_an_ended_life_are_waited_by_the_retry_delay() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_module::codes::BACKGROUND_BUSY),
+        ..FakePoster::default()
+    };
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 100, &mut poster);
+    let delay = settings().retry_after_ns;
+    assert_eq!(graphs.next_due(), Some(100 + delay));
+    let _ = graphs.serve(&compiler, 100 + delay / 2, &mut poster);
+    assert_eq!(poster.asked, 1, "one post per delay");
+    poster.refuse = None;
+    assert_eq!(graphs.serve(&compiler, 100 + delay, &mut poster).posted, 1);
+}
+
+/// The reserve of the jobs full: the demand is posted again past the delay, without a
+/// contribution. Fault seen failing: no delay armed; the demand never posted again.
+#[test]
+fn a_full_job_table_posts_again_after_the_retry_delay() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::JOB_TABLE_FULL),
+        ..FakePoster::default()
+    };
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let due = graphs.next_due().unwrap_or_else(|| panic!("a delay armed"));
+    let facts = graphs
+        .compilation(id, 0)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.state, crate::graphs::CompilationState::Waiting);
+    assert_eq!(facts.refused, Some(t3dd_tasks::codes::JOB_TABLE_FULL));
+    poster.refuse = None;
+    assert_eq!(graphs.serve(&compiler, due, &mut poster).posted, 1);
+}
+
+/// A scheduler that stops refuses the post: the demand is dropped, never asked again, the form
+/// kept. Fault seen failing: a delay armed for `task.stopping`.
+#[test]
+fn a_stopping_scheduler_is_never_asked_again() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::STOPPING),
+        ..FakePoster::default()
+    };
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!(graphs.next_due(), None);
+    for at in 1..=5 {
+        let _ = graphs.serve(&compiler, at * 1_000, &mut poster);
+    }
+    assert_eq!(poster.asked, 1, "never asked again");
+}
+
+/// Past the cap of the works of the module, the outputs that wait are posted by priority, then by
+/// the age of their wait, never by their place. Fault seen failing: the posts in the order of the
+/// places.
+#[test]
+fn outputs_past_the_cap_take_their_turn_by_priority_then_age() {
+    const CAP: usize = 16;
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(32);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    // An output whose capacity is given back: a demand `Normal`, the oldest.
+    let shrinking = open(&mut graphs, &device, "shrinking", [200, 200], &log);
+    assert!(
+        sink.deposit(shrinking, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let mut poster = FakePoster {
+        cap: Some(CAP),
+        ..FakePoster::default()
+    };
+    for at in 0..CAP {
+        let id = open(&mut graphs, &device, &format!("full{at}"), [16, 16], &log);
+        assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    }
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 16);
+    graphs
+        .extent_handle(shrinking)
+        .unwrap_or_else(|error| panic!("the extent: {error}"))
+        .write([64, 64]);
+    let _ = graphs.serve(&compiler, 10, &mut poster);
+    let _ = graphs.serve(&compiler, 2_000, &mut poster);
+    // Three new outputs, opened in one order, asking in the other.
+    let late: Vec<_> = ["x", "y", "z"]
+        .iter()
+        .map(|name| open(&mut graphs, &device, name, [16, 16], &log))
+        .collect();
+    for (at, id) in (3_000_u64..).zip(late.iter().rev()) {
+        assert!(
+            sink.deposit(*id, contribution(&device, &log, 1_000))
+                .is_ok()
+        );
+        let _ = graphs.serve(&compiler, at, &mut poster);
+    }
+    let mut order = Vec::new();
+    for at in 4_000..4_004_u64 {
+        let ended = poster.posted[0].ticket;
+        let _ = end_of(&mut graphs, &mut poster, ended, &compiler, at);
+        assert_eq!(graphs.serve(&compiler, at, &mut poster).posted, 1);
+        let next = late
+            .iter()
+            .chain(core::iter::once(&shrinking))
+            .copied()
+            .find(|id| {
+                !order.contains(id)
+                    && graphs.compilation(*id, at).is_some_and(|facts| {
+                        facts.state == crate::graphs::CompilationState::InFlight
+                    })
+            });
+        order.push(next.unwrap_or_else(|| panic!("one posted at the end {at}")));
+    }
+    assert_eq!(order, [late[2], late[1], late[0], shrinking]);
+}
+
+/// A new arena alone binds the form in place again on its heaps, nothing compiled: one post, for
+/// the output whose shape changed. Fault seen failing: a work posted for a new generation of the
+/// arena alone.
+#[test]
+fn a_new_arena_alone_binds_again_without_compiling() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let small = open(&mut graphs, &device, "small", [16, 16], &log);
+    let large = open(&mut graphs, &device, "large", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(small, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let mut poster = FakePoster::default();
+    assert!(
+        sink.deposit(large, contribution(&device, &log, 4_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let report = end_last(&mut graphs, &mut poster, &compiler, 0);
+    assert_eq!(report.arenas, 1, "the arena grows for the large output");
+    let report = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!(
+        (report.posted, report.rebound),
+        (0, 1),
+        "bound again, not compiled"
+    );
+    assert_eq!(poster.asked, 1);
+    assert!(
+        graphs.take_ready_graph(small).is_some(),
+        "a new graph on the new heaps"
+    );
+}
+
+/// A contribution deposited during the flight with the same declarations: the form that arrives
+/// takes its code, never the code of before the post. Fault seen failing: the form that arrives
+/// with the code of before the post.
+#[test]
+fn a_code_deposited_during_the_flight_enters_with_the_form() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    let mut poster = FakePoster::default();
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "old"))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    poster.start(last_ticket(&poster));
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "new"))
+            .is_ok()
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 1, &mut poster).posted,
+        0,
+        "the same declarations"
+    );
+    assert_eq!(end_last(&mut graphs, &mut poster, &compiler, 1).compiled, 1);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(said(&log), ["new"]);
 }

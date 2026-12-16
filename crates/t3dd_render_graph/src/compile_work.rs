@@ -208,9 +208,12 @@ pub(crate) mod fake {
         pub(crate) refuse: Option<ErrorCode>,
         /// The posts asked, refused or not.
         pub(crate) asked: u32,
+        /// The works it holds at most: past them, a post is refused `module.background_busy`.
+        pub(crate) cap: Option<usize>,
         /// The cancels at rest asked, with their tickets.
         pub(crate) cancels: Vec<BackgroundTicket>,
-        next: u32,
+        /// The number of post of the last ticket it gave.
+        pub(crate) next: u32,
     }
 
     impl CompilePoster for FakePoster {
@@ -220,7 +223,13 @@ pub(crate) mod fake {
             traits: JobTraits,
         ) -> Result<BackgroundTicket, EngineError> {
             self.asked += 1;
-            if let Some(code) = self.refuse {
+            let full = self.cap.is_some_and(|cap| self.posted.len() >= cap);
+            let refused = if full {
+                Some(t3dd_module::codes::BACKGROUND_BUSY)
+            } else {
+                self.refuse
+            };
+            if let Some(code) = refused {
                 return Err(EngineError::new(
                     code,
                     t3dd_base::message!("the fake poster refused the post"),
