@@ -140,4 +140,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [107.md](107.md) | 17 | Amendement 107, « Le retrait de l'état d'un module, le pas d'un rang dans un chemin et les atomiques du crate des modules, écrits une fois » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |
 | [108.md](108.md) | 15 | Amendement 108, « Une seule mesure des allocations des essais, et la poignée d'un essai, écrites une fois au socle » — à valider par le mainteneur (questionnaire). … |
 | [109.md](109.md) | 16 | Amendement 109, « Le dossier d'un essai, la racine du dépôt et git isolé, hors du moteur : ceux de `bench-runner`, pour les bancs, `xtask` et `tools/conformity` » — à valider par le mainteneur (questionnaire). … |
-| [110.md](110.md) | 18 | Amendement 110, « Le programme lit et suit les réglages d'un module qu'il déclare » — brouillon, à valider par le mainteneur … |
+| [110.md](110.md) | 18 | Amendement 110, « Le programme lit et suit les réglages d'un module qu'il déclare » — validé par l'agent qui conduit le 2026-12-16 (DEC-233), après la relecture complète, sa conformité et `tools/check.sh` … |
