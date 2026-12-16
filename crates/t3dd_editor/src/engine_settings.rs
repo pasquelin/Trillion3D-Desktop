@@ -825,11 +825,11 @@ impl EngineSettings {
                 if std::time::Instant::now() >= until {
                     break;
                 }
-                // The main track the window holds, if it holds one, played before the answers
-                // are read: what the window asked crosses it to the host.
-                turn();
+                // What the window asks is asked first, then the main track the window holds, if
+                // it holds one, played: the call crosses it to the host before the wait for its
+                // answer.
                 self.serve(link);
-
+                turn();
                 if self.stop_budget().is_some() || !link.wait_wake(until) {
                     break;
                 }
@@ -4318,6 +4318,74 @@ mod tests {
             Some(wanted),
             "a link dropped waits as long"
         );
+        link.stop();
+    }
+
+    /// The end of a host whose main track the window holds is waited for as long as it holds, its
+    /// budget read through that track, played while the window waits: the budget is asked, then the
+    /// track played so that the call crosses it, then its answer waited for. Fault caught: the
+    /// track played before the ask, the call left on it, the whole wait spent for nothing (a launch
+    /// on another project waits the bound of the start of the editor).
+    #[test]
+    fn the_end_of_a_host_whose_track_the_window_holds_is_read_through_that_track() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let given = host_words(&[
+            (
+                EngineHostSettings::STOP_MARGIN_MS_NAME,
+                String::from("5123"),
+            ),
+            (
+                StopSettings::USER_FILES_BUDGET_MS_NAME,
+                String::from("7321"),
+            ),
+        ]);
+        let wake = crate::engine_host::HostWake::new();
+        let started = crate::engine_host::HostStart::begin(
+            crate::engine_host::arguments(&folder.project(), &given, &folder.facts()),
+            (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
+            &FOLLOWED,
+            (
+                std::sync::Arc::clone(&wake),
+                crate::engine_host::EDITOR_PROGRAM,
+            ),
+        )
+        .join(TEST_WAIT_LIMIT);
+        let (mut link, mut served) = match started {
+            Ok(joined) => joined,
+            Err(absent) => panic!("the host starts: {}", absent.why),
+        };
+        let Some(opener) = served.track.take() else {
+            panic!("the editor holds the main track of its host");
+        };
+        let limits = match crate::session::track_limits_of_any_rate() {
+            Ok(limits) => limits,
+            Err(why) => panic!("the limits of the track: {why}"),
+        };
+        let mut held = match opener.open(&limits, &wake) {
+            Ok((_, held)) => held,
+            Err(why) => panic!("the window takes the track: {why}"),
+        };
+        let budget =
+            crate::session::step_budget(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT);
+        let mut settings = EngineSettings::of_host(served.follows);
+        let mut tick = 0_u64;
+        let began = std::time::Instant::now();
+        let bound = settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT, &mut || {
+            held.play_alone(limits, budget, tick);
+            tick += 1;
+        });
+        assert_eq!(
+            bound,
+            std::time::Duration::from_millis(5_123 + 7_321),
+            "the budget the host resolves, read through the track the window holds"
+        );
+        assert!(
+            began.elapsed() < TEST_WAIT_LIMIT,
+            "read before the wait ran out: {:?}",
+            began.elapsed()
+        );
+        drop(held);
         link.stop();
     }
 
