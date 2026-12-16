@@ -135,14 +135,6 @@ pub fn holder(_world: &mut World) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// A system of the core of the engine: no flag of presence.
-pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
-    StepSystem {
-        decl,
-        presence: None,
-    }
-}
-
 /// A world of the types of the tests that declares the resources of the step.
 pub fn trial_world() -> World {
     trial_world_under(&test_rules())

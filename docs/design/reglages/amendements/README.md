@@ -79,3 +79,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [066.md](066.md) | 23 | Amendement 66, « Les messages répétés des réglages écrits une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [067.md](067.md) | 13 | Amendement 67, « Les libérations comptées par une mesure des essais, écrites une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [068.md](068.md) | 9 | Amendement 68, « Les commandes `setting.*` nommées par leur déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [069.md](069.md) | 13 | Amendement 69, « Un réglage lu par une règle, comme nombre entier ou réel : la vue des faits le donne » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |

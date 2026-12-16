@@ -210,6 +210,17 @@ pub struct StepSystem {
     pub presence: Option<ModulePresence>,
 }
 
+impl StepSystem {
+    /// A system of the core of the engine: no flag of presence (docs/design/frame.md amendment
+    /// 64).
+    pub const fn core(decl: &'static SystemDecl) -> Self {
+        Self {
+            decl,
+            presence: None,
+        }
+    }
+}
+
 /// The template of the step, with the variant it is compiled in, the families its systems
 /// may be members of, when it plays the commands of its tracks, the registry of the
 /// commands and the reader of the settings of the boundary, the cases of its publication, and the
@@ -311,10 +322,7 @@ impl StepTemplate {
         // those of the modules.
         let systems: Vec<StepSystem> = foundation_systems()
             .iter()
-            .map(|&decl| StepSystem {
-                decl,
-                presence: None,
-            })
+            .map(|&decl| StepSystem::core(decl))
             .chain(systems.iter().cloned())
             .collect();
         let systems = systems.as_slice();
@@ -1480,10 +1488,7 @@ mod tests {
             &BETWEEN,
             &ONCE_B,
         ]
-        .map(|decl| StepSystem {
-            decl,
-            presence: None,
-        });
+        .map(StepSystem::core);
         let probe = world(0)?;
         let target = StepTarget {
             authority: AuthorityCheck::Remote,

@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use super::trial::node_names;
 use super::trial::{
     BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, TestSettings, add_track,
-    add_track_of, assemble, core, order, ran, trial_world,
+    add_track_of, assemble, order, ran, trial_world,
 };
 use crate::l2_common::settings::{TrialSettings, TrialTrack, world_value};
 use crate::l2_common::{Rig, STEP_120, wait_for, within};
@@ -38,7 +38,7 @@ fn smudge(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
 fn a_refused_system_says_why_at_assembly() {
     within(|| {
         let world = trial_world();
-        let Err(error) = try_assemble(&world, &[core(&SMUDGE)]) else {
+        let Err(error) = try_assemble(&world, &[StepSystem::core(&SMUDGE)]) else {
             panic!("a system cosmetic that writes a type that is not is refused");
         };
         // The author of the game reads the system and the type in cause, not a code alone.
@@ -59,14 +59,22 @@ fn try_assemble(world: &World, systems: &[StepSystem]) -> Result<StepGraph, Fram
 #[test]
 fn step_order_is_fixed() {
     within(|| {
-        let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
+        let systems = [
+            StepSystem::core(&FIRST),
+            StepSystem::core(&SECOND),
+            StepSystem::core(&THIRD),
+        ];
         let a = trial_world();
         let b = trial_world();
         let first = node_names(&assemble(&a, &systems, StepVariant::default()));
         // The same systems give the same graph in another world, and in another order of the
         // list: here their constraint and their phases order them (two systems without a
         // constraint keep the order of the list, `order_ties_follow_the_declaration_order`).
-        let reversed = [core(&THIRD), core(&SECOND), core(&FIRST)];
+        let reversed = [
+            StepSystem::core(&THIRD),
+            StepSystem::core(&SECOND),
+            StepSystem::core(&FIRST),
+        ];
         assert_eq!(
             first,
             node_names(&assemble(&b, &reversed, StepVariant::default()))
@@ -96,10 +104,10 @@ fn step_order_is_fixed() {
 fn send_phase_has_no_node_without_net() {
     within(|| {
         let world = trial_world();
-        let without = assemble(&world, &[core(&SECOND)], StepVariant::default());
+        let without = assemble(&world, &[StepSystem::core(&SECOND)], StepVariant::default());
         let with = assemble(
             &world,
-            &[core(&SECOND), core(&SENDER)],
+            &[StepSystem::core(&SECOND), StepSystem::core(&SENDER)],
             StepVariant::default(),
         );
         // Without a system that sends, the phase has no node: one node less, and nothing
@@ -114,7 +122,7 @@ fn send_phase_has_no_node_without_net() {
             .position(|name| *name == "ecs.apply.react.entities");
         assert_eq!(react_end, Some(without_names.len() - 2));
         // A phase the template does not have is refused, with its code.
-        let refused = try_assemble(&world, &[core(&STRAY)]);
+        let refused = try_assemble(&world, &[StepSystem::core(&STRAY)]);
         assert!(matches!(refused, Err(error) if error.code == codes::UNKNOWN_PHASE));
     });
 }
@@ -123,7 +131,11 @@ fn send_phase_has_no_node_without_net() {
 fn empty_variant_adds_no_node() {
     within(|| {
         let world = trial_world();
-        let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
+        let systems = [
+            StepSystem::core(&FIRST),
+            StepSystem::core(&SECOND),
+            StepSystem::core(&THIRD),
+        ];
         // The graph of the default variant is the graph of the template, node for node: two
         // nodes of its own, the systems the world brings itself (the propagation of the
         // placement, in every world), the systems, the two points of application; no node for
@@ -155,7 +167,7 @@ fn empty_variant_adds_no_node() {
 fn paused_run_never_opens_step() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let (track, world) = add_track(&mut rig, "l3.paused", &[core(&SECOND)], true);
+        let (track, world) = add_track(&mut rig, "l3.paused", &[StepSystem::core(&SECOND)], true);
         let mut settings = TrialSettings::new();
         let copies = settings.track_born(track, "paused");
         let lot = rig.home_lot(track);
@@ -191,7 +203,7 @@ fn paused_run_never_opens_step() {
 fn failed_step_closed_before_world_returns() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let (track, world) = add_track(&mut rig, "l3.failed", &[core(&BREAKER)], false);
+        let (track, world) = add_track(&mut rig, "l3.failed", &[StepSystem::core(&BREAKER)], false);
         BREAK.locked().push(world);
         let start = rig.conductor.time();
         rig.settle(start);
@@ -219,10 +231,14 @@ fn disabled_module_has_no_node() {
         // A module not chosen gives no system: its nodes are not in the graph.
         let with = node_names(&assemble(
             &world,
-            &[core(&SECOND), core(&THIRD)],
+            &[StepSystem::core(&SECOND), StepSystem::core(&THIRD)],
             StepVariant::default(),
         ));
-        let without = node_names(&assemble(&world, &[core(&SECOND)], StepVariant::default()));
+        let without = node_names(&assemble(
+            &world,
+            &[StepSystem::core(&SECOND)],
+            StepVariant::default(),
+        ));
         assert!(with.contains(&"trial.third"));
         assert!(!without.contains(&"trial.third"));
         assert_eq!(with.len(), without.len() + 1);
@@ -230,7 +246,7 @@ fn disabled_module_has_no_node() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let stopped = ModulePresence::new_absent();
         let systems = [
-            core(&SECOND),
+            StepSystem::core(&SECOND),
             StepSystem {
                 decl: &THIRD,
                 presence: Some(stopped.clone()),
@@ -293,7 +309,11 @@ fn fail_once(_world: &mut World) -> Result<(), EcsError> {
 fn failed_step_gives_systems_back_their_state() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let systems = [core(&TOUCHER), core(&SEER), core(&FAIL_ONCE)];
+        let systems = [
+            StepSystem::core(&TOUCHER),
+            StepSystem::core(&SEER),
+            StepSystem::core(&FAIL_ONCE),
+        ];
         let (track, _) = add_track(&mut rig, "l3.given_back", &systems, false);
         let lot = rig.home_lot(track);
         for value in 0..3 {
@@ -336,7 +356,10 @@ fn early(_world: &mut World) -> Result<(), EcsError> {
 fn order_across_phases_that_cannot_hold_is_refused() {
     within(|| {
         let world = trial_world();
-        let Err(error) = try_assemble(&world, &[core(&THIRD), core(&EARLY)]) else {
+        let Err(error) = try_assemble(
+            &world,
+            &[StepSystem::core(&THIRD), StepSystem::core(&EARLY)],
+        ) else {
             panic!("an order the phases contradict is refused");
         };
         // The system, the system it names and the two phases.
@@ -345,7 +368,14 @@ fn order_across_phases_that_cannot_hold_is_refused() {
         let said = ["trial.early", "trial.third", "simulate", "react"];
         assert!(said.iter().all(|name| text.contains(name)), "{text}");
         // After a system of an earlier phase: the order of the phases holds it.
-        let held = try_assemble(&world, &[core(&FIRST), core(&SECOND), core(&THIRD)]);
+        let held = try_assemble(
+            &world,
+            &[
+                StepSystem::core(&FIRST),
+                StepSystem::core(&SECOND),
+                StepSystem::core(&THIRD),
+            ],
+        );
         assert!(held.is_ok());
     });
 }
@@ -376,7 +406,7 @@ fn lot_without_step_feeds_no_action() {
             &mut rig,
             "l3.fed",
             StepTemplate::new(variant),
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             true,
             service,
         );
@@ -445,7 +475,7 @@ fn ended_in_an_open_step_comes_back_out_of_it() {
             &mut rig,
             "l3.ended",
             StepTemplate::new(variant),
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             false,
             service,
         );

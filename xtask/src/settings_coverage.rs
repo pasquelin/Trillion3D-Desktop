@@ -1149,9 +1149,7 @@ mod tests {
     #[test]
     fn the_test_is_selected_as_the_step_of_the_tests_selects_the_workspace() -> Result<()> {
         use crate::commands::check::CHECK_SCRIPT;
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(CHECK_SCRIPT);
+        let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
         let text = std::fs::read_to_string(&script)
             .map_err(Error::io(crate::words::action::READ, &script))?;
         let plain = test_selection("");

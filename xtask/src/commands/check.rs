@@ -687,9 +687,7 @@ mod tests {
     /// order: a step added, removed or renamed on one side alone fails.
     #[test]
     fn the_manual_lists_the_steps_of_the_script() -> Result<()> {
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(CHECK_SCRIPT);
+        let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
         let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
         for (start, heading) in [
             (DEFAULT_STEPS_LINE, "| Step | What it checks | Command |"),
@@ -714,9 +712,7 @@ mod tests {
 
     #[test]
     fn the_usage_status_is_the_one_the_script_writes() -> Result<()> {
-        let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join(CHECK_SCRIPT);
+        let script = bench_runner::test_support::repository_root().join(CHECK_SCRIPT);
         let text = std::fs::read_to_string(&script).map_err(Error::io(action::READ, &script))?;
         let written = text
             .lines()
@@ -764,8 +760,8 @@ mod tests {
     /// says how many there are; a word the script takes for an option or its help is refused.
     #[test]
     fn knows_the_steps_before_it_runs_them() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let defaults = steps_to_run(&root, &[])?;
+        let root = bench_runner::test_support::repository_root();
+        let defaults = steps_to_run(root, &[])?;
         assert_eq!(defaults.first().map(String::as_str), Some("fmt"));
         assert!(defaults.iter().any(|step| step == "command-parity"));
         assert_eq!(
@@ -774,13 +770,10 @@ mod tests {
         );
         assert_eq!(default_steps("default_steps=\"\"\n"), None);
         let asked = vec!["deny".to_owned()];
-        assert_eq!(steps_to_run(&root, &asked)?, asked);
+        assert_eq!(steps_to_run(root, &asked)?, asked);
         for word in ["--help", "-h", "help", "--cargo-deny-install"] {
             assert!(
-                matches!(
-                    steps_to_run(&root, &[word.to_owned()]),
-                    Err(Error::Usage(_))
-                ),
+                matches!(steps_to_run(root, &[word.to_owned()]), Err(Error::Usage(_))),
                 "{word}"
             );
         }

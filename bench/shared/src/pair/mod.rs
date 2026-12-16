@@ -39,8 +39,7 @@ pub use command::{PairCommand, PairSettings, Rules};
 pub use control::{Control, Measure};
 pub use decide::{NOT_SLOWER, SLOWER, UNDECIDED, Words, decide};
 pub use reading::{
-    Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, noise_rule,
-    read_path,
+    Launch, Reading, SUMMARY, Side, Sides, Summary, TickRule, blocked_on, gap_at, read_path,
 };
 pub use settings::{
     Counts, DEFAULT_MAINLINE, LEAST_BANDS, LEAST_IMAGES, LEAST_PARTS, LEAST_WAIT_LIMIT_MS,
@@ -603,7 +602,7 @@ impl Pair {
         insert(
             &mut result,
             [
-                ("noise_rule", json!(run.noise_rule)),
+                ("noise_rule", json!(reading::noise_rule(run.own_rule))),
                 ("clock_step_ns", json!(largest_step(&launches))),
                 ("bench_commit", json!(run.bench_commit)),
             ],
@@ -635,8 +634,9 @@ pub struct Run<'a> {
     pub launch_fields: &'a [&'a str],
     /// The bench's commit.
     pub bench_commit: &'a str,
-    /// The noise rule as the result writes it.
-    pub noise_rule: String,
+    /// What the bench's rule says of its own, which the noise rule the result writes holds
+    /// (`reading::noise_rule`).
+    pub own_rule: &'a str,
 }
 
 /// What a bench adds to the result of a run, at the places [`Pair::run`] names.

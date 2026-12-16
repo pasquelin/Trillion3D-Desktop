@@ -14,7 +14,7 @@ use t3dd_topology::ThreadClass;
 use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::{GpuFlightSettings, within};
-use crate::settings::tape::{count_within, setting_or};
+use crate::settings::tape::count_within;
 
 /// Setting bound (gpu.watch.hang_ms): `reasoning:` a tenth of a second, under which a sound
 /// card under a heavy image would be called hung.
@@ -166,8 +166,7 @@ pub(crate) const METAL_CLOSE_STEP_US_HIGHEST: u32 = 100_000;
 /// `gpu.device.metal_close_step_us`: the value of `gpu.watch.metal_slice_us`, its default while
 /// the view does not read it.
 fn metal_close_step_rule(view: &FactView<'_>) -> SettingValue {
-    let slice_us = setting_or(
-        view,
+    let slice_us = view.setting_u32_or(
         GpuWatchSettings::METAL_SLICE_US_NAME,
         GpuWatchSettings::METAL_SLICE_US_DEFAULT,
     );
@@ -239,8 +238,7 @@ fn snapshots_of(images: u32) -> u32 {
 /// `gpu.epoch.snapshots` on the settings the view reads; the images in flight absent, their
 /// declared default.
 fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
-    let images = setting_or(
-        view,
+    let images = view.setting_u32_or(
         GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
         GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
     );
@@ -250,8 +248,7 @@ fn snapshots_rule(view: &FactView<'_>) -> SettingValue {
 /// `gpu.device.close_wait_ms`: the value of `gpu.watch.hang_ms`, its default while the view
 /// does not read it.
 fn close_wait_rule(view: &FactView<'_>) -> SettingValue {
-    let hang_ms = setting_or(
-        view,
+    let hang_ms = view.setting_u32_or(
         GpuWatchSettings::HANG_MS_NAME,
         GpuWatchSettings::HANG_MS_DEFAULT,
     );
@@ -297,8 +294,7 @@ pub struct GpuWaitSettings {
 /// `gpu.wait.max_waiters`: `job.max_running` + 1, its default while the view does not read it.
 fn max_waiters_rule(view: &FactView<'_>) -> SettingValue {
     let jobs = view
-        .setting(t3dd_command::settings::names::JOB_MAX_RUNNING)
-        .and_then(SettingValue::as_unsigned)
+        .setting_unsigned(t3dd_command::settings::names::JOB_MAX_RUNNING)
         .unwrap_or(u64::from(t3dd_command::settings::defaults::JOB_MAX_RUNNING));
     SettingValue::Unsigned(jobs.saturating_add(1))
 }

@@ -324,12 +324,6 @@ impl Reach {
     }
 }
 
-/// The bytes a step of rank `rank` takes in a path (`FieldPath::step_bytes`).
-#[inline]
-pub(super) fn step_bytes(rank: usize) -> usize {
-    FieldPath::step_bytes(t3dd_base::saturated_u32(rank))
-}
-
 /// Replaces each reference to an entity of `value`, at any depth, by `map` of it; a field of
 /// the kind « reference to an entity », an `EntityHandle` or a `RawHandle` (the same word,
 /// written back as its own type). For a value out of a step (a document, a composition): the
@@ -589,7 +583,7 @@ impl Parts {
                         .variants
                         .get(rank)
                         .map_or(&[], |variant| variant.fields),
-                    head_bytes: step_bytes(rank),
+                    head_bytes: FieldPath::step_bytes_at(rank),
                     stepped: true,
                 },
                 None => Self {
@@ -605,7 +599,8 @@ impl Parts {
     /// The bytes the path to the part of rank `index` adds to that of its value.
     fn step_bytes(&self, index: usize) -> usize {
         if self.stepped {
-            self.head_bytes.saturating_add(step_bytes(index))
+            self.head_bytes
+                .saturating_add(FieldPath::step_bytes_at(index))
         } else {
             0
         }

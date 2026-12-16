@@ -10,8 +10,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
 use t3dd_macro_support::{
-    GIVEN_TWICE, Words, doc_line, flag_at, known_word, pass_over, set_once, word_named, word_of,
-    word_value,
+    GIVEN_TWICE, TextOrPath, Words, doc_line, flag_at, known_word, pass_over, set_once, text_value,
+    word_named, word_of, word_value,
 };
 
 /// The attribute of a set.
@@ -48,48 +48,30 @@ pub(crate) enum DefaultAttr {
         shipped: Box<Expr>,
     },
     /// `derived(rule, reads = ["fact", Set::SETTING_NAME])`.
-    Derived { rule: Path, reads: Vec<ReadAttr> },
+    Derived { rule: Path, reads: Vec<TextOrPath> },
 }
 
-/// One read of a derived default: a name written, a family among them (`task.rule.*`), or the
-/// path of the constant that holds a name, so that a name declared elsewhere is not written
-/// again (`t3dd_settings::fact_names::CPU_LEVELS`, `TaskSettings::FRAME_WORKERS_NAME`).
-pub(crate) enum ReadAttr {
-    /// A name or a family, written.
-    Text(LitStr),
-    /// The constant that holds a name.
-    Named(Path),
-}
-
-impl quote::ToTokens for ReadAttr {
-    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
-        match self {
-            Self::Text(text) => text.to_tokens(tokens),
-            Self::Named(path) => path.to_tokens(tokens),
-        }
+/// Reads one read of a derived default: a name or a family written (`task.rule.*`), or the path
+/// of the constant that holds a name, so that a name declared elsewhere is not written again
+/// (`t3dd_settings::fact_names::CPU_LEVELS`, `TaskSettings::FRAME_WORKERS_NAME`).
+fn read_attr(input: ParseStream) -> syn::Result<TextOrPath> {
+    if input.peek(LitStr) {
+        return input.parse().map(TextOrPath::Text);
     }
-}
-
-impl Parse for ReadAttr {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.peek(LitStr) {
-            return input.parse().map(Self::Text);
-        }
-        let path: Path = input.parse()?;
-        // The declaration is written outside the impl of the set: `Self` names nothing there.
-        if path
-            .segments
-            .first()
-            .is_some_and(|first| first.ident == "Self")
-        {
-            return Err(syn::Error::new_spanned(
-                &path,
-                "a read cannot be named through `Self`, which the declaration does not see: \
-                 write `TypeName::FIELD_NAME`",
-            ));
-        }
-        Ok(Self::Named(path))
+    let path: Path = input.parse()?;
+    // The declaration is written outside the impl of the set: `Self` names nothing there.
+    if path
+        .segments
+        .first()
+        .is_some_and(|first| first.ident == "Self")
+    {
+        return Err(syn::Error::new_spanned(
+            &path,
+            "a read cannot be named through `Self`, which the declaration does not see: \
+             write `TypeName::FIELD_NAME`",
+        ));
     }
+    Ok(TextOrPath::Declared(path))
 }
 
 /// Where a default comes from: the prefix of `origin = "…: …"`.
@@ -268,11 +250,6 @@ pub(crate) struct ReflectFieldAttrs {
     pub(crate) length: Option<BoundExprs>,
 }
 
-/// Reads `= "…"`.
-fn text_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
-    meta.value()?.parse()
-}
-
 /// Reads `["…", "…"]`, possibly empty.
 fn text_list(input: ParseStream) -> syn::Result<Vec<LitStr>> {
     let content;
@@ -369,8 +346,8 @@ fn derived(content: ParseStream) -> syn::Result<DefaultAttr> {
     content.parse::<Token![=]>()?;
     let list;
     syn::bracketed!(list in content);
-    let reads: Vec<ReadAttr> = list
-        .parse_terminated(ReadAttr::parse, Token![,])?
+    let reads: Vec<TextOrPath> = list
+        .parse_terminated(read_attr, Token![,])?
         .into_iter()
         .collect();
     content.parse::<Option<Token![,]>>()?;

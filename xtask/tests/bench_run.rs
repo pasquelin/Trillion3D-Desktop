@@ -5,18 +5,10 @@
 #![cfg(unix)]
 
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use bench_runner::test_support::repository_root;
 use t3dd_base::test_support::TestFolder;
-
-/// The root of the repository.
-fn root() -> Result<PathBuf, String> {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| "the tool lies in the repository".to_owned())
-}
 
 /// A folder of its own for the test `label`, and in it a Cargo that prints on its output, then
 /// says the result of the bench; written and made executable by a child process, so that no
@@ -49,7 +41,7 @@ fn with_cargo(label: &str) -> Result<TestFolder, String> {
 fn run_bench(folder: &TestFolder, args: &str, user: Option<&str>) -> Result<Output, String> {
     let mut call = Command::new(env!("CARGO_BIN_EXE_xtask"));
     call.args(["call", "dev.bench.run", "--args", args])
-        .current_dir(root()?)
+        .current_dir(repository_root())
         .env("CARGO", folder.path().join("cargo"))
         .env("TMPDIR", folder.path());
     if let Some(user) = user {
@@ -107,7 +99,7 @@ fn the_line_of_the_run_replays_whatever_the_user_s_name() -> Result<(), String> 
         let replayed = Command::new("sh")
             .arg("-c")
             .arg(format!("printf '%s' {word}"))
-            .current_dir(root()?)
+            .current_dir(repository_root())
             .output()
             .map_err(|error| error.to_string())?;
         assert_eq!(

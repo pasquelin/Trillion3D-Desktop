@@ -99,7 +99,7 @@ impl Bench for GpuPlan {
             rule: rules::RULE,
             words: rules::words(),
             launch_fields: rules::LAUNCH_FIELDS,
-            noise_rule: rules::noise_rule(),
+            own_rule: rules::OWN_RULE,
         };
         self.command.run(context, &rules, &|_, _| Fields {
             after_builds: vec![("pinned_profile", json!(bench_runner::PINNED_GAME_RELEASE))],

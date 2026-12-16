@@ -404,10 +404,10 @@ mod tests {
     #[test]
     fn the_generated_files_are_written_only_when_they_change() -> Result<()> {
         // The root of the repository this tool lies in: the generators read its files.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let map = conformity_check::crate_map::generate(&root).map_err(|error| failed(&error))?;
+        let root = bench_runner::test_support::repository_root();
+        let map = conformity_check::crate_map::generate(root).map_err(|error| failed(&error))?;
         let [index, head] =
-            conformity_check::spec_index::generate(&root).map_err(|error| failed(&error))?;
+            conformity_check::spec_index::generate(root).map_err(|error| failed(&error))?;
         let files = [(conformity_check::crate_map::CRATE_MAP, map), index, head];
         let directory = TemporaryDirectory::create("generated");
         for (path, _) in &files {
