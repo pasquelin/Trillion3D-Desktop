@@ -5,9 +5,12 @@
 //! creation, an insertion with a companion) and by a creation batch. Taken again, the same
 //! passage makes no archetype and, once warm, allocates nothing.
 
+#[path = "common/holders.rs"]
+mod holders;
 #[path = "common/rounds.rs"]
 mod rounds;
 
+use holders::holders_of;
 use rounds::{MEASURED, WARM};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key};
@@ -109,20 +112,6 @@ type Act<'a> = dyn FnMut(&mut World, Option<EntityHandle>) -> Result<(), EcsErro
 /// What makes the entity of a round, out of the measure.
 type Made<'a> = dyn FnMut(&mut World) -> Result<Option<EntityHandle>, EcsError> + 'a;
 
-/// Every entity of `world` that holds a count, in `found`: those of a round, each made with
-/// one.
-fn counted_entities(
-    world: &mut World,
-    state: &mut QueryState<&'static Count>,
-    found: &mut Vec<EntityHandle>,
-) -> Result<(), EcsError> {
-    found.clear();
-    let since = world.version();
-    world
-        .query(state, since)?
-        .for_each_chunk(|view| found.extend_from_slice(view.entities()))
-}
-
 /// Plays `rounds` rounds on `world`: the entity of each made by `made` out of the measure,
 /// `act` in the measure, every entity of the round destroyed after it; the allocations of the
 /// measures.
@@ -140,7 +129,7 @@ fn measured_rounds(
         let mut outcome = Ok(());
         allocations += allocation_counter::measure(|| outcome = act(world, entity)).count_total;
         outcome?;
-        counted_entities(world, &mut state, &mut found)?;
+        holders_of(world, &mut state, &mut found)?;
         assert!(!found.is_empty(), "the round made its entity");
         for &entity in &found {
             world.destroy_now(entity)?;
@@ -524,7 +513,7 @@ fn batch_allocations(
     })
     .count_total;
     applied?;
-    counted_entities(world, state, found)?;
+    holders_of(world, state, found)?;
     for &entity in found.iter() {
         world.destroy_now(entity)?;
     }
@@ -650,7 +639,7 @@ fn a_deferred_birth_after_a_rekey_past_64_types_allocates_nothing() -> Outcome {
     let mut found = Vec::new();
     for _ in 0..WARM {
         deferred_birth(&mut world, writer)?;
-        counted_entities(&mut world, &mut state, &mut found)?;
+        holders_of(&mut world, &mut state, &mut found)?;
         for &entity in &found {
             world.destroy_now(entity)?;
         }

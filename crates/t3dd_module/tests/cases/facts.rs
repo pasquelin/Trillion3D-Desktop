@@ -21,6 +21,12 @@ use t3dd_settings::{FactSet, FactValue};
 /// The fact the tests give: one whose provider, in the facts the engine knows, is `facade`.
 pub(super) const GIVEN: &str = t3dd_settings::fact_names::OS;
 
+/// Declares that a module gives [`GIVEN`]: the declaration of the modules of the tests that give
+/// that fact and nothing else.
+pub(super) fn gives_given(declared: &mut ModuleDeclarations) {
+    declared.fact(GIVEN);
+}
+
 /// A fact of the same provider the witness does not declare.
 const NOT_DECLARED: &str = t3dd_settings::fact_names::ARCH;
 
@@ -93,9 +99,7 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.fact(GIVEN);
-        })
+        super::common::declaring(gives_given)
     }
 
     fn prepare(
@@ -148,24 +152,7 @@ fn a_fact_published_reaches_the_registry() -> Outcome {
 }
 
 /// A module that gives a fact and never publishes it.
-struct Silent;
-
-impl ModuleDefinition for Silent {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.fact(GIVEN);
-        })
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static SILENT: Silent = Silent;
+static SILENT: super::common::DeclaresOnly = super::common::DeclaresOnly(gives_given);
 pub(super) static P_SILENT: PresentModule = present("facade", &[], &SILENT);
 
 /// A module that gives a fact and publishes nothing leaves the board at rest: nothing waits,
@@ -263,9 +250,7 @@ pub(super) struct OutboxKeeper {
 
 impl ModuleDefinition for OutboxKeeper {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.fact(GIVEN);
-        })
+        super::common::declaring(gives_given)
     }
 
     fn prepare(

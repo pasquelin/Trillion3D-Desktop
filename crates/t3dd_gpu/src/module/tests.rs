@@ -14,8 +14,8 @@ use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, NO_MODULES, Tick
 use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
-use t3dd_ecs::test_support::test_world;
-use t3dd_ecs::{TypeRegistry, World};
+use t3dd_ecs::World;
+use t3dd_ecs::test_support::{empty_world, test_world};
 use t3dd_module::test_support::{
     self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
 };
@@ -241,6 +241,14 @@ fn prepare(
         clock,
     };
     test_support::prepare(host, scheduler, commands, &given, &|_| start.on)
+}
+
+/// The device of the module, as the state in `world` reaches it.
+pub(crate) fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
+    Ok(world
+        .resource::<GpuState>()?
+        .device()
+        .map_err(|_| "the state reaches the device of the module")?)
 }
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
@@ -879,7 +887,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // by a facade that did not pass the declared resources, refuses the installation: the
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = test_world(TypeRegistry::new())?;
+    let mut world = empty_world()?;
     let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
@@ -2943,14 +2951,6 @@ mod objects_served {
         drop(device);
         running.stop();
         Ok(())
-    }
-
-    /// The device of the module, as the state in `world` reaches it.
-    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
-        Ok(world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?)
     }
 
     /// What asks the service of the module, as the state in `world` holds it.

@@ -230,26 +230,12 @@ impl ModuleDefinition for Asker {
 }
 
 /// The other module: it declares `elsewhere.plugged`.
-struct Elsewhere;
-
-impl ModuleDefinition for Elsewhere {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.commands(&ELSEWHERE_SET);
-        })
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
+static ELSEWHERE: super::common::DeclaresOnly = super::common::DeclaresOnly(|declared| {
+    declared.commands(&ELSEWHERE_SET);
+});
 
 static ASKER: Asker = Asker;
 static P_ASKER: PresentModule = present("emits", &[], &ASKER);
-static ELSEWHERE: Elsewhere = Elsewhere;
 static P_ELSEWHERE: PresentModule = present("elsewhere", &[], &ELSEWHERE);
 
 /// A preparation is refused an emitter of a topic of another module, and of a topic no set

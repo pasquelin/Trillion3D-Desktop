@@ -15,6 +15,16 @@ use t3dd_reflect::{
     ValueVisitor, VariantDesc, boxed_default, copy_value, text_pattern, value_as, visit_composite,
 };
 
+/// The `set_from` of a type of the tests written by hand that is `Clone`: `other`, of the same
+/// type, cloned into `target`; a refusal otherwise.
+pub fn set_by_clone<T: Reflect + Clone>(
+    target: &mut T,
+    other: &dyn Reflect,
+) -> Result<(), ReflectError> {
+    target.clone_from(value_as::<T>(other).ok_or(ReflectError::TypeMismatch)?);
+    Ok(())
+}
+
 /// Implements `Reflected` and `Reflect` for a structure or a tuple: each rank reaches its
 /// field by a `match`, as the derivation would write it.
 macro_rules! reflect_composite {
@@ -185,9 +195,7 @@ impl Reflect for Shape {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -574,9 +582,7 @@ impl Reflect for Aim {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -794,17 +800,11 @@ impl Reflect for WalkedList {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visitor.begin_list(self.0.len());
-        for item in &self.0 {
-            item.visit(visitor);
-        }
-        visitor.end_list();
+        self.0.visit(visitor);
     }
 
     fn item_count(&self) -> usize {

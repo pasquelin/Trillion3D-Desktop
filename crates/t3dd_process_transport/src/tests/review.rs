@@ -21,8 +21,8 @@ fn a_close_with_calls_waiting_leaves_the_next_generation_its_whole_queue() -> Ou
     trial.enabled()?;
     // A call in flight, then two waiting behind it.
     let first = trial.call("hang", "first")?;
-    trial.ready("first")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("first")?;
+    trial.dir.ready("grandchild")?;
     let waiting = [
         first,
         trial.call("envelope", "second")?,
@@ -60,7 +60,7 @@ fn a_call_right_after_a_stopped_one_is_launched() -> Outcome {
     assert_eq!(done.status, Status::Done, "{done:?}");
     // Cancelled, then at once another call.
     let hung = trial.call("hang", "hung")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     trial.cancel(&hung)?;
     trial.answer(&hung)?;
     let after = trial.call("envelope", "after")?;
@@ -169,7 +169,7 @@ fn a_transport_fallen_with_a_full_queue_is_born_again() -> Outcome {
         .queue_capacity = NonZeroU32::MIN;
     trial.enabled()?;
     let first = trial.call("hang", "first")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     let second = trial.call("envelope", "second")?;
     // The queue full, the thread of the transport falls at the cancel of the call in flight: that
     // one ends cancelled, the one waiting answers by itself, the tree is stopped.
@@ -187,8 +187,8 @@ fn a_transport_fallen_with_a_full_queue_is_born_again() -> Outcome {
         Some(codes::PROVIDER_FAILED),
         "{failed:?}"
     );
-    trial.ended("first")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("first")?;
+    trial.dir.ended("grandchild")?;
     // The next call bears a new generation: busy only while the fallen thread ends.
     let since = Instant::now();
     loop {

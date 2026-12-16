@@ -14,6 +14,7 @@ use super::common::{
     ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
     settings_service, until, values, world, write_setting,
 };
+use super::facts::{GIVEN, gives_given};
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
@@ -547,9 +548,6 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     Ok(())
 }
 
-/// The fact the giver of the tests gives and its family: both its own.
-const GIVEN: &str = t3dd_settings::fact_names::OS;
-
 /// A module that gives the fact `os` and the family `platform.a11y.*`, and publishes nothing.
 struct Giver;
 
@@ -676,9 +674,7 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.fact(GIVEN);
-        })
+        super::common::declaring(gives_given)
     }
 
     fn prepare(

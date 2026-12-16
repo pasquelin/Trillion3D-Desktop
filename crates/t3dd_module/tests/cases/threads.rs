@@ -12,9 +12,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
-    Heard, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
+    Heard, Holding, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
     open_thread, past, place, prepared_host_with, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, trim_panics_if, until, values, world,
+    serve_until_with, serve_with, short_grace_ms, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -145,32 +145,6 @@ impl ModuleDefinition for Lingering {
             trim_panics: self.trim_panics,
         }))
     }
-}
-
-/// A lingering module prepared, then running: the channel of its thread, open while it
-/// lives, closed as it drops — a flag, so that closing it allocates nothing —; under
-/// `trim_panics`, its trim panics.
-struct Holding {
-    closed: Arc<AtomicBool>,
-    trim_panics: bool,
-}
-
-impl Drop for Holding {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
-impl PreparedModule for Holding {
-    t3dd_module::installs_as_is!();
-}
-
-impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        trim_panics_if(self.trim_panics);
-    }
-
-    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of the lingering modules, the margin `grace_ms`.

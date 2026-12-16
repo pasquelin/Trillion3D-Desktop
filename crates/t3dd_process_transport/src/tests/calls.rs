@@ -19,8 +19,8 @@ fn one_in_flight_one_waiting(
     trial: &mut Trial,
 ) -> Outcome<(Box<t3dd_command::Envelope>, Box<t3dd_command::Envelope>)> {
     let first = trial.call("hang", "first")?;
-    trial.ready("first")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("first")?;
+    trial.dir.ready("grandchild")?;
     let second = trial.call("envelope", "second")?;
     Ok((first, second))
 }
@@ -59,7 +59,7 @@ fn a_stop_never_waits_behind_calls() -> Outcome {
     let cancelled = trial.answer(&second)?;
     assert_eq!(cancelled.error_code(), Some(codes::CANCELLED));
     assert!(
-        trial.lives("first"),
+        trial.dir.lives("first"),
         "the call in flight was not waited for"
     );
     // The provider disabled: its call in flight stopped and answered, nothing waited for.
@@ -69,8 +69,8 @@ fn a_stop_never_waits_behind_calls() -> Outcome {
     }
     let stopped = trial.answer(&first)?;
     assert_eq!(stopped.error_code(), Some(codes::CANCELLED), "{stopped:?}");
-    trial.ended("first")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("first")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -132,8 +132,8 @@ fn a_dead_transport_thread_is_born_again_at_the_next_call() -> Outcome {
         "{failed:?}"
     );
     // The guard of the tree in flight stopped it whole.
-    trial.ended("first")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("first")?;
+    trial.dir.ended("grandchild")?;
     let next = trial.call("envelope", "second")?;
     let done = trial.answer(&next)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
@@ -258,7 +258,7 @@ fn the_call_settings_are_read_at_each_call_and_at_each_pause() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     let first = trial.call("hang", "first")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     // A deadline changed during a call is for the next one.
     trial.launch().settings.call_wait = Duration::from_secs(1);
     trial.cancel(&first)?;
@@ -283,7 +283,7 @@ fn the_call_settings_are_read_at_each_call_and_at_each_pause() -> Outcome {
         trial.launch().settings.call_wait = super::CALL_WAIT;
         trial.launch().settings.stopped_look = Duration::from_secs(2);
         let frozen = trial.call("freeze", "frozen")?;
-        trial.ready("frozen")?;
+        trial.dir.ready("frozen")?;
         wait_until("a first pause", || {
             Probe::count(&trial.probe.looks_again) >= 1
         })?;

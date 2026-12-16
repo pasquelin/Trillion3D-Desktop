@@ -9,13 +9,9 @@ use syn::{DeriveInput, parse_quote};
 
 use super::derive;
 use crate::choice;
+use t3dd_macro_support::test_support::{compact, holds, written_by};
 
 mod key_in_name;
-
-/// `text` without its spaces, so that a search does not depend on how tokens are printed.
-fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
-}
 
 /// The text of the refusal of `input`; a failure when the derivation accepts it.
 fn refused(input: &DeriveInput) -> Result<String, String> {
@@ -26,22 +22,6 @@ fn refused(input: &DeriveInput) -> Result<String, String> {
             .map(|error| error.to_string())
             .collect::<Vec<_>>()
             .join("\n")),
-    }
-}
-
-/// The code the derivation writes for `input`, as text.
-fn written(input: &DeriveInput) -> Result<String, String> {
-    derive(input)
-        .map(|code| code.to_string())
-        .map_err(|error| format!("`{}` was refused: {error}", input.ident))
-}
-
-/// Whether `text` holds `part`, spaces aside; the failure says both.
-fn holds(text: &str, part: &str) -> Result<(), String> {
-    if compact(text).contains(&compact(part)) {
-        Ok(())
-    } else {
-        Err(format!("`{part}` is not in: {text}"))
     }
 }
 
@@ -72,7 +52,7 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
         rebuilds = ["gpu_memory"], since = "0.1", renamed_from = ["shadow.splits"],
         deprecated(replaced_by = "shadow.cascade_count", removed_in = "0.4")
     });
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     // Valid Rust, whole.
     syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
     for part in [
@@ -156,7 +136,7 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
             marks: SettingList<u8>,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
     for part in [
         "const MARKS_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
@@ -232,7 +212,7 @@ fn a_bound_written_with_the_suffix_of_its_type_is_a_number() -> Result<(), Strin
             label: String,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for part in [
         "const COUNT_RANGE : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
          RangeInclusive :: new (0 , 8) ;",
@@ -282,7 +262,7 @@ fn a_bound_without_a_suffix_is_written_as_it_is() -> Result<(), String> {
             label: String,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for part in [
         "RangeInclusive :: new (1_024 , 1_048_576) ;",
         "RangeInclusive :: new (0x0 , 0xff) ;",
@@ -341,7 +321,7 @@ fn a_constant_is_written_only_where_it_computes() -> Result<(), String> {
             lean: Option<i16>,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for part in [
         "const COUNT_DEFAULT : u32 = 2 * 2 ;",
         "const FLAG_DEFAULT : bool = ! false ;",
@@ -398,7 +378,7 @@ fn default_exists_once() -> Result<(), String> {
             level: KeyedSetting<u32>,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for value in ["4321", "7001", "7002", "6543"] {
         let as_text = format!("\"{value}\"");
         if count(&code, value) != 2 || count(&code, &as_text) != 1 {
@@ -484,7 +464,7 @@ fn a_read_named_by_its_constant_is_taken_and_checked() -> Result<(), String> {
         origin = "fact: cpu.levels", sources = "project, platform, user, session",
         writer = player
     });
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     // The constants are read where the declaration lists its reads, never copied.
     holds(
         &code,
@@ -575,10 +555,13 @@ fn simulation_setting_is_per_track() -> Result<(), String> {
         }))?,
         "the setting `shadow.cascades` changes the simulation without `scope = track` (DEC-136)",
     )?;
-    let code = written(&one_setting(quote::quote! {
-        default = 4, machine = none, origin = "reasoning: a rule of the game", scope = track,
-        sources = "project", writer = author, simulation
-    }))?;
+    let code = written_by(
+        derive,
+        &one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a rule of the game", scope = track,
+            sources = "project", writer = author, simulation
+        }),
+    )?;
     holds(&code, "simulation : true")
 }
 
@@ -593,13 +576,16 @@ fn admin_off_the_global_scope_is_refused() -> Result<(), String> {
          marked admin is global: one value for the host",
     )?;
     // Global, in no group: accepted, and the declaration says the mark.
-    let code = written(&in_domain(
-        "grant",
-        quote::quote! {
-            default = false, machine = none, origin = "reasoning: a right",
-            sources = "user, session", writer = author, admin
-        },
-    ))?;
+    let code = written_by(
+        derive,
+        &in_domain(
+            "grant",
+            quote::quote! {
+                default = false, machine = none, origin = "reasoning: a right",
+                sources = "user, session", writer = author, admin
+            },
+        ),
+    )?;
     holds(&code, "admin : true")
 }
 
@@ -635,7 +621,7 @@ fn admin_in_a_named_group_is_refused() -> Result<(), String> {
             enabled: bool,
         }
     };
-    holds(&written(&input)?, "admin : true")
+    holds(&written_by(derive, &input)?, "admin : true")
 }
 
 /// A set of the domain `domain`, its one setting declared by `setting`.
@@ -666,13 +652,16 @@ fn debug_setting_cannot_be_simulation() -> Result<(), String> {
          debugging never changes the simulation (DEC-144)",
     )?;
     // The same setting without the mark is accepted.
-    written(&in_domain(
-        "debug.draw",
-        quote::quote! {
-            default = false, machine = none, origin = "reasoning: off by default",
-            scope = track, sources = "project, session", writer = author, only_in = development
-        },
-    ))
+    written_by(
+        derive,
+        &in_domain(
+            "debug.draw",
+            quote::quote! {
+                default = false, machine = none, origin = "reasoning: off by default",
+                scope = track, sources = "project, session", writer = author, only_in = development
+            },
+        ),
+    )
     .map(drop)
 }
 
@@ -697,13 +686,16 @@ fn editor_settings_refuse_project_source() -> Result<(), String> {
         )?;
     }
     // From the user and the session, per user profile: accepted.
-    written(&in_domain(
-        "editor",
-        quote::quote! {
-            default = true, machine = none, origin = "reasoning: a layout of the editor",
-            scope = user, sources = "user, session", writer = player, only_in = development
-        },
-    ))
+    written_by(
+        derive,
+        &in_domain(
+            "editor",
+            quote::quote! {
+                default = true, machine = none, origin = "reasoning: a layout of the editor",
+                scope = user, sources = "user, session", writer = player, only_in = development
+            },
+        ),
+    )
     .map(drop)
 }
 
@@ -761,13 +753,16 @@ fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), Strin
         &alone,
         "the setting `world.enabled` takes the source `all_projects` alone",
     )?;
-    written(&in_domain(
-        "world",
-        quote::quote! {
-            default = false, machine = none, origin = "reasoning: off by default",
-            sources = "all_projects, session", writer = author
-        },
-    ))
+    written_by(
+        derive,
+        &in_domain(
+            "world",
+            quote::quote! {
+                default = false, machine = none, origin = "reasoning: off by default",
+                sources = "all_projects, session", writer = author
+            },
+        ),
+    )
     .map(drop)
 }
 
@@ -780,7 +775,7 @@ fn all_projects_refused_on_simulation_registry_and_tooling() -> Result<(), Strin
 fn the_rule_adds_all_projects_by_the_whole_name() -> Result<(), String> {
     const ADDED: &str = ":: t3dd_settings :: Source :: AllProjects";
     let declared = |domain: &str, setting: proc_macro2::TokenStream| {
-        written(&in_domain(domain, setting)).map(|code| count(&code, ADDED))
+        written_by(derive, &in_domain(domain, setting)).map(|code| count(&code, ADDED))
     };
     let plain = quote::quote! {
         default = false, machine = none, origin = "reasoning: off by default",
@@ -834,13 +829,16 @@ fn development_settings_absent_from_production() -> Result<(), String> {
             let word = syn::Ident::new(word, proc_macro2::Span::call_site());
             quote::quote!(, only_in = #word)
         });
-        let code = written(&in_domain(
-            "debug.draw",
-            quote::quote! {
-                default = false, machine = none, origin = "reasoning: off by default",
-                sources = "session", writer = author #only_in
-            },
-        ))?;
+        let code = written_by(
+            derive,
+            &in_domain(
+                "debug.draw",
+                quote::quote! {
+                    default = false, machine = none, origin = "reasoning: off by default",
+                    sources = "session", writer = author #only_in
+                },
+            ),
+        )?;
         holds(
             &code,
             &format!("only_in : :: t3dd_settings :: OnlyIn :: {variant}"),
@@ -881,7 +879,7 @@ fn interior_mutability_refused() -> Result<(), String> {
         )?;
     }
     // A type of the author whose name only begins like an atomic passes.
-    written(&of_type(parse_quote!(AtomicityMode))).map(drop)
+    written_by(derive, &of_type(parse_quote!(AtomicityMode))).map(drop)
 }
 
 #[test]
@@ -1068,10 +1066,13 @@ fn reflection_keys_are_refused_once_whatever_follows_them() -> Result<(), String
 
 #[test]
 fn numbers_are_bounded_and_have_a_unit_at_compile_time() -> Result<(), String> {
-    let code = written(&one_setting(quote::quote! {
-        default = 4, machine = none, origin = "reasoning: a choice", sources = "project",
-        writer = author
-    }))?;
+    let code = written_by(
+        derive,
+        &one_setting(quote::quote! {
+            default = 4, machine = none, origin = "reasoning: a choice", sources = "project",
+            writer = author
+        }),
+    )?;
     for part in [
         "the setting `shadow.cascades` holds numbers without bounds: `#[reflect(range(a..=b))]`",
         "the setting `shadow.cascades` holds numbers without a unit",
@@ -1101,7 +1102,7 @@ fn renamed_field_names_its_setting() -> Result<(), String> {
             atlas_size: u32,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     holds(&code, "name : \"shadow.atlas_edge\"")?;
     holds(&code, "const ATLAS_SIZE")?;
     // A family read names its segments, the `*` aside.
@@ -1367,7 +1368,7 @@ fn a_set_checks_its_combinations_and_selects() -> Result<(), String> {
             demo: bool,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for part in [
         "check : :: core :: option :: Option :: Some (levels_valid as :: t3dd_settings :: SetCheck)",
         "outweighs : :: core :: option :: Option :: None",
@@ -1397,7 +1398,7 @@ fn a_set_gives_its_rule_of_outweighing() -> Result<(), String> {
         }
     };
     holds(
-        &written(&input)?,
+        &written_by(derive, &input)?,
         "outweighs : :: core :: option :: Option :: Some (kit_floor as :: t3dd_settings :: \
          SetOutweighs)",
     )
@@ -1607,8 +1608,8 @@ fn keyed_former_name_holds_its_key_once() -> Result<(), String> {
     }
     // With its `.*`, accepted; a replacement need not end with it (a setting per key may be
     // replaced by a single setting), and may (by another setting per key).
-    written(&keyed("kit.former_level.*", "kit.level_max")).map(drop)?;
-    written(&keyed("kit.former_level.*", "kit.level_max.*")).map(drop)
+    written_by(derive, &keyed("kit.former_level.*", "kit.level_max")).map(drop)?;
+    written_by(derive, &keyed("kit.former_level.*", "kit.level_max.*")).map(drop)
 }
 
 #[test]
@@ -1651,7 +1652,7 @@ fn one_segment_names_are_checked_whole() -> Result<(), String> {
             level: KeyedSetting<u8>,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for whole in [
         "shadow.budget",
         "cascade.level",
@@ -1675,7 +1676,7 @@ fn setting_of_the_build_needs_no_source() -> Result<(), String> {
         default = 4, machine = none, origin = "reasoning: a choice", writer = author,
         takes_effect = build(reason = "the cascades are compiled in")
     });
-    let code = written(&built)?;
+    let code = written_by(derive, &built)?;
     holds(
         &code,
         "sources : :: t3dd_settings :: SourceSet :: of (& [])",

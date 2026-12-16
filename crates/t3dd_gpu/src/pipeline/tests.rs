@@ -1423,14 +1423,13 @@ mod through_the_module {
     //! played by the workers of service, ready with no step of the test.
 
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_ecs::World;
     use t3dd_module::ServiceContext;
 
     use super::*;
-    use crate::commands::status::GpuState;
     use crate::module::GpuModule;
     use crate::module::tests::{
-        Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
+        Start, commands, device_of, host_of, new_world, present, realization, scheduler,
+        serve_point,
     };
 
     type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -1457,14 +1456,6 @@ mod through_the_module {
     static P_VULKAN: t3dd_module::PresentModule = present(&ON_VULKAN);
     static ON_DIRECT3D: GpuModule = GpuModule::new(&[realization(direct3d)], None);
     static P_DIRECT3D: t3dd_module::PresentModule = present(&ON_DIRECT3D);
-
-    /// The device of the module in `world`.
-    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
-        Ok(world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?)
-    }
 
     /// `creation_is_an_indivisible_job_on_every_api` (amendment 67 line 7): on every column, a
     /// pipeline asked of the device of the module is made by a work of the background, without any

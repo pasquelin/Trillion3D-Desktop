@@ -8,7 +8,8 @@ use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
-use crate::support::{Bundle, Position, Velocity, layout, reflected, type_key};
+use crate::support::{Bundle, Position, Velocity, reflected, type_key};
+use t3dd_ecs::FingerprintForm;
 use t3dd_ecs::test_support::Two;
 
 /// Every live entity of `census` reads its position: the layouts and the columns agree.
@@ -16,7 +17,7 @@ fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
     for entity in census.live() {
         reflected::<Position>(world, entity)?;
     }
-    layout(world).map(drop)
+    world.fingerprint(FingerprintForm::Layout).map(drop)
 }
 
 #[test]

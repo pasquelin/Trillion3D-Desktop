@@ -14,13 +14,13 @@ fn a_stopped_call_leaves_no_process_of_its_tree() -> Outcome {
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     let pending = trial.call("hang", "child")?;
-    trial.ready("child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
     trial.cancel(&pending)?;
     trial.answer(&pending)?;
     // Neither the child nor the grandchild lives.
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -29,7 +29,7 @@ fn cancelling_a_running_save_stops_its_tree_and_says_written_unknown() -> Outcom
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     let pending = trial.call("hang", "child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     trial.cancel(&pending)?;
     let cancelled = trial.answer(&pending)?;
     assert_eq!(
@@ -38,8 +38,8 @@ fn cancelling_a_running_save_stops_its_tree_and_says_written_unknown() -> Outcom
         "{cancelled:?}"
     );
     assert_eq!(trial.detail(&cancelled, "written"), "unknown");
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -56,8 +56,8 @@ fn a_call_past_its_wait_answers_provider_timed_out_and_its_tree_is_stopped() -> 
         "{timed_out:?}"
     );
     assert_eq!(trial.detail(&timed_out, "setting"), CALL_WAIT_SETTING);
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -68,7 +68,7 @@ fn a_grandchild_alive_after_its_leader_ends_is_stopped_before_the_reaping() -> O
     let pending = trial.call("leave_grandchild", "child")?;
     let done = trial.answer(&pending)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.ended("grandchild")?;
+    trial.dir.ended("grandchild")?;
     // The last signal of the call came before its reaping.
     let call = Probe::count(&trial.probe.launches);
     let steps: Vec<TreeStep> = trial
@@ -89,7 +89,7 @@ fn a_reaped_call_is_never_signalled() -> Outcome {
     let done = trial.call("envelope", "child")?;
     trial.answer(&done)?;
     let cancelled = trial.call("hang", "hung")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     trial.cancel(&cancelled)?;
     trial.answer(&cancelled)?;
     trial.launch().settings.call_wait = Duration::from_secs(1);
@@ -123,12 +123,12 @@ fn a_frozen_child_is_not_taken_for_ended_and_is_looked_at_again_after_its_pause(
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     let pending = trial.call("freeze", "frozen")?;
-    trial.ready("frozen")?;
+    trial.dir.ready("frozen")?;
     // Frozen, it has not ended: the wait looks again after its pause, and the call runs on.
     super::wait_until("the frozen child looked at again", || {
         Probe::count(&trial.probe.looks_again) >= 2
     })?;
-    assert!(trial.lives("frozen"));
+    assert!(trial.dir.lives("frozen"));
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(trial.number("frozen")?).ok_or("no number")?,
         rustix::process::Signal::CONT,
@@ -152,7 +152,7 @@ fn the_job_handle_is_given_back_at_the_end_of_a_call() -> Outcome {
         "the handle of the job of the call was not given back"
     );
     // No process of the job lives after the answer.
-    trial.ended("grandchild")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -164,11 +164,11 @@ fn the_launched_child_is_held_in_its_job() -> Outcome {
     // A child is in flight only once held in its job, the concrete type of the last wrapper
     // checked: the grandchild it launches is in the job too, and the stop ends both.
     let pending = trial.call("hang", "child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("grandchild")?;
     trial.cancel(&pending)?;
     trial.answer(&pending)?;
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -182,7 +182,7 @@ fn the_error_stream_ends_with_the_job() -> Outcome {
     let pending = trial.call("leave_grandchild", "child")?;
     let done = trial.answer(&pending)?;
     assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.ended("grandchild")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -207,8 +207,8 @@ fn a_waiting_thread_fallen_fails_its_call_and_is_born_again() -> Outcome {
         trial.detail(&failed, "exit").contains("waiting thread"),
         "{failed:?}"
     );
-    trial.ended("frozen")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("frozen")?;
+    trial.dir.ended("grandchild")?;
     // Another waiting thread serves the next call; the transport, let go, gives the hand back.
     let next = trial.call("envelope", "next")?;
     let done = trial.answer(&next)?;
@@ -228,11 +228,14 @@ fn closing_the_providers_stops_every_tree_while_the_registry_lives() -> Outcome 
     let mut trial = Trial::of("plain")?;
     trial.enabled()?;
     let pending = trial.call("hang", "child")?;
-    trial.ready("child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
     trial.registry.close_providers();
-    assert!(!trial.lives("child"), "the leader reaped before the return");
-    trial.ended("grandchild")?;
+    assert!(
+        !trial.dir.lives("child"),
+        "the leader reaped before the return"
+    );
+    trial.dir.ended("grandchild")?;
     let cancelled = trial.answer(&pending)?;
     assert_eq!(
         cancelled.error_code(),

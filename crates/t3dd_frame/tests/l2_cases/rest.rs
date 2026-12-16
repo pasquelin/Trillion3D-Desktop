@@ -16,7 +16,7 @@ use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
-use t3dd_command::test_support::{call_now, listen, local_person, result_now, test_registry};
+use t3dd_command::test_support::{call_now, listen, local_person, result_at_once, test_registry};
 use t3dd_command::{CallRequest, Registry, SourceId};
 use t3dd_frame::clock::{SimClock, tick_start};
 use t3dd_frame::commands::{ActivityClearResult, FRAME_SET, OutputActivityList};
@@ -346,7 +346,7 @@ fn due(start: Nanos, hz: u64, period: u64) -> Nanos {
 
 /// The holds out on `stage`, as `frame.output.activity.list` reads them on `registry`.
 fn holds(registry: &Registry, stage: OutputId) -> u64 {
-    let list: OutputActivityList = result(
+    let list: OutputActivityList = result_at_once(
         registry,
         "frame.output.activity.list",
         &format!("{{\"output\":{}}}", stage.to_raw()),
@@ -548,11 +548,6 @@ fn registry_with(board: &OutputBoard) -> Registry {
         .unwrap_or_else(|said| panic!("{said}"))
 }
 
-/// The result of `name` with `args`, as a person on the machine calls it.
-fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
-}
-
 #[test]
 fn activity_places_come_back() {
     within(|| {
@@ -572,7 +567,8 @@ fn activity_places_come_back() {
             drop(hold);
         }
         let registry = registry_with(&rig.conductor.output_board());
-        let list: OutputActivityList = result(&registry, "frame.output.activity.list", "{}");
+        let list: OutputActivityList =
+            result_at_once(&registry, "frame.output.activity.list", "{}");
         let entry = list.outputs.first().unwrap_or_else(|| panic!("one stage"));
         assert_eq!((entry.refused, entry.places.len(), entry.holds), (0, 0, 0));
         assert_eq!(entry.places_max, 32);
@@ -650,13 +646,14 @@ fn activity_reset_by_command_keeps_the_place() {
             .register("frame_test.stuck")
             .unwrap_or_else(|error| panic!("{error}"));
         let (first, second) = (key.hold(), key.hold());
-        let cleared: ActivityClearResult = result(
+        let cleared: ActivityClearResult = result_at_once(
             &registry,
             "frame.output.activity.clear",
             "{\"output\":0,\"module\":\"frame_test.rest\",\"holder\":\"frame_test.stuck\"}",
         );
         assert_eq!(cleared.holds, 2);
-        let list: OutputActivityList = result(&registry, "frame.output.activity.list", "{}");
+        let list: OutputActivityList =
+            result_at_once(&registry, "frame.output.activity.list", "{}");
         let entry = list.outputs.first().unwrap_or_else(|| panic!("one stage"));
         assert_eq!(
             (entry.holds, entry.resets, entry.places.len()),
@@ -712,7 +709,8 @@ fn activity_holders_full_refused_by_name() {
         rig.settle(at(start, 120, 1));
         assert_eq!(told.count(), drawn + 1, "its request draws");
         let registry = registry_with(&rig.conductor.output_board());
-        let list: OutputActivityList = result(&registry, "frame.output.activity.list", "{}");
+        let list: OutputActivityList =
+            result_at_once(&registry, "frame.output.activity.list", "{}");
         let entry = list.outputs.first().unwrap_or_else(|| panic!("one stage"));
         assert_eq!((entry.refused, entry.places.len()), (1, 32));
         drop(keys);
@@ -729,7 +727,7 @@ fn activity_total_never_negative() {
             .unwrap_or_else(|error| panic!("{error}"));
         let registry = registry_with(&board);
         let clear = || {
-            let _: ActivityClearResult = result(
+            let _: ActivityClearResult = result_at_once(
                 &registry,
                 "frame.output.activity.clear",
                 "{\"output\":0,\"module\":\"frame_test.rest\",\"holder\":\"racer\"}",

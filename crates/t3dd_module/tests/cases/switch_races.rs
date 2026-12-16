@@ -111,20 +111,7 @@ impl ModuleDefinition for Blocks {
 }
 
 /// A module of the tests that does nothing.
-struct Plain;
-
-impl ModuleDefinition for Plain {
-    t3dd_module::declares_nothing!();
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static PLAIN: Plain = Plain;
+static PLAIN: super::common::DeclaresOnly = super::common::DeclaresOnly(|_| {});
 
 static STOP_ENTERED: Latch = Latch::new();
 static STOP_RELEASED: Latch = Latch::new();

@@ -10,7 +10,7 @@ use t3dd_base::FieldPath;
 use t3dd_reflect::{
     FieldDesc, NameRule, ReaderStacks, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
     TypeDesc, UnknownFields, UnknownSink, ValueEvent as E, ValueKind, ValueVisitor, VariantDesc,
-    boxed_default, check_bounds, check_fields_bounds, copy_value, resolve, resolve_mut, value_as,
+    boxed_default, check_bounds, check_fields_bounds, copy_value, resolve, resolve_mut,
     visit_composite, write_path_names,
 };
 
@@ -412,9 +412,7 @@ impl Reflect for Outline {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        crate::types::set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {

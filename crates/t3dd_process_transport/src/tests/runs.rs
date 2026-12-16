@@ -200,23 +200,6 @@ impl TrialRuns {
         }
     }
 
-    /// Waits until the process `name` is ready.
-    fn ready(&self, name: &str) -> Outcome {
-        let ready = self.dir.0.join(format!("{name}.ready"));
-        wait_until(&format!("{name} is ready"), || ready.exists())
-    }
-
-    /// Whether the process `name` lives: its lock held.
-    fn lives(&self, name: &str) -> bool {
-        holds(&self.dir.0.join(format!("{name}.lock")))
-    }
-
-    /// Waits until the process `name` ended: its lock let go.
-    fn ended(&self, name: &str) -> Outcome {
-        let lock = self.dir.0.join(format!("{name}.lock"));
-        wait_until(&format!("{name} ended"), || !holds(&lock))
-    }
-
     /// The probe of the launches.
     fn probe(&self) -> &RunsProbe {
         &self.runs.shared.probe
@@ -232,7 +215,7 @@ fn exited_with(end: &ToolRunEnd, code: i32) -> bool {
 fn tool_runs_start_and_end_without_polling() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     let run = trial.start("hold", "child")?;
-    trial.ready("child")?;
+    trial.dir.ready("child")?;
     // At rest, a launch in flight without a deadline: the thread of every end sleeps; a wake by
     // another end of the process (a byte of `SIGCHLD`) is no poll, a return with nothing is.
     // Under Windows, the wait is the one of the system, on the handle of the leader.
@@ -246,7 +229,7 @@ fn tool_runs_start_and_end_without_polling() -> Outcome {
     }
     trial.runs.cancel(run);
     assert_eq!(trial.end_of(run)?, ToolRunEnd::Cancelled);
-    trial.ended("child")?;
+    trial.dir.ended("child")?;
     let run = trial.start("exit7", "seven")?;
     assert!(exited_with(&trial.end_of(run)?, SEVEN));
     Ok(())
@@ -278,8 +261,8 @@ fn tool_run_past_its_deadline_stops_its_tree() -> Outcome {
                 && u128::from(waited_ms) >= SHORT_DEADLINE.as_millis()),
         "{end:?}"
     );
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -317,8 +300,8 @@ fn tool_run_env_reaches_the_child_only() -> Outcome {
 fn dropping_tool_runs_leaves_no_process() -> Outcome {
     let trial = TrialRuns::of(CAPACITY)?;
     trial.start("hang", "child")?;
-    trial.ready("child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
     let TrialRuns { runs, dir, .. } = trial;
     drop(runs);
     let lock = |name: &str| dir.0.join(format!("{name}.lock"));
@@ -335,8 +318,8 @@ fn grandchild_left_after_a_normal_end_is_stopped() -> Outcome {
     let mut trial = TrialRuns::of(CAPACITY)?;
     let run = trial.start("leave_grandchild", "child")?;
     assert!(exited_with(&trial.end_of(run)?, 0));
-    trial.ended("grandchild")?;
-    assert!(!trial.lives("grandchild"));
+    trial.dir.ended("grandchild")?;
+    assert!(!trial.dir.lives("grandchild"));
     Ok(())
 }
 
@@ -349,7 +332,7 @@ fn one_thread_sees_every_end() -> Outcome {
         runs.push((trial.start("hold", &name)?, name));
     }
     for (_, name) in &runs {
-        trial.ready(name)?;
+        trial.dir.ready(name)?;
     }
     assert_eq!(trial.probe().wait_threads.load(Ordering::Relaxed), 1);
     #[cfg(unix)]
@@ -359,7 +342,7 @@ fn one_thread_sees_every_end() -> Outcome {
     }
     for (run, name) in &runs {
         assert_eq!(trial.end_of(*run)?, ToolRunEnd::Cancelled);
-        trial.ended(name)?;
+        trial.dir.ended(name)?;
     }
     assert_eq!(trial.probe().wait_threads.load(Ordering::Relaxed), 1);
     Ok(())
@@ -371,10 +354,10 @@ fn ask_stop_reaches_the_whole_group() -> Outcome {
     use std::os::unix::process::ExitStatusExt;
     let mut trial = TrialRuns::of(CAPACITY)?;
     let run = trial.start("hang", "child")?;
-    trial.ready("child")?;
-    trial.ready("grandchild")?;
+    trial.dir.ready("child")?;
+    trial.dir.ready("grandchild")?;
     assert!(trial.runs.ask_stop(run, crate::StopAsk::Terminate));
-    trial.ended("grandchild")?;
+    trial.dir.ended("grandchild")?;
     let end = trial.end_of(run)?;
     assert!(
         matches!(&end, ToolRunEnd::Exited { status }
@@ -395,8 +378,8 @@ fn ignored_sigchld_falls_back_to_a_thread_per_run() -> Outcome {
     trial.probe().alone.store(true, Ordering::Relaxed);
     let first = trial.start("hold", "first")?;
     let second = trial.start("hold", "second")?;
-    trial.ready("first")?;
-    trial.ready("second")?;
+    trial.dir.ready("first")?;
+    trial.dir.ready("second")?;
     assert_eq!(trial.probe().run_threads.load(Ordering::Relaxed), 2);
     trial.runs.cancel(first);
     trial.runs.cancel(second);
@@ -498,10 +481,10 @@ fn launches_with_sigchld_ignored() -> Outcome {
     assert!(said_unread || exited_with(&end, SEVEN), "{end:?}");
     assert!(trial.probe().run_threads.load(Ordering::Relaxed) >= 1);
     let held = trial.start("hold", "held")?;
-    trial.ready("held")?;
+    trial.dir.ready("held")?;
     trial.runs.cancel(held);
     assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
-    trial.ended("held")?;
+    trial.dir.ended("held")?;
     let mut launch = trial.launch("hang", "child");
     launch.deadline = Some(RunDeadline {
         after: ALONE_DEADLINE,
@@ -509,8 +492,8 @@ fn launches_with_sigchld_ignored() -> Outcome {
     });
     let run = trial.runs.start(launch)?;
     assert!(matches!(trial.end_of(run)?, ToolRunEnd::TimedOut { .. }));
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 
@@ -526,10 +509,10 @@ fn alone_launches_never_wait_for_each_other() -> Outcome {
     })?;
     // Two launches in a row, one thread asleep: the second is not left behind the first.
     let held = trial.start("hold", "held")?;
-    trial.ready("held")?;
+    trial.dir.ready("held")?;
     let quick = trial.start("exit7", "quick")?;
     assert!(exited_with(&trial.end_of(quick)?, SEVEN));
-    assert!(trial.lives("held"));
+    assert!(trial.dir.lives("held"));
     trial.runs.cancel(held);
     assert_eq!(trial.end_of(held)?, ToolRunEnd::Cancelled);
     Ok(())
@@ -552,8 +535,8 @@ fn alone_launch_past_its_deadline_times_out() -> Outcome {
             if setting == DEADLINE_SETTING && u128::from(waited_ms) >= ALONE_DEADLINE.as_millis()),
         "{end:?}"
     );
-    trial.ended("child")?;
-    trial.ended("grandchild")?;
+    trial.dir.ended("child")?;
+    trial.dir.ended("grandchild")?;
     Ok(())
 }
 

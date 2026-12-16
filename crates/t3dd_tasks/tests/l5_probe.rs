@@ -4,7 +4,6 @@
 //! names the task whose count moved. A task that allocates on purpose is named; a task that
 //! allocates nothing is not, nor a task inside which another ran on the spot and allocated.
 
-mod l5_calls;
 mod l5_common;
 mod l5_graphs;
 
@@ -17,11 +16,11 @@ use t3dd_tasks::{
     WorkPlan, install_allocation_probe,
 };
 
-use l5_calls::result;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_graphs::{install, participant, run_once, slot};
 use t3dd_base::test_support::TEST_MODULE;
+use t3dd_command::test_support::result_at_once;
 use t3dd_tasks::TaskProbeStatusCommand;
 use t3dd_tasks::test_support::test_config;
 
@@ -116,7 +115,7 @@ fn play(scheduler: &Scheduler, spec: GraphSpec, runs: usize) {
 
 /// What `task.probe.status` says, read as a person or an agent reads it.
 fn probe_status(scheduler: &Arc<Scheduler>) -> ProbeStatus {
-    let status: ProbeStatus = result(
+    let status: ProbeStatus = result_at_once(
         &registry(Some(scheduler)),
         TaskProbeStatusCommand::NAME,
         "{}",

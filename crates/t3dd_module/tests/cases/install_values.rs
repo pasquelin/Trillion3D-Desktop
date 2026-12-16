@@ -12,7 +12,7 @@ use super::common::{
     Latch, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
-use super::settings::{TunedSettings, WRITTEN_WIDTH};
+use super::settings::{TunedSettings, WRITTEN_WIDTH, declares_tuned};
 use t3dd_base::EngineError;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
@@ -204,9 +204,7 @@ struct QuietTuned {
 
 impl ModuleDefinition for QuietTuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.settings(TunedSettings::DECL);
-        })
+        super::common::declaring(declares_tuned)
     }
 
     fn prepare(

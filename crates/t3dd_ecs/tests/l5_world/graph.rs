@@ -25,7 +25,7 @@ use t3dd_tasks::{
 
 use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
-use crate::support::{CHUNK_SIZES, layout};
+use crate::support::CHUNK_SIZES;
 use runner::{Machine, Runner, close_node, exclusive_node, fault, world_back};
 
 #[path = "../common/emptied.rs"]
@@ -217,7 +217,7 @@ pub struct Sight {
 /// What `world` is.
 fn sight(world: &World, census: &Census) -> Result<Sight, EcsError> {
     Ok(Sight {
-        layout: layout(world)?,
+        layout: world.fingerprint(FingerprintForm::Layout)?,
         content: world.fingerprint(FingerprintForm::Content)?,
         live: census.live(),
     })

@@ -44,6 +44,12 @@ pub struct TunedSettings {
     pub lit: bool,
 }
 
+/// Declares the set of the tuned module: the declaration of the modules of the tests that read it
+/// and nothing else.
+pub(super) fn declares_tuned(declared: &mut ModuleDeclarations) {
+    declared.settings(TunedSettings::DECL);
+}
+
 /// Setting default (frame.family.tuned_family.budget_permille): the family of the tests.
 pub const TUNED_FAMILY_BUDGET: u32 = 40;
 
@@ -172,9 +178,7 @@ struct Counted {
 
 impl ModuleDefinition for Counted {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.settings(TunedSettings::DECL);
-        })
+        super::common::declaring(declares_tuned)
     }
 
     fn prepare(

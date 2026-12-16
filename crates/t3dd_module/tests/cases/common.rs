@@ -21,8 +21,8 @@ use t3dd_command::{
     CallRequest, Envelope, EventPayload, HostFacts, JobPriority, JobStep, Registry, RegistryBuilder,
 };
 use t3dd_ecs::AuthorityCheck;
-use t3dd_ecs::test_support::{system_by_hand, test_world};
-use t3dd_ecs::{SystemDecl, TypeRegistry, World};
+use t3dd_ecs::test_support::system_by_hand;
+use t3dd_ecs::{SystemDecl, World};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_journal::test_support::{count_after, settle_within};
@@ -270,6 +270,48 @@ impl PreparedModule for Inert {
 
 impl RunningModule for Inert {
     t3dd_module::trims_nothing!();
+
+    t3dd_module::stops_nothing!();
+}
+
+/// A module of the tests that only declares, by its function, and does nothing once prepared
+/// ([`Inert`]): the one writing of a module whose code never runs in its test.
+pub struct DeclaresOnly(pub fn(&mut ModuleDeclarations));
+
+impl ModuleDefinition for DeclaresOnly {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        declaring(self.0)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(Inert))
+    }
+}
+
+/// A lingering module running: the channel of its thread, open while it lives, closed as it drops
+/// — a flag, so that closing it allocates nothing —; under `trim_panics`, its trim panics.
+pub struct Holding {
+    pub closed: Arc<AtomicBool>,
+    pub trim_panics: bool,
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::Release);
+    }
+}
+
+impl PreparedModule for Holding {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for Holding {
+    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
+        trim_panics_if(self.trim_panics);
+    }
 
     t3dd_module::stops_nothing!();
 }
@@ -623,10 +665,8 @@ fn test_topology() -> Outcome<CpuTopology> {
     Ok(CpuTopology::given_one_level(TEST_CORES)?)
 }
 
-/// An empty world.
-pub fn world() -> Outcome<World> {
-    Ok(test_world(TypeRegistry::new())?)
-}
+/// An empty world: the aid of the crate of the world, by the name these tests call it.
+pub use t3dd_ecs::test_support::empty_world as world;
 
 pub use t3dd_command::test_support::test_command_settings as command_settings;
 

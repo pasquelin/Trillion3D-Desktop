@@ -23,7 +23,7 @@ use t3dd_collections::settings::NAME_MAX_BYTES_HIGHEST;
 use t3dd_collections::{
     DEFAULT_NAME_MAX_BYTES, InlineVec, NameSettingsValues, apply_name_settings, name_status,
 };
-use t3dd_command::test_support::{local_person, result_now, test_registry};
+use t3dd_command::test_support::{local_person, result_at_once, test_registry};
 use t3dd_command::{CallRequest, Envelope, Registry, codes as command_codes};
 use t3dd_ecs::{TypeRegistry, WorldId};
 use t3dd_frame::clock::StepMode;
@@ -111,11 +111,6 @@ fn call(registry: &Registry, name: &str, args: &str) -> Box<Envelope> {
     )
 }
 
-/// The result of `name` called with `args`, read as `T`.
-fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
-}
-
 /// A conductor with a board, its reading end, and three tracks at 120 steps a second: two in
 /// a group, the third born paused.
 struct Scene {
@@ -194,11 +189,11 @@ fn frame_commands_reachable() {
         assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
         // Once it cycled, each command answers.
         scene.play(1);
-        let status: FrameStatus = result(&published, FrameStatusCommand::NAME, "{}");
+        let status: FrameStatus = result_at_once(&published, FrameStatusCommand::NAME, "{}");
         assert_eq!(status.tracks.len(), 3);
-        let list: TrackList = result(&published, FrameTrackListCommand::NAME, "{}");
+        let list: TrackList = result_at_once(&published, FrameTrackListCommand::NAME, "{}");
         assert_eq!(list.tracks.len(), 3);
-        let described: TrackEntry = result(
+        let described: TrackEntry = result_at_once(
             &published,
             FrameTrackDescribeCommand::NAME,
             "{\"track\":\"0\"}",
@@ -217,7 +212,7 @@ fn status_says_role_group_and_state() {
         let paused_at = scene.rig.sim_mut(second).pause(after);
         scene.rig.settle(after);
         let registry = registry(Some(scene.reader.clone()));
-        let status: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{}");
+        let status: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
         let entry = |track: TrackId| {
             status
                 .tracks
@@ -273,15 +268,16 @@ fn status_says_role_group_and_state() {
         );
         assert!(status.outputs.is_empty());
         // One track by its name, and by its number; the list says each.
-        let described: TrackEntry = result(
+        let described: TrackEntry = result_at_once(
             &registry,
             FrameTrackDescribeCommand::NAME,
             "{\"track\":\"l6.second\"}",
         );
         assert_eq!(&described, two);
-        let only: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{\"track\":\"2\"}");
+        let only: FrameStatus =
+            result_at_once(&registry, FrameStatusCommand::NAME, "{\"track\":\"2\"}");
         assert_eq!(only.tracks.as_slice(), core::slice::from_ref(three));
-        let list: TrackList = result(&registry, FrameTrackListCommand::NAME, "{}");
+        let list: TrackList = result_at_once(&registry, FrameTrackListCommand::NAME, "{}");
         let names: Vec<&str> = list
             .tracks
             .iter()
@@ -314,18 +310,20 @@ fn a_track_named_as_a_number_is_reached_by_its_name() {
         assert_eq!(second.to_raw(), 1, "the second track is number 1");
         assert_ne!(named, second, "another track than number 1");
         let registry = registry(Some(scene.reader.clone()));
-        let by_name: TrackEntry = result(
+        let by_name: TrackEntry = result_at_once(
             &registry,
             FrameTrackDescribeCommand::NAME,
             "{\"track\":\"1\"}",
         );
         assert_eq!(by_name.track, u32::from(named.to_raw()));
         assert_eq!(by_name.name, "1");
-        let only: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{\"track\":\"1\"}");
+        let only: FrameStatus =
+            result_at_once(&registry, FrameStatusCommand::NAME, "{\"track\":\"1\"}");
         assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&by_name));
         for text in ["01", "+1"] {
             let args = format!("{{\"track\":\"{text}\"}}");
-            let by_number: TrackEntry = result(&registry, FrameTrackDescribeCommand::NAME, &args);
+            let by_number: TrackEntry =
+                result_at_once(&registry, FrameTrackDescribeCommand::NAME, &args);
             assert_eq!(by_number.track, u32::from(second.to_raw()), "{text}");
         }
     });
@@ -382,15 +380,16 @@ fn a_long_track_name_is_read_by_its_name() {
                 .add_track(&name, Rate::whole(120), true, &probe, service);
             scene.play(1);
             let registry = registry(Some(scene.reader.clone()));
-            let list: TrackList = result(&registry, FrameTrackListCommand::NAME, "{}");
+            let list: TrackList = result_at_once(&registry, FrameTrackListCommand::NAME, "{}");
             assert!(
                 list.tracks.iter().any(|entry| entry.name == name),
                 "the list gives the name of {longest} bytes"
             );
             let args = format!("{{\"track\":\"{name}\"}}");
-            let described: TrackEntry = result(&registry, FrameTrackDescribeCommand::NAME, &args);
+            let described: TrackEntry =
+                result_at_once(&registry, FrameTrackDescribeCommand::NAME, &args);
             assert_eq!(described.track, u32::from(track.to_raw()));
-            let only: FrameStatus = result(&registry, FrameStatusCommand::NAME, &args);
+            let only: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, &args);
             assert_eq!(only.tracks.as_slice(), core::slice::from_ref(&described));
         }
     });
@@ -427,7 +426,7 @@ fn wait_centiles_read_by_the_command() {
         rig.settle(now);
         let window = rig.conductor.wait_precision();
         assert!(window.samples >= WAKES_MEASURED);
-        let status: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{}");
+        let status: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
         let said = &status.conductor;
         assert_eq!(said.wait_samples, window.samples);
         assert_eq!(said.wait_p99_ns, window.p99_ns);
@@ -471,7 +470,7 @@ fn an_outside_waiter_feeds_the_board() {
         let registry = registry(Some(reader));
         let now = rig.conductor.time();
         rig.settle(now);
-        let status: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{}");
+        let status: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
         let said = &status.conductor;
         assert_eq!(said.wait_samples, WAKES_MEASURED);
         assert_eq!(said.wait_method, "park");
@@ -497,7 +496,7 @@ fn status_board_allocates_nothing_once_warm() {
         let mut scene = Scene::new();
         let registry = registry(Some(scene.reader.clone()));
         let cycles = |registry: &Registry| {
-            result::<FrameStatus>(registry, FrameStatusCommand::NAME, "{}")
+            result_at_once::<FrameStatus>(registry, FrameStatusCommand::NAME, "{}")
                 .conductor
                 .cycle
                 .tally
@@ -610,7 +609,7 @@ fn status_says_the_counts_of_the_conductor() {
         assert!(facade.birth.is_none(), "the birth left with the lot");
         let status = scene.rig.conductor.status();
         assert_eq!(status.events.births_refused, 1, "the birth refused");
-        let said: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{}");
+        let said: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
         let said = &said.conductor;
         assert_eq!(
             said.tallies.events.system_image_requests,
@@ -660,7 +659,7 @@ fn says_what_the_conductor_holds(
     stages: &[OutputId],
     after: &str,
 ) {
-    let status: FrameStatus = result(registry, FrameStatusCommand::NAME, "{}");
+    let status: FrameStatus = result_at_once(registry, FrameStatusCommand::NAME, "{}");
     let conductor = &scene.rig.conductor;
     let live: Vec<(TrackId, &SimTrack)> = conductor.tracks().iter().collect();
     assert_eq!(status.tracks.len(), live.len(), "{after}: every track said");
@@ -858,7 +857,7 @@ fn status_board_sees_every_change() {
 
 /// `frame.status`, read now: the sleeps skipped and the lots out, as the last cycle wrote them.
 fn skipped_and_out(registry: &Registry) -> (u64, u64) {
-    let status: FrameStatus = result(registry, FrameStatusCommand::NAME, "{}");
+    let status: FrameStatus = result_at_once(registry, FrameStatusCommand::NAME, "{}");
     (
         status.conductor.cycle.tally.sleeps_skipped,
         status.conductor.cycle.in_flight,
@@ -969,7 +968,7 @@ fn says_the_counts_of_the_rest() {
         before + 1,
         "the relay's request skipped one sleep: {status:?}"
     );
-    let said: FrameStatus = result(&registry, FrameStatusCommand::NAME, "{}");
+    let said: FrameStatus = result_at_once(&registry, FrameStatusCommand::NAME, "{}");
     assert_eq!(
         said.conductor.tallies.events.system_image_wakes,
         status.events.system_image_wakes

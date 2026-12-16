@@ -14,9 +14,10 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, layout, reflected,
-    type_key, types,
+    Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, reflected, type_key,
+    types,
 };
+use t3dd_ecs::FingerprintForm;
 
 /// What the observers of a world received: the origin of each application and its creations.
 pub type Seen = Recorder<Vec<(AppliedFrom, u32)>>;
@@ -151,7 +152,7 @@ fn light_cuts(
     let mut world = world_with(batch_rules(chunk, rows_per_step, 1 << 30, step_nanos))?;
     let mut batch = light_batch(&world, rows, group)?;
     let calls = apply_all(&mut world, &mut batch, BatchOrigin::World)?;
-    Ok((layout(&world)?, calls))
+    Ok((world.fingerprint(FingerprintForm::Layout)?, calls))
 }
 
 #[test]
@@ -184,7 +185,10 @@ fn world_batch_cut_by_rows() -> Outcome {
     let calls = apply_all(&mut slow, &mut batch, BatchOrigin::World)?;
     assert_eq!(rows_per_call(&calls), [4_000, 4_000, 2_000]);
     assert_eq!(slow.status()?.world_batch_over_budget, 3);
-    assert_eq!(layout(&slow)?, layout(&world)?);
+    assert_eq!(
+        slow.fingerprint(FingerprintForm::Layout)?,
+        world.fingerprint(FingerprintForm::Layout)?
+    );
     Ok(())
 }
 
@@ -373,7 +377,10 @@ fn cell_batch_cut_by_counts_same_any_machine() -> Outcome {
             let mut world = world_with(batch_rules(chunk, 1_000, 1 << 30, step_nanos))?;
             let mut batch = light_batch(&world, 10_000, 30)?;
             let calls = apply_all(&mut world, &mut batch, origin)?;
-            let sight = (layout(&world)?, rows_per_call(&calls));
+            let sight = (
+                world.fingerprint(FingerprintForm::Layout)?,
+                rows_per_call(&calls),
+            );
             assert_eq!(sight.1.first(), Some(&990));
             match &seen {
                 None => seen = Some(sight),

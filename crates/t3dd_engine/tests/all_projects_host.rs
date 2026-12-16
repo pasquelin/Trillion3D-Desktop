@@ -12,6 +12,8 @@ mod calls;
     reason = "the helpers of the tests of the facade, shared whole: this program uses some only"
 )]
 mod common;
+#[path = "common/setting_get.rs"]
+mod setting_get;
 
 use t3dd_base::test_support::write_file;
 use t3dd_base::{HostKind, HostProfile};
@@ -23,7 +25,8 @@ use t3dd_settings::{SettingSetDecl, Settings};
 
 use self::calls::{call, json};
 use self::common::{Project, alone, started};
-use t3dd_settings::commands::commands::{AllProjectsSetCommand, FileListCommand, GetCommand};
+use self::setting_get::get;
+use t3dd_settings::commands::commands::{AllProjectsSetCommand, FileListCommand};
 
 /// The set a host passes in these tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -70,21 +73,6 @@ fn launching(project: &Project, profile: HostProfile, more: &[&str]) -> HostLaun
         sets: &PROBE_SETS,
         program: ProgramCommands::NONE,
     }
-}
-
-/// The value of `name` as `setting.get` answers it, and its position.
-fn get(host: &mut RunningHost, name: &str) -> (String, String) {
-    let envelope = call(
-        host,
-        GetCommand::NAME,
-        &format!(r#"{{"names":["{name}"]}}"#),
-    );
-    let value = json(host, &envelope);
-    let state = &value["result"]["states"][0];
-    (
-        state["value"].as_str().unwrap_or_default().to_owned(),
-        state["position"].as_str().unwrap_or_default().to_owned(),
-    )
 }
 
 /// The sources of the rows of `setting.file.list`.

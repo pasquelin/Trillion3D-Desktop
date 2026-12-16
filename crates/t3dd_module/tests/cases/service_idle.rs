@@ -12,9 +12,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT};
 
 use super::common::{
-    ask, closed, commands, grace_service, install_launch, journal_lines_after, long_grace_ms,
-    open_thread, prepared_host, present, result, said_host, scheduler, serve, serve_until_with,
-    serve_with, short_grace_ms, switch_and_serve_with, world,
+    Holding, ask, closed, commands, grace_service, install_launch, journal_lines_after,
+    long_grace_ms, open_thread, prepared_host, present, result, said_host, scheduler, serve,
+    serve_until_with, serve_with, short_grace_ms, switch_and_serve_with, world,
 };
 use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
@@ -23,7 +23,7 @@ use t3dd_module::commands::HostStatus;
 use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
     ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
-    RunningModule, ServeReport, ServiceContext,
+    ServeReport, ServiceContext,
 };
 use t3dd_settings::commands::SettingsService;
 
@@ -181,29 +181,11 @@ impl ModuleDefinition for Lingering {
                 LINGER_ENDED.fetch_add(1, Ordering::AcqRel);
             }),
         )?;
-        Ok(Box::new(Lingers { closed }))
+        Ok(Box::new(Holding {
+            closed,
+            trim_panics: false,
+        }))
     }
-}
-
-/// The lingering module running: its thread's channel closed as it drops.
-struct Lingers {
-    closed: Arc<AtomicBool>,
-}
-
-impl Drop for Lingers {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
-impl PreparedModule for Lingers {
-    t3dd_module::installs_as_is!();
-}
-
-impl RunningModule for Lingers {
-    t3dd_module::trims_nothing!();
-
-    t3dd_module::stops_nothing!();
 }
 
 static LINGERING: Lingering = Lingering;

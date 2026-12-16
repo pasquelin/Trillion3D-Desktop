@@ -8,9 +8,7 @@ use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
 use t3dd_tasks::NodeRank;
 
 use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
-use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Position, Velocity, layout, reflected, type_key, world,
-};
+use crate::support::{Aims, Bundle, CHUNK_SIZES, Position, Velocity, reflected, type_key, world};
 
 /// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,
 /// the lanes the blocks go to, and whether the odd blocks are written backwards.
@@ -192,7 +190,11 @@ fn deferred_application_matches_the_naive_model() -> Outcome {
                 write_step(&mut deferred, &keys, &writers, step, shape, &known)?;
                 deferred.write_queued_now()?;
                 naive_step(&mut naive, &keys, 2, step, shape, &known)?;
-                assert_eq!(layout(&deferred)?, layout(&naive)?, "step {step}");
+                assert_eq!(
+                    deferred.fingerprint(FingerprintForm::Layout)?,
+                    naive.fingerprint(FingerprintForm::Layout)?,
+                    "step {step}"
+                );
                 assert_eq!(
                     deferred.fingerprint(FingerprintForm::Content)?,
                     naive.fingerprint(FingerprintForm::Content)?,

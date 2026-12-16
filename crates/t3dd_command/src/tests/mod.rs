@@ -26,6 +26,7 @@ mod lot;
 mod play;
 mod replay_confirmation;
 mod replay_ends;
+pub(crate) mod spied_storage;
 mod started_record;
 mod track_waker;
 
@@ -1056,12 +1057,25 @@ pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
 
-/// A waker of the conductor that counts its wakes.
+/// A waker that counts its wakes: of the conductor, of a track or of the endpoint of a registry.
 pub(crate) struct CountingWaker(pub(crate) std::sync::Arc<core::sync::atomic::AtomicUsize>);
+
+impl CountingWaker {
+    /// Counts one wake.
+    fn count(&self) {
+        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 impl crate::registry::ServiceWaker for CountingWaker {
     fn wake(&self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        self.count();
+    }
+}
+
+impl crate::OutboundWaker for CountingWaker {
+    fn wake(&self) {
+        self.count();
     }
 }
 
