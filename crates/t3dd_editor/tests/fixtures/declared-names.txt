@@ -952,6 +952,8 @@ setting scene.diff.max_entries
 setting scene.documents.capacity
 setting scene.documents.compact_dead_factor
 setting scene.documents.limit
+setting scene.file.default_shard_count
+setting scene.file.shard_warn_bytes
 setting scene.index.roots
 setting scene.inline_array.max_values
 setting scene.load.max_reported_errors
