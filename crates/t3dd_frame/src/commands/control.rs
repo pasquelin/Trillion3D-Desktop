@@ -48,6 +48,9 @@ pub struct ControlView {
     pub state: ControlState,
     /// Whether it is in a group: a group is judged by the conductor, never by a handler.
     pub grouped: bool,
+    /// Whether the steps it plays are those of a `frame.idle.check`: node 10 watches them as
+    /// `frame.idle.verify` does, and notes what it finds in the cell.
+    pub idle_check: bool,
 }
 
 /// What a command asks of the track.
@@ -62,6 +65,12 @@ pub enum ControlAsk {
     },
     /// Play again from the pause, or stop the steps of a `frame.step`.
     Resume,
+    /// Play this many steps from the pause, watching each one the sleep would skip, then
+    /// pause again (`frame.idle.check`).
+    IdleCheck {
+        /// The steps to play.
+        ticks: u64,
+    },
 }
 
 /// The order a handler leaves in the cell, with the receipt of the call whose answer it holds,
@@ -120,8 +129,83 @@ pub enum ControlEnd {
         /// As for `Stepped`.
         realigned_from: MemberSteps,
     },
+    /// A `frame.idle.check` ended: its steps played, and whether a pause or a resume stopped it
+    /// before its last step. What it found is in the cell (`IdleRecord`).
+    IdleChecked {
+        /// The steps it played.
+        ticks_played: u64,
+        /// Whether a pause or a resume stopped it first.
+        cut_short: bool,
+    },
     /// The control failed: its error.
     Failed(CommandError),
+}
+
+/// What wrote in a step the sleep would have skipped, as `frame.idle.check` says it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum IdleWriter {
+    /// A system, by its name.
+    System(&'static str),
+    /// No system: the structure changed (an entity made or removed, a component added or
+    /// taken away).
+    Structure,
+    /// No system: an event was ranged.
+    Event,
+    /// No system: a resource of an exclusive node was written.
+    ExclusiveResource,
+}
+
+/// Fixed (structure): the writers without a system `IdleWriter` names, beside the systems of a
+/// graph, in the room of an `IdleRecord`.
+pub(crate) const UNNAMED_WRITERS: u32 = 3;
+
+/// What the steps of a `frame.idle.check` found, kept in the cell of the track: the first step
+/// the sleep would have skipped, and each writer of a step it would have skipped, once, at its
+/// first such step. Its room is reserved when a graph of steps is installed for the track, for
+/// each node of the graph and each writer without a system: never grown during a step.
+#[derive(Debug, Default)]
+pub(crate) struct IdleRecord {
+    /// The first step the sleep would have skipped.
+    pub(crate) would_sleep_from: Option<TickIndex>,
+    /// Each writer found, with the first step it wrote in that the sleep would have skipped.
+    pub(crate) writers: Vec<(IdleWriter, TickIndex)>,
+}
+
+impl IdleRecord {
+    /// Room for the writers of a graph of `nodes` nodes, taken off the steps.
+    pub(crate) fn reserve(&mut self, nodes: u32) {
+        let room = usize::try_from(nodes.saturating_add(UNNAMED_WRITERS)).unwrap_or(usize::MAX);
+        self.writers
+            .reserve(room.saturating_sub(self.writers.len()));
+    }
+
+    /// The step `tick` would have been skipped: kept if it is the first.
+    #[inline]
+    pub(crate) fn would_sleep_at(&mut self, tick: TickIndex) {
+        self.would_sleep_from.get_or_insert(tick);
+    }
+
+    /// `writer` wrote in the step `tick`, which the sleep would have skipped: kept if it is its
+    /// first, and while the room reserved holds it.
+    pub(crate) fn wrote(&mut self, writer: IdleWriter, tick: TickIndex) {
+        if self.writers.len() < self.writers.capacity()
+            && !self.writers.iter().any(|(seen, _)| *seen == writer)
+        {
+            self.writers.push((writer, tick));
+        }
+    }
+
+    /// What the steps found.
+    #[inline]
+    pub(crate) fn found(&self) -> (Option<TickIndex>, &[(IdleWriter, TickIndex)]) {
+        (self.would_sleep_from, &self.writers)
+    }
+
+    /// A check begins: nothing found yet; the room stays.
+    fn clear(&mut self) {
+        self.would_sleep_from = None;
+        self.writers.clear();
+    }
 }
 
 /// An end the conductor posts for the call of `held`, which node 1 gives back.
@@ -145,6 +229,8 @@ pub struct TrackControl {
     /// The ends to give back, in the order the conductor posted them: read by node 1 only in a
     /// lot that opens no step.
     finish: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
+    /// What the steps of a `frame.idle.check` found.
+    pub(crate) idle: IdleRecord,
     /// Under the tests: the reads of `order`, `finish` and of the cell by the conductor.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     reads: ControlReads,
@@ -273,6 +359,8 @@ pub(crate) struct StepHold {
     pub(crate) until: TickIndex,
     /// The receipt of the call, whose end node 1 gives back.
     held: Option<HeldCall>,
+    /// Whether the steps are those of a `frame.idle.check`.
+    pub(crate) check: bool,
     /// `frame.command.hold_stall_ms` as the boundary of the call read it.
     pub(crate) stall_after_ms: u64,
     /// Since when the track waits for what will not come (`frame.md` amendment 19 point 175);
@@ -291,10 +379,15 @@ impl StepHold {
     /// The end of the steps, the track's next step being `next`.
     fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
         let held = self.held?;
-        Some(ControlFinish {
-            held,
-            end: stepped(self.from, next, cut_short, MemberSteps::default()),
-        })
+        let end = if self.check {
+            ControlEnd::IdleChecked {
+                ticks_played: next.0.saturating_sub(self.from.0),
+                cut_short,
+            }
+        } else {
+            stepped(self.from, next, cut_short, MemberSteps::default())
+        };
+        Some(ControlFinish { held, end })
     }
 
     /// The end of steps of `track` that waited `frame.command.hold_stall_ms` for what will not
@@ -375,12 +468,17 @@ pub(crate) fn apply_order(
                 Some(ended) => post(control, ended.end(sim.clock.next_tick(), true)),
                 None => sim.resume(now),
             },
-            ControlAsk::Step { steps } => {
+            ControlAsk::Step { steps: ticks } | ControlAsk::IdleCheck { ticks } => {
                 let from = sim.clock.next_tick();
+                let check = matches!(order.ask, ControlAsk::IdleCheck { .. });
+                if check {
+                    control.idle.clear();
+                }
                 *hold = Some(StepHold {
                     from,
-                    until: TickIndex(from.0.saturating_add(steps)),
+                    until: TickIndex(from.0.saturating_add(ticks)),
                     held: order.held,
+                    check,
                     stall_after_ms: order.stall_after_ms,
                     quiet_since: None,
                 });
@@ -412,6 +510,7 @@ pub(crate) fn view_of(sim: &crate::track::SimTrack, hold: Option<StepHold>) -> C
     ControlView {
         state,
         grouped: sim.group().is_some(),
+        idle_check: hold.is_some_and(|stepping| stepping.check),
     }
 }
 
@@ -472,6 +571,33 @@ pub(crate) mod errors {
                 "a lot of the track {track} failed at step {tick}: the track is paused there",
                 track = track,
                 tick = tick.0
+            ),
+        )
+    }
+
+    /// `ticks` of `frame.idle.check` out of 1 to `max_ticks`.
+    pub(crate) fn ticks_out_of_range(max_ticks: u64) -> CommandError {
+        // Fixed (format): `ticks` is the first field of the arguments of `frame.idle.check`.
+        let mut field = t3dd_base::FieldPath::EMPTY;
+        // A rank of 0 takes one byte: it always fits.
+        let _ = field.push(0);
+        CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!("ticks must be from 1 to {max_ticks}", max_ticks = max_ticks;
+                                hint = t3dd_base::joined_text!("raise ", crate::settings::FrameCommandSettings::IDLE_CHECK_MAX_TICKS_NAME);
+                                hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
+        )
+        .at_field(field)
+    }
+
+    /// `frame.idle.check` on a track of a group: not checked yet by the hold of a group.
+    pub(crate) fn idle_check_grouped(track: TrackId) -> CommandError {
+        CommandError::new(
+            t3dd_command::codes::UNAVAILABLE,
+            t3dd_base::message!(
+                "the track {track} is in a group: frame.idle.check checks a track alone",
+                track = track;
+                hint = "take the track out of its group, or check it with frame.idle.verify"
             ),
         )
     }

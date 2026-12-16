@@ -110,6 +110,21 @@ journal names each cause it found instead: the structure changed (an entity made
 component added or taken away), an event was ranged, or a resource of an exclusive node was
 written.
 
+`frame.idle.check` does the same on demand, on a paused track alone, over `ticks` steps (at
+most `frame.command.idle_check_max_ticks`, 10 000 by default): it plays them as a `frame.step`
+does, decides the sleep at each one as if `frame.idle.sleep` were on, and keeps the track
+awake. Its answer, once the track is paused again, gives `ticks_played`, `would_sleep_from`
+(the first step the sleep would have skipped, none if the track never would have slept) and
+`writers`: each system that wrote in a step the sleep would have skipped, once, at its first
+such step (`cause: system`), or, when no system did, the cause (`structure`, `event`,
+`exclusive_resource`). An empty list means the activation declared is right. A
+`frame.pause` or a `frame.resume` stops it, its answer `cut_short`. It is refused on a track
+that plays (`frame.not_paused`) and, for now, on a track of a group (`command.unavailable`).
+
+```sh
+t3dd call frame.idle.check --args '{"ticks":600}'
+```
+
 ## Waiting for the next step
 
 The loop sleeps until its next deadline by the method of `frame.wait.method` (`park`,
@@ -725,7 +740,7 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 |------|---------------|
 | `engine.conductor_panicked` | the conductor's thread, made when the window loop took the main thread, ended on a panic: the loop was asked to leave and the engine stopped as the panic unwound; the panic's message is on the standard error |
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
-| `frame.not_paused` | `frame.step` on a track that plays: pause it first with `frame.pause` |
+| `frame.not_paused` | `frame.step` or `frame.idle.check` on a track that plays: pause it first with `frame.pause` |
 | `frame.control_in_progress` | the steps of a `frame.step` play on the track, or its boundary already applied a pause, a step or a resume: retry after `retry_after_ms`, or stop them with `frame.pause` or `frame.resume` |
 | `frame.control_lot_failed` | a step failed while a `frame.step` played, or while a group stopped: the track is paused at its fault, and the call says the step |
 | `frame.control_superseded` | a `frame.pause` came while the check of a group ran: the group stays paused, and the resume or the steps it was checked for do not happen |

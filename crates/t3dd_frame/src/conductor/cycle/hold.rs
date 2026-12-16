@@ -549,6 +549,14 @@ impl FrameConductor {
             ControlAsk::Resume => {
                 self.open_stop(group, &members, receipt, (Some(Next::Resume), stall), now)
             }
+            // Refused by its handler on a track of a group; a track that joined a group since
+            // its lot left is refused here the same way.
+            ControlAsk::IdleCheck { .. } => {
+                self.answer(
+                    receipt,
+                    ControlEnd::Failed(control_errors::idle_check_grouped(track)),
+                );
+            }
         }
     }
 

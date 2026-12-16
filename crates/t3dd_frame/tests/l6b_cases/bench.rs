@@ -15,7 +15,7 @@ use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
 
 use super::commands::commands_on;
-use super::tally::{TALLY_READER, calls, tally_registry};
+use super::tally::{TALLY_READER, Tally, calls, tally_registry};
 use super::trial::{add_track_in, idle, service_graph};
 use crate::l2_common::{Rig, STEP_120, world_of};
 
@@ -123,6 +123,16 @@ impl Bench {
         self.track_of(name, paused, Service::Idle, &systems)
     }
 
+    /// Adds a track `name` as `track` does, of `systems` alone: a track that may sleep.
+    pub(super) fn track_with(
+        &mut self,
+        name: &str,
+        paused: bool,
+        systems: &[StepSystem],
+    ) -> TrackId {
+        self.track_of(name, paused, Service::Idle, systems).0
+    }
+
     /// Adds a track `name`, of `systems`, with the graph of service `service`.
     fn track_of(
         &mut self,
@@ -141,7 +151,11 @@ impl Bench {
             ),
             Service::Plain => service_graph(&self.rig, ServiceTemplate::track()),
         };
-        let world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
+        let mut world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
+        // The tally a system of the tests may write.
+        if let Err(error) = world.insert_resource(Tally::default()) {
+            panic!("the tally: {error}");
+        }
         let (track, world) = add_track_in(
             &mut self.rig,
             name,

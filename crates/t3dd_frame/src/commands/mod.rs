@@ -27,6 +27,7 @@ pub use consumers::{
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
+pub(crate) use control::{IdleRecord, IdleWriter};
 pub(crate) use control::{
     ControlAsk, ControlEnd, ControlFinish, ControlOrder, MemberSteps, StepHold, apply_order,
     errors as control_errors, stepped, view_of,
@@ -37,8 +38,9 @@ pub use declared::markers::*;
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
-    OutputEntry, PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs,
-    StepResult, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, IdleCheckArgs,
+    IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
+    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PauseResult, ResumeResult,
+    SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs, StepResult, TrackArgs, TrackEntry,
+    TrackList, TrackListEntry, ViewRunEntry,
 };

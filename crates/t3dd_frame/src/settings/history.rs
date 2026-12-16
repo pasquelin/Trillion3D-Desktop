@@ -169,6 +169,15 @@ pub struct FrameCommandSettings {
               sources = "project, session", writer = author,
               takes_effect = next_boundary)]
     pub hold_stall_ms: u64,
+    /// The most steps one `frame.idle.check` plays: a longer call is refused, its range said.
+    /// Read by the handler at the call, in the copy of the settings of the track at its
+    /// boundary.
+    #[reflect(range(1..=STEP_MAX_HIGHEST), unit = "ticks")]
+    #[setting(default = 10_000, machine = none,
+              origin = "reasoning: the bound of the argument ticks of frame.idle.check, which plays the steps it checks: a guard of duration, as frame.command.step_max",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub idle_check_max_ticks: u64,
 }
 
 #[cfg(test)]

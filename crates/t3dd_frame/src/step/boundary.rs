@@ -33,7 +33,8 @@ use t3dd_reflect::{Reflect, value_as_mut};
 
 use crate::clock::{LotPlan, SimClock};
 use crate::commands::{
-    ControlEnd, ControlFinish, MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
+    ControlEnd, ControlFinish, IdleCheckResult, IdleRecord, IdleWriter, IdleWriterEntry,
+    MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
 };
 use crate::family::FamilyReads;
 use crate::publish::PublishFeed;
@@ -126,7 +127,12 @@ impl ExclusiveTask for BoundaryNode {
             && lot.control.has_finish()
         {
             for finish in lot.control.take_finish().as_mut_slice() {
-                give_end(&mut lot.boundary, &on.registry, tick, finish);
+                give_end(
+                    &mut lot.boundary,
+                    (&on.registry, &lot.control.idle),
+                    tick,
+                    finish,
+                );
             }
         }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
@@ -269,11 +275,32 @@ fn member_steps(steps: &MemberSteps) -> Vec<MemberStep> {
         .collect()
 }
 
+/// What a `frame.idle.check` found, as its answer says it.
+fn idle_writers(found: &[(IdleWriter, TickIndex)]) -> Vec<IdleWriterEntry> {
+    found
+        .iter()
+        .map(|(writer, tick)| {
+            let (system, cause) = match writer {
+                IdleWriter::System(name) => (Some((*name).to_owned()), "system"),
+                IdleWriter::Structure => (None, "structure"),
+                IdleWriter::Event => (None, "event"),
+                IdleWriter::ExclusiveResource => (None, "exclusive_resource"),
+            };
+            IdleWriterEntry {
+                system,
+                cause: cause.to_owned(),
+                tick: tick.0,
+            }
+        })
+        .collect()
+}
+
 /// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
-/// written into the result its handler left, or its error.
+/// written into the result its handler left, or its error; what a `frame.idle.check` found is
+/// read from `idle`.
 fn give_end(
     boundary: &mut TrackBoundary,
-    registry: &Registry,
+    (registry, idle): (&Registry, &IdleRecord),
     tick: TickIndex,
     finish: &mut ControlFinish,
 ) {
@@ -326,6 +353,18 @@ fn give_end(
             if let Some(result) = value_as_mut::<ResumeResult>(out) {
                 result.resumed_at = resumed_at.0;
                 result.realigned_from = member_steps(realigned_from);
+            }
+        }
+        ControlEnd::IdleChecked {
+            ticks_played,
+            cut_short,
+        } => {
+            if let Some(result) = value_as_mut::<IdleCheckResult>(out) {
+                let (would_sleep_from, writers) = idle.found();
+                result.ticks_played = *ticks_played;
+                result.would_sleep_from = would_sleep_from.map(|tick| tick.0);
+                result.writers = idle_writers(writers);
+                result.cut_short = *cut_short;
             }
         }
         ControlEnd::Failed(_) => {}

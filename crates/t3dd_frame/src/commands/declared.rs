@@ -5,10 +5,11 @@
 pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
-    OutputEntry, PauseResult, ResumeResult, SET, SourceEntry, StatusArgs, StepArgs, StepResult,
-    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, IdleCheckArgs,
+    IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
+    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PauseResult, ResumeResult, SET,
+    SourceEntry, StatusArgs, StepArgs, StepResult, TrackArgs, TrackEntry, TrackList,
+    TrackListEntry, ViewRunEntry,
 };
 
 pub use set::markers;
@@ -926,6 +927,14 @@ mod set {
     /// `frame.command.step_max` and `frame.command.hold_stall_ms` in the copy of the settings of
     /// the world of the call, each its default where the world holds no copy of it.
     fn command_settings_of(ctx: &mut ControlCtx<'_>) -> Result<(u64, u64), CommandError> {
+        let (step_max, stall, _) = guards_of(ctx)?;
+        Ok((step_max, stall))
+    }
+
+    /// `frame.command.step_max`, `frame.command.hold_stall_ms` and
+    /// `frame.command.idle_check_max_ticks` in the copy of the settings of the world of the
+    /// call, each its default where the world holds no copy of it.
+    fn guards_of(ctx: &mut ControlCtx<'_>) -> Result<(u64, u64, u64), CommandError> {
         let world = ctx.world()?;
         let held = world
             .as_any_mut()
@@ -938,14 +947,18 @@ mod set {
                     let stall = copy
                         .read(FrameCommandSettings::HOLD_STALL_MS.field)
                         .as_unsigned();
-                    Some((step_max, stall))
+                    let check = copy
+                        .read(FrameCommandSettings::IDLE_CHECK_MAX_TICKS.field)
+                        .as_unsigned();
+                    Some((step_max, stall, check))
                 })
             });
         let defaults = FrameCommandSettings::default();
-        let (step_max, stall) = held.unwrap_or_default();
+        let (step_max, stall, check) = held.unwrap_or_default();
         Ok((
             step_max.unwrap_or(defaults.step_max),
             stall.unwrap_or(defaults.hold_stall_ms),
+            check.unwrap_or(defaults.idle_check_max_ticks),
         ))
     }
 
@@ -1115,6 +1128,113 @@ mod set {
         Ok(control_plan(&format!(
             "would play {} steps from its pause, then pause again",
             args.steps
+        )))
+    }
+
+    /// The arguments of `frame.idle.check`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.idle_check_args", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct IdleCheckArgs {
+        /// The steps to play and check, from 1 to `frame.command.idle_check_max_ticks`.
+        #[reflect(range(1..=STEP_MAX_HIGHEST))]
+        pub ticks: u64,
+    }
+
+    /// What wrote in a step the sleep would have skipped.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.idle_writer", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IdleWriterEntry {
+        /// The system that wrote; none when no system did.
+        pub system: Option<String>,
+        /// What wrote: `system`, or, without a system, `structure` (an entity made or removed,
+        /// a component added or taken away), `event` (an event was ranged) or
+        /// `exclusive_resource` (a resource of an exclusive node was written).
+        pub cause: String,
+        /// The first step it wrote in that the sleep would have skipped.
+        pub tick: u64,
+    }
+
+    /// What `frame.idle.check` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.idle_check_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct IdleCheckResult {
+        /// The track.
+        pub track: u32,
+        /// The steps played.
+        pub ticks_played: u64,
+        /// The first step the sleep would have skipped; none when the track never would have
+        /// slept.
+        pub would_sleep_from: Option<u64>,
+        /// Each writer of a step the sleep would have skipped, once, at its first such step:
+        /// empty when the sleep is right.
+        pub writers: Vec<IdleWriterEntry>,
+        /// Whether a pause or a resume stopped the steps before the last one.
+        pub cut_short: bool,
+    }
+
+    /// Check the sleep of a paused track over a number of steps.
+    ///
+    /// The steps play as those of a `frame.step`, the sleep decided at each one as if
+    /// `frame.idle.sleep` were on, the track kept awake: from the first step it would sleep at,
+    /// every write is noted with the systems that wrote, as `frame.idle.verify` does. The answer
+    /// comes once the track is paused again: the first step the sleep would have skipped, and
+    /// each system that wrote in such a step, at its first; none when the activation declared
+    /// is right. Refused on a track that is not paused, while another control holds it, and on
+    /// a track of a group.
+    #[command(
+        name = "frame.idle.check",
+        effect = control,
+        errors(NOT_PAUSED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED),
+        example(args = "{\"ticks\":120}"),
+    )]
+    fn frame_idle_check(
+        args: IdleCheckArgs,
+        result: &mut IdleCheckResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (_, stall_after_ms, max_ticks) = guards_of(ctx)?;
+        if !(1..=max_ticks).contains(&args.ticks) {
+            return Err(control_errors::ticks_out_of_range(max_ticks));
+        }
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let view = judged_view(ctx)?;
+        *result = IdleCheckResult {
+            track: u32::from(track.to_raw()),
+            ..IdleCheckResult::default()
+        };
+        if view.grouped {
+            return Err(control_errors::idle_check_grouped(track));
+        }
+        match view.state {
+            ControlState::Playing => return Err(control_errors::not_paused(track)),
+            ControlState::Stepping { .. } => {
+                return Err(control_errors::in_progress(track, retry_after_ms));
+            }
+            ControlState::Paused { .. } => {}
+        }
+        let held = ctx.site().hold_answer()?;
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::IdleCheck { ticks: args.ticks },
+            held: Some(held),
+            retry_after_ms: 0,
+            stall_after_ms,
+        });
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.idle.check` would do.
+    #[plan]
+    fn frame_idle_check_plan(
+        args: &IdleCheckArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(control_plan(&format!(
+            "would play and check {} steps from its pause, then pause again",
+            args.ticks
         )))
     }
 
@@ -1415,9 +1535,10 @@ mod set {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 10] = [
+    const NAMES: [&str; 11] = [
         "frame.channel.list",
         "frame.consumer.list",
+        "frame.idle.check",
         "frame.output.activity.clear",
         "frame.output.activity.list",
         "frame.pause",

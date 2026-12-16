@@ -166,6 +166,7 @@ impl TrackLot {
         if nodes > self.writers_room {
             self.writers = NodeSet::for_graph(crate::step::STEP_GRAPH, nodes);
             self.writers_room = nodes;
+            self.control.idle.reserve(nodes);
         }
     }
 
