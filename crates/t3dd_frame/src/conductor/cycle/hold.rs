@@ -238,18 +238,81 @@ impl FrameConductor {
         true
     }
 
-    /// The instant the first hold that waits for nothing stalls, for the sleep of the
-    /// conductor: only while a hold waits so.
+    /// The steps of a `frame.step` on each track alone looked at for a stall at `now` (point
+    /// 175), as `watch_stall` does for a group: the delay runs while the track waits for what
+    /// will not come; past it, the track is paused where it is, its call failed
+    /// `frame.control_stalled`. A pass over the tracks only while one plays such steps.
+    pub(super) fn sweep_alone_holds(&mut self, now: Nanos) {
+        let mut left = self.alone_holds;
+        let mut place = 0;
+        while left > 0 && place < self.entries.len() {
+            let track = u16::try_from(place).ok().map(TrackId::from_raw);
+            place += 1;
+            let Some(track) = track else {
+                break;
+            };
+            if !self.entry(track).is_some_and(|entry| entry.hold.is_some()) {
+                continue;
+            }
+            left -= 1;
+            let stalls = self.waits_for_nothing(track) && self.paused_at(track).is_none();
+            let Some(entry) = entry_in(&mut self.entries, track) else {
+                continue;
+            };
+            let Some(hold) = entry.hold.as_mut() else {
+                continue;
+            };
+            if !stalls {
+                hold.quiet_since = None;
+                continue;
+            }
+            let since = *hold.quiet_since.get_or_insert(now);
+            if now.0.saturating_sub(since.0) < hold.stall_after_ms.saturating_mul(NS_PER_MS) {
+                continue;
+            }
+            let ended = entry.hold.take().and_then(|ended| ended.stalled(track));
+            self.alone_holds = self.alone_holds.saturating_sub(1);
+            self.set_paused(track, true, now);
+            if let Some(finish) = ended {
+                self.post_finish(track, finish);
+            }
+        }
+    }
+
+    /// The instant the first hold that waits for nothing stalls, a hold of a group or the steps
+    /// of a track alone, for the sleep of the conductor: only while one waits so.
     pub(super) fn stall_deadline(&self) -> Option<Nanos> {
-        self.holds
-            .iter()
-            .filter_map(|hold| {
-                let since = hold.quiet_since?;
-                Some(Nanos(since.0.saturating_add(
-                    hold.stall_after_ms.saturating_mul(NS_PER_MS),
-                )))
+        let at = |since: Option<Nanos>, stall_after_ms: u64| {
+            since.map(|since| {
+                Nanos(
+                    since
+                        .0
+                        .saturating_add(stall_after_ms.saturating_mul(NS_PER_MS)),
+                )
             })
-            .min()
+        };
+        let groups = self
+            .holds
+            .iter()
+            .filter_map(|hold| at(hold.quiet_since, hold.stall_after_ms))
+            .min();
+        if self.alone_holds == 0 {
+            return groups;
+        }
+        let alone = self
+            .entries
+            .iter()
+            .flatten()
+            .filter_map(|entry| {
+                entry
+                    .hold
+                    .and_then(|hold| at(hold.quiet_since, hold.stall_after_ms))
+            })
+            .min();
+        match (groups, alone) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Whether `track`, counted by a hold, waits for what will not come: at home, no lot in
@@ -920,12 +983,17 @@ impl FrameConductor {
     /// `end` posted for the call of `receipt`, given back by the next lot of no step of its
     /// track.
     fn post_end(&mut self, receipt: &Receipt, end: ControlEnd) {
-        let Some(entry) = entry_in(&mut self.entries, receipt.track) else {
-            return;
-        };
         let finish = ControlFinish {
             held: receipt.held,
             end,
+        };
+        self.post_finish(receipt.track, finish);
+    }
+
+    /// `finish` posted in the cell of `track`, given back by its next lot of no step.
+    fn post_finish(&mut self, track: TrackId, finish: ControlFinish) {
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return;
         };
         if entry.group.finishes.push(finish).is_ok() && !entry.finish_due {
             entry.finish_due = true;

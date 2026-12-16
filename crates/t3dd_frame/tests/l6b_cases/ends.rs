@@ -68,11 +68,19 @@ fn a_stalled_control_ends() {
             ..FrameSettings::default()
         };
         let mut bench = Bench::with(2, &settings);
+        let stall = FrameCommandSettings::default().hold_stall_ms;
+        // A track alone: its steps never come either.
+        let alone = bench.track("l6b.stalled.alone", true);
+        let step = bench.call(alone, FrameStepCommand::NAME, r#"{"steps":2}"#);
+        let answer = bench.final_answer_within(step, steps_of_ms(stall) * 2);
+        assert_eq!(answer.status, Status::Failed, "{answer:?}");
+        assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
+        assert_eq!(bench.state(alone), TrackState::Paused { at: TickIndex(0) });
+        // A group.
         let first = bench.track("l6b.stalled.first", true);
         let second = bench.track("l6b.stalled.second", true);
         bench.group(&[first, second], None);
         let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":2}"#);
-        let stall = FrameCommandSettings::default().hold_stall_ms;
         let answer = bench.final_answer_within(step, steps_of_ms(stall) * 2);
         assert_eq!(answer.status, Status::Failed, "{answer:?}");
         assert_eq!(answer.error_code(), Some(control_codes::CONTROL_STALLED));
@@ -93,16 +101,22 @@ fn a_slow_control_does_not_stall() {
         let mut settings = FrameSettings::default();
         settings.track_clock.time_scale = slow;
         let mut bench = Bench::with(2, &settings);
+        let alone = bench.track("l6b.slow.alone", true);
         let first = bench.track("l6b.slow.first", true);
         let second = bench.track("l6b.slow.second", true);
         bench.group(&[first, second], None);
+        // The steps of a track alone and of a group, played together.
+        let alone_step = bench.call(alone, FrameStepCommand::NAME, r#"{"steps":2}"#);
         let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":2}"#);
         // Two steps at 8.3 s each, and the delay of a stall twice over.
         let stall = FrameCommandSettings::default().hold_stall_ms;
         let answer = bench.final_answer_within(step, steps_of_ms(20_000 + 2 * stall));
         assert_eq!(answer.status, Status::Done, "{answer:?}");
         assert_eq!(result_of::<StepResult>(&answer).steps_played, 2);
-        for track in [first, second] {
+        let answer = bench.final_answer_within(alone_step, steps_of_ms(2 * stall));
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(result_of::<StepResult>(&answer).steps_played, 2);
+        for track in [alone, first, second] {
             assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(2) });
         }
     });

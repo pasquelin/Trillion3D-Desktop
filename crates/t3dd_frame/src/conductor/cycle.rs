@@ -904,6 +904,9 @@ pub struct FrameConductor {
     /// for one per track reserved when a track is added, never grown in a cycle. Empty, no
     /// cycle looks at any.
     holds: Vec<GroupHold>,
+    /// The tracks alone that play the steps of a `frame.step` (`TrackEntry::hold`): none, no
+    /// cycle looks at them for a stall.
+    alone_holds: u32,
     /// An input at home was lent out of the conductor (`track_lot`, `image_input`):
     /// `returns_over_half` is made again at the next cycle.
     returns_recount: bool,
@@ -1363,6 +1366,7 @@ impl FrameConductor {
             out_over_half: 0,
             finishes_due: 0,
             holds: Vec::new(),
+            alone_holds: 0,
             returns_recount: false,
             source: None,
             beat_image: None,
@@ -3975,6 +3979,10 @@ impl FrameConductor {
         if !self.holds.is_empty() {
             self.sweep_holds(now);
         }
+        // The steps of a `frame.step` on a track alone, looked at only while one plays.
+        if self.alone_holds != 0 {
+            self.sweep_alone_holds(now);
+        }
         self.launch_tracks(scheduler, services, now, &mut report);
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if core::mem::take(&mut self.sim_started) {
@@ -3991,7 +3999,7 @@ impl FrameConductor {
         report.deadline = if forced.is_none() || self.status_board.is_some() {
             let mut deadline = self.deadline(now, paced);
             // A hold that waits for nothing ends at its delay, even when nothing else is due.
-            if !self.holds.is_empty()
+            if (!self.holds.is_empty() || self.alone_holds != 0)
                 && let Some(stall) = self.stall_deadline()
             {
                 deadline = earlier(deadline, stall);
@@ -4285,6 +4293,9 @@ impl FrameConductor {
         // Ends it had to give back go with its table, closed: no launch waits for them.
         if entry.finish_due {
             self.finishes_due = self.finishes_due.saturating_sub(1);
+        }
+        if entry.hold.is_some() {
+            self.alone_holds = self.alone_holds.saturating_sub(1);
         }
         if entry.costs_seen != self.costs_measure {
             self.costs_owed = self.costs_owed.saturating_sub(1);
@@ -4591,7 +4602,8 @@ impl FrameConductor {
         let group_order = if grouped { control_order.take() } else { None };
         // The order of control the lot carried, and the steps of a `frame.step`: a test of two
         // empty fields on an ordinary return.
-        if (control_order.is_some() || entry.hold.is_some())
+        let stepping = entry.hold.is_some();
+        if (control_order.is_some() || stepping)
             && apply_order(
                 sim,
                 &mut entry.hold,
@@ -4604,6 +4616,7 @@ impl FrameConductor {
             entry.finish_due = true;
             self.finishes_due += 1;
         }
+        count_change(&mut self.alone_holds, stepping, entry.hold.is_some());
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);

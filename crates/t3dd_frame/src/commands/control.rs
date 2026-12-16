@@ -273,6 +273,11 @@ pub(crate) struct StepHold {
     pub(crate) until: TickIndex,
     /// The receipt of the call, whose end node 1 gives back.
     held: Option<HeldCall>,
+    /// `frame.command.hold_stall_ms` as the boundary of the call read it.
+    pub(crate) stall_after_ms: u64,
+    /// Since when the track waits for what will not come (`frame.md` amendment 19 point 175);
+    /// none while it advances.
+    pub(crate) quiet_since: Option<t3dd_base::Nanos>,
 }
 
 impl StepHold {
@@ -289,6 +294,15 @@ impl StepHold {
         Some(ControlFinish {
             held,
             end: stepped(self.from, next, cut_short, MemberSteps::default()),
+        })
+    }
+
+    /// The end of steps of `track` that waited `frame.command.hold_stall_ms` for what will not
+    /// come: the call fails `frame.control_stalled`.
+    pub(crate) fn stalled(&self, track: t3dd_base::TrackId) -> Option<ControlFinish> {
+        Some(ControlFinish {
+            held: self.held?,
+            end: ControlEnd::Failed(errors::stalled(track, self.stall_after_ms)),
         })
     }
 }
@@ -367,6 +381,8 @@ pub(crate) fn apply_order(
                     from,
                     until: TickIndex(from.0.saturating_add(steps)),
                     held: order.held,
+                    stall_after_ms: order.stall_after_ms,
+                    quiet_since: None,
                 });
                 sim.resume(now);
             }

@@ -682,8 +682,8 @@ track acts on both, and its answer comes once the group is where the call asked.
   received answer `frame.control_group_changed`.
 - A step that fails during a control ends it: every track of the group stops at its next step,
   and the calls answer `frame.control_lot_failed`.
-- A control of a group whose tracks all wait for what will not come (an image no stage draws, the beat of
-  an external source that is not there) ends after `frame.command.hold_stall_ms` (5 000 ms by
+- A control whose tracks all wait for what will not come (an image no stage draws, the beat of
+  an external source that is not there), on a track alone or on a group, ends after `frame.command.hold_stall_ms` (5 000 ms by
   default): the tracks are paused where they are, and the calls answer `frame.control_stalled`.
   A slow control never stalls: waiting for the time of a step, at any time scale, is not a
   stall.
