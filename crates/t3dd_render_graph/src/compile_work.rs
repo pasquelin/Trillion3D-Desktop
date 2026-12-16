@@ -42,7 +42,8 @@ impl core::fmt::Debug for CompileWork {
 
 /// What the module gives a compilation at its post, read at its point of service.
 pub(crate) struct CompileOrder {
-    pub(crate) sets: Vec<PassSet>,
+    /// The contributions of the output, shared with it until its next deposit (amendment 4).
+    pub(crate) sets: Arc<Vec<PassSet>>,
     pub(crate) input: CompileInput,
     pub(crate) footprints: Arc<dyn FootprintSource + Send + Sync>,
     pub(crate) words: [u64; SHAPE_WORDS],
@@ -371,7 +372,7 @@ mod tests {
         }));
         let set = builder.finish().unwrap_or_else(|error| panic!("{error}"));
         CompileWork::new(CompileOrder {
-            sets: vec![set],
+            sets: Arc::new(vec![set]),
             input: CompileInput {
                 capacity: [16, 16],
                 ..crate::image_tests::small_input(t3dd_gpu::ApiFamily::Vulkan)

@@ -84,6 +84,11 @@ holds an image.
   compilation in flight is cancelled only if it has not begun. A compilation that has begun goes
   to its end and its graph comes into place, so a quick succession of changes (dragging the edge
   of a window) still brings a new graph after each compilation.
+- **The shape comes back.** When the shape returns to the graph in place during a compilation
+  (a window enlarged, then put back), that compilation is cancelled if it has not begun; begun, its
+  graph is dropped at its end.
+- **The same declarations, new code.** A contribution deposited again with the same declarations
+  gives its new code to the graph in place at once, whether or not a compilation is in flight.
 - **Only the memory changed.** When another output made the working memory of the graphics card
   anew, or `render_graph.memory.trim` gave some back, the graph in place is bound again on it,
   nothing compiled.
@@ -96,9 +101,9 @@ holds an image.
 
 `render_graph.status` says, for each output, its `compilation`: its `state` (`idle`, `in_flight`,
 `waiting`), `priority`, `age_ms`, the ticket of the work (`ticket_case`, `ticket_sequence`), whether
-a newer demand waits, and the code of the last refused post. `render_graph.stats.read` counts the
-compilations posted, cancelled, interrupted and refused, and the time of the last one
-(`last_compile_us`). The work is named `render_graph.compile` in `module.background.list`; to
+a newer demand waits, and the code of the last refused post, kept until a post is taken.
+`render_graph.stats.read` counts the compilations posted, cancelled, interrupted and refused, and
+the time of the last one (`last_compile_us`). The work is named `render_graph.compile` in `module.background.list`; to
 stop it, give its ticket to `module.background.cancel`: the graph in place stays until the shape
 changes again.
 

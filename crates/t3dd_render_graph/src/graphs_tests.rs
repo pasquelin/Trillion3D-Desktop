@@ -2831,3 +2831,392 @@ fn a_code_deposited_during_the_flight_enters_with_the_form() {
     run_once(&mut me, slot);
     assert_eq!(said(&log), ["new"]);
 }
+
+/// A scene drawn into a transient, its code saying `word`, then copied into the window `texture`
+/// read through `version`: the same declarations at each call, a form on the arena of its device.
+fn same_scene(
+    texture: t3dd_gpu::TextureId,
+    version: &VersionCell,
+    log: &Log,
+    word: &'static str,
+) -> PassSet {
+    let (mut builder, out) = into_window(ImportedTexture::Fixed {
+        texture,
+        version: version.clone(),
+    });
+    let scene = builder.texture(
+        name_key("scene"),
+        &DeclaredTextureDesc {
+            extent: Extent::OutputScaled { permille: 1_000 },
+            format: TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+            samples: 1,
+        },
+    );
+    let mut pass = builder.pass(name_key("draw"));
+    pass.color(scene, LoadAction::Clear([0.0; 4]), StoreAction::Store);
+    pass.record(Box::new(Says(Arc::clone(log), word)));
+    let mut pass = builder.pass(name_key("show"));
+    pass.copy_from(DeclaredResource::Texture(scene));
+    pass.copy_to(DeclaredResource::Texture(out));
+    pass.record(Box::new(Says(Arc::clone(log), "show")));
+    builder
+        .finish()
+        .unwrap_or_else(|error| panic!("declared: {error}"))
+}
+
+/// A contribution deposited again with the same declarations at the point of service where the
+/// arena of its device changed: the form in place is bound again on the new heaps with the new
+/// code, and the code taken is counted. Fault seen failing: the code skipped when the form is
+/// bound again, the old code left running.
+#[test]
+fn a_code_deposited_as_the_arena_changes_is_bound_again_with_it() {
+    let (scheduler, device) = reference();
+    let (log, large_log): (Log, Log) = (Arc::default(), Arc::default());
+    let mut graphs = graphs(4);
+    let small = open(&mut graphs, &device, "small", [16, 16], &log);
+    let large = open(&mut graphs, &device, "large", [16, 16], &large_log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(small, same_scene(texture, &version, &log, "old"))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(small);
+    let mut poster = FakePoster::default();
+    assert!(
+        sink.deposit(large, contribution(&device, &large_log, 4_000))
+            .is_ok()
+    );
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    assert_eq!(end_last(&mut graphs, &mut poster, &compiler, 0).arenas, 1);
+    assert!(
+        sink.deposit(small, same_scene(texture, &version, &log, "new"))
+            .is_ok()
+    );
+    let report = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!(
+        (report.posted, report.rebound, report.codes_taken),
+        (0, 1, 1),
+        "bound again with the code deposited"
+    );
+    let graph = graphs
+        .take_ready_graph(small)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(said(&log), ["new", "show"]);
+}
+
+/// A contribution deposited again with the same declarations while a compilation of other words
+/// is in flight goes to the form in place at once: that compilation interrupted, the new code
+/// stays. Fault seen failing: the code left to the flight alone, lost when it is interrupted.
+#[test]
+fn a_code_deposited_during_a_flight_of_other_words_goes_to_the_form_in_place() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let (texture, _) = target(&device);
+    let version = VersionCell::new();
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "old"))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let _ = graphs.take_ready_graph(id);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([400, 400]);
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    poster.start(ticket);
+    assert!(
+        sink.deposit(id, same_clear(texture, &version, &log, "new"))
+            .is_ok()
+    );
+    assert_eq!(
+        graphs.serve(&compiler, 2, &mut poster).codes_taken,
+        1,
+        "the code goes to the form in place during the flight"
+    );
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 3);
+    let graph = graphs
+        .take_ready_graph(id)
+        .unwrap_or_else(|| panic!("a graph"));
+    let mut me = attach(&scheduler);
+    let slot = install(&scheduler, graph);
+    run_once(&mut me, slot);
+    assert_eq!(said(&log), ["new"]);
+}
+
+/// The shape goes back to the form in place during a flight: the flight is cancelled at rest,
+/// or, begun, its form is let go at its end; nothing is posted again. Fault seen failing: the
+/// stale form put in place, then a compilation posted again to come back.
+#[test]
+fn a_flight_the_shape_went_back_from_is_cancelled_or_let_go() {
+    for begun in [false, true] {
+        let (scheduler, device) = reference();
+        let log: Log = Arc::default();
+        let mut graphs = graphs(4);
+        let id = open(&mut graphs, &device, "window", [16, 16], &log);
+        let compiler = scheduler.graph_compiler();
+        assert!(
+            graphs
+                .sink()
+                .deposit(id, contribution(&device, &log, 1_000))
+                .is_ok()
+        );
+        assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+        let _ = graphs.take_ready_graph(id);
+        let extent = graphs
+            .extent_handle(id)
+            .unwrap_or_else(|error| panic!("the extent: {error}"));
+        extent.write([400, 400]);
+        let mut poster = FakePoster::default();
+        assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+        let ticket = last_ticket(&poster);
+        if begun {
+            poster.start(ticket);
+        }
+        extent.write([16, 16]);
+        assert_eq!(graphs.serve(&compiler, 2, &mut poster).posted, 0);
+        assert_eq!(poster.cancels, [ticket], "its cancel at rest asked once");
+        let report = if begun {
+            end_last(&mut graphs, &mut poster, &compiler, 3)
+        } else {
+            let (_, work) = poster
+                .cancelled
+                .pop()
+                .unwrap_or_else(|| panic!("the work cancelled"));
+            graphs.compile_ended(ticket, CompileEnd::Cancelled(work), &compiler, 3)
+        };
+        assert_eq!(report.compiled, 0, "the stale form never comes into place");
+        assert!(graphs.take_ready_graph(id).is_none());
+        assert_eq!(
+            graphs.serve(&compiler, 4, &mut poster).posted,
+            0,
+            "nothing posted again"
+        );
+    }
+}
+
+/// A capacity too large is given back after its wait even when forms of the same capacity come
+/// meanwhile, at a steady pace. Fault seen failing: the wait begun again at each new form, the
+/// memory never given back.
+#[test]
+fn steady_changes_never_keep_a_capacity_too_large() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [200, 200], &log);
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    let compiler = scheduler.graph_compiler();
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([64, 64]);
+    assert_eq!(serve_through(&mut graphs, &compiler, 10).compiled, 0);
+    let capacity = |graphs: &RenderGraphs| {
+        graphs
+            .image(id)
+            .map(|image| image.form().capacity())
+            .unwrap_or_default()
+    };
+    let large = capacity(&graphs);
+    // Another contribution within the wait: a form of the same capacity.
+    assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 500).compiled, 1);
+    assert_eq!(
+        capacity(&graphs),
+        large,
+        "the same capacity during the wait"
+    );
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 1_200).compiled,
+        1,
+        "made smaller once the first wait is over"
+    );
+    assert!(capacity(&graphs)[0] < large[0], "{:?}", capacity(&graphs));
+}
+
+/// A work finished without its form — its task cancelled by the scheduler before its step —
+/// counts as interrupted, keeps the form in place and the time of the last compilation, and its
+/// words are not posted again of themselves. Fault seen failing: nothing counted, the time of the
+/// last compilation written as 0.
+#[test]
+fn a_compilation_finished_without_its_form_counts_as_interrupted() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let last_ns = graphs
+        .output_facts(id)
+        .map(|facts| facts.last_compile_ns)
+        .unwrap_or_default();
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([400, 400]);
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let mut work = poster
+        .take(ticket)
+        .unwrap_or_else(|| panic!("the work posted"));
+    work.run(true);
+    let report = graphs.compile_ended(ticket, CompileEnd::Finished(work), &compiler, 2);
+    assert_eq!(report.compiled, 0);
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(
+        (facts.compilations_interrupted, facts.last_compile_ns),
+        (1, last_ns)
+    );
+    assert!(graphs.image(id).is_some(), "the form in place stays");
+    assert_eq!(graphs.serve(&compiler, 3, &mut poster).posted, 0);
+}
+
+/// A compilation cancelled by the command and ended without a board of the outputs is noted as
+/// interrupted, never posted again of itself. Fault seen failing: its words posted again at the
+/// next point of service.
+#[test]
+fn a_cancel_by_command_without_a_board_is_not_posted_again() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let work = poster
+        .take(ticket)
+        .unwrap_or_else(|| panic!("the work posted"));
+    graphs.let_go_compilation(ticket, CompileEnd::Cancelled(work));
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 0);
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.compilations_cancelled, 1);
+}
+
+/// A post refused for good keeps its code in the status of the output, at rest. Fault seen
+/// failing: the code gone with the demand, the status idle without it.
+#[test]
+fn the_code_of_a_final_refusal_stays_in_the_status() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::STOPPING),
+        ..FakePoster::default()
+    };
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    let facts = graphs
+        .compilation(id, 1)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.state, crate::graphs::CompilationState::Idle);
+    assert_eq!(facts.refused, Some(t3dd_tasks::codes::STOPPING));
+}
+
+/// A refusal for the reserve counts only the output whose post was refused; the outputs that wait
+/// behind it count nothing. Fault seen failing: every output due counted.
+#[test]
+fn a_refusal_counts_only_the_output_refused() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let first = open(&mut graphs, &device, "first", [16, 16], &log);
+    let second = open(&mut graphs, &device, "second", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(first, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert!(
+        sink.deposit(second, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::JOB_TABLE_FULL),
+        ..FakePoster::default()
+    };
+    let _ = graphs.serve(&compiler, 0, &mut poster);
+    assert_eq!(poster.asked, 1);
+    let refused = |id| {
+        graphs
+            .output_facts(id)
+            .map(|facts| facts.compilations_refused_to_post)
+            .unwrap_or_default()
+    };
+    assert_eq!(refused(first) + refused(second), 1);
+}
+
+/// A post refused for the cases while only the compilation of a closed output holds one waits for
+/// its end, not for the retry delay. Fault seen failing: the delay armed, a post tried before any
+/// case is free.
+#[test]
+fn a_closed_output_in_flight_is_waited_by_its_end() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(8);
+    let closed = open(&mut graphs, &device, "closed", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    let sink = graphs.sink();
+    assert!(
+        sink.deposit(closed, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let mut poster = FakePoster {
+        cap: Some(1),
+        ..FakePoster::default()
+    };
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    poster.start(ticket);
+    assert!(graphs.close_output(closed).is_ok());
+    let other = open(&mut graphs, &device, "other", [16, 16], &log);
+    assert!(
+        sink.deposit(other, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let _ = graphs.serve(&compiler, 1, &mut poster);
+    assert_eq!(poster.asked, 2, "refused for the cases");
+    assert_eq!(graphs.next_due(), None, "waited by the end of the orphan");
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 2);
+    assert_eq!(graphs.serve(&compiler, 2, &mut poster).posted, 1);
+}

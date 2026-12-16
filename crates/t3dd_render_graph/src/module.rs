@@ -294,9 +294,10 @@ impl RunningModule for Running {
     }
 
     /// The end of a compilation of the background: its form made, bound and its graph ready, at
-    /// node S3 before the point of service; without a board of the outputs, the form is let go
-    /// and its demand posted again at the first point of service that has one. The end of a work
-    /// of another type is let go.
+    /// node S3 before the point of service; without a board of the outputs, a form is let go and
+    /// its demand posted again at the first point of service that has one, a cancel or an
+    /// interruption noted as with one, and the service asked. The end of a work of another type
+    /// is let go.
     fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.compile_ended");
         let Some(end) = CompileEnd::of(done.end) else {
@@ -309,7 +310,7 @@ impl RunningModule for Running {
                 Some(compiler) => {
                     let _ = state.graphs.compile_ended(done.ticket, end, &compiler, now);
                 }
-                None => state.graphs.let_go_compilation(done.ticket),
+                None => state.graphs.let_go_compilation(done.ticket, end),
             }
             for said in state.graphs.take_said() {
                 self.say(said);
