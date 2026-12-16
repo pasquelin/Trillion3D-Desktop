@@ -22,12 +22,14 @@ use crate::model::error::GpuError;
 use crate::model::handles::AdapterId;
 use crate::model::identity::{DriverIdentity, GpuAdapterInfo};
 use crate::pipeline::Pipelines;
+use crate::queue::QueueRole;
 use crate::retire::{DeviceObjects, widen};
 use crate::submit::BackgroundWork;
 use crate::surface::table::SurfaceTable;
 use crate::system::GpuSystem;
 use crate::tape::chunk_pool::Tapes;
 use crate::tape::format::EXTENT_AXES;
+use crate::timing::DeviceTiming;
 use crate::watch::DeviceWatch;
 
 /// How texels sent from the processor lie in the upload ring (`GpuDevice::texels_staging`), in
@@ -95,6 +97,8 @@ pub struct GpuDevice {
     /// Its pipelines: closed first of all by the end of the device (`impl Drop for GpuDevice`),
     /// before any of its parts drops, the creation running ended and the cache written.
     pub(crate) pipelines: Pipelines,
+    /// The times of the card: its ranges of timing paired and kept, its clock calibrated.
+    pub(crate) timing: DeviceTiming,
     /// The realization, shared with the watcher alone, which gives its share back before the
     /// watch above ends.
     pub(crate) backend: Arc<dyn DeviceBackend>,
@@ -129,6 +133,7 @@ impl GpuDevice {
             &backend,
         )?;
         let natives = objects.queues.native_count();
+        let objects_main = objects.queues.native(QueueRole::Main);
         let in_flight = options.objects.flight.images_in_flight_capacity;
         let background = BackgroundWork::new(
             natives,
@@ -168,6 +173,13 @@ impl GpuDevice {
             gate: Arc::new(ImageGate::new(options)?),
             image_requests: OnceLock::new(),
             pipelines,
+            timing: DeviceTiming::new(
+                natives,
+                objects_main,
+                NonZeroUsize::new(widen(options.watch.readback_slots()?.get()))
+                    .unwrap_or(NonZeroUsize::MIN),
+                &options.surfaces.timing,
+            )?,
             capabilities,
             backend,
             system: BoundedQueue::new(NonZeroUsize::MIN),

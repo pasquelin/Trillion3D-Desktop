@@ -10,7 +10,7 @@ pub(crate) mod surface;
 use core::any::Any;
 use core::num::NonZeroU32;
 
-use t3dd_base::DisplayKey;
+use t3dd_base::{DisplayKey, MonotonicClock};
 use t3dd_collections::NameId;
 
 use crate::model::capability::GpuCapabilities;
@@ -26,6 +26,7 @@ use crate::settings::pipeline::{GpuPipelineCacheSettings, PipelineOptions};
 use crate::settings::surface::SurfaceOptions;
 use crate::settings::tape::TapeOptions;
 use crate::settings::watch::WatchOptions;
+use crate::timing::{ClockSample, GpuTimestamp};
 
 pub use objects::{
     CreateRequest, Footprint, MemoryReading, NativePlacement, NativeQueue, NativeSlot, NativeWait,
@@ -264,6 +265,27 @@ pub trait DeviceBackend:
         _settings: &GpuPipelineCacheSettings,
     ) -> Result<u64, GpuError> {
         Err(not_carried_yet("native_pipeline_cache"))
+    }
+
+    /// Reads the clock of the card between two readings of `clock` (F24, §3.21): Vulkan by its
+    /// calibrated timestamps, Direct3D 12 by the calibration of its queue, Metal by sampling
+    /// its timestamps; with the period of a tick its API states. At the service point of the
+    /// module, once per `gpu.timing.calibration_ms`, off the image. By default, the realization
+    /// calibrates nothing yet, and no range of timing is read.
+    ///
+    /// # Errors
+    ///
+    /// By default `gpu.path_blocked`; the layer then asks no more.
+    fn calibrate_clocks(&self, _clock: &MonotonicClock) -> Result<ClockSample, GpuError> {
+        Err(not_carried_yet("timing"))
+    }
+
+    /// Moves into `out` the timestamps the card wrote at the `begin_timing` and `end_timing`
+    /// of the batches that ended, oldest first on each native queue, never one of a batch not
+    /// ended: their count. At the service point of the module, off the image, called again while
+    /// it fills `out`. No wait, no allocation. By default, none.
+    fn take_timestamps(&self, _out: &mut [GpuTimestamp]) -> usize {
+        0
     }
 }
 
