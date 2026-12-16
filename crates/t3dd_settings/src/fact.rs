@@ -842,6 +842,31 @@ impl<'f> FactView<'f> {
         }
         self.settings.and_then(|settings| settings.setting(name))
     }
+
+    /// The setting `name` as a whole number; `None` when the rule does not declare it, or when
+    /// it is not one (docs/design/reglages.md amendment 69).
+    pub fn setting_unsigned(&self, name: &str) -> Option<u64> {
+        self.setting(name).and_then(SettingValue::as_unsigned)
+    }
+
+    /// The setting `name` as a whole number of 32 bits; `None` when the rule does not declare it,
+    /// or when it is not one, or past `u32::MAX`.
+    pub fn setting_u32(&self, name: &str) -> Option<u32> {
+        self.setting_unsigned(name)
+            .and_then(|value| u32::try_from(value).ok())
+    }
+
+    /// The setting `name` as a whole number of 32 bits, or `default` where [`Self::setting_u32`]
+    /// gives none.
+    pub fn setting_u32_or(&self, name: &str, default: u32) -> u32 {
+        self.setting_u32(name).unwrap_or(default)
+    }
+
+    /// The setting `name` as a real; `None` when the rule does not declare it, or when it is not
+    /// one.
+    pub fn setting_float(&self, name: &str) -> Option<f64> {
+        self.setting(name).and_then(SettingValue::as_float)
+    }
 }
 
 #[cfg(test)]

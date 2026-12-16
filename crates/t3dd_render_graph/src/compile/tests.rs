@@ -18,26 +18,13 @@ use crate::declare::{
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
 };
 use crate::error::RenderGraphError;
-use crate::record::{PassContext, PassRecord, RecordFault};
+use crate::nodes_tests::Nothing;
 use crate::version::VersionCell;
 
 /// Fixed (test): the alignment of every resource of the footprints of the tests.
 const ALIGN: u64 = 256;
 /// Fixed (test): the extent of the output of the tests.
 const CAPACITY: [u32; 2] = [64, 32];
-
-/// A pass that records nothing.
-struct Nothing;
-
-impl PassRecord for Nothing {
-    fn record(
-        &self,
-        _ctx: &mut PassContext<'_>,
-        _items: core::ops::Range<u32>,
-    ) -> Result<(), RecordFault> {
-        Ok(())
-    }
-}
 
 /// The footprints of the tests: the texels of the texture, every level counted at full size,
 /// rounded up to `ALIGN`.

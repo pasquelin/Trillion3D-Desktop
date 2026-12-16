@@ -69,6 +69,51 @@ A window made smaller keeps the capacity of its graph for `render_graph.extent.s
 then a smaller graph gives the memory back. The working memory of a graphics card that no window
 needs any more is given back after `render_graph.memory.release_after_ms`.
 
+## Compiling in the background
+
+When the shape of an output changes — a contribution with other declarations, a setting that
+shapes the graph, a window or view grown past its headroom, a new output, or a capacity given back
+after `render_graph.extent.shrink_after_ms` — the module compiles the new graph in a work of the
+background, off every image and off its point of service. The images go on with the graph in
+place until the new one is made, bound and taken by the owner of the output: a compilation never
+holds an image.
+
+- **Priority.** `interactive` when a person waits for the result (a new output, a window grown
+  past its headroom, changed declarations or settings); `normal` when only memory is given back.
+- **One at a time per output.** A newer demand during a compilation waits for its end; the
+  compilation in flight is cancelled only if it has not begun. A compilation that has begun goes
+  to its end and its graph comes into place, so a quick succession of changes (dragging the edge
+  of a window) still brings a new graph after each compilation.
+- **The shape comes back.** When the shape returns to the graph in place during a compilation
+  (a window enlarged, then put back), that compilation is cancelled if it has not begun; begun, its
+  graph, or its refusal, is dropped at its end and counted as stale.
+- **The same declarations, new code.** A contribution deposited again with the same declarations
+  gives its new code to the graph in place at once, whether or not a compilation is in flight.
+- **Only the memory changed.** When another output made the working memory of the graphics card
+  anew, or `render_graph.memory.trim` gave some back, the graph in place is bound again on it,
+  nothing compiled.
+- **A compilation that fails, panics or is cancelled by `module.background.cancel`** leaves the
+  graph in place; it is not tried again until a contribution is deposited or the shape changes
+  again.
+- **A post refused.** When the module holds as many works as `module.background_per_module`
+  allows, the demand waits for the end of one of them; when the reserve of the jobs is full, it is
+  posted again after `render_graph.compile.retry_after_ms` (20 ms by default). When the scheduler
+  stops, it is dropped.
+
+`render_graph.status` says, for each output, its `compilation`: its `state` (`idle`, `in_flight`,
+`waiting`), `priority`, `age_ms`, the ticket of the work (`ticket_case`, `ticket_sequence`), whether
+a newer demand waits, and the code of the last refused post while that demand stands: it goes once
+a post is taken, or once the demand goes away (the graph in place or the compilation in flight
+answers the shape again); after a refusal for good (the scheduler stopping), its demand is gone
+already and the code stays. `render_graph.stats.read` counts, for each output, the compilations
+posted (`compilations_posted`), cancelled (`compilations_cancelled`), interrupted
+(`compilations_interrupted`), refused at their post (`compilations_refused_to_post`, once per
+demand), stale (`compilations_stale`: finished, their graph dropped because the shape had gone
+back) and let go (`compilations_let_go`: finished while no board of the outputs was there to make
+their graph, posted again), and the time of the last one (`last_compile_us`). The work is named
+`render_graph.compile` in `module.background.list`; to stop it, give its ticket to
+`module.background.cancel`: the graph in place stays until the shape changes again.
+
 ## Events
 
 | Event | When |
@@ -84,7 +129,7 @@ needs any more is given back after `render_graph.memory.release_after_ms`.
 
 | Command | What it does |
 |---------|--------------|
-| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource) and counts; what is blocked, and what it waits for |
+| `render_graph.status` | each graphics card and its working memory; each output with its `shape_key`, extent, capacity, last refused compilation (its code, pass and resource), counts and compilation in the background; what is blocked, and what it waits for |
 | `render_graph.output.list` | the outputs: identifier, name, graphics card, contributions, passes, capacity, `shape_key` (what shapes the graph, which changes only when the graph is compiled again) |
 | `render_graph.graph.get` | the compiled graph of an output; `detail` says how much: `summary` (its counts and memory, the default), `passes` (its passes in order, their units), `full` (their uses, the synchronizations of each boundary, the resources) |
 | `render_graph.graph.check` | replays the graph against the strictest model of the graphics APIs |

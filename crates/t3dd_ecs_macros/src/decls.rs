@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::DeriveInput;
 
-use crate::names::{flag, flag_at, refuse_generics};
+use crate::names::{engine_check, flag, flag_at, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
@@ -38,17 +38,15 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     let checks = predicted.map(|span| {
         let probe =
             quote_spanned! {span=> ::t3dd_ecs::__support::PredictedProbe::<#ty>(::core::marker::PhantomData).copies() };
-        let ui = quote_spanned! {span=>
-            const _: () = ::core::assert!(
-                !::t3dd_ecs::__support::in_ui_module(
-                    <#ty as ::t3dd_ecs::Resource>::DECL.desc.stable_name
-                ),
-                "a resource of the interface (its stable name in the module of the interface, \
-                 `UI_MODULE`) is never \
-                 `predicted` (`ecs.ui_type_predicted`): the interface lives out of the photo of \
-                 the world"
-            );
-        };
+        let ui = engine_check(
+            span,
+            &quote_spanned!(span=> !::t3dd_ecs::__support::in_ui_module(
+                <#ty as ::t3dd_ecs::Resource>::DECL.desc.stable_name
+            )),
+            "a resource of the interface (its stable name in the module of the interface, \
+             `UI_MODULE`) is never `predicted` (`ecs.ui_type_predicted`): the interface lives out \
+             of the photo of the world",
+        );
         quote! {
             const _: () = {
                 use ::t3dd_ecs::__support::RollbackCopied as _;

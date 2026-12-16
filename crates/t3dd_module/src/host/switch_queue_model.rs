@@ -34,55 +34,17 @@ use loom::sync::{Arc, Mutex};
 use loom::thread;
 
 use super::{
-    Deposit, Flag, HELD_OUTCOME_WORDS, PlaceRead, PlaceState, PlaceUse, PlaceWord, QueueAtomics,
-    Ranks, SwitchQueue, Word,
+    Deposit, HELD_OUTCOME_WORDS, PlaceRead, PlaceState, PlaceUse, PlaceWord, Queue, QueueAtomics,
+    SwitchQueue,
 };
 
 /// The atomics of the model checker, and its lock for the queues of ranks.
 struct Explored;
 
-impl Word for AtomicU64 {
-    fn new(value: u64) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u64 {
-        Self::load(self, order)
-    }
-
-    fn store(&self, value: u64, order: Ordering) {
-        Self::store(self, value, order);
-    }
-
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        Self::compare_exchange(self, current, new, success, failure)
-    }
-}
-
-impl Flag for AtomicBool {
-    fn new(value: bool) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> bool {
-        Self::load(self, order)
-    }
-
-    fn store(&self, value: bool, order: Ordering) {
-        Self::store(self, value, order);
-    }
-}
-
 /// A queue of ranks under a lock of the checker.
 struct LockedRanks(Mutex<VecDeque<u32>>);
 
-impl Ranks for LockedRanks {
+impl Queue<u32> for LockedRanks {
     fn with_capacity(capacity: NonZeroUsize) -> Self {
         Self(Mutex::new(VecDeque::with_capacity(capacity.get())))
     }
@@ -104,6 +66,10 @@ impl Ranks for LockedRanks {
 
     fn pop(&self) -> Option<u32> {
         self.0.lock().ok()?.pop_front()
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().map_or(0, |ranks| ranks.len())
     }
 }
 

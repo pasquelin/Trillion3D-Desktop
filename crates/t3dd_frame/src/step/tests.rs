@@ -273,14 +273,6 @@ fn counted_lots(
     Ok(input)
 }
 
-/// Systems of the core, placed in a graph without a flag of presence.
-fn core_systems<const N: usize>(decls: [&'static t3dd_ecs::SystemDecl; N]) -> [StepSystem; N] {
-    decls.map(|decl| StepSystem {
-        decl,
-        presence: None,
-    })
-}
-
 /// Nothing to do around a lot.
 pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
     Ok(())
@@ -288,7 +280,7 @@ pub(crate) fn nothing(_: &mut TrackLot, _: u32) -> Outcome {
 
 #[test]
 fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
-    let systems = core_systems([&LOOK]);
+    let systems = [&LOOK].map(StepSystem::core);
     counted_lots(
         world(1_000)?,
         StepTemplate::ordinary(),
@@ -303,7 +295,7 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
 fn each_step_closes_under_its_own_clock() -> Outcome {
     // Lots of `STEPS_OF_A_LOT` steps: each step the slot of its lot holds is closed under the clock
     // of that step, the first of the lot as the others, never under the clock of a step before.
-    let systems = core_systems([&LOOK]);
+    let systems = [&LOOK].map(StepSystem::core);
     let mut closed = |lot: &mut TrackLot, round: u32| -> Outcome {
         let anchor = lot.plan.anchor;
         let slot = lot.slot.as_ref().ok_or("the slot of the lot")?;
@@ -443,7 +435,7 @@ impl Versions {
 
 #[test]
 fn families_and_versions_applied_allocate_nothing() -> Outcome {
-    let systems = core_systems([&CROWD, &SOLVE]);
+    let systems = [&CROWD, &SOLVE].map(StepSystem::core);
     let track = TrackId::MAIN;
     let mut world = world(1_000)?;
     let versions = core::cell::RefCell::new(Versions::new()?);
@@ -546,7 +538,7 @@ fn tally_lots(
         ..tally::TALLY_READER
     };
     let template = StepTemplate::ordinary().with_commands(Arc::clone(&registry), reader);
-    let systems = core_systems([&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS]);
+    let systems = [&tally::SEND, &tally::SEND_TOO, &tally::SEND_BY_BLOCKS].map(StepSystem::core);
     let mut world = tally_world()?;
     let (_, limits) = (tally::TALLY_READER.read)(&world, Rate::whole(120));
     let mut players = t3dd_command::PlayerTable::new(&limits).map_err(|error| error.0)?;
@@ -652,7 +644,7 @@ fn step_graph_compiles_for_a_reserved_world() -> Outcome {
         authority: AuthorityCheck::Off,
         settings: None,
     };
-    let systems = core_systems([&LOOK]);
+    let systems = [&LOOK].map(StepSystem::core);
     let compiled = StepTemplate::ordinary()
         .assemble(&target, &systems)?
         .compile(&scheduler, None)?;
@@ -678,7 +670,7 @@ fn push(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
 
 #[test]
 fn written_set_holds_only_system_ranks() -> Outcome {
-    let systems = core_systems([&LOOK, &PUSH]);
+    let systems = [&LOOK, &PUSH].map(StepSystem::core);
     let probe = world(1)?;
     let graph = StepTemplate::ordinary()
         .with_families(test_families()?)
@@ -791,7 +783,7 @@ fn reader_lot(
 ) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
     versions.born(&mut world, TrackId::MAIN)?;
-    let systems = core_systems([&LOOK]);
+    let systems = [&LOOK].map(StepSystem::core);
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
         .compile(scheduler, None)?
@@ -902,7 +894,7 @@ fn family_registry() -> Outcome<SettingsRegistry> {
 /// A world of the families `families` and the state of their families bound, with its reads.
 fn family_world(families: &Families) -> Outcome<(World, FamilyReads)> {
     let mut world = world(0)?;
-    let systems = core_systems([&CROWD, &SOLVE]);
+    let systems = [&CROWD, &SOLVE].map(StepSystem::core);
     let graph = StepTemplate::ordinary()
         .with_families(families.clone())
         .assemble(&StepTarget::of(&world), &systems)?;

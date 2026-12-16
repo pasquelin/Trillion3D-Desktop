@@ -20,15 +20,14 @@ pub(crate) fn is_segment(text: &str) -> bool {
 }
 
 /// A constant that asserts `test` (an expression of `::t3dd_ecs::__support`) with the engine's
-/// grammar, refused with `message`, placed at `span`.
+/// grammar, refused with `message`, placed at `span`: the check of `check_at`, in a constant.
 pub(crate) fn engine_check(
     span: Span,
     test: &proc_macro2::TokenStream,
     message: &str,
 ) -> proc_macro2::TokenStream {
-    quote::quote_spanned! {span=>
-        const _: () = ::core::assert!(#test, #message);
-    }
+    let check = t3dd_macro_support::check_at(span, test, message);
+    quote::quote_spanned! {span=> const _: () = { #check }; }
 }
 
 /// Refuses a name of module that is not one segment, at `span`.

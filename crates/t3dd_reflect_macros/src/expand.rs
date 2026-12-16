@@ -28,6 +28,7 @@ use quote::{ToTokens, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields, Ident, Index, LitStr, Member, Type};
+use t3dd_macro_support::{check_at, local};
 
 use crate::attrs::{
     Bound, Display, Editor, FieldAttrs, FieldDefault, LengthBound, TimecodeSource, Trust,
@@ -57,11 +58,6 @@ fn reflect_crate_at(r: &TokenStream, span: Span) -> TokenStream {
             token
         })
         .collect()
-}
-
-/// A name the expansion makes, invisible to the code of the crate that derives.
-fn local(name: &str) -> Ident {
-    Ident::new(name, Span::mixed_site())
 }
 
 /// `Option::Some`, by its full path.
@@ -162,12 +158,6 @@ fn read_fields(fields: &Fields) -> syn::Result<(Shape, Vec<FieldInfo<'_>>)> {
 /// The text of a refusal at compile time, given as is to `panic!("{}", …)`.
 fn panic_text(text: &str) -> LitStr {
     LitStr::new(text, Span::call_site())
-}
-
-/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
-fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
-    let text = panic_text(text);
-    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
 }
 
 /// The checks that each former name of `aliases` follows `rule` (a test of `derive_support`),
