@@ -3,6 +3,7 @@
 //! says. It reads the history of the device without lock, off the frame: the service point that
 //! writes it never waits for it.
 
+use t3dd_collections::NameId;
 use t3dd_command::CommandError;
 
 use crate::device::GpuDevice;
@@ -12,25 +13,51 @@ use crate::timing::TimedRange;
 /// engine, whose labels are as many as its passes.
 const LABELS_ARG_MAX: u32 = 256;
 
-/// Fixed (format): the bytes of a label a call names, the most an interned name holds.
-const LABEL_ARG_MAX_BYTES: u32 = 256;
-
-/// The images `images` asks, checked against the history of `device`: all it holds when absent.
-fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<usize, CommandError> {
-    let held = device.timing.history_images();
+/// The images `images` asks, checked against the history of `device`: `None`, every image, when
+/// absent.
+fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<Option<usize>, CommandError> {
+    let held = device.timing.images_held();
     match images {
-        None => Ok(crate::retire::widen(held)),
-        Some(asked) if asked <= held => Ok(crate::retire::widen(asked)),
+        None => Ok(None),
+        Some(asked) if asked <= held => Ok(Some(crate::retire::widen(asked))),
         Some(asked) => Err(CommandError::new(
             t3dd_command::codes::INVALID_ARGUMENTS,
             t3dd_base::message!(
-                "images {asked} is past the history of the device, {held} images (gpu.timing.history_images)",
+                "images {asked} is past the history of the device, {held} images (gpu.timing.range_history_bytes ÷ 56 ÷ gpu.timing.ranges_per_image)",
                 asked = asked,
                 held = held;
                 hint_command = "setting.get"
             ),
         )),
     }
+}
+
+/// The names of `labels`, checked against `name.max_bytes`: `None` when every range is asked
+/// (`labels` empty); a label no name has matches no range.
+fn labels_asked(labels: &[String]) -> Result<Option<Vec<NameId>>, CommandError> {
+    let most = t3dd_collections::name_max_bytes();
+    if labels
+        .iter()
+        .any(|label| label.len() > crate::retire::widen(most))
+    {
+        return Err(CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!(
+                "a label is longer than {most} bytes, the longest name (name.max_bytes)",
+                most = most;
+                hint_command = "setting.get"
+            ),
+        ));
+    }
+    if labels.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        labels
+            .iter()
+            .filter_map(|label| t3dd_collections::find_name(label))
+            .collect(),
+    ))
 }
 
 /// `range` as `gpu.timing.get` says it.
@@ -46,16 +73,23 @@ fn line_of(range: &TimedRange) -> set::TimingRangeLine {
     }
 }
 
-/// Whether `range` is among `labels`; every range when `labels` is empty.
-fn named(range: &TimedRange, labels: &[String]) -> bool {
-    labels.is_empty() || labels.iter().any(|label| label == range.label.0.text())
+/// Whether `range` is among `labels`; every range when `None`.
+fn named(range: &TimedRange, labels: Option<&[NameId]>) -> bool {
+    labels.is_none_or(|labels| labels.contains(&range.label.0))
+}
+
+/// The key of the image of `range`: its output and its number.
+fn image_key(range: &TimedRange) -> Option<(u32, u64)> {
+    range.image.map(|image| (image.submitter, image.number.0))
 }
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
+    use std::collections::{HashMap, HashSet};
+
     use t3dd_command::{CommandError, ObserveCtx};
 
-    use super::{LABEL_ARG_MAX_BYTES, LABELS_ARG_MAX, images_asked, line_of, named};
+    use super::{LABELS_ARG_MAX, image_key, images_asked, labels_asked, line_of, named};
     use crate::commands::memory::observe_device;
     use crate::settings::timing::{HISTORY_IMAGES_HIGHEST, TimingScopes};
     use crate::timing::{TickPeriod, TimedRange};
@@ -65,11 +99,12 @@ mod set {
     #[reflect(name = "gpu.timing_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingGetArgs {
-        /// The last images to say, at most `gpu.timing.history_images`; all the history holds
-        /// when absent.
+        /// The last images to say, at most the images the history of the ranges holds; every
+        /// image it holds when absent.
         #[reflect(range(1..=HISTORY_IMAGES_HIGHEST))]
         pub(crate) images: Option<u32>,
-        /// Only the ranges of these labels; every range when empty.
+        /// Only the ranges of these labels, each at most `name.max_bytes` long; every range
+        /// when empty.
         #[reflect(length(0..=LABELS_ARG_MAX))]
         pub(crate) labels: Vec<String>,
     }
@@ -101,8 +136,8 @@ mod set {
     #[reflect(name = "gpu.timing_image", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingImage {
-        /// The node that submitted it: each output numbers its own images.
-        pub(crate) submitter: u32,
+        /// Its output, the number of its stage: each output numbers its own images.
+        pub(crate) output: u32,
         /// The number the conductor gave it.
         pub(crate) image: u64,
         /// The nanoseconds of its ranges of the outer depth on the main queue: its time of the
@@ -124,6 +159,12 @@ mod set {
         pub(crate) calibration_carried: bool,
         /// The calibrations since the opening.
         pub(crate) calibrations: u64,
+        /// The calibrations left for a sample wider than
+        /// `gpu.timing.calibration_max_deviation_ns`, the calibration before kept.
+        pub(crate) calibrations_refused: u64,
+        /// The calibrations whose drift passed `gpu.timing.drift_tolerance_ppm`: the stated
+        /// period taken back.
+        pub(crate) drift_fallbacks: u64,
         /// The drift of the clock of the card from its stated period, in parts per billion.
         pub(crate) drift_ppb: i64,
         /// The deviation of the last calibration, in nanoseconds.
@@ -135,24 +176,35 @@ mod set {
         /// The timestamps dropped since the opening: an end without a begin, a begin without an
         /// end, a begin past the open ranges of a queue, a timestamp before any calibration.
         pub(crate) dropped: u64,
-        /// The time of the card of the last image (its outer ranges on the main queue): what
-        /// feeds `FrameLoad::gpu_ns`; absent before the first.
+        /// The timestamps the realization lost, with the rest of their submission.
+        pub(crate) lost_by_realization: u64,
+        /// The marks of images not noted: their ranges carry no image.
+        pub(crate) marks_lost: u64,
+        /// The places of outputs taken again, `gpu.timing.outputs` full.
+        pub(crate) outputs_replaced: u64,
+        /// The images the history of the ranges holds.
+        pub(crate) images_held: u32,
+        /// The time of the card of the last image of any output (its outer ranges on the main
+        /// queue); absent before the first.
         pub(crate) last_image_gpu_ns: Option<u64>,
         /// The images, oldest first.
         pub(crate) images: Vec<TimingImage>,
-        /// The ranges of the submissions outside an image (background work), oldest first.
+        /// The ranges of the submissions outside an image (background work), oldest first: the
+        /// last `images` × `gpu.timing.ranges_per_image` when `images` is given, all otherwise.
         pub(crate) outside_images: Vec<TimingRangeLine>,
     }
 
     /// The times of the card by range and by image, on the engine's clock, and its calibration.
     ///
-    /// The ranges of timing the history holds (`gpu.timing.history_images` images), grouped by
-    /// the image of the conductor that ran them, by its number, oldest first, the last `images` only when given, and only
-    /// those of `labels` when given; each with its label, depth, beginning and end on the
-    /// monotonic clock of the engine. Then what the calibration of the clock of the card says
-    /// (carried or not, count, drift, deviation, period), the ranges kept and dropped, and the
-    /// time of the card of the last image; the ranges of submissions outside an image apart.
-    /// Read without lock, off the frame.
+    /// The ranges of timing the history holds (`gpu.timing.range_history_bytes`), grouped by
+    /// the image of the conductor that ran them (its output and its number), oldest first: the
+    /// last `images` only when given, every image otherwise; only those of `labels` when
+    /// given; each with its label, queue, depth, beginning and end on the monotonic clock of
+    /// the engine. The ranges of submissions outside an image apart, as many as `images` images
+    /// hold when given. Then what the calibration of the clock of the card says (carried or
+    /// not, count, refusals, drift and its fallbacks, deviation, period), the ranges kept,
+    /// dropped and lost, and the time of the card of the last image. Read without lock, off
+    /// the frame.
     #[command(
         name = "gpu.timing.get",
         when_module_off = answers_blocked,
@@ -167,64 +219,87 @@ mod set {
         args: &TimingGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<TimingResult, CommandError> {
-        if args
-            .labels
-            .iter()
-            .any(|label| label.len() > crate::retire::widen(LABEL_ARG_MAX_BYTES))
-        {
-            return Err(CommandError::new(
-                t3dd_command::codes::INVALID_ARGUMENTS,
-                t3dd_base::message!(
-                    "a label is longer than {most} bytes",
-                    most = LABEL_ARG_MAX_BYTES
-                ),
-            ));
-        }
+        let labels = labels_asked(&args.labels)?;
+        let labels = labels.as_deref();
         observe_device(ctx, |device| {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
-            let mut grouped: Vec<TimingImage> = Vec::new();
-            let mut outside: Vec<TimingRangeLine> = Vec::new();
+            // First the cut: the images the history holds, and the ranges outside an image.
+            let mut keys: Vec<(u32, u64)> = Vec::new();
+            let mut seen: HashSet<(u32, u64)> = HashSet::new();
+            let mut outside_count = 0_usize;
             device.read_timed_ranges(|range: TimedRange| {
-                if !named(&range, &args.labels) {
+                if !named(&range, labels) {
                     return;
                 }
-                let Some(numbered) = range.image else {
-                    outside.push(line_of(&range));
+                match image_key(&range) {
+                    Some(key) => {
+                        if seen.insert(key) {
+                            keys.push(key);
+                        }
+                    }
+                    None => outside_count += 1,
+                }
+            });
+            let kept_from = images.map_or(0, |images| keys.len().saturating_sub(images));
+            let kept = keys.get(kept_from..).unwrap_or(&[]);
+            let place_of: HashMap<(u32, u64), usize> = kept
+                .iter()
+                .enumerate()
+                .map(|(place, key)| (*key, place))
+                .collect();
+            let outside_most = images.map_or(usize::MAX, |images| {
+                images.saturating_mul(crate::retire::widen(device.timing.ranges_per_image()))
+            });
+            let mut outside_skip = outside_count.saturating_sub(outside_most);
+            // Then only the images kept are built.
+            let mut grouped: Vec<TimingImage> = kept
+                .iter()
+                .map(|&(output, image)| TimingImage {
+                    output,
+                    image,
+                    ..TimingImage::default()
+                })
+                .collect();
+            let mut outside: Vec<TimingRangeLine> =
+                Vec::with_capacity(outside_count.min(outside_most));
+            device.read_timed_ranges(|range: TimedRange| {
+                if !named(&range, labels) {
+                    return;
+                }
+                let Some(key) = image_key(&range) else {
+                    if outside_skip > 0 {
+                        outside_skip -= 1;
+                    } else if outside.len() < outside_most {
+                        outside.push(line_of(&range));
+                    }
                     return;
                 };
-                let place = grouped.iter().rposition(|image| {
-                    image.submitter == numbered.submitter && image.image == numbered.number.0
-                });
-                let image = match place {
-                    Some(place) => &mut grouped[place],
-                    None => {
-                        grouped.push(TimingImage {
-                            submitter: numbered.submitter,
-                            image: numbered.number.0,
-                            ..TimingImage::default()
-                        });
-                        let last = grouped.len() - 1;
-                        &mut grouped[last]
-                    }
+                let Some(image) = place_of.get(&key).and_then(|place| grouped.get_mut(*place))
+                else {
+                    return;
                 };
                 if range.depth == 0 && range.queue == main {
                     image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
                 }
                 image.ranges.push(line_of(&range));
             });
-            let skipped = grouped.len().saturating_sub(images);
-            grouped.drain(..skipped);
             let counts = device.timing_counts();
             Ok(TimingResult {
                 scopes: device.timing.scopes(),
                 calibration_carried: counts.calibration_carried,
                 calibrations: counts.calibrations,
+                calibrations_refused: counts.calibrations_refused,
+                drift_fallbacks: counts.drift_fallbacks,
                 drift_ppb: counts.drift_ppb,
                 deviation_ns: counts.deviation_ns,
                 tick_ns: TickPeriod::of_fixed(counts.period_fixed).nanos(),
                 ranges_kept: counts.ranges,
                 dropped: counts.dropped,
+                lost_by_realization: counts.lost_by_realization,
+                marks_lost: counts.marks_lost,
+                outputs_replaced: counts.outputs_replaced,
+                images_held: device.timing.images_held(),
                 last_image_gpu_ns: device.last_image_gpu_time().map(|image| image.gpu_ns),
                 images: grouped,
                 outside_images: outside,

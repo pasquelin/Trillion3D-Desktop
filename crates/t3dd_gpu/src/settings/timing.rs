@@ -1,8 +1,11 @@
 //! The settings of the times of the card (`gpu.timing.*`): how far back the history of the
-//! times reaches, in milliseconds and in images; which ranges of timing the card times; how
-//! often its clock is calibrated on the monotonic clock of the engine. The history of the times
-//! of presentation of a surface takes its size here, at its creation. Each default and each
-//! bound is written once, here.
+//! times of presentation reaches, in milliseconds and in images; which ranges of timing the card
+//! times; the size of the history of the ranges, in bytes, and how many ranges an image counts
+//! in it; the outputs whose last image is kept; how often the clock of the card is calibrated
+//! on the monotonic clock of the engine, the widest sample taken and the drift past which the
+//! stated period is taken back. The history of the times of presentation of a surface takes its
+//! size here, at its creation; the history of the ranges, at the opening of the device. Each
+//! default and each bound is written once, here.
 
 use core::num::NonZeroU32;
 
@@ -42,9 +45,35 @@ pub(crate) const CALIBRATION_MS_HIGHEST: u32 = 600_000;
 /// pass alone.
 pub(crate) const RANGES_PER_IMAGE_LOWEST: u32 = 1;
 /// Setting bound (gpu.timing.ranges_per_image): `reasoning:` every range of a closer look at a
-/// large image; over the 2 000 images of the default history at its ceiling, under a hundred
-/// mebibytes.
+/// large image.
 pub(crate) const RANGES_PER_IMAGE_HIGHEST: u32 = 1_024;
+
+/// Setting bound (gpu.timing.range_history_bytes): `reasoning:` 64 KiB, some thirty images of
+/// thirty-two ranges.
+pub(crate) const RANGE_HISTORY_BYTES_LOWEST: u32 = 65_536;
+/// Setting bound (gpu.timing.range_history_bytes): `reasoning:` 64 MiB, past which a history
+/// of the ranges is a recording, which a capture of the profiler makes better.
+pub(crate) const RANGE_HISTORY_BYTES_HIGHEST: u32 = 67_108_864;
+
+/// Setting bound (gpu.timing.outputs): `reasoning:` one output, a window alone.
+pub(crate) const OUTPUTS_LOWEST: u32 = 1;
+/// Setting bound (gpu.timing.outputs): `reasoning:` the outputs a host of many views and
+/// windows shows at once; each costs a scan of a few loads to the node of each output.
+pub(crate) const OUTPUTS_HIGHEST: u32 = 64;
+
+/// Setting bound (gpu.timing.calibration_max_deviation_ns): `reasoning:` a microsecond, a
+/// reading of two clocks without a call into the kernel.
+pub(crate) const CALIBRATION_MAX_DEVIATION_NS_LOWEST: u32 = 1_000;
+/// Setting bound (gpu.timing.calibration_max_deviation_ns): `reasoning:` ten milliseconds, past
+/// which a sample is wider than an image and aligns nothing.
+pub(crate) const CALIBRATION_MAX_DEVIATION_NS_HIGHEST: u32 = 10_000_000;
+
+/// Setting bound (gpu.timing.drift_tolerance_ppm): `reasoning:` ten parts per million, the
+/// tolerance of a good quartz.
+pub(crate) const DRIFT_TOLERANCE_PPM_LOWEST: u32 = 10;
+/// Setting bound (gpu.timing.drift_tolerance_ppm): `reasoning:` ten percent, past which no clock
+/// of a card runs and the measure is wrong.
+pub(crate) const DRIFT_TOLERANCE_PPM_HIGHEST: u32 = 100_000;
 
 /// Fixed (format): the setting of the ceiling of the rate of the images, in hertz.
 const IMAGE_RATE_CEILING: &str = "frame.history.image_rate_ceiling_hz";
@@ -91,15 +120,52 @@ pub struct GpuTimingSettings {
               sources = "project, platform, user, session", writer = author)]
     pub calibration_ms: u32,
 
-    /// The ranges of timing the history of the times of the card keeps per image: the history
-    /// holds `gpu.timing.history_images` × this many ranges, made at the opening of the device;
-    /// an image with more pushes out older ones sooner, counted by nothing (a view, not a log).
+    /// The ranges of timing an image counts in the history of the ranges: the images that
+    /// history holds are `gpu.timing.range_history_bytes` ÷ 56 bytes a place ÷ this many, the
+    /// bound of `images` in `gpu.timing.get`; an image with more pushes out older ones sooner,
+    /// counted by nothing (a view, not a log).
     #[reflect(range(RANGES_PER_IMAGE_LOWEST..=RANGES_PER_IMAGE_HIGHEST), unit = "count(ranges)")]
     #[setting(default = 32, machine = none,
-              origin = "reasoning: the outer ranges of the passes of a full image (depth, shadows, lighting, translucency, effects) count in tens; 48 bytes a range, 368 KiB over 240 images; to_measure: B-GPU-11",
+              origin = "reasoning: the outer ranges of the passes of a full image (depth, shadows, lighting, translucency, effects) count in tens; to_measure: B-GPU-11",
               sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the history of the times of the card is made at the opening of the device"))]
+              takes_effect = reload(module, reason = "the images the history of the ranges holds are counted at the opening of the device"))]
     pub ranges_per_image: u32,
+
+    /// The size of the history of the ranges of timing of the card, in bytes, 56 a place (the
+    /// range, six words, and its sequence): its own size, made at the opening of the device,
+    /// never read from `gpu.timing.history_images`, which sizes the times of presentation.
+    #[reflect(range(RANGE_HISTORY_BYTES_LOWEST..=RANGE_HISTORY_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = 1_048_576, machine = none,
+              origin = "reasoning: a mebibyte, 18 724 places, 585 images of 32 ranges, near five seconds at 120 Hz; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the history of the ranges is made at the opening of the device"))]
+    pub range_history_bytes: u32,
+
+    /// The outputs whose last image timed is kept, one place each, for the time of the card
+    /// each output deposits in its images; past it, the place written the longest ago is taken
+    /// again, and counted.
+    #[reflect(range(OUTPUTS_LOWEST..=OUTPUTS_HIGHEST), unit = "count(outputs)")]
+    #[setting(default = 8, machine = none,
+              origin = "reasoning: an editor shows a few views and windows at once; each place costs a few loads to the node of each output",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the places of the outputs are made at the opening of the device"))]
+    pub outputs: u32,
+
+    /// The widest sample of the two clocks a calibration takes, in nanoseconds: a wider one is
+    /// taken again once, then left, the calibration before kept, and counted.
+    #[reflect(range(CALIBRATION_MAX_DEVIATION_NS_LOWEST..=CALIBRATION_MAX_DEVIATION_NS_HIGHEST), unit = "ns")]
+    #[setting(default = 100_000, machine = none,
+              origin = "reasoning: a reading of the clock of a card may go through the kernel and last tens of microseconds; a tenth of a millisecond leaves an error under a hundredth of an image at 120 Hz; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author)]
+    pub calibration_max_deviation_ns: u32,
+
+    /// The drift of the measured period from the stated one, in parts per million, past which
+    /// the measure is taken for wrong and the stated period is taken back, and counted.
+    #[reflect(range(DRIFT_TOLERANCE_PPM_LOWEST..=DRIFT_TOLERANCE_PPM_HIGHEST), unit = "count(ppm)")]
+    #[setting(default = 1_000, machine = none,
+              origin = "reasoning: the clocks of cards stay within some hundred parts per million of their stated period; a thousand leaves room for the noise of two samples a second apart; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author)]
+    pub drift_tolerance_ppm: u32,
 }
 
 /// Which ranges of timing the card times (`gpu.timing.scopes`).
@@ -157,6 +223,56 @@ impl GpuTimingSettings {
         )?;
         // The lowest bound is one: never zero once inside.
         Ok(NonZeroU32::new(ranges).unwrap_or(NonZeroU32::MIN))
+    }
+
+    /// The places of the history of the ranges: `gpu.timing.range_history_bytes` ÷ `place_bytes`,
+    /// checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn range_history_places(&self, place_bytes: usize) -> Result<usize, GpuError> {
+        let bytes = within(
+            Self::RANGE_HISTORY_BYTES,
+            Self::RANGE_HISTORY_BYTES_RANGE,
+            self.range_history_bytes,
+        )?;
+        Ok(crate::retire::widen(bytes) / place_bytes.max(1))
+    }
+
+    /// The places of the outputs, `gpu.timing.outputs`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn outputs(&self) -> Result<u32, GpuError> {
+        within(Self::OUTPUTS, Self::OUTPUTS_RANGE, self.outputs)
+    }
+
+    /// The widest sample, `gpu.timing.calibration_max_deviation_ns`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn calibration_max_deviation_ns(&self) -> Result<u32, GpuError> {
+        within(
+            Self::CALIBRATION_MAX_DEVIATION_NS,
+            Self::CALIBRATION_MAX_DEVIATION_NS_RANGE,
+            self.calibration_max_deviation_ns,
+        )
+    }
+
+    /// The tolerance of the drift, `gpu.timing.drift_tolerance_ppm`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn drift_tolerance_ppm(&self) -> Result<u32, GpuError> {
+        within(
+            Self::DRIFT_TOLERANCE_PPM,
+            Self::DRIFT_TOLERANCE_PPM_RANGE,
+            self.drift_tolerance_ppm,
+        )
     }
 
     /// How often the clock of the card is calibrated, `gpu.timing.calibration_ms`, checked

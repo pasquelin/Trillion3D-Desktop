@@ -26,6 +26,9 @@ const FRACTION_BITS: u32 = 32;
 /// Fixed (format): the scale of the fraction of a period in fixed point, 2^32.
 const FRACTION_SCALE: f64 = 4_294_967_296.0;
 
+/// Fixed (format): parts per million in a whole.
+const PPM_PER_UNIT: u64 = 1_000_000;
+
 /// The period of a tick of the clock of the card, in nanoseconds, in fixed point 32.32.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TickPeriod(u64);
@@ -132,8 +135,11 @@ impl Calibration {
 
     /// The map after `sample`, the calibration that follows this one: anchored on `sample`,
     /// its slope the period measured from this calibration to it; the nominal period of
-    /// `sample` when the clock of the card did not move forward or the monotonic clock did not.
-    pub(crate) fn next(&self, sample: &ClockSample) -> Self {
+    /// `sample` when the clock of the card did not move forward or the monotonic clock did not,
+    /// or when the measured period drifts from the nominal one by more than `tolerance_ppm`
+    /// parts per million (`gpu.timing.drift_tolerance_ppm`): a measure that far off is wrong,
+    /// not a clock. With whether the nominal period was taken back for that drift.
+    pub(crate) fn next(&self, sample: &ClockSample, tolerance_ppm: u32) -> (Self, bool) {
         let ticks = sample
             .gpu_ticks
             .checked_sub(self.anchor_ticks)
@@ -145,13 +151,19 @@ impl Calibration {
         let measured = ticks.zip(nanos).and_then(|(ticks, nanos)| {
             u64::try_from((u128::from(nanos) << FRACTION_BITS) / u128::from(ticks)).ok()
         });
-        Self {
+        let nominal = sample.period.fixed();
+        let beyond = measured.is_some_and(|measured| {
+            u128::from(measured.abs_diff(nominal)) * u128::from(PPM_PER_UNIT)
+                > u128::from(nominal) * u128::from(tolerance_ppm)
+        });
+        let next = Self {
             anchor_ticks: sample.gpu_ticks,
             anchor_ns: sample.middle(),
-            period: measured.unwrap_or(sample.period.fixed()),
+            period: measured.filter(|_| !beyond).unwrap_or(nominal),
             nominal: sample.period,
             deviation_ns: sample.deviation_ns(),
-        }
+        };
+        (next, beyond)
     }
 
     /// The monotonic instant of `ticks` of the card; a tick before the origin of the monotonic
@@ -188,6 +200,11 @@ impl Calibration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tolerance of the drift of the tests, the default of the setting.
+    const TOLERANCE_PPM: u32 = 1_000;
+    /// A tolerance past any drift of the tests.
+    const WIDE_PPM: u32 = 2_000_000;
 
     /// A sample of a clock of the card at `ticks`, read between `before` and `after`, of a
     /// nominal period of `period` nanoseconds.
@@ -232,7 +249,11 @@ mod tests {
     fn the_slope_follows_the_drift_between_two_calibrations() {
         // The card states 2 ns a tick; its clock runs 1 000 ppm slow: a tick lasts 2.002 ns.
         let first = Calibration::first(&sample(0, 1_000_000, 1_000_000, 2.0));
-        let later = first.next(&sample(500_000_000, 1_002_000_000, 1_002_000_000, 2.0));
+        let (later, beyond) = first.next(
+            &sample(500_000_000, 1_002_000_000, 1_002_000_000, 2.0),
+            TOLERANCE_PPM,
+        );
+        assert!(!beyond);
         // To a part per billion: the slope is kept to 2^-32 ns.
         assert!(later.drift_ppb().abs_diff(1_000_000) <= 1, "{later:?}");
         // A million ticks after the second calibration: 2 002 000 ns after it, to a nanosecond.
@@ -243,12 +264,30 @@ mod tests {
     }
 
     #[test]
+    fn a_drift_past_the_tolerance_takes_the_nominal_period_back() {
+        // The card states 1 ns a tick; between two samples it seems to run 2 % slow, far past
+        // the tolerance: the measure is wrong, the stated period is taken back.
+        let first = Calibration::first(&sample(0, 0, 0, 1.0));
+        let (next, beyond) =
+            first.next(&sample(1_000_000, 1_020_000, 1_020_000, 1.0), TOLERANCE_PPM);
+        assert!(beyond);
+        assert_eq!(next.drift_ppb(), 0);
+        assert_eq!(next.nanos_of(1_000_100), Nanos(1_020_100));
+        // Within the tolerance: kept.
+        let (kept, beyond) =
+            first.next(&sample(1_000_000, 1_000_500, 1_000_500, 1.0), TOLERANCE_PPM);
+        assert!(!beyond);
+        assert!(kept.drift_ppb().abs_diff(500_000) <= 1, "{kept:?}");
+    }
+
+    #[test]
     fn a_clock_that_did_not_move_forward_takes_the_nominal_period_again() {
         let first = Calibration::first(&sample(1_000, 0, 0, 1.0));
-        let measured = first.next(&sample(2_000, 2_000, 2_000, 1.0));
+        // A tolerance as wide as the drift: the measure is kept.
+        let (measured, _) = first.next(&sample(2_000, 2_000, 2_000, 1.0), WIDE_PPM);
         assert_eq!(measured.drift_ppb(), 1_000_000_000);
         // The card restarted its clock: the period stated is taken back.
-        let restarted = measured.next(&sample(10, 3_000, 3_000, 1.0));
+        let (restarted, _) = measured.next(&sample(10, 3_000, 3_000, 1.0), WIDE_PPM);
         assert_eq!(restarted.drift_ppb(), 0);
         assert_eq!(restarted.nanos_of(20), Nanos(3_010));
         // Before the origin of the monotonic clock: zero.

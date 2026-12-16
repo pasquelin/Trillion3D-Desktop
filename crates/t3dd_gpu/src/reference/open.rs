@@ -187,6 +187,13 @@ impl ReferenceTrial {
 }
 
 impl ReferenceDevice {
+    /// For the tests: widens each sample of its two clocks by `nanos`, as a reading of the clock
+    /// of a card through the kernel would.
+    #[cfg(test)]
+    pub(crate) fn widen_clock_samples(&self, nanos: u64) {
+        self.timing.widen_samples(nanos);
+    }
+
     /// For the tests: the slots of its table of native objects ever taken once.
     #[cfg(test)]
     pub(crate) fn fresh_taken(&self) -> u32 {
@@ -342,6 +349,10 @@ impl DeviceBackend for ReferenceDevice {
 
     fn take_timestamps(&self, out: &mut [GpuTimestamp]) -> usize {
         self.timing.take(&self.objects, out)
+    }
+
+    fn timestamps_lost(&self) -> u64 {
+        self.timing.lost()
     }
 }
 

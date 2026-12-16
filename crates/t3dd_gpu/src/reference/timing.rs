@@ -10,11 +10,14 @@
 //! **The timestamps.** The execution of a `BeginTiming` or an `EndTiming`, in order in its
 //! submission, reads the clock and puts the timestamp in the queue of its native queue,
 //! `gpu.readback.slots` × `gpu.images_in_flight_capacity` places reserved at the opening; a full
-//! queue drops the timestamp, never waits: the layer counts the range it leaves without a pair. `take_timestamps` hands back only the
-//! timestamps whose submission's value the queue reached: one taken early is kept aside, in
-//! the one place of its queue, until a later call.
+//! queue never waits: it drops the timestamp **and every later one of the same submission**,
+//! each counted (`timestamps_lost`), so that a lost end never pairs with the beginning of an
+//! outer range; the layer drops the ranges the submission leaves open, counted too.
+//! `take_timestamps` hands back only the timestamps whose submission's value the queue reached:
+//! one taken early is kept aside, in the one place of its queue, until a later call.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{MonotonicClock, Nanos};
@@ -43,6 +46,14 @@ pub(crate) struct ReferenceTiming {
     /// Per native queue, a timestamp taken from its queue before its value was reached: handed
     /// back first, at a later call.
     aside: AtomicRefCell<Box<[Option<GpuTimestamp>]>>,
+    /// Per native queue, the value of the submission that lost a timestamp, 0 for none: its
+    /// later timestamps are dropped too.
+    broken: Box<[AtomicU64]>,
+    /// The timestamps lost since the opening.
+    lost: AtomicU64,
+    /// For the tests: the nanoseconds each sample of the two clocks is widened by.
+    #[cfg(test)]
+    widened: AtomicU64,
 }
 
 impl ReferenceTiming {
@@ -52,6 +63,10 @@ impl ReferenceTiming {
             clock: MonotonicClock::start(),
             written: (0..natives).map(|_| BoundedQueue::new(places)).collect(),
             aside: AtomicRefCell::new(vec![None; widen(natives)].into_boxed_slice()),
+            broken: (0..natives).map(|_| AtomicU64::new(0)).collect(),
+            lost: AtomicU64::new(0),
+            #[cfg(test)]
+            widened: AtomicU64::new(0),
         }
     }
 
@@ -66,7 +81,8 @@ impl ReferenceTiming {
     }
 
     /// Writes a timestamp of `mark` for the submission of `value` on `queue`, now: executed in
-    /// order in its submission. A full queue drops it.
+    /// order in its submission. A full queue drops it and every later one of its submission,
+    /// each counted.
     pub(crate) fn write(&self, queue: NativeQueue, value: u64, mark: TimestampMark) {
         let stamp = GpuTimestamp {
             queue,
@@ -74,10 +90,22 @@ impl ReferenceTiming {
             mark,
             ticks: self.ticks(),
         };
-        if let Some(written) = self.written.get(widen(queue.0)) {
-            // Full, the timestamp is dropped: the layer counts the range left without a pair.
-            let _ = written.push(stamp);
+        let (Some(written), Some(broken)) = (
+            self.written.get(widen(queue.0)),
+            self.broken.get(widen(queue.0)),
+        ) else {
+            return;
+        };
+        // One submission at a time per queue executes: relaxed is enough.
+        if broken.load(Ordering::Relaxed) == value || written.push(stamp).is_err() {
+            broken.store(value, Ordering::Relaxed);
+            self.lost.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// The timestamps lost since the opening.
+    pub(crate) fn lost(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
     }
 
     /// Moves into `out` the timestamps whose submission's value their queue reached, oldest
@@ -112,6 +140,48 @@ impl ReferenceTiming {
         let before = engine.now();
         let ticks = self.ticks();
         let after = engine.now();
+        #[cfg(test)]
+        let after = Nanos(after.0 + self.widened.load(Ordering::Relaxed));
         (before, ticks, after)
+    }
+
+    /// For the tests: widens each later sample by `nanos`.
+    #[cfg(test)]
+    pub(crate) fn widen_samples(&self, nanos: u64) {
+        self.widened.store(nanos, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+
+    use super::ReferenceTiming;
+    use crate::backend::objects::NativeQueue;
+    use crate::timing::TimestampMark;
+
+    #[test]
+    fn a_lost_timestamp_drops_the_rest_of_its_submission() {
+        let places = NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN);
+        let timing = ReferenceTiming::new(1, places);
+        let queue = NativeQueue(0);
+        let label = crate::tape::format::TimingLabel(
+            t3dd_collections::intern("gpu.test.lost")
+                .unwrap_or_else(|error| panic!("a label: {error:?}")),
+        );
+        // An outer range and an inner one: the queue holds two timestamps, the third is lost.
+        timing.write(queue, 1, TimestampMark::Begin(label));
+        timing.write(queue, 1, TimestampMark::Begin(label));
+        timing.write(queue, 1, TimestampMark::End);
+        assert_eq!(timing.lost(), 1);
+        // A place frees: the end of the outer range is lost all the same, never paired with
+        // the inner beginning.
+        let freed = timing.written.first().and_then(|written| written.pop());
+        assert!(freed.is_some());
+        timing.write(queue, 1, TimestampMark::End);
+        assert_eq!(timing.lost(), 2);
+        // The next submission is whole again.
+        timing.write(queue, 2, TimestampMark::Begin(label));
+        assert_eq!(timing.lost(), 2);
     }
 }

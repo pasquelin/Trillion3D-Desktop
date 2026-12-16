@@ -2,8 +2,9 @@
 //! invented clock calibrated, the ranges of a tape timed on the monotonic clock of the engine,
 //! nested ranges kept by `gpu.timing.scopes` and never recorded when dropped, each range
 //! carrying the image of the conductor its submission noted, a batch not ended never read, the
-//! history sized by `gpu.timing.ranges_per_image`, and the service of the times allocating
-//! nothing.
+//! history sized by `gpu.timing.range_history_bytes`, the last image of each output kept apart,
+//! a reading of the node of an image that never spins, a sample too wide refused, no
+//! calibration while the times are off, and the service of the times allocating nothing.
 
 use t3dd_base::FrameIndex;
 
@@ -17,7 +18,7 @@ use crate::settings::timing::{GpuTimingSettings, TimingScopes};
 use crate::submit::BackgroundSubmit;
 use crate::tape::format::TimingLabel;
 use crate::tape::recorder::CommandTape;
-use crate::timing::{NumberedImage, TimedRange};
+use crate::timing::{GpuTimestamp, NumberedImage, TimedRange, TimestampMark};
 
 /// The image of the conductor the tests note.
 const IMAGE: NumberedImage = NumberedImage {
@@ -153,36 +154,213 @@ fn the_tape_records_only_the_ranges_kept() {
     assert_eq!(commands_under(&device, TimingScopes::Labels), off + 4);
 }
 
+/// The times of a device of one queue made with `settings`.
+fn timing_of(
+    settings: &GpuTimingSettings,
+) -> Result<crate::timing::DeviceTiming, crate::model::error::GpuError> {
+    crate::timing::DeviceTiming::new(
+        (1, crate::backend::objects::NativeQueue(0)),
+        crate::model::identity::GpuApiLevel::Reference,
+        core::num::NonZeroUsize::MIN,
+        settings,
+    )
+}
+
 #[test]
-fn the_history_holds_its_ranges_per_image() {
+fn the_history_takes_its_own_size_in_bytes() {
+    // 64 KiB, 56 bytes a place: 1 170 places, 390 images of three ranges; the images of the
+    // times of presentation play no part.
     let settings = GpuTimingSettings {
-        history_images: 10,
+        range_history_bytes: 65_536,
         ranges_per_image: 3,
+        history_images: GpuTimingSettings::HISTORY_IMAGES_RANGE.end() - 1,
         ..GpuTimingSettings::default()
     };
-    let main = crate::backend::objects::NativeQueue(0);
-    let slots = core::num::NonZeroUsize::MIN;
-    let timing = crate::timing::DeviceTiming::new(
-        (1, main),
-        crate::model::identity::GpuApiLevel::Reference,
-        slots,
-        &settings,
-    )
-    .unwrap_or_else(|error| panic!("the times: {error:?}"));
-    assert_eq!(timing.history.capacity(), 30);
-    let beyond = GpuTimingSettings {
-        ranges_per_image: GpuTimingSettings::RANGES_PER_IMAGE_RANGE.end() + 1,
-        ..settings
+    let timing = timing_of(&settings).unwrap_or_else(|error| panic!("the times: {error:?}"));
+    assert_eq!(crate::timing::RANGE_PLACE_BYTES, 56);
+    assert_eq!(timing.history.capacity(), 65_536 / 56);
+    assert_eq!(timing.images_held(), 65_536 / 56 / 3);
+    // The largest settings permitted reserve at most the highest bound of the size.
+    let largest = GpuTimingSettings {
+        range_history_bytes: *GpuTimingSettings::RANGE_HISTORY_BYTES_RANGE.end(),
+        ranges_per_image: *GpuTimingSettings::RANGES_PER_IMAGE_RANGE.end(),
+        ..settings.clone()
     };
-    assert!(
-        crate::timing::DeviceTiming::new(
-            (1, main),
-            crate::model::identity::GpuApiLevel::Reference,
-            slots,
-            &beyond
-        )
-        .is_err()
+    let timing = timing_of(&largest).unwrap_or_else(|error| panic!("the times: {error:?}"));
+    assert!(timing.history.capacity() * crate::timing::RANGE_PLACE_BYTES <= 67_108_864);
+    // Past a bound: refused.
+    for beyond in [
+        GpuTimingSettings {
+            range_history_bytes: GpuTimingSettings::RANGE_HISTORY_BYTES_RANGE.end() + 1,
+            ..settings.clone()
+        },
+        GpuTimingSettings {
+            ranges_per_image: GpuTimingSettings::RANGES_PER_IMAGE_RANGE.end() + 1,
+            ..settings.clone()
+        },
+        GpuTimingSettings {
+            outputs: GpuTimingSettings::OUTPUTS_RANGE.end() + 1,
+            ..settings.clone()
+        },
+    ] {
+        assert!(timing_of(&beyond).is_err(), "{beyond:?}");
+    }
+}
+
+#[test]
+fn each_output_keeps_the_time_of_its_own_last_image() {
+    let device = device(&DeviceOptions::default());
+    let (outer, inner) = (label("gpu.test.outer"), label("gpu.test.inner"));
+    let main = device.queues().native(QueueRole::Main);
+    device.serve_timing();
+    // Two outputs on the same device, their images submitted in turn, timed at one service
+    // point.
+    let other = NumberedImage {
+        submitter: IMAGE.submitter + 1,
+        number: FrameIndex(5),
+    };
+    let first = submit_nested(&device, outer, inner);
+    device.timing.note_image(main, first.value, IMAGE);
+    let second = submit_nested(&device, outer, inner);
+    device.timing.note_image(main, second.value, other);
+    device.serve_timing();
+    let time_of = |image: NumberedImage| {
+        ranges(&device)
+            .iter()
+            .filter(|range| range.image == Some(image) && range.depth == 0)
+            .map(TimedRange::nanos)
+            .sum::<u64>()
+    };
+    assert_eq!(
+        device.image_gpu_ns(IMAGE.submitter, None),
+        Some(time_of(IMAGE))
     );
+    assert_eq!(
+        device.image_gpu_ns(other.submitter, None),
+        Some(time_of(other))
+    );
+    // A third output, never timed, keeps what its image held.
+    assert_eq!(device.image_gpu_ns(other.submitter + 1, Some(3)), Some(3));
+}
+
+#[test]
+fn the_node_of_an_image_never_spins_on_a_publication() {
+    let device = device(&DeviceOptions::default());
+    let outer = label("gpu.test.outer");
+    let main = device.queues().native(QueueRole::Main);
+    device.serve_timing();
+    let point = submit_nested(&device, outer, outer);
+    device.timing.note_image(main, point.value, IMAGE);
+    device.serve_timing();
+    assert!(device.image_gpu_ns(IMAGE.submitter, None).is_some());
+    // A publication left half written (odd): the node reads it twice, then keeps what it held.
+    let place = device
+        .timing
+        .outputs
+        .first()
+        .unwrap_or_else(|| panic!("a place of output"));
+    let sequence = place.sequence.load(core::sync::atomic::Ordering::Relaxed);
+    place
+        .sequence
+        .store(sequence + 1, core::sync::atomic::Ordering::Relaxed);
+    assert_eq!(device.image_gpu_ns(IMAGE.submitter, Some(3)), Some(3));
+    place
+        .sequence
+        .store(sequence, core::sync::atomic::Ordering::Relaxed);
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        let _ = device.image_gpu_ns(IMAGE.submitter, None);
+    });
+    assert_eq!(counted, 0, "the reading of the node allocates nothing");
+}
+
+#[test]
+fn a_range_finds_the_mark_noted_after_its_batch_began() {
+    let device = device(&DeviceOptions::default());
+    let outer = label("gpu.test.outer");
+    let main = device.queues().native(QueueRole::Main);
+    device.serve_timing();
+    let stamp = |mark, ticks| GpuTimestamp {
+        queue: main,
+        value: 1_000,
+        mark,
+        ticks,
+    };
+    {
+        let mut part = device.timing.serve.borrow_mut();
+        device.timing.pair(
+            &mut part,
+            stamp(TimestampMark::Begin(outer), 10),
+            TimingScopes::Passes,
+        );
+        // The node notes its mark once the realization took the submission: after its first
+        // timestamp was read.
+        device.timing.note_image(main, 1_000, IMAGE);
+        device.timing.pair(
+            &mut part,
+            stamp(TimestampMark::End, 20),
+            TimingScopes::Passes,
+        );
+    }
+    assert_eq!(
+        ranges(&device).last().map(|range| range.image),
+        Some(Some(IMAGE))
+    );
+}
+
+#[test]
+fn a_sample_too_wide_is_refused_and_the_calibration_before_kept() {
+    let device = device(&DeviceOptions::default());
+    // No calibration before: nothing is read until a sample narrow enough.
+    reference(&device).widen_clock_samples(20_000_000);
+    device.serve_timing();
+    let counts = device.timing_counts();
+    assert_eq!((counts.calibrations, counts.calibrations_refused), (0, 1));
+    assert!(!counts.calibration_carried);
+    // Narrow again: calibrated at the next service point.
+    reference(&device).widen_clock_samples(0);
+    device.serve_timing();
+    let counts = device.timing_counts();
+    assert_eq!(counts.calibrations, 1);
+    let period = counts.period_fixed;
+    // Wide again at the next calibration, forced by turning the times off and on: refused,
+    // the calibration before kept.
+    reference(&device).widen_clock_samples(20_000_000);
+    turn(&device, TimingScopes::Off);
+    device.serve_timing();
+    turn(&device, TimingScopes::Passes);
+    device.serve_timing();
+    let counts = device.timing_counts();
+    assert_eq!((counts.calibrations, counts.calibrations_refused), (1, 2));
+    assert_eq!(counts.period_fixed, period);
+}
+
+/// Carries `scopes` to `device`.
+fn turn(device: &GpuDevice, scopes: TimingScopes) {
+    device.timing.carry(&GpuTimingSettings {
+        scopes,
+        ..GpuTimingSettings::default()
+    });
+}
+
+#[test]
+fn no_calibration_is_made_while_the_times_are_off() {
+    let device = device(&DeviceOptions::default());
+    turn(&device, TimingScopes::Off);
+    for _ in 0..3 {
+        device.serve_timing();
+    }
+    assert_eq!(device.timing_counts().calibrations, 0);
+    // Back on: calibrated at once.
+    turn(&device, TimingScopes::Passes);
+    device.serve_timing();
+    assert_eq!(device.timing_counts().calibrations, 1);
+    // Off and on again: calibrated again at once, before its period ran out.
+    turn(&device, TimingScopes::Off);
+    device.serve_timing();
+    assert_eq!(device.timing_counts().calibrations, 1);
+    turn(&device, TimingScopes::Passes);
+    device.serve_timing();
+    assert_eq!(device.timing_counts().calibrations, 2);
 }
 
 #[test]

@@ -284,7 +284,23 @@ pub trait DeviceBackend:
     /// of the batches that ended, oldest first on each native queue, never one of a batch not
     /// ended: their count. At the service point of the module, off the image, called again while
     /// it fills `out`. No wait, no allocation. By default, none.
+    ///
+    /// **A submission whole.** Once a submission ended, every timestamp of it is handed back
+    /// within the calls of one service point, never some at one and the rest at a later one:
+    /// the layer publishes the time of an image at the end of the service point that read its
+    /// ranges. All three interfaces give that: the results of the queries of a submission are
+    /// all available once it completed (Vulkan, after its fence; Direct3D 12, resolved in the
+    /// same list, read after its fence; Metal, the counter samples resolved once the command
+    /// buffer completed). A timestamp the realization cannot keep is counted
+    /// (`timestamps_lost`), and the rest of its submission dropped with it: a lost end never
+    /// pairs with the beginning of an outer range.
     fn take_timestamps(&self, _out: &mut [GpuTimestamp]) -> usize {
+        0
+    }
+
+    /// The timestamps the realization lost since the opening (a place missing where the card
+    /// wrote them), with the rest of their submission. By default, none.
+    fn timestamps_lost(&self) -> u64 {
         0
     }
 }

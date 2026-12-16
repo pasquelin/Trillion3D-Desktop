@@ -769,9 +769,13 @@ setting gpu.tape.reservoir_max_bytes
 setting gpu.tape.reservoir_memory_permille
 setting gpu.tape.tapes_per_image
 setting gpu.tile.mode
+setting gpu.timing.calibration_max_deviation_ns
 setting gpu.timing.calibration_ms
+setting gpu.timing.drift_tolerance_ppm
 setting gpu.timing.history_images
 setting gpu.timing.history_ms
+setting gpu.timing.outputs
+setting gpu.timing.range_history_bytes
 setting gpu.timing.ranges_per_image
 setting gpu.timing.scopes
 setting gpu.upload.background_regions

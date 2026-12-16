@@ -1001,6 +1001,11 @@ impl<'d> PassRecorder<'d> {
 
     /// Opens a range of timing. Recorded only when `gpu.timing.scopes`, as the pass began,
     /// keeps its depth: `off` records nothing, `passes` the outer ranges alone.
+    ///
+    /// A tape kept and replayed (`gpu.md` §3.10) keeps the ranges recorded with the scopes of
+    /// the pass that recorded it until it is recorded again: a change of `gpu.timing.scopes`
+    /// reaches the passes recorded after it. The service point still pairs a replayed range by
+    /// the scopes in force, and drops what they drop.
     pub fn begin_timing(&mut self, label: TimingLabel) {
         let depth = self.timing_depth;
         self.timing_depth = depth.saturating_add(1);
@@ -1012,8 +1017,12 @@ impl<'d> PassRecorder<'d> {
     /// Closes the last range of timing opened; recorded when its beginning was.
     pub fn end_timing(&mut self) {
         let Some(depth) = self.timing_depth.checked_sub(1) else {
-            // An end without a beginning: recorded, and dropped and counted when it is read.
-            return self.command(Opcode::EndTiming, 0, |_| {});
+            // An end without a beginning: recorded while the times are on, to be dropped and
+            // counted when it is read; under `off`, nothing is recorded.
+            if self.timing != TimingScopes::Off {
+                self.command(Opcode::EndTiming, 0, |_| {});
+            }
+            return;
         };
         self.timing_depth = depth;
         if self.timing.keeps(depth) {
