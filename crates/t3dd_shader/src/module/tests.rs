@@ -92,7 +92,7 @@ const NOW: u64 = 7_000_000_000;
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
     let _ = pacing.end_of_service(NOW, true, true, true);
-    assert_eq!(pacing.due, Some(NOW + 10 * NANOS_PER_MS));
+    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
     let _ = pacing.end_of_service(NOW, true, false, true);
     assert_eq!(pacing.due, None);
 }
@@ -121,14 +121,14 @@ fn a_lost_table_is_built_again() {
     assert!(pacing.table_wanted(true));
     pacing.table_posted(None);
     let _ = pacing.end_of_service(NOW, true, false, true);
-    assert_eq!(pacing.due, Some(NOW + 10 * NANOS_PER_MS));
+    assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
     assert!(pacing.table_wanted(false));
     pacing.table_posted(Some(4));
     assert!(!pacing.table_wanted(true));
-    assert_eq!(pacing.ended(4, false), Ended::Table { finished: false });
+    assert_eq!(pacing.ended(4, false), Ended::Table);
     assert!(pacing.table_wanted(false));
     pacing.table_posted(Some(5));
-    assert_eq!(pacing.ended(5, true), Ended::Table { finished: true });
+    assert_eq!(pacing.ended(5, true), Ended::Table);
     assert!(!pacing.table_wanted(false));
 }
 
@@ -148,7 +148,7 @@ fn a_lost_reading_is_said() {
 #[test]
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
-    let warn = 10_000 * NANOS_PER_MS;
+    let warn = 10_000 * NS_PER_MS;
     assert_eq!(pacing.end_of_service(NOW, true, false, false).late_ms, None);
     assert_eq!(pacing.due, Some(NOW + warn));
     assert_eq!(

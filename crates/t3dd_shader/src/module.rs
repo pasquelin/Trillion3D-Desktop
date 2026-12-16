@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
+use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, NS_PER_MS, Nanos};
 use t3dd_ecs::{Resource, ResourceSet};
 use t3dd_gpu::GpuDevice;
 use t3dd_module::{
@@ -33,7 +33,9 @@ use crate::error::ShaderError;
 use crate::known::Drained;
 use crate::recipe::PackageId;
 use crate::settings::{HostRules, SETTING_SETS, ShaderSettings};
-use crate::system::{PreparedPackage, ShaderSystem, prepare_package};
+use crate::system::{
+    PreparedPackage, RereadPackage, ShaderSystem, prepare_package, reread_package,
+};
 use crate::variants::{UnforeseenFallback, UnforeseenQueue, VariantTable, VariantTableBuilder};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
@@ -42,8 +44,8 @@ pub const MODULE_NAME: ModuleName = ModuleName("shader");
 /// Fixed (format): the account of the memory of the pipelines the module asks.
 const ACCOUNT: &str = "shader.pipelines";
 
-/// Fixed (format): the nanoseconds of a millisecond, to read the settings in milliseconds.
-const NANOS_PER_MS: u64 = 1_000_000;
+/// A reading lost or not posted: its package refused.
+const LOST_READING: ShaderError = ShaderError::PackageRefused { part: "reading" };
 
 /// One reading asked: a file or a folder of packages, or the file of a loaded package whose bytes
 /// a creation needs again.
@@ -52,6 +54,16 @@ struct Asked {
     path: PathBuf,
     /// The loaded package the bytes read give back, for a reading again.
     restore: Option<PackageId>,
+}
+
+impl Asked {
+    /// The reading of the packages of `path`, to load.
+    fn load(path: PathBuf) -> Self {
+        Self {
+            path,
+            restore: None,
+        }
+    }
 }
 
 /// The state of the module in the world.
@@ -90,10 +102,7 @@ impl ShaderState {
     /// Asks the reading of the package of `path`: posted to a work of the background at the next
     /// point of service; its end is said by `shader.package_loaded` or `shader.package_refused`.
     pub fn ask_load(&mut self, path: PathBuf) {
-        self.asked.push_back(Asked {
-            path,
-            restore: None,
-        });
+        self.asked.push_back(Asked::load(path));
         self.service.request();
     }
 
@@ -160,10 +169,7 @@ impl ModuleDefinition for ShaderModule {
         let system = ShaderSystem::new(config, COMPILED_LAYOUTS, account, unforeseen);
         let mut asked = VecDeque::new();
         if let Some(dir) = &settings.package.dir {
-            asked.push_back(Asked {
-                path: PathBuf::from(dir),
-                restore: None,
-            });
+            asked.push_back(Asked::load(PathBuf::from(dir)));
         }
         let pacing = Pacing::new(&settings);
         Ok(Box::new(Prepared {
@@ -256,8 +262,8 @@ fn unforeseen_words(drained: Drained) -> Option<[u64; 6]> {
 /// What ended among the works of the module.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Ended {
-    /// The building of the table; `finished` when it built (and its table is published).
-    Table { finished: bool },
+    /// The building of the table.
+    Table,
     /// A reading; `lost` when it was cancelled or interrupted before its end.
     Read { lost: bool },
     /// A work the module does not know.
@@ -271,6 +277,17 @@ struct ServiceEnd {
     loading_done: bool,
     /// The gate stayed closed past `shader.prepare.warn_after_ms`: how long, in milliseconds.
     late_ms: Option<u64>,
+}
+
+/// The gate as the pace of the module last found it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GateWatch {
+    /// Open.
+    Open,
+    /// Closed since this moment, not yet said.
+    Closed { since: u64 },
+    /// Closed too long, and said, for this closing.
+    Said,
 }
 
 /// The pace of the module, apart from its host so that it is tested alone: its works in flight,
@@ -291,10 +308,8 @@ struct Pacing<T> {
     table_again: bool,
     /// The loading is not said done yet.
     opening: bool,
-    /// When the gate was found closed, while it stays so.
-    gate_closed_since: Option<u64>,
-    /// The gate closed too long was said, for this closing.
-    late_said: bool,
+    /// The gate as last found: closed since when, or said closed too long.
+    gate: GateWatch,
     /// When the module wants to be served again.
     due: Option<u64>,
 }
@@ -309,8 +324,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             table: None,
             table_again: false,
             opening: true,
-            gate_closed_since: None,
-            late_said: false,
+            gate: GateWatch::Open,
             due: None,
         };
         pacing.configure(settings);
@@ -319,8 +333,8 @@ impl<T: Copy + PartialEq> Pacing<T> {
 
     /// Takes the settings as last applied.
     fn configure(&mut self, settings: &ShaderSettings) {
-        self.period_ns = u64::from(settings.prepare.poll_ms).saturating_mul(NANOS_PER_MS);
-        self.warn_after_ns = u64::from(settings.prepare.warn_after_ms).saturating_mul(NANOS_PER_MS);
+        self.period_ns = u64::from(settings.prepare.poll_ms).saturating_mul(NS_PER_MS);
+        self.warn_after_ns = u64::from(settings.prepare.warn_after_ms).saturating_mul(NS_PER_MS);
     }
 
     /// The work of `ticket` ended, `finished` or not.
@@ -330,7 +344,7 @@ impl<T: Copy + PartialEq> Pacing<T> {
             if !finished {
                 self.table_again = true;
             }
-            Ended::Table { finished }
+            Ended::Table
         } else if self.reading == Some(ticket) {
             self.reading = None;
             Ended::Read { lost: !finished }
@@ -373,16 +387,21 @@ impl<T: Copy + PartialEq> Pacing<T> {
         }
         let mut due = (in_flight || (self.table_again && self.table.is_none()))
             .then(|| now.saturating_add(self.period_ns));
+        let since = match self.gate {
+            _ if gate_open => None,
+            GateWatch::Open => Some(now),
+            GateWatch::Closed { since } => Some(since),
+            GateWatch::Said => None,
+        };
         if gate_open {
-            self.gate_closed_since = None;
-            self.late_said = false;
-        } else {
-            let since = *self.gate_closed_since.get_or_insert(now);
+            self.gate = GateWatch::Open;
+        } else if let Some(since) = since {
             let warn_at = since.saturating_add(self.warn_after_ns);
-            if !self.late_said && now >= warn_at {
-                self.late_said = true;
-                end.late_ms = Some((now - since) / NANOS_PER_MS);
-            } else if !self.late_said {
+            if now >= warn_at {
+                self.gate = GateWatch::Said;
+                end.late_ms = Some((now - since) / NS_PER_MS);
+            } else {
+                self.gate = GateWatch::Closed { since };
                 due = Some(due.map_or(warn_at, |due| due.min(warn_at)));
             }
         }
@@ -412,6 +431,12 @@ const fn traits(blocking: bool) -> JobTraits {
 }
 
 impl Running {
+    /// Counts a package refused and says it, by the code of `error`.
+    fn refuse(&self, state: &mut ShaderState, error: &ShaderError) {
+        state.system.count_refused();
+        self.emitters.refused(error);
+    }
+
     /// The device of the module `gpu`, while it lives.
     fn device(ctx: &ServiceContext<'_>) -> Option<Arc<GpuDevice>> {
         t3dd_gpu::module_device(ctx.world)?.upgrade()
@@ -455,11 +480,7 @@ impl Running {
             };
             match self.opener.spawn_background(Box::new(work), traits(true)) {
                 Ok(ticket) => self.pacing.reading = Some(ticket),
-                Err(_) => {
-                    state.system.count_refused();
-                    self.emitters
-                        .refused(&ShaderError::PackageRefused { part: "reading" });
-                }
+                Err(_) => self.refuse(state, &LOST_READING),
             }
         }
     }
@@ -470,37 +491,31 @@ impl Running {
         let prepared = match work.outcome {
             Some(ReadOutcome::Listed(files)) => {
                 for path in files.into_iter().rev() {
-                    state.asked.push_front(Asked {
-                        path,
-                        restore: None,
-                    });
+                    state.asked.push_front(Asked::load(path));
+                }
+                return;
+            }
+            Some(ReadOutcome::Reread { package, reread }) => {
+                let restored =
+                    reread.and_then(|reread| state.system.restore_bytes(package, reread));
+                if let Err(error) = restored {
+                    self.refuse(state, &error);
                 }
                 return;
             }
             Some(ReadOutcome::Read(prepared)) => prepared.map(|prepared| *prepared),
-            None => Err(ShaderError::PackageRefused { part: "reading" }),
+            None => Err(LOST_READING),
         };
-        if let Some(package) = work.restore {
-            let restored =
-                prepared.and_then(|prepared| state.system.restore_bytes(package, prepared));
-            if let Err(error) = restored {
-                state.system.count_refused();
-                self.emitters.refused(&error);
-            }
-            return;
-        }
-        let loaded = match (prepared, device) {
-            (Ok(prepared), Some(device)) => state.system.load_package(device, prepared),
-            (Ok(_), None) => {
-                state.system.count_refused();
-                Err(ShaderError::NoDevice)
-            }
-            (Err(error), _) => {
-                state.system.count_refused();
-                Err(error)
-            }
+        let loading = prepared.and_then(|prepared| {
+            device
+                .map(|device| (prepared, device))
+                .ok_or(ShaderError::NoDevice)
+        });
+        let (prepared, device) = match loading {
+            Ok(loading) => loading,
+            Err(error) => return self.refuse(state, &error),
         };
-        match loaded {
+        match state.system.load_package(device, prepared) {
             Ok(package) => {
                 let raw = package.raw();
                 let _ = self.emitters.loaded.emit([
@@ -511,10 +526,11 @@ impl Running {
                     0,
                     0,
                 ]);
+                let _ = state.system.prepare_package_inventory(package);
             }
+            // Counted by `load_package`.
             Err(error) => self.emitters.refused(&error),
         }
-        let _ = state.system.prepare_inventory();
     }
 }
 
@@ -554,7 +570,7 @@ impl RunningModule for Running {
             BackgroundEnd::Cancelled(_) | BackgroundEnd::Interrupted => (None, false),
         };
         match self.pacing.ended(done.ticket, finished) {
-            Ended::Table { .. } => {
+            Ended::Table => {
                 if let Some(Ok(built)) = work.map(|work| work.downcast::<TableWork>())
                     && let Some(table) = built.built
                 {
@@ -564,12 +580,12 @@ impl RunningModule for Running {
             }
             Ended::Read { lost } => {
                 if lost {
-                    state.system.count_refused();
-                    self.emitters
-                        .refused(&ShaderError::PackageRefused { part: "reading" });
+                    self.refuse(&mut state, &LOST_READING);
                 } else if let Some(Ok(read)) = work.map(|work| work.downcast::<ReadWork>()) {
                     self.read_ended(*read, device.as_deref(), &mut state);
                 }
+                // The next reading posted now, without waiting for a point of service.
+                self.post_reading(&mut state);
                 state.ask_service();
             }
             Ended::Other => {}
@@ -645,6 +661,12 @@ pub(crate) enum ReadOutcome {
     Listed(Vec<PathBuf>),
     /// A file: its package read whole once and checked once (`prepare_package`).
     Read(Result<Box<PreparedPackage>, ShaderError>),
+    /// The file of a loaded package read again for its bytes: checked once, nothing prepared
+    /// again (`reread_package`).
+    Reread {
+        package: PackageId,
+        reread: Result<RereadPackage, ShaderError>,
+    },
 }
 
 /// The reading of one path, in the background: the packages a folder holds, or the one package of
@@ -662,6 +684,13 @@ pub(crate) struct ReadWork {
 impl ReadWork {
     /// Reads `self.path`: the list of the packages of a folder, or the package of a file.
     pub(crate) fn run(&mut self) {
+        if let Some(package) = self.restore {
+            let reread = PackageBytes::read_file(&self.path, self.max_bytes)
+                .map_err(ShaderError::from)
+                .and_then(reread_package);
+            self.outcome = Some(ReadOutcome::Reread { package, reread });
+            return;
+        }
         self.outcome = Some(match std::fs::read_dir(&self.path) {
             Ok(entries) => {
                 let mut files: Vec<PathBuf> = entries

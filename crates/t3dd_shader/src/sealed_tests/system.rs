@@ -17,7 +17,7 @@ use super::load::{gpu_host, package_of, package_with, serve, shipped, test_recip
 use crate::error::ShaderError;
 use crate::order::PrepareOrder;
 use crate::recipe::{AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId};
-use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package};
+use crate::system::{AfterLoadPolicy, ShaderConfig, ShaderSystem, prepare_package, reread_package};
 use crate::variants::{UnforeseenFallback, UnforeseenQueue};
 
 /// Fixed (format): the path the packages of these tests are said read from.
@@ -196,10 +196,10 @@ fn bytes_read_again_for_a_late_creation() {
         assert_eq!(fallback.quality, PipelineQuality::Branching);
         let reread = system.take_reread();
         assert_eq!(reread, vec![(package, PATH.to_owned())]);
-        let Ok(prepared) = prepare_package(PATH, bytes(), system.layouts()) else {
-            panic!("the package read again is prepared");
+        let Ok(reread) = reread_package(bytes()) else {
+            panic!("the package read again is checked");
         };
-        assert_eq!(system.restore_bytes(package, prepared), Ok(()));
+        assert_eq!(system.restore_bytes(package, reread), Ok(()));
         let Ok(created) =
             system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
         else {

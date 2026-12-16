@@ -150,9 +150,8 @@ struct LoadedPackage {
     compiler: String,
     /// Its bytes; `None` once given back after the gate (`release_after_load`).
     bytes: Option<PackageBytes>,
-    /// Its signed table and its signature, kept to know it when its bytes are read again.
-    table: Vec<u8>,
-    signature: [u8; t3dd_gpu::SIGNATURE_BYTES],
+    /// The hash of its archived form, kept to know it when its bytes are read again.
+    hash: ContentHash,
     held_bytes: u64,
     verified: VerifiedPackage,
     /// The span of each artifact in its bytes.
@@ -374,6 +373,15 @@ fn recipe_in(recipes: &[Option<RecipeDecl>], recipe: RecipeId) -> Option<&Recipe
         .filter(|decl| decl.id == recipe)
 }
 
+/// The live `package` in `packages`.
+fn package_in(packages: &[Option<LoadedPackage>], package: PackageId) -> Option<&LoadedPackage> {
+    let index = usize::try_from(package.raw().index()).ok()?;
+    packages
+        .get(index)?
+        .as_ref()
+        .filter(|loaded| loaded.id == package)
+}
+
 /// The key of a creation waiting in the queue of the gate.
 fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
     t3dd_base::word_of_halves(
@@ -394,15 +402,11 @@ impl ShaderSystem {
         unforeseen: std::sync::Arc<UnforeseenQueue>,
     ) -> Self {
         let room = usize::try_from(config.distinct_slots).unwrap_or(usize::MAX);
-        // Every output is real time until an output off line exists: `wait_offline` is refused
-        // from the start, as `configure` refuses it, and `never` taken.
-        let policy = if config.policy == AfterLoadPolicy::WaitOffline {
-            AfterLoadPolicy::Never
-        } else {
-            config.policy
-        };
-        Self {
-            config: ShaderConfig { policy, ..config },
+        let mut system = Self {
+            config: ShaderConfig {
+                policy: AfterLoadPolicy::Never,
+                ..config
+            },
             layouts,
             account,
             packages: Vec::new(),
@@ -427,7 +431,11 @@ impl ShaderSystem {
             known: KnownCases::new(room, config.capture),
             changed: true,
             counts: ShaderCounts::default(),
-        }
+        };
+        // Every output is real time until an output off line exists: `wait_offline` is refused
+        // from the start, by `configure`, and `never` kept.
+        let _ = system.configure(config, true);
+        system
     }
 
     /// Takes a changed configuration, at the point of service.
@@ -536,7 +544,6 @@ impl ShaderSystem {
         let verified = device
             .verify_package(table, &prepared.signature)
             .map_err(|_| refused("seal"))?;
-        let table = table.to_vec();
         let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(
@@ -550,7 +557,7 @@ impl ShaderSystem {
         let PreparedPackage {
             path,
             bytes,
-            signature,
+            hash,
             api,
             compiler,
             held_bytes,
@@ -603,8 +610,7 @@ impl ShaderSystem {
             api,
             compiler,
             bytes: Some(bytes),
-            table,
-            signature,
+            hash,
             held_bytes,
             verified,
             artifacts,
@@ -671,7 +677,7 @@ impl ShaderSystem {
         self.reread.retain(|reread| *reread != package);
         let queued = &mut self.queued;
         let gate = &self.gate;
-        let _ = self.queue.retain(|item| {
+        self.queue.retain(|item| {
             let keep = !gone.contains(&item.recipe);
             if !keep {
                 queued.remove(&item.key);
@@ -721,12 +727,9 @@ impl ShaderSystem {
 
     /// The slot of a live package.
     fn package_slot(&self, package: PackageId) -> Result<usize, ShaderError> {
-        let raw = package.raw();
-        let index = usize::try_from(raw.index()).map_err(|_| ShaderError::UnknownPackage)?;
-        match self.packages.get(index) {
-            Some(Some(loaded)) if loaded.id == package => Ok(index),
-            _ => Err(ShaderError::UnknownPackage),
-        }
+        package_in(&self.packages, package)
+            .and_then(|_| usize::try_from(package.raw().index()).ok())
+            .ok_or(ShaderError::UnknownPackage)
     }
 
     /// The declaration of a live recipe.
@@ -847,14 +850,22 @@ impl ShaderSystem {
     /// entries of development too, queued in the order of `shader.prepare.order`; each counts in
     /// the gate until its creation ends. What is made already, or queued, is not queued again.
     pub fn prepare_inventory(&mut self) -> u32 {
+        self.queue_inventory(None)
+    }
+
+    /// `prepare_inventory` for the inventory of `package` alone: at its loading, the others
+    /// queued already.
+    pub(crate) fn prepare_package_inventory(&mut self, package: PackageId) -> u32 {
+        self.queue_inventory(Some(package))
+    }
+
+    /// Queues the inventory of every loaded package, or of `only`.
+    fn queue_inventory(&mut self, only: Option<PackageId>) -> u32 {
         let mut items = Vec::new();
         // A package whose bytes were given back has nothing to create from: not queued.
-        for loaded in self
-            .packages
-            .iter()
-            .flatten()
-            .filter(|loaded| loaded.bytes.is_some())
-        {
+        for loaded in self.packages.iter().flatten().filter(|loaded| {
+            loaded.bytes.is_some() && only.is_none_or(|package| package == loaded.id)
+        }) {
             for (rank, line) in loaded.inventory.iter().enumerate() {
                 let key = queue_key(line.recipe, line.variant);
                 if (!line.shipped && !self.config.development)
@@ -919,9 +930,7 @@ impl ShaderSystem {
 
     /// The package whose bytes `recipe` would be created from, when they were given back.
     fn bytes_given_back(&self, recipe: RecipeId) -> Option<PackageId> {
-        let decl = self.recipe(recipe)?;
-        let index = usize::try_from(decl.package.raw().index()).ok()?;
-        let loaded = self.packages.get(index)?.as_ref()?;
+        let loaded = package_in(&self.packages, self.recipe(recipe)?.package)?;
         loaded.bytes.is_none().then_some(loaded.id)
     }
 
@@ -930,17 +939,13 @@ impl ShaderSystem {
         let packages = &self.packages;
         self.reread
             .drain(..)
-            .filter_map(|package| {
-                let loaded = packages.get(usize::try_from(package.raw().index()).ok()?)?;
-                let loaded = loaded.as_ref().filter(|loaded| loaded.id == package)?;
-                Some((package, loaded.path.clone()))
-            })
+            .filter_map(|package| Some((package, package_in(packages, package)?.path.clone())))
             .collect()
     }
 
-    /// Gives `package` its bytes again, read again from its file: the same package, its signed
-    /// table and its signature unchanged, every artifact at the same place. The next request
-    /// creates from them.
+    /// Gives `package` its bytes again, read again from its file: the same package, byte for byte
+    /// (the hash of its archived form unchanged: its signed table, its signature and every artifact
+    /// at the same place). The next request creates from them.
     ///
     /// # Errors
     ///
@@ -949,22 +954,18 @@ impl ShaderSystem {
     pub(crate) fn restore_bytes(
         &mut self,
         package: PackageId,
-        prepared: PreparedPackage,
+        reread: RereadPackage,
     ) -> Result<(), ShaderError> {
         let index = self.package_slot(package)?;
-        let Some(loaded) = self.packages[index].as_mut() else {
-            return Err(ShaderError::UnknownPackage);
-        };
-        let same = prepared.artifacts == loaded.artifacts
-            && prepared.signature == loaded.signature
-            && prepared.bytes.as_slice().get(prepared.table.clone())
-                == Some(loaded.table.as_slice());
-        if !same {
+        let loaded = self.packages[index]
+            .as_mut()
+            .ok_or(ShaderError::UnknownPackage)?;
+        if reread.hash != loaded.hash {
             return Err(ShaderError::PackageRefused {
                 part: "package changed since its loading",
             });
         }
-        loaded.bytes = Some(prepared.bytes);
+        loaded.bytes = Some(reread.bytes);
         Ok(())
     }
 
@@ -1021,43 +1022,26 @@ impl ShaderSystem {
                 self.config.policy,
                 AfterLoadPolicy::Background | AfterLoadPolicy::WaitOffline
             );
-        let given_back = self.bytes_given_back(recipe);
-        if !creates || given_back.is_some() {
-            if let Some(package) = given_back {
-                // Its bytes were given back after the gate: read again in the background, the
-                // next request creates from them.
+        match (self.bytes_given_back(recipe), creates) {
+            (None, true) => {
+                let queued = self.take_queued(recipe, variant);
+                let gate = GateEntry::of(queued, need == Need::ForLoad);
+                let rank = self.create(device, recipe, variant, need, gate)?;
+                return Ok(self.own(rank, owner, quality));
+            }
+            // Its bytes were given back after the gate: read again in the background, the next
+            // request creates from them.
+            (Some(package), _) => {
                 if !self.reread.contains(&package) {
                     self.reread.push(package);
                 }
-            } else {
-                self.counts.refused_after_load += 1;
             }
-            return match self.by_key.get(&(recipe, branching)).copied() {
-                Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Branching)),
-                None => Err(ShaderError::NotPrepared),
-            };
+            (None, false) => self.counts.refused_after_load += 1,
         }
-        let queued = self.take_queued(recipe, variant);
-        let gate = GateEntry::of(queued, need == Need::ForLoad);
-        let rank = self.create_counted(device, recipe, variant, need, gate)?;
-        Ok(self.own(rank, owner, quality))
-    }
-
-    /// `create`, and the place in the gate of a creation taken out of the queue given back as
-    /// failed when it cannot be asked: no one else would end it.
-    fn create_counted(
-        &mut self,
-        device: &GpuDevice,
-        recipe: RecipeId,
-        variant: usize,
-        need: Need,
-        gate: GateEntry,
-    ) -> Result<usize, ShaderError> {
-        let created = self.create(device, recipe, variant, need, gate);
-        if created.is_err() && gate == GateEntry::Counted {
-            self.gate.leave(true);
+        match self.by_key.get(&(recipe, branching)).copied() {
+            Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Branching)),
+            None => Err(ShaderError::NotPrepared),
         }
-        created
     }
 
     /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
@@ -1092,8 +1076,25 @@ impl ShaderSystem {
     }
 
     /// Creates the pipeline of `variant` of `recipe`, its fallbacks first; `gate` says how it
-    /// counts in the gate of loading.
+    /// counts in the gate of loading. A creation taken out of the queue that cannot be asked gives
+    /// its place in the gate back as failed: no one else would end it.
     fn create(
+        &mut self,
+        device: &GpuDevice,
+        recipe: RecipeId,
+        variant: usize,
+        need: Need,
+        gate: GateEntry,
+    ) -> Result<usize, ShaderError> {
+        let created = self.create_with_fallbacks(device, recipe, variant, need, gate);
+        if created.is_err() && gate == GateEntry::Counted {
+            self.gate.leave(true);
+        }
+        created
+    }
+
+    /// `create`, its place in the gate aside.
+    fn create_with_fallbacks(
         &mut self,
         device: &GpuDevice,
         recipe: RecipeId,
@@ -1163,7 +1164,7 @@ impl ShaderSystem {
             return Ok(self.made[rank].pipeline);
         }
         let queued = self.take_queued(recipe, variant);
-        let rank = self.create_counted(
+        let rank = self.create(
             device,
             recipe,
             variant,
@@ -1331,24 +1332,21 @@ impl ShaderSystem {
             };
             self.queued.remove(&item.key);
             let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
-            // Its recipe of the same generation: a slot used again by another recipe is not it.
-            let live = self.recipe(item.recipe).is_some();
-            if !live {
+            // Its recipe gone (a slot used again by another recipe is not it), or its pipeline made
+            // meanwhile by a request: its place in the gate is given back; a creation that cannot
+            // be asked gives it back as failed (`create`).
+            if self.recipe(item.recipe).is_none()
+                || self.by_key.contains_key(&(item.recipe, variant))
+            {
                 self.gate.leave(false);
-            } else if self.by_key.contains_key(&(item.recipe, variant)) {
-                // Made meanwhile by a request: its place in the gate is given back.
-                self.gate.leave(false);
-            } else if self
-                .create(
+            } else {
+                let _ = self.create(
                     device,
                     item.recipe,
                     variant,
                     Need::ForLoad,
                     GateEntry::Counted,
-                )
-                .is_err()
-            {
-                self.gate.leave(true);
+                );
             }
         }
         self.release_if_due();
@@ -1439,6 +1437,7 @@ fn line_of(decl: &RecipeDecl) -> RecipeLine {
 pub struct PreparedPackage {
     path: String,
     bytes: PackageBytes,
+    hash: ContentHash,
     table: Range<usize>,
     signature: [u8; t3dd_gpu::SIGNATURE_BYTES],
     api: PackageApi,
@@ -1457,6 +1456,25 @@ impl core::fmt::Debug for PreparedPackage {
             .field("recipes", &self.decls.len())
             .finish_non_exhaustive()
     }
+}
+
+/// The bytes of a loaded package read again, checked once, and the hash that says which package
+/// they are: nothing else is prepared again.
+#[derive(Debug)]
+pub(crate) struct RereadPackage {
+    bytes: PackageBytes,
+    hash: ContentHash,
+}
+
+/// Checks `bytes` read again for a loaded package (`restore_bytes`): its one byte check, off the
+/// image, in a work of the background.
+///
+/// # Errors
+///
+/// The refusal of the format.
+pub(crate) fn reread_package(bytes: PackageBytes) -> Result<RereadPackage, ShaderError> {
+    let hash = read_package(&bytes)?.content_hash();
+    Ok(RereadPackage { bytes, hash })
 }
 
 /// Prepares the package of `bytes`, read from `path`, against `layouts`, the shared structures
@@ -1599,6 +1617,7 @@ pub fn prepare_package(
             )
         })
         .collect();
+    let hash = view.content_hash();
     let table = span_of(view.signed_table());
     let signature = *view.signature();
     let api = view.api();
@@ -1606,6 +1625,7 @@ pub fn prepare_package(
     let held_bytes = view.artifact_bytes();
     Ok(PreparedPackage {
         path: path.to_owned(),
+        hash,
         table,
         signature,
         api,

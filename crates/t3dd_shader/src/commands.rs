@@ -8,7 +8,7 @@ use t3dd_base::HasErrorCode as _;
 use t3dd_command::CommandError;
 
 use crate::error::ShaderError;
-use crate::recipe::{PackageId, RecipeId};
+use crate::recipe::{Need, PackageId, PipelineQuality, RecipeId};
 
 /// Fixed (format): the longest text of an identifier, `<slot>v<generation>`.
 pub(crate) const ID_BYTES: u32 = 24;
@@ -84,29 +84,47 @@ fn package_of(text: &str) -> Result<PackageId, CommandError> {
 
 pub(crate) use set::{GATE_LATE, PACKAGE_LOADED, PACKAGE_REFUSED, PIPELINE_READY, SET, UNFORESEEN};
 
-/// Fixed (format): the words of a quality of a pipeline, as `shader.pipeline.list` takes them.
-const QUALITY_WORDS: [&str; 3] = ["specialized", "branching", "neutral"];
+/// Fixed (format): the qualities of a pipeline `shader.pipeline.list` filters by, by their words.
+const QUALITIES: [PipelineQuality; 3] = [
+    PipelineQuality::Specialized,
+    PipelineQuality::Branching,
+    PipelineQuality::Neutral,
+];
 
-/// Fixed (format): the words of a need, as `shader.pipeline.list` takes them.
-const NEED_WORDS: [&str; 4] = ["for_load", "ahead", "reconfigure", "on_demand"];
+/// Fixed (format): the needs `shader.pipeline.list` filters by, by their words.
+const NEEDS: [Need; 4] = [
+    Need::ForLoad,
+    Need::Ahead,
+    Need::Reconfigure,
+    Need::OnDemand,
+];
 
-/// `word`, refused when it is none of `known` (`command.invalid_arguments`, naming `field`).
-fn known_word<'w>(
+/// The one of `known` whose word (`word_of`) is `word`; refused when it is none of them
+/// (`command.invalid_arguments`, naming `field`).
+fn known_word<T: Copy>(
     field: &'static str,
-    word: Option<&'w str>,
-    known: &[&str],
-) -> Result<Option<&'w str>, CommandError> {
-    match word {
-        Some(word) if !known.contains(&word) => Err(CommandError::new(
+    word: Option<&str>,
+    known: &[T],
+    word_of: fn(T) -> &'static str,
+) -> Result<Option<T>, CommandError> {
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    match known.iter().copied().find(|value| word_of(*value) == word) {
+        Some(value) => Ok(Some(value)),
+        None => Err(CommandError::new(
             t3dd_command::codes::INVALID_ARGUMENTS,
             t3dd_base::message!(
                 "{field} takes one of {known}, not {word}",
                 field = field,
-                known = known.join(", "),
+                known = known
+                    .iter()
+                    .map(|value| word_of(*value))
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 word = word
             ),
         )),
-        word => Ok(word),
     }
 }
 
@@ -118,14 +136,15 @@ mod set {
     };
 
     use super::{
-        ID_BYTES, NAME_BYTES, NEED_WORDS, PATH_BYTES, QUALITY_WORDS, id_text, known_word,
-        package_of, raw_of, recipe_of, refusal, unknown_package,
+        ID_BYTES, NAME_BYTES, NEEDS, PATH_BYTES, QUALITIES, id_text, known_word, package_of,
+        raw_of, recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
         FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
         UNKNOWN_RECIPE,
     };
     use crate::module::ShaderState;
+    use crate::recipe::{Need, PipelineQuality};
 
     /// The arguments of `shader.pipeline.list`.
     #[t3dd_command::command_args]
@@ -252,20 +271,25 @@ mod set {
     fn shader_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusResult, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let system = &state.system;
-            let count = |keep: &dyn Fn(&crate::system::PipelineLine) -> bool| {
-                t3dd_base::saturated_u32(system.pipelines().filter(|line| keep(line)).count())
-            };
+            // The pipelines counted in one pass.
+            let mut counted = [0_usize; 4];
+            for line in system.pipelines() {
+                counted[0] += usize::from(line.quality == PipelineQuality::Specialized);
+                counted[1] += usize::from(line.quality == PipelineQuality::Branching);
+                counted[2] += usize::from(line.need == Need::ForLoad);
+                counted[3] += usize::from(line.need == Need::OnDemand);
+            }
+            let [specialized, branching, for_load, on_demand] =
+                counted.map(t3dd_base::saturated_u32);
             let gate = system.load_gate();
             let config = system.config();
             StatusResult {
                 packages: t3dd_base::saturated_u32(system.package_count()),
                 recipes: t3dd_base::saturated_u32(system.recipe_count()),
-                specialized: count(&|line| {
-                    line.quality == crate::recipe::PipelineQuality::Specialized
-                }),
-                branching: count(&|line| line.quality == crate::recipe::PipelineQuality::Branching),
-                for_load: count(&|line| line.need == crate::recipe::Need::ForLoad),
-                on_demand: count(&|line| line.need == crate::recipe::Need::OnDemand),
+                specialized,
+                branching,
+                for_load,
+                on_demand,
                 gate_pending: gate.pending(),
                 gate_failed: gate.failed(),
                 gate_open: gate.is_open(),
@@ -332,15 +356,20 @@ mod set {
         args: &PipelineListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PipelineList, CommandError> {
-        let quality = known_word("quality", args.quality.as_deref(), &QUALITY_WORDS)?;
-        let need = known_word("need", args.need.as_deref(), &NEED_WORDS)?;
+        let quality = known_word(
+            "quality",
+            args.quality.as_deref(),
+            &QUALITIES,
+            PipelineQuality::as_str,
+        )?;
+        let need = known_word("need", args.need.as_deref(), &NEEDS, Need::as_str)?;
         ctx.with_module_state::<ShaderState, _>(|state| PipelineList {
             pipelines: state
                 .system
                 .pipelines()
                 .filter(|line| {
-                    quality.is_none_or(|quality| quality == line.quality.as_str())
-                        && need.is_none_or(|need| need == line.need.as_str())
+                    quality.is_none_or(|quality| quality == line.quality)
+                        && need.is_none_or(|need| need == line.need)
                 })
                 .map(|line| entry_of(state, &line))
                 .collect(),

@@ -141,11 +141,9 @@ impl PrepareQueue {
         true
     }
 
-    /// Keeps only the creations `keep` selects: the count of those taken out.
-    pub fn retain(&mut self, mut keep: impl FnMut(&PrepareItem) -> bool) -> usize {
-        let before = self.items.len();
-        self.items.retain(|item| keep(item));
-        before - self.items.len()
+    /// Keeps only the creations `keep` selects.
+    pub fn retain(&mut self, keep: impl FnMut(&PrepareItem) -> bool) {
+        self.items.retain(keep);
     }
 
     /// Adds `items` to those waiting, the whole queue put in `order` again.

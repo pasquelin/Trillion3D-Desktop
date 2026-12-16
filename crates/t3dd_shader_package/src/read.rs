@@ -138,6 +138,8 @@ impl fmt::Debug for PackageBytes {
 #[derive(Clone, Copy)]
 pub struct PackageView<'p> {
     archived: &'p ArchivedPackage,
+    /// The BLAKE3 hash of its archived form, as its fixed header holds it.
+    hash: ContentHash,
 }
 
 impl<'p> PackageView<'p> {
@@ -179,6 +181,12 @@ impl<'p> PackageView<'p> {
     /// Its whole archived form: inventory and archives.
     pub fn archived(&self) -> &'p ArchivedPackage {
         self.archived
+    }
+
+    /// The BLAKE3 hash of its archived form: two packages of the same hash are the same package,
+    /// byte for byte.
+    pub fn content_hash(&self) -> ContentHash {
+        self.hash
     }
 
     /// The bytes the artifacts of the package hold, all together: what `shader.package.list`
@@ -228,13 +236,14 @@ pub fn read_package(bytes: &PackageBytes) -> Result<PackageView<'_>, PackageErro
     }
     #[cfg(test)]
     tests::count_check();
-    if head[VERSION_END..] != ContentHash::of(archived).0 {
+    let hash = ContentHash::of(archived);
+    if head[VERSION_END..] != hash.0 {
         return Err(malformed("content hash", 0, None));
     }
     let archived = rkyv::access::<ArchivedPackage, rancor::Error>(archived)
         .map_err(|_| malformed("archived form", 0, None))?;
     check_ranks(archived)?;
-    Ok(PackageView { archived })
+    Ok(PackageView { archived, hash })
 }
 
 /// A rank that must lie inside a list of `len`.
@@ -353,12 +362,18 @@ fn check_recipe(
 ) -> Result<(), PackageError> {
     let of_recipe = Some(("recipe", owner));
     let mut taken = 0_u64;
+    // Each axis takes one bit at least, without overlap: at most one per bit of the word.
+    let mut axes = [(0_u8, 0_u64, 0_u64); AXIS_VALUE_BITS as usize];
     for (rank, axis) in recipe.axes.iter().enumerate() {
-        match axis_low_mask(axis).map(|low| low << axis.first_bit) {
-            Some(mask) if taken & mask == 0 => taken |= mask,
+        match axis_low_mask(axis) {
+            Some(low) if taken & (low << axis.first_bit) == 0 => {
+                taken |= low << axis.first_bit;
+                axes[rank] = (axis.first_bit, low, u64::from(axis.values.to_native()));
+            }
             _ => return Err(malformed("axis", rank, of_recipe)),
         }
     }
+    let axes = &axes[..recipe.axes.len()];
     if !inside(recipe.branching.to_native(), recipe.variants.len()) {
         return Err(malformed("branching variant", owner, None));
     }
@@ -371,13 +386,10 @@ fn check_recipe(
                 .stages
                 .iter()
                 .all(|stage| inside(stage.artifact.to_native(), artifacts));
-        // Every axis passed `axis_low_mask` above.
         let values_fit = values & !taken == 0
-            && recipe.axes.iter().all(|axis| {
-                axis_low_mask(axis).is_some_and(|low| {
-                    (values >> axis.first_bit) & low < u64::from(axis.values.to_native())
-                })
-            });
+            && axes
+                .iter()
+                .all(|&(first_bit, low, count)| (values >> first_bit) & low < count);
         let ascending = before.is_none_or(|before| before < values);
         if !stages_fit || !values_fit || !ascending {
             return Err(malformed("variant", rank, of_recipe));
