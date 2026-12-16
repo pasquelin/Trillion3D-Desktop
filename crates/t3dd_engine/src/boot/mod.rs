@@ -1277,7 +1277,15 @@ fn common_start(
         modules
             .iter()
             .flat_map(ModuleHost::declarations)
-            .map(|(module, declared)| (module, declared.code_lists())),
+            .map(|(module, declared)| (module, declared.code_lists()))
+            // Those of the modules only declared too: a program that runs their work itself
+            // answers with their codes (amendment 110).
+            .chain(
+                declared
+                    .codes
+                    .iter()
+                    .map(|(module, lists)| (*module, lists.as_slice())),
+            ),
     )?;
     builder.with_storage(storage_of(storage_roots(early, &commands_values)));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.

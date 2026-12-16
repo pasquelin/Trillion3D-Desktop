@@ -133,12 +133,15 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
     Ok(sets)
 }
 
-/// Fixed (structure): the modules whose settings the host of the editor puts in force: the registry's own, the
-/// scheduler's, the engine's (its foundation, its memory, its commands), the editor's and the
-/// controls', and the editor's full screen (`system_ui.full_screen.*`, a set the editor passes and
-/// follows, which the host files under the first word of its domain). The settings of every other module are carried for their declarations alone (the
-/// world, the conductor, the scene, the modules declared and never run): a value written changes
-/// nothing yet, and their lines say so (the decision of the conductor of 2026-12-06, lot E2).
+/// Fixed (structure): the modules whose settings the host of the editor puts in force: the
+/// registry's own, the scheduler's, the engine's (its foundation, its memory, its commands), the
+/// editor's and the controls', the editor's full screen (`system_ui.full_screen.*`, a set the editor
+/// passes and follows, which the host files under the first word of its domain), and `link`, whose
+/// entry point the editor opens itself on the values the host resolves and follows, and on its
+/// switch (`module.link.initial_state`, `core.md` amendment 110). The settings of every other
+/// module are carried for their declarations alone (the world, the conductor, the scene, the
+/// modules declared and never run): a value written changes nothing yet, and their lines say so
+/// (the decision of the conductor of 2026-12-06, lot E2).
 const APPLIED_MODULES: &[&str] = &[
     t3dd_settings::commands::SETTING_MODULE.0,
     t3dd_tasks::TASK_MODULE.0,
@@ -146,7 +149,21 @@ const APPLIED_MODULES: &[&str] = &[
     t3dd_command::grammar::EDITOR_MODULE.0,
     t3dd_controls::MODULE_NAME.0,
     t3dd_command::grammar::domain_of(crate::settings::FullScreenSettings::DECL.domain),
+    t3dd_link::MODULE_NAME.0,
 ];
+
+/// Whether the host of the editor puts the line `name` of the module `module` in force: a line of a
+/// module of [`APPLIED_MODULES`], or the switch of one of them (`module.<name>.initial_state`, filed
+/// under the host of the modules), which the start reads.
+fn applied(name: &str, module: &str) -> bool {
+    let (head, tail) =
+        t3dd_settings::key_template_parts(t3dd_module::ModuleStateSettings::INITIAL_STATE_NAME);
+    APPLIED_MODULES.contains(&module)
+        || name
+            .strip_prefix(head)
+            .and_then(|rest| rest.strip_suffix(tail))
+            .is_some_and(|switched| APPLIED_MODULES.contains(&switched))
+}
 
 /// The source of a value at its default, as the host writes it in a list or a state.
 const DEFAULT_SOURCE: &str = "default";
@@ -591,6 +608,26 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
     ]
 };
 
+/// Whether and when a page of `setting.list` refused by the main track of the host is asked again
+/// from the first, at a look of the link ([`EngineSettings::serve`]); an asking that cannot be
+/// played is not repeated before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageAgain {
+    /// None waits: no page refused, or one refused by `setting.list` itself.
+    No,
+    /// Refused while the track was not open, or closed before it played the call: asked again once
+    /// the track is open.
+    TrackOpen,
+    /// Refused `busy` (the queue of the track full, a burst of calls from a terminal or an agent):
+    /// waits for a boundary of the track played, from which its delay counts
+    /// ([`EngineSettings::boundary_played`]), never from the refusal, so that a delay of nothing
+    /// never turns the loop while the queue stays full.
+    Busy,
+    /// Asked again once this instant has passed, the delay the track advises after a boundary
+    /// played; the loop of the window wakes for it ([`EngineSettings::page_due`]).
+    At(std::time::Instant),
+}
+
 /// The engine's settings as the editor reads them: the sets it follows, the lines of the window,
 /// the link to the host, and what moved.
 pub(crate) struct EngineSettings {
@@ -608,23 +645,12 @@ pub(crate) struct EngineSettings {
     kept_steps: KeptSteps,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
-    /// A page refused by the main track of the host, not by `setting.list`: the track not open yet,
-    /// or closed before it played the call. Asked again from the first once the track is open, at
-    /// a look of the link ([`Self::serve`]), never before: an asking that cannot be played is not
-    /// repeated.
-    page_refused: bool,
+    /// Whether and when a page refused by the main track of the host, not by `setting.list`, is
+    /// asked again from the first ([`PageAgain`]).
+    page_again: PageAgain,
     /// Whether the main track of the host was open when the answers being read were taken: a
     /// refusal read while it was not came from the track.
     main_open: bool,
-    /// Whether a page was refused `busy` (the queue of the main track full, a burst of calls from
-    /// a terminal or an agent) and waits for a boundary of the track played: its delay counts from
-    /// there ([`Self::boundary_played`]), never from the refusal, so that a delay of nothing never
-    /// turns the loop while the queue stays full.
-    page_busy: bool,
-    /// When a page refused `busy` is asked again: once the delay the track advises has passed since
-    /// a boundary played, at the look the loop of the window wakes for ([`Self::page_due`]); never
-    /// before.
-    page_again_at: Option<std::time::Instant>,
     /// The delay the main track advised when the answers being read were taken.
     busy_retry: std::time::Duration,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
@@ -754,10 +780,8 @@ impl EngineSettings {
             outbox: VecDeque::new(),
             kept_steps: KeptSteps::default(),
             asked: Vec::new(),
-            page_refused: false,
+            page_again: PageAgain::No,
             main_open: false,
-            page_busy: false,
-            page_again_at: None,
             busy_retry: std::time::Duration::ZERO,
             absent: Some(absent),
             version: 0,
@@ -854,7 +878,14 @@ impl EngineSettings {
                 // answer.
                 self.serve(link);
                 turn();
-                if self.stop_budget().is_some() || !link.wait_wake(until) {
+                // The boundary `turn` played: a page refused `busy` counts its delay from it, and
+                // the wait ends at its due, when that comes first.
+                self.boundary_played();
+                if self.stop_budget().is_some() {
+                    break;
+                }
+                let wake_at = self.page_due().map_or(until, |due| due.min(until));
+                if !link.wait_wake(wake_at) && wake_at == until {
                     break;
                 }
             }
@@ -1949,24 +1980,24 @@ impl EngineSettings {
     /// A boundary of the main track was played: a page refused `busy` is asked again once the delay
     /// the track advises has passed from now. One read of a flag when none waits.
     pub(crate) fn boundary_played(&mut self) {
-        if self.page_busy {
-            self.page_busy = false;
-            self.page_again_at = Some(std::time::Instant::now() + self.busy_retry);
+        if self.page_again == PageAgain::Busy {
+            self.page_again = PageAgain::At(std::time::Instant::now() + self.busy_retry);
         }
     }
 
     /// When the loop of the window wakes to ask again a page refused `busy`; none when none waits.
     pub(crate) fn page_due(&self) -> Option<std::time::Instant> {
-        self.page_again_at
+        match self.page_again {
+            PageAgain::At(at) => Some(at),
+            PageAgain::No | PageAgain::TrackOpen | PageAgain::Busy => None,
+        }
     }
 
     /// Asks the page of `setting.list` after `cursor`, of the size `setting.list_page_size` says.
     fn ask_page(&mut self, cursor: Option<&str>) {
         // The list read again from the first: a page refused before is asked by it, not twice.
         if cursor.is_none() {
-            self.page_refused = false;
-            self.page_busy = false;
-            self.page_again_at = None;
+            self.page_again = PageAgain::No;
         }
         let args = match cursor {
             Some(cursor) => serde_json::json!({"cursor": cursor}).to_string(),
@@ -1983,11 +2014,12 @@ impl EngineSettings {
         let before = (self.version, self.seen);
         link.lower();
         self.take_schema(link);
-        if (self.page_refused && link.main_track_open())
-            || self
-                .page_again_at
-                .is_some_and(|at| std::time::Instant::now() >= at)
-        {
+        let again = match self.page_again {
+            PageAgain::TrackOpen => link.main_track_open(),
+            PageAgain::At(at) => std::time::Instant::now() >= at,
+            PageAgain::No | PageAgain::Busy => false,
+        };
+        if again {
             self.ask_page(None);
         }
         self.flush(link);
@@ -2223,14 +2255,14 @@ impl EngineSettings {
                         // The queue full for a moment: asked again once the delay the track
                         // advises has passed after a boundary played, the loop of the window woken
                         // then.
-                        self.page_busy = true;
+                        self.page_again = PageAgain::Busy;
                     } else if !self.main_open
                         && code.is_some_and(|code| {
                             code == t3dd_command::codes::NOT_FOUND
                                 || code == t3dd_command::codes::UNAVAILABLE
                         })
                     {
-                        self.page_refused = true;
+                        self.page_again = PageAgain::TrackOpen;
                     }
                 } else if let Some(page) = envelope.result_as::<ListResult>() {
                     let (mut moved, mut unknown) = (false, false);
@@ -2857,7 +2889,7 @@ fn line_of(name: &str, entry: &serde_json::Value, table: DeclaredFields) -> Line
         admits,
         declared,
         live: Live::default(),
-        applied: APPLIED_MODULES.contains(&module),
+        applied: applied(name, module),
         value: None,
         changed: false,
         given: Given::Default,
@@ -3899,6 +3931,37 @@ mod tests {
     /// Fixed (structure): a text longer than the host takes (`setting.max_text_bytes`).
     const TOO_LONG: usize = 1 << 20;
 
+    /// The settings of `link` and its switch are put in force by the host of the editor (its entry
+    /// point opens on them, `core.md` amendment 110): their lines never say a value changes nothing
+    /// yet; the switch of a module declared and never run still says it. Fault caught: the window
+    /// telling the person that `module.link.initial_state` or `link.*` does nothing.
+    #[test]
+    fn the_lines_of_link_and_its_switch_are_put_in_force() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        assert!(settings.serve_until(&mut link, |settings| !settings.waits()));
+        let (head, tail) =
+            t3dd_settings::key_template_parts(t3dd_module::ModuleStateSettings::INITIAL_STATE_NAME);
+        let applied = |name: &str| {
+            let Some(key) = settings.key(name) else {
+                panic!("{name} has its line");
+            };
+            settings.line(key).is_some_and(|line| line.applied)
+        };
+        assert!(
+            applied(&format!("{head}{}{tail}", t3dd_link::MODULE_NAME.0)),
+            "the switch of link is put in force"
+        );
+        assert!(
+            applied(t3dd_link::LinkSettings::SOCKET_DIR_NAME),
+            "a setting of link is put in force"
+        );
+        assert!(
+            !applied(&format!("{head}{}{tail}", t3dd_gpu::MODULE_NAME.0)),
+            "the switch of a module declared and never run says it changes nothing yet"
+        );
+    }
+
     /// A setting the session does not admit but the file of the player does is written there by
     /// the window, never greyed. Fault caught: a setting of the person the window can no longer set.
     #[test]
@@ -4507,7 +4570,11 @@ mod tests {
         // the track, and not asked again while the track is not open, look after look.
         assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
         assert!(!link.main_track_open(), "the track is not open");
-        assert!(settings.page_refused, "the page refused by the track");
+        assert_eq!(
+            settings.page_again,
+            PageAgain::TrackOpen,
+            "the page refused by the track"
+        );
         let lists = |link: &EngineHostLink| {
             link.sent()
                 .iter()
@@ -4523,7 +4590,11 @@ mod tests {
             asked,
             "no page asked while the track is not open"
         );
-        assert!(settings.page_refused, "still asked once the track opens");
+        assert_eq!(
+            settings.page_again,
+            PageAgain::TrackOpen,
+            "still asked once the track opens"
+        );
         let refused = answered(&mut link, "event.read", r#"{"topics":["no.such.topic"]}"#);
         assert_eq!(
             refused.error_code(),
@@ -4531,23 +4602,25 @@ mod tests {
             "a refusal of the code a track gives too"
         );
         // The track open: the command refused it, not the track.
-        settings.page_refused = false;
+        settings.page_again = PageAgain::No;
         settings.main_open = true;
         settings.answer(Asked::Page, &refused);
-        assert!(
-            !settings.page_refused,
+        assert_eq!(
+            settings.page_again,
+            PageAgain::No,
             "a refusal of the list is not asked again"
         );
         // The track not open: refused by it, asked again once it opens.
         settings.main_open = false;
         settings.answer(Asked::Page, &refused);
-        assert!(
-            settings.page_refused,
+        assert_eq!(
+            settings.page_again,
+            PageAgain::TrackOpen,
             "a refusal of the track is asked again"
         );
         // The list read again from the first: that asking stands for it.
         settings.ask_page(None);
-        assert!(!settings.page_refused, "the list asked once");
+        assert_eq!(settings.page_again, PageAgain::No, "the list asked once");
         link.give_back(refused);
         link.stop();
         drop(opener);
@@ -4584,7 +4657,11 @@ mod tests {
         assert!(full, "the burst fills the queue");
         // Its schema read and its first page asked while the queue is full: refused `busy`.
         assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
-        assert!(settings.page_busy, "the page refused busy waits");
+        assert_eq!(
+            settings.page_again,
+            PageAgain::Busy,
+            "the page refused busy waits"
+        );
         // No boundary played yet: no due, the loop never turned for it while the queue is full.
         assert_eq!(
             settings.page_due(),

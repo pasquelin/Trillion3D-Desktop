@@ -94,14 +94,15 @@ impl DeclaredModules {
             .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
     }
 
-    /// The modules present and the sets of settings they declare, in the order of the start: what
-    /// a host that only declares them keeps for its program, which reads and follows those values
-    /// (`docs/design/core.md` amendment 110).
+    /// The modules present, the sets of settings and the lists of codes they declare, in the order
+    /// of the start: what a host that only declares them keeps for its program, which reads and
+    /// follows those values and answers with those codes (`docs/design/core.md` amendment 110).
     pub(crate) fn settings_held(&self) -> crate::host::DeclaredSettings {
         let mut held = crate::host::DeclaredSettings::default();
         for (module, declared) in self.host.declarations() {
             held.modules.push(module);
             held.sets.extend_from_slice(declared.setting_sets());
+            held.codes.push((module, declared.code_lists().to_vec()));
         }
         held
     }

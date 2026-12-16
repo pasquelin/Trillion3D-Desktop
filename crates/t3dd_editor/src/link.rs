@@ -145,12 +145,13 @@ mod tests {
 
     /// What a terminal reads through the link, on its own thread: the commands of the domain
     /// `editor` the catalogue lists, the tools of MCP and of the manual of UTCP made from the
-    /// catalogue it reads, whether it describes `setting.set`, the state of the editor, and the
-    /// answer of a panel opened from the terminal.
+    /// catalogue it reads, the codes `error.list` gives, whether it describes `setting.set`, the
+    /// state of the editor, and the answer of a panel opened from the terminal.
     struct Read {
         listed: Vec<String>,
         mcp_tools: Vec<String>,
         utcp_tools: Vec<String>,
+        codes: Value,
         setting_set: Value,
         state: Value,
         opened: Value,
@@ -181,7 +182,7 @@ mod tests {
     fn mcp_tools_of(catalog: &[u8]) -> Result<Vec<String>, String> {
         let settings = t3dd_mcp::McpSettings::default()
             .with_exposure(t3dd_mcp::Exposure::All)
-            .with_list_page_size(MCP_PAGE)
+            .with_list_page_size(mcp_page_most())
             .map_err(|refused| format!("{refused:?}"))?;
         let mut server = t3dd_mcp::McpServer::new(
             Box::new(CatalogOnly {
@@ -191,7 +192,7 @@ mod tests {
         );
         let messages = [
             serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": MCP_REVISION, "capabilities": {},
+                "protocolVersion": t3dd_mcp::PROTOCOL_WITH_INITIALIZE, "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1"}}}),
             serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
@@ -242,12 +243,26 @@ mod tests {
             .collect()
     }
 
-    /// Fixed (structure): the tools a page of the server of MCP of the test holds, its greatest:
-    /// the whole catalogue of the editor on one page.
-    const MCP_PAGE: u32 = 1_000;
-
-    /// Fixed (format): the revision of MCP the client of the test asks.
-    const MCP_REVISION: &str = "2025-11-25";
+    /// The most tools a page of a server of MCP holds, as `mcp.list_page_size` declares it: the
+    /// whole catalogue of the editor on one page.
+    fn mcp_page_most() -> u32 {
+        let range = t3dd_mcp::McpSettings::LIST_PAGE_SIZE
+            .decl()
+            .and_then(|decl| decl.path.first())
+            .and_then(|rank| usize::try_from(*rank).ok())
+            .and_then(|rank| {
+                <t3dd_mcp::McpSettings as t3dd_reflect::Reflected>::TYPE_DESC
+                    .fields
+                    .get(rank)
+            })
+            .and_then(|field| field.range);
+        match range {
+            Some(t3dd_reflect::NumericRange::Unsigned { max, .. }) => {
+                t3dd_base::saturated_u32_of(max)
+            }
+            other => panic!("mcp.list_page_size has unsigned bounds: {other:?}"),
+        }
+    }
 
     /// A terminal attached to the host of `announcement` reads [`Read`].
     fn terminal_reads(announcement: &Path) -> Result<Read, String> {
@@ -294,6 +309,7 @@ mod tests {
             .to_vec();
         let mcp_tools = mcp_tools_of(&catalog)?;
         let utcp_tools = utcp_tools_of(&catalog)?;
+        let codes = call("error.list", "{}")?;
         let setting_set = call("command.describe", r#"{"name":"setting.set"}"#)?;
         let state = call("editor.state.get", "{}")?;
         let log = PanelId::Log.rank();
@@ -305,6 +321,7 @@ mod tests {
             listed,
             mcp_tools,
             utcp_tools,
+            codes,
             setting_set,
             state,
             opened,
@@ -444,6 +461,17 @@ mod tests {
                 "{name} is a tool of the manual of UTCP"
             );
         }
+        // The codes of the module `link` in the table of the host, entered by its declaration
+        // (core.md amendment 110).
+        let codes = read.codes["result"]["codes"].as_array();
+        assert!(
+            codes
+                .into_iter()
+                .flatten()
+                .any(|entry| entry["code"] == t3dd_link::codes::WAKER_TAKEN.as_str()),
+            "error.list names the codes of link: {}",
+            read.codes
+        );
         assert_eq!(
             read.setting_set["status"], "done",
             "setting.set by the same link: {}",
@@ -474,37 +502,52 @@ mod tests {
 
     /// Whether the entry point of a host started with `module.link.initial_state` at `state`
     /// opened once the window held the track: its doorbell was installed in the registry, which
-    /// then refuses another waker. Read after the stop, which the order to open came before.
-    fn entry_point_opened(state: &str) -> bool {
+    /// then refuses another waker. Read after the stop, which the order to open came before; the
+    /// window and its session held until then. When `serves` is said, the entry point is first seen
+    /// serving, as the status bar says it.
+    fn entry_point_opened(state: &str, serves: bool) -> bool {
         let mut turn = crate::test_kit::host_turn();
         let folder = turn.alone();
-        let switch = format!("module.{}.initial_state", t3dd_link::MODULE_NAME.0);
-        let window = held_by_the_window(&folder, &[(switch.as_str(), String::from(state))]);
+        let (head, tail) =
+            t3dd_settings::key_template_parts(t3dd_module::ModuleStateSettings::INITIAL_STATE_NAME);
+        let switch = format!("{head}{}{tail}", t3dd_link::MODULE_NAME.0);
         let Window {
             link,
-            host,
-            session,
+            host: _host,
+            session: _session,
             registry,
-            ..
-        } = window;
-        drop((host, session));
+            wake,
+        } = held_by_the_window(&folder, &[(switch.as_str(), String::from(state))]);
+        if serves {
+            assert!(
+                crate::test_kit::until(|| wake.link_open()),
+                "the entry point serves once the window holds the track"
+            );
+        }
         link.stop();
         !registry.set_waker(Box::new(WakesNothing))
     }
 
-    /// The entry point follows the switch of its module (core.md amendment 110; règle 10 and
+    /// The entry point follows the switch of its module (core.md amendment 110; rule 10 and
     /// DEC-101): `module.link.initial_state` off, nothing of it is made once the window holds the
     /// track; on, it opens. Fault caught: an entry point opened whatever its module says.
     #[test]
     fn the_entry_point_opens_only_when_its_module_is_on() {
-        assert!(!entry_point_opened("off"), "switched off, nothing opens");
-        assert!(entry_point_opened("on"), "switched on, it opens");
+        assert!(
+            !entry_point_opened("off", false),
+            "switched off, nothing opens"
+        );
+        assert!(entry_point_opened("on", true), "switched on, it opens");
     }
 
-    /// A call of a terminal still waiting on the main track when the editor closes is played on
-    /// the session, not refused (core.md amendment 68, point 6 (iv)): a last boundary, then the
+    /// Fixed (structure): the calls of the burst of the test of the close.
+    const BURST: usize = 8;
+
+    /// Calls of a terminal still waiting on the main track when the editor closes, a burst, are
+    /// played on the session, not refused (core.md amendment 68, point 6 (iv)): its last
+    /// boundaries, as many as calls wait within `editor.engine_host.close_boundaries`, then the
     /// track closed, then the host told to stop. Fault caught: a track closed before its last
-    /// boundary, the call answered `command.unavailable`.
+    /// boundaries, a call answered `command.unavailable`.
     #[test]
     fn a_call_waiting_at_the_close_is_played_not_refused() {
         let mut turn = crate::test_kit::host_turn();
@@ -517,37 +560,44 @@ mod tests {
         } = held_by_the_window(&folder, &[]);
         let log = PanelId::Log.rank();
         let args = serde_json::json!({ "panel": log, "open": true }).to_string();
-        let asked = match link.call("editor.panel.set", &args) {
-            t3dd_command::CallTicket::Queued(asked) => asked,
-            t3dd_command::CallTicket::Ready(envelope) => {
-                panic!("the call waits for a boundary: {:?}", envelope.error)
+        let mut asked = Vec::new();
+        for _ in 0..BURST {
+            match link.call("editor.panel.set", &args) {
+                t3dd_command::CallTicket::Queued(invocation) => asked.push(invocation),
+                t3dd_command::CallTicket::Ready(envelope) => {
+                    panic!("the call waits for a boundary: {:?}", envelope.error)
+                }
             }
-        };
+        }
+        let mut host = host;
+        let turns = crate::settings::EngineHostSettings::default().close_boundaries;
+        let left = host.play_waiting(&mut session, turns);
         host.close_after(&mut session, |_, _| ());
-        let mut came = None;
+        assert!(!left, "no call left waiting");
+        let mut came = Vec::new();
         let answered = crate::test_kit::until(|| {
             while let Some(envelope) = link.next_answer() {
-                if envelope.invocation == asked {
-                    came = Some(envelope);
+                if asked.contains(&envelope.invocation) {
+                    came.push(envelope);
                 } else {
                     link.give_back(envelope);
                 }
             }
-            came.is_some()
+            came.len() == asked.len()
         });
-        let Some(envelope) = came.filter(|_| answered) else {
-            panic!("the call waiting is answered");
-        };
-        assert_eq!(
-            envelope.error_code(),
-            None,
-            "played on the session, not refused"
-        );
+        assert!(answered, "every call waiting is answered");
+        for envelope in came {
+            assert_eq!(
+                envelope.error_code(),
+                None,
+                "played on the session, not refused"
+            );
+            link.give_back(envelope);
+        }
         assert!(
             session.editor.open(PanelId::Log),
-            "the panel the call opened is open"
+            "the panel the calls opened is open"
         );
-        link.give_back(envelope);
         link.stop();
     }
 }

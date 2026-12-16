@@ -9083,9 +9083,7 @@ impl App {
                     }
                 }) * settings.followed().engine_host.now().restart_wait_factor;
             // Closed before the host is told to stop: every call it holds answered.
-            if let Some((held, _)) = held {
-                held.close();
-            }
+            drop(held);
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -11442,6 +11440,23 @@ impl App {
         // and it ends on its own.
         running.project_reading = None;
         running.events.fact(format_args!("the editor closes"));
+        // The last boundaries of the main track first (core.md amendment 68, point 6 (iv)): the calls
+        // of a terminal or an agent still waiting are played on the session, a panel opened among
+        // them, before the layout and the preferences are written; what still waits past the bound
+        // is answered by the closing of the track.
+        let turns = running
+            .session
+            .settings
+            .followed()
+            .engine_host
+            .now()
+            .close_boundaries;
+        if running.host.play_waiting(&mut running.session, turns) {
+            running.events.fact(format_args!(
+                "calls still waited on the main track after {turns} boundaries at the close: \
+                 answered by its closing"
+            ));
+        }
         // The layout and the shortcuts kept for the next session, where the person's preferences
         // lie.
         if let Some(path) = self.preferences_file(crate::layout::FILE_NAME) {
@@ -11461,8 +11476,7 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
-        // session holds is let go first (core.md amendment 68, point 6 (iv)): a last boundary on
-        // the session, which plays the calls of a terminal still waiting; then, played on no world
+        // session holds is let go first (core.md amendment 68, point 6 (iv)): played on no world
         // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
         // step 3); then it is closed, before the host is told to stop.
         let host_wait = self.options.host_wait();

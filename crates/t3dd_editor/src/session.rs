@@ -1457,22 +1457,36 @@ impl Host {
         }
     }
 
+    /// The last boundaries of the main track at the close of the editor (core.md amendment 68,
+    /// point 6 (iv)), played on `session` before anything of the session is written: one, then
+    /// again while calls wait on the track or reads are left, `turns` at most
+    /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
+    /// an agent still waiting (`editor.*` among them, a burst too) is played, not refused. Whether
+    /// calls still wait past the bound: the closing of the track answers them.
+    pub(crate) fn play_waiting(&mut self, session: &mut Session, turns: u32) -> bool {
+        self.boundary(session);
+        for _ in 1..turns {
+            if !self.calls_waiting() && !self.reads_left {
+                break;
+            }
+            self.boundary(session);
+        }
+        self.calls_waiting()
+    }
+
     /// Lets go of the main track at the close of the editor, in the order of core.md amendment 68,
-    /// point 6 (iv): a last boundary played on `session`, so that a call of a terminal or an agent
-    /// still waiting (`editor.*` among them) is played, not refused; then `wait`, while the host is
-    /// still served (the settings of its stop read, the track played alone); then the track closed
-    /// for good, every call it holds answered. The host is told to stop only after: what `wait`
-    /// gave is returned for it. Without a host, the boundary and `wait` alone.
+    /// point 6 (iv), once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
+    /// host is still served (the settings of its stop read, the track played alone); then the
+    /// track closed for good, every call it holds answered. The host is told to stop only after:
+    /// what `wait` gave is returned for it. Without a host, `wait` alone.
     pub(crate) fn close_after<T>(
         mut self,
         session: &mut Session,
         wait: impl FnOnce(&mut Session, &mut Self) -> T,
     ) -> T {
-        self.boundary(session);
         let waited = wait(session, &mut self);
-        if let MainTrack::Held(held) = self.track {
-            held.close();
-        }
+        // The track closed by its guard let go.
+        drop(self);
         waited
     }
 

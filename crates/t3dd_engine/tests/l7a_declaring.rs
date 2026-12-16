@@ -56,6 +56,15 @@ mod lane_commands {
     }
 }
 
+/// The codes of the module of the tests, which a host that only declares it enters in its table.
+mod lane_codes {
+    t3dd_base::error_codes! {
+        list LIST;
+        /// A lane wider than its road: a code of the module of the tests.
+        pub TOO_WIDE = "lanes.too_wide";
+    }
+}
+
 /// The keys of the module of the tests.
 const LANE_KINDS: [&str; 2] = ["near", "far"];
 
@@ -80,6 +89,7 @@ impl ModuleDefinition for Lanes {
         declared.setting_keys("lane_kinds", keys);
         declared.journal_channel("lanes", t3dd_module::channel_level!(LANES_CHANNEL_LEVEL));
         declared.commands(&lane_commands::SET);
+        declared.error_codes(&lane_codes::LIST);
         Ok(declared)
     }
 
@@ -235,6 +245,17 @@ fn a_host_without_a_track_inscribes_a_keyed_set_of_a_module() {
             Lookup::Found { .. }
         ),
         "the channel of the module is a key of the journal"
+    );
+    // Its codes in the table of the host, as a host that runs it enters them (amendment 110).
+    let codes = answer(&mut host, "error.list", "{}");
+    let listed = codes["result"]["codes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("error.list gives its codes: {codes}"));
+    assert!(
+        listed
+            .iter()
+            .any(|entry| entry["code"] == lane_codes::TOO_WIDE.as_str()),
+        "the code of the declared module is listed: {codes}"
     );
 }
 

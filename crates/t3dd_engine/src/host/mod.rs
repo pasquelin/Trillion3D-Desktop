@@ -48,14 +48,17 @@ pub trait ServerCounters: Send + Sync {
 pub type SetFollower = Box<dyn Fn(&dyn Reflect) + Send + Sync>;
 
 /// What a host that only declares the modules of its program keeps of them for that program
-/// (`docs/design/core.md` amendment 110): the modules present, and the sets of settings they
-/// declare. Empty for a host without declared modules.
+/// (`docs/design/core.md` amendment 110): the modules present, the sets of settings and the lists
+/// of error codes they declare. Empty for a host without declared modules.
 #[derive(Default)]
 pub(crate) struct DeclaredSettings {
     /// The modules present, in the order of the start.
     pub(crate) modules: Vec<ModuleName>,
     /// Their sets of settings, in the order of the start.
     pub(crate) sets: Vec<&'static SettingSetDecl>,
+    /// The lists of error codes each declares, entered in the table of the codes of the host as
+    /// those of a module it runs (`error.list` names them).
+    pub(crate) codes: Vec<(ModuleName, Vec<&'static t3dd_base::CodeList>)>,
 }
 
 /// The state of the host, counted by its loop and read without a lock by `engine.host.status`;
