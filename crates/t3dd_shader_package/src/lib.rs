@@ -12,6 +12,9 @@ mod read;
 #[cfg(any(test, feature = "write"))]
 mod write;
 
-pub use read::{PACKAGE_EXTENSION, PackageBytes, PackageError, PackageView, read_package};
+pub use read::{
+    PACKAGE_EXTENSION, PACKAGE_FORMAT_VERSION, PackageBytes, PackageError, PackageView,
+    read_package,
+};
 #[cfg(any(test, feature = "write"))]
 pub use write::{WriteError, write_package};

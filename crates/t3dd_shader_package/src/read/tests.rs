@@ -149,11 +149,6 @@ fn refusal_of(package: &Package) -> PackageError {
     refused
 }
 
-/// A refusal of `part` at `rank`, held by `owner`.
-fn malformed(part: &'static str, rank: u32, owner: Option<(&'static str, u32)>) -> PackageError {
-    PackageError::Malformed { part, rank, owner }
-}
-
 /// A folder of a test, removed when the test ends, failed or not.
 struct TestFolder(std::path::PathBuf);
 
@@ -265,6 +260,23 @@ fn rank_past_its_list_is_refused() {
     let mut package = sample();
     package.inventory.entries[0].recipe = 1;
     assert_eq!(refusal_of(&package), malformed("inventory entry", 0, None));
+}
+
+/// A variant with branches past the list names its rank and its recipe. Fault seen failing: the
+/// rank of the recipe given as the rank of the faulty item, and no recipe named.
+#[test]
+fn a_branching_variant_past_its_list_names_its_recipe() {
+    let mut package = sample();
+    package.recipes[0].branching = 5;
+    let refused = refusal_of(&package);
+    assert_eq!(
+        refused,
+        malformed("branching variant", 5, Some(("recipe", 0)))
+    );
+    assert_eq!(
+        refused.to_string(),
+        "the package is malformed: branching variant at rank 5 of the recipe at rank 0"
+    );
 }
 
 #[test]
@@ -458,4 +470,19 @@ fn only_a_file_within_the_most_is_read() {
         panic!("a folder is no file");
     };
     assert_eq!(not_file, PackageError::NotAFile);
+}
+
+/// A named pipe is refused before it is opened. Fault seen failing: the pipe opened first, which
+/// waits for a writer forever (and a folder opened first, which some systems deny).
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_refused_unopened() {
+    let folder = TestFolder::new("pipe");
+    let pipe = folder.0.join(format!("pipe.{PACKAGE_EXTENSION}"));
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|status| status.success()), "a named pipe");
+    assert_eq!(
+        PackageBytes::read_file(&pipe, u64::MAX).map(|_| ()),
+        Err(PackageError::NotAFile)
+    );
 }

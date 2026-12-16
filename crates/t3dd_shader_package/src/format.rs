@@ -505,9 +505,10 @@ pub struct Recipe {
     pub targets: TargetShapeRecord,
     /// Its variants: the specialized ones, and the one with branches; in the ascending order of
     /// their values, each values once, so that a reading finds one by a binary search and a
-    /// package has one form only.
+    /// package has one form only. The variant with branches is sorted with the others, by its own
+    /// values: it is not taken out of the order.
     pub variants: Vec<Variant>,
-    /// The rank of its variant with branches in `variants`.
+    /// The rank of its variant with branches in `variants`, once they are sorted.
     pub branching: u32,
     /// The family and the pass it draws for, if any.
     pub slot: Option<DrawSlot>,

@@ -20,8 +20,9 @@ use crate::format::{
 
 /// Fixed (format): the version of the format of a package, written in its fixed header. A change
 /// of the archived types makes it rise; a package of another version is refused
-/// (`shader.package_version`), whatever its archived form.
-const PACKAGE_FORMAT_VERSION: u32 = 1;
+/// (`shader.package_version`), whatever its archived form. Version 1 starts with the fixed header:
+/// no package of the form before it was ever delivered.
+pub const PACKAGE_FORMAT_VERSION: u32 = 1;
 
 /// Fixed (format): the extension of the file of a package, which the reading of a folder takes.
 pub const PACKAGE_EXTENSION: &str = "t3dshaders";
@@ -72,7 +73,13 @@ impl PackageBytes {
     /// `max_bytes`, or when it cannot be opened or read whole.
     pub fn read_file(path: &Path, max_bytes: u64) -> Result<Self, PackageError> {
         let unreadable = |error: io::Error| PackageError::Unreadable { kind: error.kind() };
+        // What the path names, before it is opened: opening a folder is refused by some systems
+        // (an access denied), and opening a named pipe waits for a writer forever.
+        if !std::fs::metadata(path).map_err(unreadable)?.is_file() {
+            return Err(PackageError::NotAFile);
+        }
         let file = std::fs::File::open(path).map_err(unreadable)?;
+        // What was opened, again: the path may name another thing since.
         let metadata = file.metadata().map_err(unreadable)?;
         if !metadata.is_file() {
             return Err(PackageError::NotAFile);
@@ -354,7 +361,9 @@ fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
 /// The checks of the recipe at `owner` in the list of the recipes: every axis inside the word of
 /// the values without overlap, its variant with branches inside its list, every variant of at most
 /// the stages of a pipeline on artifacts of the package, each value of an axis below the values of
-/// that axis, the variants in strictly ascending order of their values (each values once).
+/// that axis, the variants in strictly ascending order of their values (each values once). The
+/// variant with branches is one of them, at its place in that order: `Recipe::branching` is its
+/// rank in the sorted list, and a binary search by values finds it as any other.
 fn check_recipe(
     recipe: &ArchivedRecipe,
     artifacts: usize,
@@ -374,8 +383,13 @@ fn check_recipe(
         }
     }
     let axes = &axes[..recipe.axes.len()];
-    if !inside(recipe.branching.to_native(), recipe.variants.len()) {
-        return Err(malformed("branching variant", owner, None));
+    let branching = recipe.branching.to_native();
+    if !inside(branching, recipe.variants.len()) {
+        return Err(malformed(
+            "branching variant",
+            usize::try_from(branching).unwrap_or(usize::MAX),
+            of_recipe,
+        ));
     }
     let mut before: Option<u64> = None;
     for (rank, variant) in recipe.variants.iter().enumerate() {
