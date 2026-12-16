@@ -4182,17 +4182,19 @@ mod tests {
                 Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
             };
         let commands = host.commands();
-        let Some(number) = commands.take_source_number() else {
-            panic!("a source of calls");
-        };
-        let mut source = t3dd_command::CallSource::new(
-            number,
+        let wake = crate::engine_host::HostWake::new();
+        let mut source = match commands.open_local_source(
             t3dd_command::CallOrigin::Local,
             t3dd_command::Grants::NONE.grant(t3dd_command::Effect::Observe),
             (t3dd_command::AuthorKind::Person, 0),
-            false,
-        );
-        let schema = match read_schema(commands, &mut source) {
+            Box::new(crate::engine_host::WindowWaker(wake)),
+        ) {
+            Ok(source) => source,
+            Err(error) => panic!("a source of calls: {error}"),
+        };
+        let read = read_schema(commands, &mut source);
+        let _closed = source.close(commands);
+        let schema = match read {
             Ok(schema) => schema,
             Err(why) => panic!("{why}"),
         };
