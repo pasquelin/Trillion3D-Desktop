@@ -953,6 +953,7 @@ setting scene.documents.capacity
 setting scene.documents.compact_dead_factor
 setting scene.documents.limit
 setting scene.index.roots
+setting scene.inline_array.max_values
 setting scene.load.max_reported_errors
 setting scene.load.memory_margin_fraction
 setting scene.load.on_error
@@ -962,6 +963,8 @@ setting scene.load.resume
 setting scene.load.reveal
 setting scene.play.stable_ids
 setting scene.query.ancestor_window
+setting scene.save.snapshot_budget_fraction
+setting scene.save.snapshot_page_objects
 setting scene.source_key.max_bytes
 setting script.stop_on_error
 setting session.args_log_bytes

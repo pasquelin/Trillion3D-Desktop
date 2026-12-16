@@ -136,6 +136,11 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .iter()
                     .copied(),
             )
+            .chain(
+                t3dd_scene::settings::SceneSaveSettingSets::SETS
+                    .iter()
+                    .copied(),
+            )
             .chain([t3dd_mcp::McpSettings::DECL])
             .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .collect()

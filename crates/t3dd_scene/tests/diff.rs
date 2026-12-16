@@ -9,6 +9,7 @@ mod common;
 #[cfg(feature = "engine")]
 #[path = "common/documents.rs"]
 mod documents;
+#[cfg(feature = "engine")]
 #[path = "common/written.rs"]
 mod written;
 
