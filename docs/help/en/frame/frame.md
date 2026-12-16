@@ -661,8 +661,25 @@ falls on the same step on every machine and in a replay.
 A `frame.pause` or a `frame.resume` sent while the steps of a `frame.step` play stops them: the
 `frame.step` answers first, `cut_short: true` with the steps it played, and the track is paused
 there, or plays on from where it is. A second `frame.step` while one plays is refused
-`frame.control_in_progress`, worth retrying. A track in a group (the two tracks of a pair) is not
-controlled yet by these commands: they answer `command.unavailable`.
+`frame.control_in_progress`, worth retrying.
+
+A track in a group (the two tracks of a pair) is controlled with its group: the call on either
+track acts on both, and its answer comes once the group is where the call asked.
+
+- `frame.pause` stops every track of the group at one common step, the first step not yet
+  begun by the track furthest ahead: each other track plays up to it at its own time. The answer
+  gives that step, the group, and the step of each track (`members`, `aligned`). Two pauses sent
+  at once share the same step and the same answer.
+- `frame.step` and `frame.resume` need the whole group paused. A group whose tracks were left at
+  different steps (after a failure) is first realigned: the tracks behind play up to the step of
+  the one ahead, and the answer says where each was (`realigned_from`).
+- A group with a check (the fingerprints of a pair) runs it on its worlds, off the loop, before
+  it plays again; refused, the group stays paused and the call answers with the error of the
+  check. A `frame.pause` that comes during the check wins: the group stays paused, the pause
+  answers `unchanged`, and the resume or the steps it was checked for answer
+  `frame.control_superseded`.
+- A track that leaves its group during a control stops at its next step, and the calls it
+  received answer `frame.control_group_changed`.
 
 ```sh
 t3dd call frame.pause
@@ -703,7 +720,9 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
 | `frame.not_paused` | `frame.step` on a track that plays: pause it first with `frame.pause` |
 | `frame.control_in_progress` | the steps of a `frame.step` play on the track, or its boundary already applied a pause, a step or a resume: retry after `retry_after_ms`, or stop them with `frame.pause` or `frame.resume` |
-| `frame.control_lot_failed` | a step failed while a `frame.step` played: the track is paused at its fault, and the call says the step |
+| `frame.control_lot_failed` | a step failed while a `frame.step` played, or while a group stopped: the track is paused at its fault, and the call says the step |
+| `frame.control_superseded` | a `frame.pause` came while the check of a group ran: the group stays paused, and the resume or the steps it was checked for do not happen |
+| `frame.control_group_changed` | the track left its group, or the group was undone, during the control: the track is paused at its next step |
 | `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
