@@ -240,9 +240,11 @@ pub trait RecordSink {
         let _ = (place, text);
     }
     /// The next component was brought by its steps from `version`: its block as the file had
-    /// it, which a save writes again while the object is not touched (`scene.save.migrate`).
-    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
-        let _ = (component, version, text);
+    /// it, which a save writes again while the object is not touched (`scene.save.migrate`);
+    /// `whole` when the text is the bytes of the file, comments of its fields included, not a
+    /// block of several tables written again from its values.
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str, whole: bool) {
+        let _ = (component, version, text, whole);
     }
 }
 
@@ -1800,11 +1802,13 @@ impl RecordReader {
         // object, which reaches every block.
         let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
-            from_file = false;
+            // The text of the block before its steps: the file's only while no step of the
+            // object ran; kept by the block it is when its steps fail.
             let origin = table_text(file, values, node, walk, texts);
-            if let Some(found) = components.get_mut(rank) {
+            if from_file && let Some(found) = components.get_mut(rank) {
                 found.origin = origin;
             }
+            from_file = false;
             let mut block = BlockValue::new(values, node);
             let migrated = context.migrations.migrate_block(
                 &mut block,
@@ -1821,7 +1825,7 @@ impl RecordReader {
                 });
                 if let Some(found) = components.get_mut(rank) {
                     found.reason = KeptReason::MigrationFailed;
-                    found.text = table_text(file, values, node, walk, texts);
+                    found.text = origin;
                 }
                 return;
             }
@@ -2378,7 +2382,8 @@ impl RecordReader {
             }
             let origin = place(component.origin);
             if !origin.is_empty() {
-                sink.migrated_from(component.key, component.version, origin);
+                let whole = matches!(component.origin, Place::File(..));
+                sink.migrated_from(component.key, component.version, origin, whole);
             }
             sink.component(component.key, value)?;
             report.components += 1;

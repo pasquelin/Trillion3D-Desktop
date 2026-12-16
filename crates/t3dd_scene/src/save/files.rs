@@ -70,7 +70,9 @@ pub struct SaveFile<'a> {
 
 /// Refuses the save when a file no longer holds what was read or written last (another tool
 /// changed it), unless `overwrite`. A file that holds the bytes about to be written is no
-/// conflict. A file gone since is no conflict either: the save writes it again.
+/// conflict, told by a comparison of the bytes, before any hash. A file gone since is no
+/// conflict either: the save writes it again. Each file is read whole once: the storage of the
+/// engine has no call that hashes a file as it reads it (amendment 28 point 21).
 pub fn check_unchanged(
     storage: &mut StorageCalls<'_>,
     files: &[SaveFile<'_>],
@@ -84,11 +86,11 @@ pub fn check_unchanged(
             continue;
         };
         let on_disk = match storage.read(file.path) {
-            Ok(bytes) => ContentHash::of(&bytes),
+            Ok(bytes) => bytes,
             Err(error) if error.not_found => continue,
             Err(error) => return Err(SaveError::Storage(error.into_command())),
         };
-        if on_disk != known && on_disk != ContentHash::of(file.bytes) {
+        if on_disk != file.bytes && ContentHash::of(&on_disk) != known {
             return Err(SaveError::FileChanged(file.path.clone()));
         }
     }

@@ -65,6 +65,10 @@ pub(crate) mod flag {
     pub(crate) const SHARED: u32 = SHARED_TEXTS | SHARED_NAME | SHARED_ORDER;
 }
 
+/// The revision a reading gives its records: no change stamps it, the revisions of the document
+/// starting after it; a record at `AS_READ` is as its file had it (`scene.save.migrate`).
+pub(crate) const AS_READ: u64 = 0;
+
 /// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjectRecord {
@@ -362,6 +366,9 @@ pub struct Document {
     pub(crate) references: References,
     /// For each identity a value names, the values that name it.
     pub(crate) referrers: Referrers,
+    /// Its revision, counted from `AS_READ + 1`: the revision of a record that no change has
+    /// stamped since the reading stays `AS_READ`, whatever the order of `advance_revision` and
+    /// of the change (the mark « not touched » of `scene.save.migrate = touched`).
     pub(crate) revision: u64,
     /// The text of each block migrated at the reading, as the file had it.
     pub(crate) origins: MigratedOrigins,
@@ -405,7 +412,7 @@ impl Document {
             tail: Vec::new(),
             references: References::default(),
             referrers: Referrers::default(),
-            revision: 0,
+            revision: AS_READ + 1,
             waste: Waste::default(),
             work: Work::default(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
@@ -445,7 +452,7 @@ impl Document {
         self.tail.clear();
         self.references.clear();
         self.referrers.clear();
-        self.revision = 0;
+        self.revision = AS_READ + 1;
         self.origins.clear();
         self.waste = Waste::default();
         self.work.renewed.clear();
@@ -474,13 +481,13 @@ impl Document {
 
     /// The revision of the document: the change it is at.
     pub fn revision(&self) -> Revision {
-        Revision(self.revision)
+        Revision(self.revision - (AS_READ + 1))
     }
 
     /// Moves the document to its next revision, which the next changes carry.
     pub fn advance_revision(&mut self) -> Revision {
         self.revision += 1;
-        Revision(self.revision)
+        self.revision()
     }
 
     // ---- objects ----
@@ -588,9 +595,28 @@ impl Document {
         self.record(slot).map(|record| record.descendants)
     }
 
+    /// The count of records, live or free: the places `live_at` takes.
+    pub(crate) fn record_count(&self) -> usize {
+        self.records.len()
+    }
+
+    /// The identity of the record at the place `at`, and the revision of its last change, when
+    /// it is live.
+    pub(crate) fn live_at(&self, at: usize) -> Option<(StableId, Revision)> {
+        let record = self
+            .records
+            .get(at)
+            .filter(|record| record.has(flag::LIVE))?;
+        Some((
+            record.id,
+            Revision(record.revision.saturating_sub(AS_READ + 1)),
+        ))
+    }
+
     /// The revision of the document at the last change of `slot`.
     pub fn object_revision(&self, slot: ObjectSlot) -> Option<Revision> {
-        self.record(slot).map(|record| Revision(record.revision))
+        self.record(slot)
+            .map(|record| Revision(record.revision.saturating_sub(AS_READ + 1)))
     }
 
     /// Whether `slot` is read only: its identity is twice in the document.

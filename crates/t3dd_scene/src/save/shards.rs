@@ -7,14 +7,15 @@
 //! Whether a shard is dirty is read without serializing anything: an object changed since the
 //! revision saved carries a later revision (a change is made at the revision the document was
 //! moved to before it, `Document::advance_revision`), and the identities of a shard, hashed in
-//! the order of the records, say whether its set of objects changed.
+//! the order of the records, say whether its set of objects changed. The shard of each object
+//! is computed once per save (`ShardLayout`), for both, and for the writer.
 
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StoragePath};
 
 use crate::document::Document;
-use crate::format::syntax::{SHARDS_KEY, is_shard_count, shard_of};
+use crate::format::syntax::{SHARDS_KEY, SourceTree, SyntaxReader, cut_header, shard_of};
 use crate::save::error::SaveError;
 
 /// Fixed (format): the folder of the shards, in the folder of the document.
@@ -30,13 +31,31 @@ const SHARD_NAME_DIGITS_LEAST: usize = 2;
 /// Fixed (format): the bits a hexadecimal digit holds.
 const BITS_PER_HEX_DIGIT: u32 = 4;
 
-/// The count of shards of `document`, from the key `shards` of its header; `None` for a
-/// document of one file.
-pub fn shard_count_of(document: &Document) -> Option<u32> {
-    let head = document.head();
+/// The count of shards a header read by syntax names, from its key `shards`, which its reading
+/// checked (an integer, a power of two in its range: `1_024` as well as `1024`); `None` for a
+/// document of one file. The one answer of the module, for a document and for a file.
+fn shard_count_of_head(head: &SourceTree) -> Option<u32> {
     let keys = head.head_tables().first()?;
     let entry = head.entry(keys, SHARDS_KEY)?;
     head.value(entry).parse().ok()
+}
+
+/// The count of shards of `document`, from the key `shards` of its header; `None` for a
+/// document of one file.
+pub fn shard_count_of(document: &Document) -> Option<u32> {
+    shard_count_of_head(document.head())
+}
+
+/// The count of shards a header file names, its header alone read by syntax (the objects
+/// after it are not even cut); `None` for a document of one file, or a header the syntax
+/// refuses (the reading of the document says why).
+pub fn shard_count_in(header: &[u8]) -> Option<u32> {
+    let text = core::str::from_utf8(header).ok()?;
+    let mut head = SourceTree::new();
+    SyntaxReader::new()
+        .read(text.get(..cut_header(text))?, &mut head)
+        .ok()?;
+    shard_count_of_head(&head)
 }
 
 /// The file of the shard `shard` of `count`, beside the header file `header`.
@@ -49,6 +68,22 @@ pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Option<Storag
     header
         .sibling(OBJECTS_FOLDER)?
         .join(&format!("{shard:0digits$x}{SHARD_FILE_END}"))
+}
+
+/// The file of each of the `count` shards beside the header `header`, into `out` (emptied
+/// first): refused, naming the header, when it gives none.
+pub(crate) fn shard_paths(
+    header: &StoragePath,
+    count: u32,
+    out: &mut Vec<StoragePath>,
+) -> Result<(), SaveError> {
+    out.clear();
+    for shard in 0..count {
+        out.push(
+            shard_path(header, shard, count).ok_or_else(|| SaveError::BadPath(header.clone()))?,
+        );
+    }
+    Ok(())
 }
 
 /// What the module keeps of a shard since the last opening or save.
@@ -69,13 +104,13 @@ impl ShardStamp {
         let Some(count) = shard_count_of(document) else {
             return;
         };
-        let mut members = Vec::new();
-        shard_members(document, count, &mut members);
+        let layout = ShardLayout::of(document, count);
         out.extend(
-            members
-                .into_iter()
+            layout
+                .members
+                .iter()
                 .enumerate()
-                .map(|(shard, members)| Self {
+                .map(|(shard, &members)| Self {
                     members,
                     file: files.get(shard).copied().flatten(),
                 }),
@@ -83,104 +118,132 @@ impl ShardStamp {
     }
 }
 
-/// The count of shards a header file names, from its key `shards`, read before its first table
-/// without reading the document; `None` for a document of one file. The reading of the
-/// document checks the key again.
-pub fn shard_count_in(header: &[u8]) -> Option<u32> {
-    for line in header.split(|&byte| byte == b'\n') {
-        let line = core::str::from_utf8(line).ok()?.trim();
-        if line.starts_with('[') {
-            return None;
-        }
-        if let Some(value) = line
-            .strip_prefix(SHARDS_KEY)
-            .map(str::trim_start)
-            .and_then(|rest| rest.strip_prefix('='))
-        {
-            return value
-                .split('#')
-                .next()?
-                .trim()
-                .parse()
-                .ok()
-                .filter(|&count| is_shard_count(count));
-        }
-    }
-    None
+/// The layout of a document in `count` shards, each object put in its shard once: the shard of
+/// each record (by its place; `NONE` for a free one), and the hash of the identities of each
+/// shard, in the order of the records.
+pub(crate) struct ShardLayout {
+    pub(crate) count: u32,
+    pub(crate) of_record: Vec<u32>,
+    pub(crate) members: Vec<ContentHash>,
 }
 
-/// The text of a document in `count` shards, as one file: its header `header`, then the objects
-/// of each shard file beside it, in the order of the shards; the hash of each shard file read
-/// goes to `files` (`None` for a shard without a file).
-pub fn read_in_shards(
+/// The shard of a free record.
+const NO_SHARD: u32 = u32::MAX;
+
+impl ShardLayout {
+    /// The layout of `document` in `count` shards.
+    pub(crate) fn of(document: &Document, count: u32) -> Self {
+        let mut hashers: Vec<ContentHasher> = (0..count).map(|_| ContentHasher::new()).collect();
+        let of_record = (0..document.record_count())
+            .map(|at| {
+                let Some((id, _)) = document.live_at(at) else {
+                    return NO_SHARD;
+                };
+                let shard = shard_of(id, count);
+                if let Some(hasher) = hashers.get_mut(shard as usize) {
+                    hasher.update(&id.to_bits().to_le_bytes());
+                }
+                shard
+            })
+            .collect();
+        Self {
+            count,
+            of_record,
+            members: hashers.into_iter().map(ContentHasher::finish).collect(),
+        }
+    }
+
+    /// Which shards of `document` are dirty since `saved` (`None`: never saved, every shard),
+    /// given their stamps at the last save (`stamps`), and the shards of `also` (objects whose
+    /// written text changed with no edit: a path hint brought up to date); into `out` (emptied
+    /// first).
+    pub(crate) fn dirty(
+        &self,
+        document: &Document,
+        saved: Option<Revision>,
+        stamps: &[ShardStamp],
+        also: impl Iterator<Item = u32>,
+        out: &mut Vec<bool>,
+    ) {
+        out.clear();
+        out.extend(self.members.iter().enumerate().map(|(shard, &members)| {
+            saved.is_none() || stamps.get(shard).map(|stamp| stamp.members) != Some(members)
+        }));
+        if let Some(saved) = saved {
+            for (at, &shard) in self.of_record.iter().enumerate() {
+                if shard != NO_SHARD
+                    && document
+                        .live_at(at)
+                        .is_some_and(|(_, revision)| revision > saved)
+                    && let Some(dirty) = out.get_mut(shard as usize)
+                {
+                    *dirty = true;
+                }
+            }
+        }
+        for at in also {
+            if let Some(dirty) = self
+                .of_record
+                .get(at as usize)
+                .and_then(|&shard| out.get_mut(shard as usize))
+            {
+                *dirty = true;
+            }
+        }
+    }
+
+    /// Whether each record is to be written, by its place, given the dirty shards `dirty`: the
+    /// filter of the writer (`DocumentWriter::only_records`).
+    pub(crate) fn written<'a>(&'a self, dirty: &'a [bool]) -> impl Iterator<Item = bool> + 'a {
+        self.of_record
+            .iter()
+            .map(|&shard| shard == NO_SHARD || dirty.get(shard as usize).copied().unwrap_or(true))
+    }
+}
+
+/// The files of a document in `count` shards beside its header `path`: the bytes of each shard
+/// file into `parts`, and its hash into `files` (`None` and no bytes for a shard without a
+/// file), both emptied first. Nothing is joined: a reader that finds every hash as known stops
+/// there (`join_shards`).
+pub fn read_shards(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
-    header: &[u8],
     count: u32,
+    parts: &mut Vec<Vec<u8>>,
     files: &mut Vec<Option<ContentHash>>,
-) -> Result<Vec<u8>, SaveError> {
+) -> Result<(), SaveError> {
+    parts.clear();
     files.clear();
-    let mut text = header.to_vec();
-    for shard in 0..count {
-        let at = shard_path(path, shard, count).ok_or(SaveError::NoPath)?;
-        match storage.read(&at) {
+    let mut paths = Vec::new();
+    shard_paths(path, count, &mut paths)?;
+    for at in &paths {
+        match storage.read(at) {
             Ok(bytes) => {
                 files.push(Some(ContentHash::of(&bytes)));
-                if !text.ends_with(b"\n") && !text.is_empty() {
-                    text.push(b'\n');
-                }
-                text.extend_from_slice(&bytes);
+                parts.push(bytes);
             }
-            Err(error) if error.not_found => files.push(None),
+            Err(error) if error.not_found => {
+                files.push(None);
+                parts.push(Vec::new());
+            }
             Err(error) => return Err(error.into_command().into()),
         }
     }
-    Ok(text)
+    Ok(())
 }
 
-/// The hash of the identities of the objects of each of the `count` shards of `document`, into
-/// `out` (emptied first).
-pub fn shard_members(document: &Document, count: u32, out: &mut Vec<ContentHash>) {
-    let mut hashers: Vec<ContentHasher> = (0..count).map(|_| ContentHasher::new()).collect();
-    for slot in document.slots() {
-        let Some(id) = document.id(slot) else {
-            continue;
-        };
-        if let Some(hasher) = hashers.get_mut(shard_of(id, count) as usize) {
-            hasher.update(&id.to_bits().to_le_bytes());
+/// The text of a document in shards, as one file: its header `header`, then the objects of each
+/// shard file (`parts`, from `read_shards`), in the order of the shards; built once, at its
+/// size.
+pub fn join_shards(header: &[u8], parts: &[Vec<u8>]) -> Vec<u8> {
+    let size = header.len() + parts.iter().map(|part| part.len() + 1).sum::<usize>();
+    let mut text = Vec::with_capacity(size);
+    text.extend_from_slice(header);
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        if !text.is_empty() && !text.ends_with(b"\n") {
+            text.push(b'\n');
         }
+        text.extend_from_slice(part);
     }
-    out.clear();
-    out.extend(hashers.into_iter().map(ContentHasher::finish));
-}
-
-/// Which of the `count` shards of `document` are dirty since `saved` (`None`: never saved,
-/// every shard), given the hashes of their members now (`members`) and at the last save
-/// (`stamps`), into `out` (emptied first).
-pub fn dirty_shards(
-    document: &Document,
-    count: u32,
-    saved: Option<Revision>,
-    members: &[ContentHash],
-    stamps: &[ShardStamp],
-    out: &mut Vec<bool>,
-) {
-    out.clear();
-    out.extend((0..count as usize).map(|shard| {
-        saved.is_none()
-            || stamps.get(shard).map(|stamp| stamp.members) != members.get(shard).copied()
-    }));
-    let Some(saved) = saved else {
-        return;
-    };
-    for slot in document.slots() {
-        let (Some(id), Some(revision)) = (document.id(slot), document.object_revision(slot)) else {
-            continue;
-        };
-        if revision > saved
-            && let Some(dirty) = out.get_mut(shard_of(id, count) as usize)
-        {
-            *dirty = true;
-        }
-    }
+    text
 }

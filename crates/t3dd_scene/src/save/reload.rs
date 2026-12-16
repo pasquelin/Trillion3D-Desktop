@@ -9,13 +9,14 @@
 //! 3. At the boundary: `ReloadedDocument::apply`.
 
 use t3dd_collections::ContentHash;
+use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 
 use crate::document::{Document, DocumentRead};
 use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::save::error::SaveError;
 use crate::save::run::{FileStamp, SaveStorage, SavedState};
-use crate::save::shards::{ShardStamp, read_in_shards, shard_count_in};
+use crate::save::shards::{ShardStamp, join_shards, read_shards, shard_count_in};
 
 /// How a reload goes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -33,6 +34,9 @@ pub struct ReloadWork {
     /// For a document in shards, the hash of each shard file as read or written last.
     shards: Vec<Option<ContentHash>>,
     backup: Option<u32>,
+    /// The revision of the document when the reload began: an edit made while the files are
+    /// read refuses the end of the reload, never lost.
+    revision: Revision,
 }
 
 /// What a reload read.
@@ -56,6 +60,8 @@ pub struct ReloadedDocument {
     pub shards: Vec<ShardStamp>,
     /// Read from a kept copy: the document differs from its file until it is saved.
     pub from_backup: bool,
+    /// The revision of the open document when the reload began.
+    begun_at: Revision,
 }
 
 /// Begins a reload of `document` at the boundary: refused while it has unsaved changes
@@ -74,6 +80,7 @@ pub fn begin_reload(
         known: saved.hash(),
         shards: saved.shard_files(),
         backup: options.backup,
+        revision: document.revision(),
     })
 }
 
@@ -94,12 +101,13 @@ impl ReloadWork {
                 let mut shards = Vec::new();
                 let text = match shard_count_in(&current) {
                     Some(count) => {
-                        let text =
-                            read_in_shards(&mut files, &self.path, &current, count, &mut shards)?;
+                        // The hashes first: nothing is joined when every file is as known.
+                        let mut parts = Vec::new();
+                        read_shards(&mut files, &self.path, count, &mut parts, &mut shards)?;
                         if unchanged && shards == self.shards {
                             return Ok(Reloaded::Unchanged);
                         }
-                        text
+                        join_shards(&current, &parts)
                     }
                     None if unchanged => return Ok(Reloaded::Unchanged),
                     None => current,
@@ -138,6 +146,7 @@ impl ReloadWork {
             },
             shards: stamps,
             from_backup,
+            begun_at: self.revision,
         })))
     }
 }
@@ -165,14 +174,23 @@ impl ReloadedDocument {
     /// Applies the end of a reload at the boundary: the document read takes the place of
     /// `document` (`Document::replace_with`, its revision following), and `saved` starts again
     /// from it — clean when read from its file; from a kept copy, it differs from its file until
-    /// it is saved, and every shard is to be written. What the reading met.
-    pub fn apply(self, document: &mut Document, saved: &mut SavedState) -> ReadReport {
+    /// it is saved, and every shard is to be written. What the reading met. Refused
+    /// (`scene.unsaved_changes`), nothing replaced, when `document` changed since the reload
+    /// began: the edit is kept, and a new reload says it.
+    pub fn apply(
+        self,
+        document: &mut Document,
+        saved: &mut SavedState,
+    ) -> Result<ReadReport, SaveError> {
+        if document.revision() != self.begun_at {
+            return Err(SaveError::UnsavedChanges);
+        }
         document.replace_with(self.document);
         saved.restart(
             (!self.from_backup).then(|| document.revision()),
             self.file,
             self.shards,
         );
-        self.report
+        Ok(self.report)
     }
 }

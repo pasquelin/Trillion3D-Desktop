@@ -15,7 +15,7 @@
 //!    event `scene.saved`): the revision saved, the file and its hash; the document is clean when
 //!    no edit came in between.
 
-use t3dd_base::{IdSource, NanoDuration, ThreadStopwatch};
+use t3dd_base::{IdSource, NanoDuration, StableId, ThreadStopwatch};
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
@@ -25,9 +25,9 @@ use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{SaveFile, check_unchanged};
-use crate::save::hints::refresh_path_hints;
+use crate::save::hints::{apply_path_hints, refresh_path_hints};
 use crate::save::serialize::{SaveLimits, SaveSerializer};
-use crate::save::shards::{ShardStamp, dirty_shards, shard_count_of, shard_members, shard_path};
+use crate::save::shards::{ShardLayout, ShardStamp, shard_count_of, shard_paths};
 use crate::settings::SceneSaveSettings;
 
 /// The share of the nominal step `nominal_step` the snapshot of a save takes at the boundary
@@ -135,16 +135,24 @@ impl SavedState {
         self.path.as_ref()
     }
 
-    /// Applies the end of a save at the boundary: the revision saved, the file and its hash.
-    /// Whether `document` is now clean (no edit came in between). A save under another path
-    /// that leaves the session on the old file (`switch: false`) changes nothing here.
-    pub fn record(&mut self, saved: &Saved, document: &Document) -> bool {
+    /// Applies the end of a save at the boundary: the identities of a copy the session follows
+    /// (`Document::take_renewed`), the path hints the save brought up to date, the revision
+    /// saved, the file and its hash; the blocks as their file had them of the objects removed
+    /// or touched since forgotten (`Document::purge_origins`). Whether `document` is now clean
+    /// (no edit came in between). A save under another path that leaves the session on the old
+    /// file (`switch: false`) changes nothing here.
+    pub fn record(&mut self, saved: &Saved, document: &mut Document) -> bool {
         if saved.followed {
+            if let Some(renewed) = &saved.renewed {
+                document.take_renewed(renewed);
+            }
+            apply_path_hints(document, &saved.hints);
             self.revision = Some(saved.revision);
             self.path = Some(saved.file.path.clone());
             self.hash = Some(saved.file.hash);
             self.shards.clone_from(&saved.shards);
         }
+        document.purge_origins();
         self.is_clean(document)
     }
 }
@@ -275,7 +283,7 @@ impl SaveRun {
             copy,
             revision,
             plan,
-            serializer: SaveSerializer::new(),
+            hints: Vec::new(),
         })
     }
 }
@@ -313,47 +321,55 @@ pub struct SaveWork {
     copy: Document,
     revision: Revision,
     plan: WorkPlan,
-    serializer: SaveSerializer,
+    /// The objects whose path hint `refresh_path_hints` brought up to date, and the hint.
+    hints: Vec<(StableId, Box<str>)>,
 }
 
 impl SaveWork {
     /// Brings up to date, in the copy this save writes, the path hints of its links that no
     /// longer name the file `index` finds (`refresh_path_hints`): run in the job, before `run`.
     /// The count of links brought up to date.
-    pub fn refresh_path_hints(&mut self, index: &DocumentIndex) -> Result<u32, SaveError> {
-        Ok(refresh_path_hints(&mut self.copy, index)?)
+    pub fn refresh_path_hints(&mut self, index: &DocumentIndex) -> u32 {
+        refresh_path_hints(&mut self.copy, index, &mut self.hints)
     }
 
-    /// Serializes the snapshot, checks the file on the disk, writes it by one `replace_files`;
-    /// what `scene.saved` says. Nothing is written on a refusal.
+    /// Serializes the snapshot by `serializer` (the host keeps it from one save to the next),
+    /// checks the files on the disk, writes them by one `replace_files`; what `scene.saved`
+    /// says. Nothing is written on a refusal. The work is spent.
     pub fn run(
-        &mut self,
+        mut self,
+        serializer: &mut SaveSerializer,
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
     ) -> Result<Saved, SaveError> {
         let (followed, renewed) = match self.plan.options.save_as.as_mut() {
             Some(save_as) => {
                 let renewed = self.copy.renew_identities(save_as.key, &mut save_as.ids);
+                for (id, _) in &mut self.hints {
+                    *id = renewed.of(*id).unwrap_or(*id);
+                }
                 (save_as.switch, save_as.switch.then_some(renewed))
             }
             None => (true, None),
         };
         let mut saved = match shard_count_of(&self.copy) {
-            Some(count) => self.run_in_shards(limits, storage, count, followed)?,
-            None => self.run_in_one_file(limits, storage, followed)?,
+            Some(count) => self.run_in_shards(serializer, limits, storage, count, followed)?,
+            None => self.run_in_one_file(serializer, limits, storage, followed)?,
         };
         saved.renewed = renewed;
+        saved.hints = self.hints;
         Ok(saved)
     }
 
     /// The save of a document in one file.
     fn run_in_one_file(
-        &mut self,
+        &self,
+        serializer: &mut SaveSerializer,
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
         followed: bool,
     ) -> Result<Saved, SaveError> {
-        let (text, _) = self.serializer.serialize(&self.copy, limits)?;
+        let (text, _) = serializer.serialize(&self.copy, limits)?;
         let files = [SaveFile {
             path: &self.plan.path,
             known: self.plan.known,
@@ -379,20 +395,23 @@ impl SaveWork {
             followed,
             renewed: None,
             oversized,
+            hints: Vec::new(),
         })
     }
 
     /// The save of a document in `count` shards: only its dirty shards serialized and written,
-    /// and its header when its text changed; the header last, in the same batch.
+    /// and its header when its text changed; the header last, in the same batch. The header is
+    /// checked on the disk even when it is not written: a header another tool changed refuses
+    /// the save as a shard does.
     fn run_in_shards(
-        &mut self,
+        &self,
+        serializer: &mut SaveSerializer,
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
         count: u32,
         followed: bool,
     ) -> Result<Saved, SaveError> {
-        let mut members = Vec::new();
-        shard_members(&self.copy, count, &mut members);
+        let layout = ShardLayout::of(&self.copy, count);
         // A save under another path writes every shard: none of its files exists yet.
         let saved = self
             .plan
@@ -404,36 +423,36 @@ impl SaveWork {
             &[]
         };
         let mut dirty = Vec::new();
-        dirty_shards(&self.copy, count, saved, &members, stamps, &mut dirty);
-        let (header, shards) =
-            self.serializer
-                .serialize_shards(&mut self.copy, limits, count, &dirty)?;
+        let hinted = self
+            .hints
+            .iter()
+            .filter_map(|(id, _)| self.copy.index.get(id).copied());
+        layout.dirty(&self.copy, saved, stamps, hinted, &mut dirty);
+        let (header, shards) = serializer.serialize_shards(&self.copy, limits, &layout, &dirty)?;
         let mut paths = Vec::new();
-        for (shard, _) in dirty.iter().enumerate().filter(|(_, dirty)| **dirty) {
-            let at = u32::try_from(shard).unwrap_or(u32::MAX);
-            paths.push((
-                shard,
-                shard_path(&self.plan.path, at, count).ok_or(SaveError::NoPath)?,
-            ));
-        }
+        shard_paths(&self.plan.path, count, &mut paths)?;
         let header_hash = ContentHash::of(header.as_bytes());
         let header_changed = self.plan.known != Some(header_hash);
         let mut files = Vec::with_capacity(paths.len() + 1);
-        for (shard, path) in &paths {
-            files.push(SaveFile {
-                path,
-                known: stamps.get(*shard).and_then(|stamp| stamp.file),
-                bytes: shards.get(*shard).map_or(&[][..], String::as_bytes),
-            });
+        for (shard, path) in paths.iter().enumerate() {
+            if dirty.get(shard).copied().unwrap_or(false) {
+                files.push(SaveFile {
+                    path,
+                    known: stamps.get(shard).and_then(|stamp| stamp.file),
+                    bytes: shards.get(shard).map_or(&[][..], String::as_bytes),
+                });
+            }
         }
-        if header_changed {
-            files.push(SaveFile {
-                path: &self.plan.path,
-                known: self.plan.known,
-                bytes: header.as_bytes(),
-            });
-        }
+        // The header last: checked always, written when its text changed.
+        files.push(SaveFile {
+            path: &self.plan.path,
+            known: self.plan.known,
+            bytes: header.as_bytes(),
+        });
         check_unchanged(&mut storage.files()?, &files, self.plan.options.overwrite)?;
+        if !header_changed {
+            files.pop();
+        }
         let writes: Vec<FileWrite<'_>> = files
             .iter()
             .map(|file| FileWrite {
@@ -448,7 +467,8 @@ impl SaveWork {
         };
         let bytes = files.iter().map(|file| file.bytes.len()).sum::<usize>();
         let oversized = oversized(&files, limits.warn_bytes);
-        let new_stamps = members
+        let new_stamps = layout
+            .members
             .iter()
             .enumerate()
             .map(|(shard, &members)| ShardStamp {
@@ -475,6 +495,7 @@ impl SaveWork {
             followed,
             renewed: None,
             oversized,
+            hints: Vec::new(),
         })
     }
 }
@@ -493,6 +514,9 @@ fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)>
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Saved {
+    /// The objects whose path hint the save brought up to date, and the hint: the open document
+    /// takes them at the boundary (`SavedState::record`).
+    hints: Vec<(StableId, Box<str>)>,
     /// The identity of the document written (that of the copy for a save under another path).
     pub document: Option<DocumentKey>,
     /// The revision saved.
@@ -509,8 +533,7 @@ pub struct Saved {
     /// `switch: false`).
     pub followed: bool,
     /// A save under another path the session follows (`switch: true`): the identities the copy
-    /// gave, which the open document takes at the boundary (`Document::take_renewed`), before
-    /// `SavedState::record`.
+    /// gave, which the open document takes at the boundary (`SavedState::record`).
     pub renewed: Option<Renewed>,
     /// The files written larger than `scene.file.shard_warn_bytes`, and their size: a warning,
     /// the files written all the same (a document to lay out in shards, or in more shards).

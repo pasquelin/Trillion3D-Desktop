@@ -12,8 +12,8 @@ use crate::document::read::RECORD_KEYS;
 use crate::document::snapshot::write_origin;
 use crate::document::splice::splice_unknown;
 use crate::document::store::{
-    CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text, slice,
-    slot_of,
+    AS_READ, CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text,
+    slice, slot_of,
 };
 use crate::document::syntax_copy::{
     copy_entry, copy_entry_comments, copy_object_comments, copy_table, shape_of,
@@ -56,6 +56,9 @@ pub struct DocumentWriter {
     migrate_all: bool,
     /// The stable names of the blocks of the object being written kept as the file had them.
     origin_names: Vec<&'static str>,
+    /// The records to write, by their place, when not all (`only_records`): the objects of the
+    /// shards a save writes.
+    only: Option<Vec<bool>>,
 }
 
 impl DocumentWriter {
@@ -69,6 +72,20 @@ impl DocumentWriter {
     /// the reading as the file had it.
     pub fn migrate_all(&mut self, all: bool) {
         self.migrate_all = all;
+    }
+
+    /// Writes, until `all_records`, only the objects of the records `keep` marks, by their
+    /// place: those of the shards a save writes. A block kept outside any object that followed
+    /// one left out is left out with it, never moved.
+    pub(crate) fn only_records(&mut self, keep: impl Iterator<Item = bool>) {
+        let only = self.only.get_or_insert_with(Vec::new);
+        only.clear();
+        only.extend(keep);
+    }
+
+    /// Writes every object again.
+    pub(crate) fn all_records(&mut self) {
+        self.only = None;
     }
 
     /// Writes `document` in canonical text into `out`.
@@ -119,7 +136,16 @@ impl DocumentWriter {
         self.loose.sort_unstable();
         let mut written = DocumentWritten::default();
         for (at, record) in document.records.iter().enumerate() {
-            if record.has(flag::LIVE) {
+            if !record.has(flag::LIVE) {
+                continue;
+            }
+            let left_out = self
+                .only
+                .as_ref()
+                .is_some_and(|only| !only.get(at).copied().unwrap_or(true));
+            if left_out {
+                self.leave_loose_after(record.id);
+            } else {
                 self.object(document, at, record, out, &mut written)?;
             }
         }
@@ -196,11 +222,8 @@ impl DocumentWriter {
         let unknown = aux.map_or((0, 0), |aux| aux.unknown);
         let comments = aux.map_or((0, 0), |aux| aux.comments);
         self.origin_names.clear();
-        let origins = if self.migrate_all || record.revision != 0 {
-            &[]
-        } else {
-            document.origins.of_record(to_u32(at))
-        };
+        let as_read =
+            !self.migrate_all && record.revision == AS_READ && !document.origins.is_empty();
         for link in document.links_of(record) {
             let Some(value) = document
                 .column(link.key)
@@ -208,9 +231,9 @@ impl DocumentWriter {
             else {
                 continue;
             };
-            if let Some((_, version, text)) = origins.iter().find(|(key, _, _)| *key == link.key) {
+            if as_read && let Some(origin) = document.origins.of(to_u32(at), link.key) {
                 let mine = slice(&document.comments, comments);
-                write_origin(document, mine, link.key, (text, *version), out);
+                write_origin(document, mine, link.key, origin, out);
                 self.origin_names.push(value.type_desc().stable_name);
                 continue;
             }
@@ -274,6 +297,19 @@ impl DocumentWriter {
             let end = to_u32(out.tables.len());
             if let Some(object) = out.objects.last_mut() {
                 object.tables.1 = end;
+            }
+        }
+    }
+
+    /// Leaves out the blocks kept outside any object that followed the object `id`, left out.
+    fn leave_loose_after(&mut self, id: StableId) {
+        let first = self.loose.partition_point(|&(after, _)| after < id);
+        for &(after, rank) in self.loose.get(first..).unwrap_or_default() {
+            if after != id {
+                break;
+            }
+            if let Some(done) = self.loose_written.get_mut(rank as usize) {
+                *done = true;
             }
         }
     }

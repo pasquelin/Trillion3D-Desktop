@@ -32,4 +32,6 @@ pub use run::{
     begin_save, snapshot_budget,
 };
 pub use serialize::{SaveLimits, SaveSerializer};
-pub use shards::{ShardStamp, read_in_shards, shard_count_in, shard_count_of, shard_path};
+pub use shards::{
+    ShardStamp, join_shards, read_shards, shard_count_in, shard_count_of, shard_path,
+};

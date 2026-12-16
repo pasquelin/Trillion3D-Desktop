@@ -25,12 +25,15 @@ use t3dd_ecs::{ComponentKey, FrozenTypes};
 use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
-    CommentEntry, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag,
-    id_text, slice,
+    AS_READ, CommentEntry, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange,
+    flag, id_text, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
-use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{SourceTree, TableKind, shard_of};
+use crate::format::syntax::events::{DriveMode, Driver};
+use crate::format::syntax::scalars::write_text;
+use crate::format::syntax::tree::Span32;
+use crate::format::syntax::value::{ROOT, ValueTree, to_u32};
+use crate::format::syntax::{SourceTree, TableKind};
 use crate::settings::SceneSaveSettings;
 
 /// The snapshot of a document for a save: its copy, filled page by page.
@@ -152,16 +155,16 @@ impl SaveSnapshot {
 
 /// Copies the header tree `head` into `out`, emptied first, as the writer writes it: its schema,
 /// its format, its tables, its tables after the objects and the comments that end it; its
-/// identity written `id` when given.
+/// identity written `id` when given, in its first table only (its keys).
 fn copy_head_tree(head: &SourceTree, id: Option<&str>, out: &mut SourceTree) {
     out.clear();
     out.set_schema(head.schema());
     if let Some(format) = head.format() {
         out.set_format(format);
     }
-    for table in head.head_tables() {
+    for (rank, table) in head.head_tables().iter().enumerate() {
         match id {
-            Some(id) if head.entry(table, "id").is_some() => {
+            Some(id) if rank == 0 && head.entry(table, "id").is_some() => {
                 copy_table_replacing(head, table, ("id", Replacement::Text(id)), out);
             }
             _ => copy_table(head, table, out),
@@ -176,6 +179,55 @@ fn copy_head_tree(head: &SourceTree, id: Option<&str>, out: &mut SourceTree) {
         out.store_comment(comment);
     }
     out.tail = (first, to_u32(out.comments.len()));
+}
+
+/// Fixed (format): the hexadecimal digits of each part of the text of an identity, around its
+/// dash.
+const ID_PART_DIGITS: usize = (STABLE_ID_TEXT_BYTES - 1) / 2;
+
+/// Gives, in place, each identity `renewed` names its new identity, wherever its text stands in
+/// `text` (a target of an override, a value kept as written, a block kept): the text of an
+/// identity has one length, so every range into `text` stays true. An identity is sixteen
+/// hexadecimal digits, a dash, sixteen digits, with no digit right before or after.
+fn renumber_ids(
+    text: &mut String,
+    renewed: &FastMap<StableId, StableId>,
+    found: &mut Vec<(usize, StableId)>,
+) {
+    found.clear();
+    let bytes = text.as_bytes();
+    let digits = |range: core::ops::Range<usize>| {
+        bytes
+            .get(range)
+            .is_some_and(|part| part.iter().all(u8::is_ascii_hexdigit))
+    };
+    for dash in memchr::memchr_iter(b'-', bytes) {
+        let Some(start) = dash.checked_sub(ID_PART_DIGITS) else {
+            continue;
+        };
+        let end = dash + 1 + ID_PART_DIGITS;
+        let bounded = !start
+            .checked_sub(1)
+            .and_then(|before| bytes.get(before))
+            .is_some_and(u8::is_ascii_hexdigit)
+            && !bytes.get(end).is_some_and(u8::is_ascii_hexdigit);
+        if !bounded || !digits(start..dash) || !digits(dash + 1..end) {
+            continue;
+        }
+        if let Some(&new) = bytes
+            .get(start..end)
+            .and_then(|id| core::str::from_utf8(id).ok())
+            .and_then(|id| StableId::parse(id).ok())
+            .and_then(|id| renewed.get(&id))
+        {
+            found.push((start, new));
+        }
+    }
+    let mut buffer = [0_u8; STABLE_ID_TEXT_BYTES];
+    for &(start, new) in found.iter() {
+        let new = id_text(new, &mut buffer);
+        text.replace_range(start..start + new.len(), new);
+    }
 }
 
 impl Document {
@@ -197,7 +249,9 @@ impl Document {
 
     /// Takes the identities a save under another path gave (`renew_identities`): the identity
     /// of the document, and that of each object the copy held; an object made since keeps its
-    /// own. The references to its objects follow; those to other documents stay.
+    /// own. Every reference to its objects follows — values, parents, the objects of the
+    /// syntax, and the identities written as text (targets of overrides, of variants, blocks
+    /// kept, fields unknown, blocks as their file had them); those to other documents stay.
     pub fn take_renewed(&mut self, renewed: &Renewed) {
         let map = |id: StableId| renewed.ids.get(&id).copied().unwrap_or(id);
         for record in self
@@ -224,6 +278,17 @@ impl Document {
         for loose in &mut self.loose {
             loose.after = loose.after.map(map);
         }
+        self.syntax.index.clear();
+        for (at, object) in self.syntax.objects.iter_mut().enumerate() {
+            object.id = map(object.id);
+            object.parent = object.parent.map(map);
+            self.syntax.index.entry(object.id).or_insert(to_u32(at));
+        }
+        let mut found = Vec::new();
+        renumber_ids(&mut self.texts, &renewed.ids, &mut found);
+        renumber_ids(&mut self.syntax.text, &renewed.ids, &mut found);
+        renumber_ids(&mut self.head.text, &renewed.ids, &mut found);
+        renumber_ids(&mut self.origins.texts, &renewed.ids, &mut found);
         self.refer_all();
         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
         let id = id_text(renewed.key.0, &mut text);
@@ -234,29 +299,129 @@ impl Document {
 
     /// Puts `read` (a document read again from its file, or from a kept copy) in the place of
     /// this one, at the boundary: its revision follows this one's, so that what was said of
-    /// the revisions before stays true. The new revision.
+    /// the revisions before stays true, and the bound of its compaction stays. The new
+    /// revision.
     pub fn replace_with(&mut self, read: Document) -> Revision {
         let revision = self.revision;
+        let factor = self.compact_dead_factor;
         *self = read;
         self.revision = revision;
+        self.compact_dead_factor = factor;
         self.advance_revision()
     }
 
-    /// Keeps, in this owned copy, only the objects of the shards `keep` marks, of `count`: the
-    /// others leave the objects the writer walks, so that a save serializes only its dirty
-    /// shards. Their records stay, so that a parent is still named by its identity.
-    pub(crate) fn keep_only_shards(&mut self, count: u32, keep: &[bool]) {
-        for record in &mut self.records {
-            if record.has(flag::LIVE)
-                && !keep
-                    .get(shard_of(record.id, count) as usize)
-                    .copied()
-                    .unwrap_or(true)
-            {
-                record.flags &= !flag::LIVE;
-            }
-        }
+    /// Forgets the blocks as their file had them of the objects removed or touched since the
+    /// reading: what a save does once written (`SavedState::record`).
+    pub fn purge_origins(&mut self) {
+        let records = &self.records;
+        self.origins.retain(|at| {
+            records
+                .get(at as usize)
+                .is_some_and(|record| record.has(flag::LIVE) && record.revision == AS_READ)
+        });
     }
+
+    /// Writes `path` as the path hint of the instance link of `slot`: only the key `path` of
+    /// its inline table, its other keys (the document, a time offset, a time scale, a key the
+    /// code does not know) as they are, read by the reader of TOML, never searched as text;
+    /// without changing the revision of the object: a hint is no edit. Whether the object has
+    /// such a link.
+    pub(crate) fn set_instance_path(&mut self, slot: ObjectSlot, path: &str) -> bool {
+        let Some(node) = self
+            .record(slot)
+            .and_then(|record| self.aux_of(record))
+            .map(|aux| aux.syntax)
+            .filter(|&syntax| syntax != NONE)
+        else {
+            return false;
+        };
+        let syntax = &self.syntax;
+        let Some((at, old)) = syntax
+            .objects()
+            .get(node as usize)
+            .filter(|object| object.instance_of().is_some())
+            .and_then(|object| syntax.tables(object).first())
+            .and_then(|keys| {
+                (keys.entries.0..keys.entries.1).find(|&at| {
+                    syntax
+                        .entries
+                        .get(at as usize)
+                        .is_some_and(|entry| syntax.key(entry) == INSTANCE_KEY)
+                })
+            })
+            .and_then(|at| Some((at, syntax.value(syntax.entries.get(at as usize)?))))
+        else {
+            return false;
+        };
+        let Some((value, quoted)) = with_path(old, path) else {
+            return false;
+        };
+        let start = to_u32(self.syntax.text.len());
+        self.syntax.text.push_str(&value);
+        let value = Span32 {
+            start,
+            end: to_u32(self.syntax.text.len()),
+        };
+        let quoted = Span32 {
+            start: start + quoted.0,
+            end: start + quoted.1,
+        };
+        let hint = self.syntax.decoded_of(quoted, path);
+        if let Some(entry) = self.syntax.entries.get_mut(at as usize) {
+            entry.value = value;
+        }
+        if let Some(object) = self.syntax.objects.get_mut(node as usize) {
+            object.instance_path = hint;
+        }
+        true
+    }
+}
+
+/// Fixed (format): the key of the instance link of an object, and the key of its path hint.
+const INSTANCE_KEY: &str = "instance_of";
+const INSTANCE_PATH_KEY: &str = "path";
+
+/// Fixed (format): the key an inline table is read under, alone, by `with_path`.
+const READ_KEY: &str = "link = ";
+
+/// The inline table `link` with `path` as its key `path`: that key's value replaced, or the key
+/// added after the last; and where the quoted path lies in it. `None` for a text the reader of
+/// TOML does not read as an inline table.
+fn with_path(link: &str, path: &str) -> Option<(String, (u32, u32))> {
+    let mut piece = String::with_capacity(READ_KEY.len() + link.len());
+    piece.push_str(READ_KEY);
+    piece.push_str(link);
+    let mut values = ValueTree::default();
+    if Driver::default()
+        .run(&piece, 0, DriveMode::Full, &mut values)
+        .is_some()
+    {
+        return None;
+    }
+    let table = values.find(ROOT, READ_KEY.trim_end_matches(" = "))?;
+    let mut quoted = String::new();
+    write_text(path, false, &mut quoted);
+    let (from, to, before) = match values.find(table, INSTANCE_PATH_KEY) {
+        Some(found) => {
+            let node = values.node(found)?;
+            (node.value_start as usize, node.value_end as usize, "")
+        }
+        None => {
+            let last = values.children(table).last()?;
+            let end = values.node(last)?.value_end as usize;
+            (end, end, ", path = ")
+        }
+    };
+    let head = piece.get(READ_KEY.len()..from)?;
+    let tail = piece.get(to..)?;
+    let mut out = String::with_capacity(head.len() + before.len() + quoted.len() + tail.len());
+    out.push_str(head);
+    out.push_str(before);
+    let at = to_u32(out.len());
+    out.push_str(&quoted);
+    let end = to_u32(out.len());
+    out.push_str(tail);
+    Some((out, (at, end)))
 }
 
 /// The identities a save under another path gave: that of the document, and the new identity of
@@ -275,66 +440,145 @@ impl Renewed {
     }
 }
 
+/// A block as its file had it: its object, its type, its version, its text in the arena, and
+/// whether the text holds the comments of its fields (the bytes of the file) or not (a block of
+/// several tables written again from its values).
+#[derive(Clone, Copy, Debug)]
+struct Origin {
+    at: u32,
+    key: ComponentKey,
+    version: u32,
+    text: (u32, u32),
+    whole: bool,
+}
+
 /// The text of each block a reading brought to the version of the code by its steps, as the
-/// file had it, by the record of its object (`scene.save.migrate = touched`, docs/design/scene.md
-/// §3.18): the writer writes it again while the object is not touched since the reading. Only
-/// migrated blocks have one: a document at the version of its code keeps nothing here.
+/// file had it (`scene.save.migrate = touched`, docs/design/scene.md §3.18): the writer writes
+/// it again while its object is not touched since the reading. One arena of text and one list
+/// sorted by object, beside the texts of the document: none of its ranges moves when the
+/// document compacts; it is rebuilt by `retain`, after a save, without the objects removed or
+/// touched since. A document at the version of its code keeps nothing here.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MigratedOrigins {
-    by_record: FastMap<u32, Vec<(ComponentKey, u32, Box<str>)>>,
+    origins: Vec<Origin>,
+    texts: String,
 }
+
+/// A block as its file had it, given to `MigratedOrigins::keep`: its type, its version, and
+/// whether its text holds the comments of its fields.
+pub(crate) type OriginOf = (ComponentKey, u32, bool);
 
 impl MigratedOrigins {
     /// Keeps the text of the block `key` of the record `at`, read at `version`.
-    pub(crate) fn keep(&mut self, at: u32, key: ComponentKey, version: u32, text: &str) {
-        self.by_record
-            .entry(at)
-            .or_default()
-            .push((key, version, text.into()));
+    pub(crate) fn keep(&mut self, at: u32, (key, version, whole): OriginOf, text: &str) {
+        let start = to_u32(self.texts.len());
+        self.texts.push_str(text);
+        let origin = Origin {
+            at,
+            key,
+            version,
+            text: (start, to_u32(self.texts.len())),
+            whole,
+        };
+        // The records come in their order: a reading, a copy page after page.
+        let place = self.origins.partition_point(|kept| kept.at <= at);
+        self.origins.insert(place, origin);
     }
 
-    /// The blocks of the record `at` as the file had them: each its key, its version and its
-    /// text; none when it kept nothing.
-    pub(crate) fn of_record(&self, at: u32) -> &[(ComponentKey, u32, Box<str>)] {
-        if self.by_record.is_empty() {
-            return &[];
-        }
-        self.by_record.get(&at).map_or(&[], Vec::as_slice)
+    /// Whether it keeps nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.origins.is_empty()
+    }
+
+    /// The block `key` of the record `at` as its file had it: its text, its version, and
+    /// whether the text holds the comments of its fields.
+    pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32, bool)> {
+        let first = self.origins.partition_point(|kept| kept.at < at);
+        self.origins
+            .get(first..)?
+            .iter()
+            .take_while(|kept| kept.at == at)
+            .find(|kept| kept.key == key)
+            .map(|kept| (self.text(kept), kept.version, kept.whole))
+    }
+
+    fn text(&self, origin: &Origin) -> &str {
+        self.texts
+            .get(origin.text.0 as usize..origin.text.1 as usize)
+            .unwrap_or_default()
     }
 
     /// Copies those of the record `at` of `from`.
     fn copy_record(&mut self, from: &Self, at: u32) {
-        if let Some(blocks) = from.by_record.get(&at) {
-            self.by_record.insert(at, blocks.clone());
+        let first = from.origins.partition_point(|kept| kept.at < at);
+        for origin in from
+            .origins
+            .get(first..)
+            .unwrap_or_default()
+            .iter()
+            .take_while(|kept| kept.at == at)
+        {
+            self.keep(
+                at,
+                (origin.key, origin.version, origin.whole),
+                from.text(origin),
+            );
+        }
+    }
+
+    /// Keeps only those of the records `keep` says, the arena built again.
+    fn retain(&mut self, keep: impl Fn(u32) -> bool) {
+        if self.origins.iter().all(|origin| keep(origin.at)) {
+            return;
+        }
+        let old = core::mem::take(self);
+        for origin in old.origins.iter().filter(|origin| keep(origin.at)) {
+            self.keep(
+                origin.at,
+                (origin.key, origin.version, origin.whole),
+                old.text(origin),
+            );
         }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.by_record.clear();
+        self.origins.clear();
+        self.texts.clear();
     }
 }
 
-/// Writes the block `key` of an object not touched since the reading as the file had it
-/// (`text`, at `version`), as a kept table, its comments before its header with it; the
-/// comments of its fields are in its text.
+/// Writes the block `key` of an object not touched since the reading as its file had it
+/// (`text`, at `version`), as a kept table, with its comments: before its header those of the
+/// header; when the text does not hold those of its fields (`whole` false, a block written
+/// again from its values), those too, before its header, and the comment of its header line
+/// after it — never lost.
 pub(crate) fn write_origin(
     document: &Document,
     comments: &[CommentEntry],
     key: ComponentKey,
-    (text, version): (&str, u32),
+    (text, version, whole): (&str, u32, bool),
     out: &mut SourceTree,
 ) {
     out.begin_table(TableKind::Kept, text, version);
     let first = to_u32(out.comments.len());
-    for comment in comments
-        .iter()
-        .filter(|comment| comment.key == key && comment.field.is_none() && !comment.trailing)
-    {
-        out.store_comment(document.text(comment.text));
+    let mine = || comments.iter().filter(|comment| comment.key == key);
+    for comment in mine() {
+        let header = comment.field.is_none();
+        if (header && !comment.trailing) || (!header && !whole) {
+            out.store_comment(document.text(comment.text));
+        }
     }
     let leading = (first, to_u32(out.comments.len()));
+    let trailing = mine()
+        .find(|comment| !whole && comment.field.is_none() && comment.trailing)
+        .map_or(NONE, |comment| {
+            out.store_comment(document.text(comment.text))
+        });
     if let Some(last) = out.tables.last_mut() {
         last.leading = leading;
+        if trailing != NONE {
+            last.trailing = trailing;
+        }
     }
 }
 
@@ -355,11 +599,14 @@ fn copy_record(
     copy.aux = NONE;
     copy.name = TextRange::default();
     copy.order = TextRange::default();
-    if !record.has(flag::LIVE) {
+    // A slot free at the moment of the save, given since to an object made after: free in
+    // the snapshot.
+    if !record.has(flag::LIVE) || record.revision > to.revision {
+        copy.flags &= !flag::LIVE;
         to.records.push(copy);
         return Ok(());
     }
-    if record.revision == 0 {
+    if record.revision == AS_READ {
         to.origins.copy_record(&from.origins, at);
     }
     copy.name = moved(&from.texts, record.name, &mut to.texts);

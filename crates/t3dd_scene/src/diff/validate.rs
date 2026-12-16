@@ -306,6 +306,14 @@ impl Validator {
         Self::default()
     }
 
+    /// `scene.save.migrate`, for the check of the canonical text: `true` (`all`) says a block
+    /// at an old version not canonical, as a save would write it at the version of the code;
+    /// `false` (`touched`, the default) takes it as canonical, as a save writes it again as it
+    /// is while its object is not touched.
+    pub fn migrate_all(&mut self, all: bool) {
+        self.writer.migrate_all(all);
+    }
+
     /// Reads the scene file `text` into `out` (emptied first): the remarks of its reading,
     /// one per field filled, one per conflict of a merge it keeps, and, with
     /// `check_canonical`, whether a writing would change it. Nothing is projected. A file the

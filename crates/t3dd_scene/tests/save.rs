@@ -34,8 +34,8 @@ use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::save::{
     FileStamp, ReloadOptions, Reloaded, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits,
     SaveOptions, SaveSerializer, SaveSnapshot, SaveStorage, Saved, SavedState, begin_reload,
-    begin_save, check_unchanged, codes, play_snapshot_path, read_in_shards, read_scene_file,
-    shard_count_in, shard_count_of, shard_path, snapshot_budget,
+    begin_save, check_unchanged, codes, join_shards, play_snapshot_path, read_scene_file,
+    read_shards, shard_count_in, shard_count_of, shard_path, snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
 use written::written;
@@ -488,8 +488,12 @@ fn save_all(
         SaveBegin::Begun(run) => run,
     };
     while !run.copy_at_boundary(document, types, STEP_AT_120)? {}
-    let mut work = run.take_work().ok_or("the work of a whole snapshot")?;
-    Ok(Some(work.run(limits(), &mut InMemory { storage })?))
+    let work = run.take_work().ok_or("the work of a whole snapshot")?;
+    Ok(Some(work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage },
+    )?))
 }
 
 /// The budget of the snapshot at the boundary is `scene.save.snapshot_budget_fraction` of the
@@ -532,7 +536,7 @@ fn save_unchanged_writes_nothing() -> Outcome {
     let (document, state) = opened(&storage, &path, &types)?;
     let before = storage.snapshot();
     let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?;
-    assert_eq!(saved, None);
+    assert!(saved.is_none());
     assert_eq!(storage.snapshot(), before);
     Ok(())
 }
@@ -563,7 +567,7 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
     let on_disk = bytes_at(&storage, &path)?;
     assert_eq!(on_disk, written(&document)?.as_bytes());
     assert_eq!(saved.bytes, u64::try_from(on_disk.len())?);
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     assert_eq!(
         save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
         None
@@ -574,7 +578,7 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
     let saved =
         save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
     document.advance_revision();
-    assert!(!state.record(&saved, &document));
+    assert!(!state.record(&saved, &mut document));
     Ok(())
 }
 
@@ -628,7 +632,11 @@ fn save_as_leaves_original_untouched() -> Outcome {
     let path = project_path("scenes/crates.scene.toml")?;
     let text = crates(3);
     put(&storage, &path, text.as_bytes())?;
-    let (document, mut state) = opened(&storage, &path, &types)?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let old_ids: Vec<StableId> = document
+        .slots()
+        .filter_map(|slot| document.id(slot))
+        .collect();
     let other = project_path("scenes/copy.scene.toml")?;
     let mut ids = IdSource::new(SessionSeed(7), 1)?;
     let key = DocumentKey(ids.next());
@@ -644,17 +652,13 @@ fn save_as_leaves_original_untouched() -> Outcome {
         };
         let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
         assert_eq!(saved.document, Some(key));
-        state.record(&saved, &document);
+        state.record(&saved, &mut document);
         assert_eq!(state.path(), Some(if switch { &other } else { &path }));
     }
     assert_eq!(bytes_at(&storage, &path)?, text.as_bytes());
     let copy_text = String::from_utf8(bytes_at(&storage, &other)?)?;
     let copy = open(&copy_text, &types)?;
     assert_eq!(copy.key(), Some(key));
-    let old_ids: Vec<StableId> = document
-        .slots()
-        .filter_map(|slot| document.id(slot))
-        .collect();
     let new_ids: Vec<StableId> = copy.slots().filter_map(|slot| copy.id(slot)).collect();
     assert_eq!(new_ids.len(), old_ids.len());
     assert!(new_ids.iter().all(|id| !old_ids.contains(id)));
@@ -697,7 +701,7 @@ fn save_writes_only_dirty_shards() -> Outcome {
         saved.written.files.last().map(|file| &file.path),
         Some(&header)
     );
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     // One object changed: its shard alone.
     let last = document
         .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000028")?)
@@ -717,7 +721,7 @@ fn save_writes_only_dirty_shards() -> Outcome {
     let shard_file = shard_path(&header, shard, shards).ok_or("a shard path")?;
     let paths: Vec<&StoragePath> = saved.written.files.iter().map(|file| &file.path).collect();
     assert_eq!(paths, vec![&shard_file]);
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     // The shard holds what the writer gives it for the whole document.
     let mut tree = SourceTree::new();
     DocumentWriter::new().write_tree(&document, &mut tree)?;
@@ -790,7 +794,7 @@ fn reload_to_end(
     {
         Reloaded::Unchanged => Ok(false),
         Reloaded::Read(read) => {
-            read.apply(document, state);
+            read.apply(document, state).map_err(Box::new)?;
             Ok(true)
         }
     }
@@ -867,7 +871,7 @@ fn reload_backup_gives_back_a_kept_copy() -> Outcome {
     document.set_component(first, &types, &changed, &mut Replaced::default())?;
     let saved =
         save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     let after_save = written(&document)?;
     let unknown = reload_all(
         &mut document,
@@ -888,7 +892,7 @@ fn reload_backup_gives_back_a_kept_copy() -> Outcome {
     assert_eq!(bytes_at(&storage, &path)?, after_save.as_bytes());
     let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
         .ok_or("the copy saved")?;
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     assert_eq!(bytes_at(&storage, &path)?, crates(3).as_bytes());
     Ok(())
 }
@@ -921,8 +925,7 @@ fn save_as_switch_follows_in_the_open_document() -> Outcome {
         .slots()
         .find_map(|slot| document.id(slot))
         .ok_or("an id")?;
-    document.take_renewed(renewed);
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     assert_eq!(state.path(), Some(&other));
     assert_eq!(document.key(), Some(key));
     assert_eq!(document.find(old), None);
@@ -949,17 +952,18 @@ fn a_document_in_shards_reads_back() -> Outcome {
     let mut state = SavedState::never_saved(Some(header.clone()));
     let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
         .ok_or("a first save")?;
-    assert!(state.record(&saved, &document));
+    assert!(state.record(&saved, &mut document));
     let header_bytes = bytes_at(&storage, &header)?;
     assert_eq!(shard_count_in(&header_bytes), Some(shards));
-    let mut files = Vec::new();
-    let text = read_in_shards(
+    let (mut parts, mut files) = (Vec::new(), Vec::new());
+    read_shards(
         &mut StorageCalls::immediate(&storage),
         &header,
-        &header_bytes,
         shards,
+        &mut parts,
         &mut files,
     )?;
+    let text = join_shards(&header_bytes, &parts);
     let read = open(core::str::from_utf8(&text)?, &types)?;
     assert_eq!(written(&read)?, written(&document)?);
     assert_eq!(
@@ -1024,9 +1028,13 @@ fn stale_path_hints_refreshed_on_save() -> Outcome {
     };
     while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
     let mut work = run.take_work().ok_or("the work")?;
-    assert_eq!(work.refresh_path_hints(&index)?, 1);
-    let saved = work.run(limits(), &mut InMemory { storage: &storage })?;
-    assert!(state.record(&saved, &document));
+    assert_eq!(work.refresh_path_hints(&index), 1);
+    let saved = work.run(
+        &mut SaveSerializer::new(),
+        limits(),
+        &mut InMemory { storage: &storage },
+    )?;
+    assert!(state.record(&saved, &mut document));
     let on_disk = String::from_utf8(bytes_at(&storage, &path)?)?;
     assert!(
         on_disk.contains("path = \"scenes/moved/b.scene.toml\""),
@@ -1055,12 +1063,16 @@ fn a_file_past_the_warning_size_is_said() -> Outcome {
         return Err("a document never saved is saved".into());
     };
     while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
-    let mut work = run.take_work().ok_or("the work")?;
+    let work = run.take_work().ok_or("the work")?;
     let small = SaveLimits {
         warn_bytes: 64,
         ..limits()
     };
-    let saved = work.run(small, &mut InMemory { storage: &storage })?;
+    let saved = work.run(
+        &mut SaveSerializer::new(),
+        small,
+        &mut InMemory { storage: &storage },
+    )?;
     let size = u64::try_from(bytes_at(&storage, &path)?.len())?;
     assert_eq!(saved.oversized, vec![(path, size)]);
     let quiet = save_all(

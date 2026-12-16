@@ -3,12 +3,15 @@
 //! writes heavy data inline. Off the frame: a job of the background, on the owned snapshot of
 //! the document, never on the document an edit track holds.
 
+use core::any::TypeId;
+
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
-use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc};
+use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueKind, ValueVisitor, VariantDesc};
 
 use crate::document::{Document, DocumentWriter, DocumentWritten};
 use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
+use crate::save::shards::ShardLayout;
 use crate::settings::{SaveMigrate, SceneSaveSettingSets};
 
 /// What a save reads of its settings, once per save.
@@ -34,7 +37,8 @@ impl SaveLimits {
 }
 
 /// The serializer of the saves: the writer of the documents and the text it writes, their
-/// capacity kept from one save to the next.
+/// capacity kept from one save to the next. The host keeps one and gives it to each save job
+/// (`SaveWork::run`).
 #[derive(Default)]
 pub struct SaveSerializer {
     writer: DocumentWriter,
@@ -43,6 +47,8 @@ pub struct SaveSerializer {
     tree: SourceTree,
     trees: TreeWriter,
     shards: Vec<String>,
+    /// The types on the stack of the walk of `may_hold_list`.
+    walked: Vec<TypeId>,
 }
 
 impl SaveSerializer {
@@ -59,61 +65,102 @@ impl SaveSerializer {
         document: &Document,
         limits: SaveLimits,
     ) -> Result<(&str, DocumentWritten), SaveError> {
-        self.refuse_heavy_inline(document, limits)?;
+        self.refuse_heavy_inline(document, limits, None)?;
         self.text.clear();
         self.writer.migrate_all(limits.migrate_all);
         let written = self.writer.write_text(document, &mut self.text)?;
         Ok((&self.text, written))
     }
 
-    /// Writes `document`, laid out in `count` shards, keeping only the objects of the shards
+    /// Writes `document`, laid out in shards by `layout`, only the objects of the shards
     /// `dirty` marks: the header text, then the text of each shard (that of a clean shard
-    /// empty, and not to be written). Refused as `serialize` is.
-    pub fn serialize_shards(
+    /// empty, and not to be written). Refused as `serialize` is, for the objects written.
+    pub(crate) fn serialize_shards(
         &mut self,
-        document: &mut Document,
+        document: &Document,
         limits: SaveLimits,
-        count: u32,
+        layout: &ShardLayout,
         dirty: &[bool],
     ) -> Result<(&str, &[String]), SaveError> {
-        document.keep_only_shards(count, dirty);
-        self.refuse_heavy_inline(document, limits)?;
+        let written: Vec<bool> = layout.written(dirty).collect();
+        self.refuse_heavy_inline(document, limits, Some(&written))?;
         self.writer.migrate_all(limits.migrate_all);
-        self.writer.write_tree(document, &mut self.tree)?;
+        self.writer.only_records(written.into_iter());
+        let tree = self.writer.write_tree(document, &mut self.tree);
+        self.writer.all_records();
+        tree?;
         self.text.clear();
         self.trees.write_head(&self.tree, &mut self.text);
         self.trees.write_end(&self.tree, &mut self.text);
-        self.shards.resize_with(count as usize, String::new);
+        self.shards.resize_with(layout.count as usize, String::new);
         self.shards.iter_mut().for_each(String::clear);
         self.trees.write_shards(&self.tree, &mut self.shards)?;
         Ok((&self.text, &self.shards))
     }
 
-    /// The first list of a component longer than the bound, as a refusal.
+    /// The first list of a component longer than the bound, as a refusal; only the objects of
+    /// the records `only` marks, by their place, when given. A column whose type holds no list
+    /// that can pass the bound is not walked.
     fn refuse_heavy_inline(
         &mut self,
         document: &Document,
         limits: SaveLimits,
+        only: Option<&[bool]>,
     ) -> Result<(), SaveError> {
-        for slot in document.slots() {
-            for key in document.component_keys(slot) {
-                let Some(value) = document.component(slot, key) else {
+        let most = limits.inline_max_values;
+        for column in document.columns.iter().flatten() {
+            let desc = column.values.desc();
+            self.walked.clear();
+            if !may_hold_list(desc, most, &mut self.walked) {
+                continue;
+            }
+            for (row, &owner) in column.owners.iter().enumerate() {
+                let live = document.live_at(owner as usize).is_some()
+                    && only.is_none_or(|only| only.get(owner as usize).copied().unwrap_or(true));
+                let Some(value) = live
+                    .then(|| u32::try_from(row).ok())
+                    .flatten()
+                    .and_then(|row| column.values.row(row))
+                else {
                     continue;
                 };
-                self.lists.start(limits.inline_max_values);
+                self.lists.start(most, desc.stable_name);
                 value.visit(&mut self.lists);
                 if let Some((field, count)) = self.lists.past {
                     return Err(SaveError::HeavyInline {
-                        type_name: value.type_desc().stable_name,
+                        type_name: desc.stable_name,
                         field,
                         count: u64::try_from(count).unwrap_or(u64::MAX),
-                        most: limits.inline_max_values,
+                        most,
                     });
                 }
             }
         }
         Ok(())
     }
+}
+
+/// Whether a value of `desc` can hold a list longer than `most`: a list whose count is not
+/// fixed, or fixed past `most`, in it or in any of its fields or variants. A type met again
+/// while it is walked (a recursive type) can: its values are walked. `walked` holds the types
+/// on the stack.
+fn may_hold_list(desc: &'static TypeDesc, most: u32, walked: &mut Vec<TypeId>) -> bool {
+    if let ValueKind::List { fixed } = desc.value_kind
+        && fixed.is_none_or(|count| count > most)
+    {
+        return true;
+    }
+    if walked.contains(&desc.identity) {
+        return true;
+    }
+    walked.push(desc.identity);
+    let holds = desc
+        .fields
+        .iter()
+        .chain(desc.variants.iter().flat_map(|variant| variant.fields))
+        .any(|field| may_hold_list((field.kind)(), most, walked));
+    walked.pop();
+    holds
 }
 
 /// A walk of a value that finds its first list longer than a bound, and the field at the top of
@@ -123,17 +170,18 @@ struct ListBound {
     most: usize,
     /// The depth of the composites open: the top of the value is at one.
     depth: u32,
-    /// The field at the top of the value being walked.
+    /// The field at the top of the value being walked; the name of its type while none is
+    /// (a value that is itself a list).
     top: &'static str,
     /// The first list past the bound: its top field and its count.
     past: Option<(&'static str, usize)>,
 }
 
 impl ListBound {
-    fn start(&mut self, most: u32) {
+    fn start(&mut self, most: u32, type_name: &'static str) {
         self.most = usize::try_from(most).unwrap_or(usize::MAX);
         self.depth = 0;
-        self.top = "";
+        self.top = type_name;
         self.past = None;
     }
 }

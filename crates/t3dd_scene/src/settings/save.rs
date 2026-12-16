@@ -12,7 +12,7 @@ use t3dd_reflect::Reflect;
 
 use crate::format::syntax::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
 use crate::format::{SceneError, Unwritable};
-use t3dd_settings::{SettingSetDecl, Settings};
+use t3dd_settings::{CombinationError, SettingSetDecl, SettingSetValue, Settings};
 
 /// Which old blocks a save brings to the version of the code (`scene.save.migrate`).
 #[derive(
@@ -78,7 +78,7 @@ pub struct SceneInlineArraySettings {
 /// The settings of the domain `scene.file`: the files of a document.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "scene.file_settings", version = 1, default)]
-#[settings(domain = "scene.file", group = none)]
+#[settings(domain = "scene.file", group = none, check = file_settings_valid)]
 pub struct SceneFileSettings {
     /// The count of shards of a document laid out in shards when none is given: a power of two,
     /// within the bounds of the format.
@@ -95,6 +95,22 @@ pub struct SceneFileSettings {
               origin = "reasoning: past it, a file reads and compares badly in a text editor and in git; a matter of tools, not of machine",
               sources = "project", writer = author)]
     pub shard_warn_bytes: u64,
+}
+
+/// The count of shards given by default is a power of two: a value its range admits but the
+/// format does not (`3`, `100`) is refused when it is set, not at the first save in shards.
+fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match set
+        .read(SceneFileSettings::DEFAULT_SHARD_COUNT.field)
+        .as_unsigned()
+        .map(u32::try_from)
+    {
+        Some(Ok(count)) if is_shard_count(count) => Ok(()),
+        _ => Err(CombinationError {
+            settings: &[SceneFileSettings::DEFAULT_SHARD_COUNT_NAME],
+            reason: "the count of shards of a document is a power of two",
+        }),
+    }
 }
 
 impl SceneFileSettings {
@@ -137,6 +153,21 @@ mod tests {
     use t3dd_settings::{FactSet, SettingValue};
 
     use super::*;
+
+    /// A count of shards by default that is no power of two is refused when it is set, naming
+    /// the setting; a power of two in the range is admitted.
+    #[test]
+    fn the_default_count_of_shards_is_a_power_of_two() {
+        let mut file = SceneFileSettings::default();
+        assert!(file_settings_valid(&file).is_ok());
+        file.default_shard_count = 1_024;
+        assert!(file_settings_valid(&file).is_ok());
+        file.default_shard_count = 100;
+        assert_eq!(
+            file_settings_valid(&file).map_err(|error| error.settings),
+            Err(&[SceneFileSettings::DEFAULT_SHARD_COUNT_NAME][..])
+        );
+    }
 
     /// The sets freeze in a registry, which resolves each setting to its default.
     #[test]

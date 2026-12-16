@@ -53,7 +53,11 @@ pub enum SaveError {
     /// `command.invalid_arguments`: a document that has no file yet and is saved without a
     /// path; `scene.save_as` gives one.
     NoPath,
-    /// `scene.unsaved_changes`: a reload of a document that has unsaved changes.
+    /// `command.invalid_arguments`: the path of the document gives no path for one of its
+    /// files (a shard beside its header): the header named.
+    BadPath(StoragePath),
+    /// `scene.unsaved_changes`: a reload of a document that has unsaved changes, or that
+    /// changed while it was read again.
     UnsavedChanges,
     /// `backup.unknown_copy`: no kept copy of that rank for the file; for a document in shards,
     /// the copies are taken by groups, which the common store of copies does not name yet.
@@ -96,7 +100,7 @@ impl SaveError {
         match self {
             Self::HeavyInline { .. } => codes::HEAVY_INLINE_REFUSED,
             Self::FileChanged(_) => t3dd_command::codes::CONFLICT,
-            Self::NoPath => t3dd_command::codes::INVALID_ARGUMENTS,
+            Self::NoPath | Self::BadPath(_) => t3dd_command::codes::INVALID_ARGUMENTS,
             Self::UnsavedChanges => codes::UNSAVED_CHANGES,
             Self::UnknownCopy { .. } => t3dd_command::codes::UNKNOWN_COPY,
             Self::Write(error) => error.code(),
@@ -127,8 +131,18 @@ impl fmt::Display for SaveError {
                 t3dd_base::write_code_head(f, self.code())?;
                 write!(
                     f,
-                    "the file {} changed since it was opened; reload it (scene.reload), or save \
-                     with overwrite",
+                    "the file {} changed since it was opened: save with overwrite (the other \
+                     version kept), save under another path (scene.save_as), or drop the changes \
+                     (scene.changes.clear) and read it again (scene.reload)",
+                    path.to_text()
+                )
+            }
+            Self::BadPath(path) => {
+                t3dd_base::write_code_head(f, self.code())?;
+                write!(
+                    f,
+                    "the header {} gives no path for the files of its shards (objects/ beside \
+                     it): save the document under another path (scene.save_as)",
                     path.to_text()
                 )
             }
