@@ -19,6 +19,9 @@ pub mod settings;
 pub mod system;
 pub mod variants;
 
+#[cfg(test)]
+mod sealed_tests;
+
 pub use error::{ShaderError, codes};
 pub use gate::LoadGate;
 pub use known::{Drained, KnownCases};

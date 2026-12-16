@@ -68,6 +68,14 @@ t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 # The packages the tests read, written by the one writer of the format.
 t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"] }
+# The host of the sealed tests: the module `gpu` on the reference backend, its world, its scheduler
+# on a machine given rather than read.
+t3dd_gpu_module = { path = "../t3dd_gpu_module", features = ["reference-backend"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The context of a service of the main track without a board of the outputs.
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 [lints]
 workspace = true
