@@ -18,11 +18,17 @@ design = "docs/design/shaders-et-pipelines.md"
 public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_shader_package"]
 
 [dependencies]
+# The account the memory of the pipelines counts against.
+t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 # The bounded queue the table of the variants deposits its unforeseen cases in.
 t3dd_collections = { path = "../t3dd_collections" }
-# The identifiers of the pipelines it resolves.
+# The layer it fills the description of a pipeline for, and creates through.
 t3dd_gpu = { path = "../t3dd_gpu" }
+# The words of the fixed state the description names (blending, primitives).
+t3dd_gpu_words = { path = "../t3dd_gpu_words" }
+# The zones of its point of service.
+t3dd_profiling = { path = "../t3dd_profiling" }
 # The one format of a package, read without its writer.
 t3dd_shader_package = { path = "../t3dd_shader_package" }
 
@@ -31,6 +37,8 @@ t3dd_shader_package = { path = "../t3dd_shader_package" }
 # the variants allocates nothing (`t3dd_base::test_support::allocations_of!`).
 allocation-counter = { workspace = true }
 t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The reference device the tests create on.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
 # The packages the tests read, written by the one writer of the format.
 t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"] }
 

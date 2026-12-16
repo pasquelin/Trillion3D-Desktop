@@ -83,7 +83,7 @@ impl UnforeseenQueue {
     }
 
     /// Deposits a case; full, the deposit is lost and counted. Never waits, never allocates.
-    fn deposit(&self, case: Unforeseen) {
+    pub(crate) fn deposit(&self, case: Unforeseen) {
         if self.queue.push(case).is_err() {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }

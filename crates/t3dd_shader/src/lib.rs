@@ -3,17 +3,25 @@
 //! of the variants. A pipeline is prepared at the loading and never waited for; this crate compiles
 //! nothing and signs nothing.
 
+pub mod error;
+pub mod fill;
 pub mod gate;
 pub mod known;
 pub mod order;
 pub mod recipe;
+pub mod system;
 pub mod variants;
 
+pub use error::{ShaderError, codes};
 pub use gate::LoadGate;
 pub use known::{Drained, KnownCases};
 pub use order::{PrepareItem, PrepareOrder, PrepareQueue};
 pub use recipe::{
     AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
+};
+pub use system::{
+    AfterLoadPolicy, AxisDecl, MadeState, PackageLine, PipelineLine, RecipeLine, ShaderConfig,
+    ShaderCounts, ShaderSystem,
 };
 pub use variants::{
     Candidate, ListFill, Unforeseen, UnforeseenFallback, UnforeseenQueue, VariantTable,

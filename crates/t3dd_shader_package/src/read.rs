@@ -227,12 +227,12 @@ fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
             return Err(malformed("recipe branching variant", rank));
         }
         for variant in recipe.variants.iter() {
-            let stages_fit = !variant.artifacts.is_empty()
-                && variant.artifacts.len() <= STAGES_PER_PIPELINE
+            let stages_fit = !variant.stages.is_empty()
+                && variant.stages.len() <= STAGES_PER_PIPELINE
                 && variant
-                    .artifacts
+                    .stages
                     .iter()
-                    .all(|artifact| inside(artifact.to_native(), artifacts));
+                    .all(|stage| inside(stage.artifact.to_native(), artifacts));
             if !stages_fit || variant.values.to_native() & !taken != 0 {
                 return Err(malformed("recipe variant", rank));
             }

@@ -116,13 +116,10 @@ pub enum Stage {
     Tile,
 }
 
-/// The bytes of one entry point for the API of its package.
+/// The bytes of one artifact for the API of its package: one or several entry points (a library
+/// of Metal holds several).
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
 pub struct Artifact {
-    /// Its stage.
-    pub stage: Stage,
-    /// The name of its entry point.
-    pub entry: String,
     /// Its bytes, in the form of the API.
     pub bytes: Vec<u8>,
     /// The rank of its interface in `Package::interfaces`.
@@ -156,7 +153,8 @@ pub struct IndexField {
     pub field: u16,
     /// Whether the shader reads it.
     pub read: bool,
-    /// The stages that read it, one bit per `Stage` in the order of its variants.
+    /// The stages that read it, one bit each from the lowest: vertex, fragment, task, mesh,
+    /// compute, tile.
     pub stages: u8,
 }
 
@@ -435,13 +433,24 @@ pub struct ConstantRecord {
     pub value: u32,
 }
 
-/// One variant of a recipe: its values and its artifacts.
+/// One stage of a variant: the artifact, the stage and the name of the entry point.
+#[derive(Archive, Serialize, Debug, Clone, PartialEq)]
+pub struct StageRecord {
+    /// The rank of the artifact in `Package::artifacts`.
+    pub artifact: u32,
+    /// Its stage.
+    pub stage: Stage,
+    /// The name of its entry point.
+    pub entry: String,
+}
+
+/// One variant of a recipe: its values and its stages.
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
 pub struct Variant {
     /// The values of its axes, packed by their bit ranges.
     pub values: u64,
-    /// The rank in `Package::artifacts` of each stage, in the order of the sort.
-    pub artifacts: Vec<u32>,
+    /// Its stages: each an entry point of an artifact.
+    pub stages: Vec<StageRecord>,
     /// The constants it is specialized with.
     pub constants: Vec<ConstantRecord>,
 }

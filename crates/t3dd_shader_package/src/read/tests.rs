@@ -41,6 +41,22 @@ fn fixed_state() -> FixedStateRecord {
     }
 }
 
+/// A vertex stage in the first artifact, a fragment stage in the second.
+fn two_stages() -> Vec<StageRecord> {
+    vec![
+        StageRecord {
+            artifact: 0,
+            stage: Stage::Vertex,
+            entry: "vertex_main".to_owned(),
+        },
+        StageRecord {
+            artifact: 1,
+            stage: Stage::Fragment,
+            entry: "fragment_main".to_owned(),
+        },
+    ]
+}
+
 /// A package of two artifacts and one recipe of one axis of two values.
 pub(crate) fn sample() -> Package {
     Package {
@@ -55,14 +71,10 @@ pub(crate) fn sample() -> Package {
         },
         artifacts: vec![
             Artifact {
-                stage: Stage::Vertex,
-                entry: "vertex_main".to_owned(),
                 bytes: vec![0xAB; 96],
                 interface: 0,
             },
             Artifact {
-                stage: Stage::Fragment,
-                entry: "fragment_main".to_owned(),
                 bytes: vec![0xCD; 64],
                 interface: 0,
             },
@@ -96,12 +108,12 @@ pub(crate) fn sample() -> Package {
             variants: vec![
                 Variant {
                     values: 0,
-                    artifacts: vec![0, 1],
+                    stages: two_stages(),
                     constants: Vec::new(),
                 },
                 Variant {
                     values: 1,
-                    artifacts: vec![0, 1],
+                    stages: two_stages(),
                     constants: Vec::new(),
                 },
             ],
@@ -141,7 +153,6 @@ fn package_read_is_one_pass() {
     for artifact in view.artifacts() {
         // Read in place: the bytes of an artifact lie inside the buffer read from the file.
         assert!(held.contains(&artifact.bytes.as_slice().as_ptr()));
-        assert!(!artifact.entry.is_empty());
     }
     assert_eq!(view.recipes()[0].name.as_str(), "triangle");
     assert_eq!(view.archived().inventory.entries.len(), 1);
@@ -186,7 +197,7 @@ fn another_version_is_refused() {
 #[test]
 fn rank_past_its_list_is_refused() {
     let mut package = sample();
-    package.recipes[0].variants[0].artifacts[1] = 2;
+    package.recipes[0].variants[0].stages[1].artifact = 2;
     let Err(refused) = read_package(&written(&package)) else {
         panic!("an artifact past the list");
     };
