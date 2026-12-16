@@ -31,8 +31,8 @@ use std::time::Duration;
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Envelope, EventsRead, Grants,
-    LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, SubscriptionId, TopicId,
-    WorldAccess, WorldRead,
+    InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, SubscriptionId,
+    TopicId, WorldAccess, WorldRead,
 };
 use t3dd_engine::{
     HostLaunch, MainTrackHolder, ProgramCommands, ProgramStep, ProgramTrack, ProgramTrackOpener,
@@ -742,8 +742,9 @@ pub(crate) type HeldAnswers = Vec<Box<Envelope>>;
 pub(crate) struct EngineHostLink {
     commands: Arc<Registry>,
     /// A local source: its answers come to it apart, never through the outbound queue the entry
-    /// point of the host reads.
-    source: LocalSource,
+    /// point of the host reads. Taken and closed when the link goes, before its host stops;
+    /// always there until then.
+    source: Option<LocalSource>,
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
@@ -776,7 +777,7 @@ pub(crate) struct EngineHostLink {
 impl std::fmt::Debug for EngineHostLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EngineHostLink")
-            .field("source", &self.source.id())
+            .field("source", &self.source.as_ref().map(LocalSource::id))
             .finish_non_exhaustive()
     }
 }
@@ -805,7 +806,7 @@ impl EngineHostLink {
         let modules = MODULE_TOPICS.map(|name| commands.topic(name));
         Ok(Self {
             commands,
-            source,
+            source: Some(source),
             subscription,
             changed,
             pending,
@@ -837,8 +838,10 @@ impl EngineHostLink {
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
         self.note_call(name, args);
-        self.source
-            .call(&self.commands, CallRequest::json(name, args))
+        match self.source.as_mut() {
+            Some(source) => source.call(&self.commands, CallRequest::json(name, args)),
+            None => link_gone(),
+        }
     }
 
     /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
@@ -853,14 +856,18 @@ impl EngineHostLink {
                 Err(error) => panic!("the arguments of {name} in JSON: {error}"),
             }
         }
-        self.source
-            .call(&self.commands, CallRequest::lent(name, args))
+        match self.source.as_mut() {
+            Some(source) => source.call(&self.commands, CallRequest::lent(name, args)),
+            None => link_gone(),
+        }
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
     /// boxes, for the next call of its command (docs/design/commandes.md, amendment 82 point 4).
     pub(crate) fn give_back(&mut self, envelope: Box<Envelope>) {
-        self.source.give_back(envelope);
+        if let Some(source) = self.source.as_mut() {
+            source.give_back(envelope);
+        }
     }
 
     /// Holds `envelope`, an answer the window reads later in the same look ([`Self::take_held`]).
@@ -913,15 +920,20 @@ impl EngineHostLink {
     /// What the reserve of the envelopes of the window counted.
     #[cfg(test)]
     pub(crate) fn reserve_counts(&self) -> t3dd_command::ReserveCounts {
-        self.source.reserve_counts()
+        self.source
+            .as_ref()
+            .map(LocalSource::reserve_counts)
+            .unwrap_or_default()
     }
 
     /// Calls `name` with the JSON `args` as a dry run, never waiting: nothing is written, the
     /// answer says what the call would do (the warning that a stronger level masks the value,
     /// `docs/design/editeur-reglages.md` §3.4).
     pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
-        self.source
-            .call(&self.commands, CallRequest::json(name, args).dry_run())
+        match self.source.as_mut() {
+            Some(source) => source.call(&self.commands, CallRequest::json(name, args).dry_run()),
+            None => link_gone(),
+        }
     }
 
     /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
@@ -950,7 +962,7 @@ impl EngineHostLink {
 
     /// The next answer of a call of the window, in the queue of its source.
     pub(crate) fn next_answer(&mut self) -> Option<Box<Envelope>> {
-        self.source.next_answer(&self.commands)
+        self.source.as_mut()?.next_answer(&self.commands)
     }
 
     /// What wakes the loop of the window when the host answers or calls come to its track.
@@ -981,7 +993,8 @@ impl EngineHostLink {
     /// a test does, on the host of its program.
     #[cfg(test)]
     pub(crate) fn read_schema_now(&mut self) -> Result<crate::engine_settings::Schema, String> {
-        crate::engine_settings::read_schema(&self.commands, &mut self.source)
+        let source = self.source.as_mut().ok_or("the link is closed")?;
+        crate::engine_settings::read_schema(&self.commands, source)
     }
 
     /// The topic `setting.changed`, by its number: an event of another topic carries no value.
@@ -998,10 +1011,12 @@ impl EngineHostLink {
     /// is one of the window's own: its source is the window's, whatever its rank.
     pub(crate) fn is_own_call(&self, invocation: u64) -> bool {
         // The word carries no run: the number of the source tells it.
-        t3dd_settings::commands::invocation_of(invocation)
-            .source
-            .number
-            == self.source.id().number
+        self.source.as_ref().is_some_and(|source| {
+            t3dd_settings::commands::invocation_of(invocation)
+                .source
+                .number
+                == source.id().number
+        })
     }
 
     /// Whether `topic` says a module was turned on or off.
@@ -1015,7 +1030,7 @@ impl EngineHostLink {
     pub(crate) fn read_events(&self, limit: usize) -> Option<EventsRead> {
         let subscription = self.subscription?;
         self.commands
-            .read_subscription(self.source.id(), subscription, limit)
+            .read_subscription(self.source.as_ref()?.id(), subscription, limit)
             .ok()
     }
 
@@ -1106,15 +1121,27 @@ impl EngineHostLink {
 }
 
 impl Drop for EngineHostLink {
-    /// The source ends with the link (its place given back as it drops); and the host when the
-    /// link owns it, in its order: a link dropped without its stop (a failure, a test that panics)
-    /// stops its host all the same, the end of the channel releasing the bridge.
+    /// The source ends with the link, closed while its host still serves: its subscriptions and
+    /// its waits ended now, the answers it never read counted, its place given back; then the host
+    /// when the link owns it, in its order: a link dropped without its stop (a failure, a test that
+    /// panics) stops its host all the same.
     fn drop(&mut self) {
         #[cfg(test)]
         self.clear_what_a_test_wrote();
+        if let Some(source) = self.source.take() {
+            // A registry that is not the one it opened in cannot be: its place goes back all the
+            // same.
+            let _closed = source.close(&self.commands);
+        }
         // The host this link owns stops and its thread is joined ([`HostEnd`]).
         self.ending = None;
     }
+}
+
+/// What a call of a link whose source is closed answers: the link to the host gone. Never once the
+/// link is in use: its source is closed only as it goes.
+fn link_gone() -> CallTicket {
+    CallTicket::Ready(Box::new(Envelope::link_interrupted(InvocationId::NONE)))
 }
 
 #[cfg(test)]
@@ -1181,6 +1208,35 @@ mod tests {
             link.stop_within(TEST_WAIT_LIMIT),
             "the host ended within its bound"
         );
+    }
+
+    /// A link that goes closes its source while its host serves: its subscription to the topics
+    /// the window follows ends at once, not at the next sorting of the events. Fault caught: the
+    /// source let go without its close, its subscription still counted after the link went.
+    #[test]
+    fn a_link_that_goes_ends_its_subscriptions_at_once() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let (link, served) = match folder.start(&[]) {
+            Ok(joined) => joined,
+            Err(why) => panic!("the host starts: {why}"),
+        };
+        let Some(topic) = served.commands.topic(SETTING_CHANGED_TOPIC) else {
+            panic!("the host knows setting.changed");
+        };
+        let before = served.commands.subscribers(topic);
+        let beside = match link.beside() {
+            Ok(beside) => beside,
+            Err(why) => panic!("a second link: {why}"),
+        };
+        assert_eq!(served.commands.subscribers(topic), before + 1);
+        drop(beside);
+        assert_eq!(
+            served.commands.subscribers(topic),
+            before,
+            "its subscription ended as it went"
+        );
+        link.stop();
     }
 
     /// What the person writes in the file of the player of this project waits for its delay
