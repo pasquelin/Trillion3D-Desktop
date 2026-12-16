@@ -1380,15 +1380,15 @@ mod tests {
         versions.register(&without)?;
         versions.set_time(test_time(1));
         let before = cell.load();
-        with.planned_with_deadline(PLANNED, before);
+        with.planned_with_deadline(PLANNED, before, false);
         without.note_planned(PLANNED);
-        cell.store(DeadlineWords::NONE);
+        cell.clear();
         versions.rewind_in(one_version(PLANNED), &events);
         assert_eq!(with.last_planned(), Some(PLANNED));
         assert_eq!(without.last_planned(), Some(PLANNED));
         assert_eq!(cell.load(), before, "the deadline given back");
         // Given back once: a deadline asked since stays.
-        cell.store(DeadlineWords::NONE);
+        cell.clear();
         versions.rewind_in(one_version(PLANNED), &events);
         assert_eq!(cell.load(), DeadlineWords::NONE);
         Ok(())
