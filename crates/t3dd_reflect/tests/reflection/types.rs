@@ -1,8 +1,6 @@
 //! Types reflected by hand: their descriptors and their `Reflect` written as any crate may
 //! write them, without the derivation. They cover every shape and every kind.
 
-use core::num::NonZeroU32;
-
 use t3dd_base::{
     AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
     TickIndex, Timecode, TimecodeFormat,
@@ -14,6 +12,16 @@ use t3dd_reflect::{
     ReflectError, Reflected, TimecodeFormatSource, TypeDesc, TypeTexts, Unit, ValueKind,
     ValueVisitor, VariantDesc, boxed_default, copy_value, text_pattern, value_as, visit_composite,
 };
+
+/// The `set_from` of a type of the tests written by hand that is `Clone`: `other`, of the same
+/// type, cloned into `target`; a refusal otherwise.
+pub fn set_by_clone<T: Reflect + Clone>(
+    target: &mut T,
+    other: &dyn Reflect,
+) -> Result<(), ReflectError> {
+    target.clone_from(value_as::<T>(other).ok_or(ReflectError::TypeMismatch)?);
+    Ok(())
+}
 
 /// Implements `Reflected` and `Reflect` for a structure or a tuple: each rank reaches its
 /// field by a `match`, as the derivation would write it.
@@ -185,9 +193,7 @@ impl Reflect for Shape {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -344,7 +350,7 @@ pub const MIDNIGHT: Timecode = Timecode {
 impl Default for Kinds {
     fn default() -> Self {
         Self {
-            target: RawHandle::new(0, NonZeroU32::MIN),
+            target: t3dd_base::test_support::handle_at(0),
             mesh: AssetId::from_bits(0),
             rate: Rate::whole(1),
             at: MIDNIGHT,
@@ -574,9 +580,7 @@ impl Reflect for Aim {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
@@ -794,17 +798,11 @@ impl Reflect for WalkedList {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visitor.begin_list(self.0.len());
-        for item in &self.0 {
-            item.visit(visitor);
-        }
-        visitor.end_list();
+        self.0.visit(visitor);
     }
 
     fn item_count(&self) -> usize {

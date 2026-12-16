@@ -1616,7 +1616,19 @@ impl Registry {
     /// handler reached files on a thread of a frame). Without a place, its end comes to the
     /// overflow of the place.
     pub(crate) fn promise_one_more(&self, envelope: &mut Envelope, decl: &'static CommandDecl) {
-        if envelope.local_promised == 0 || may_start_a_job(decl, envelope.dry_run) {
+        if may_start_a_job(decl, envelope.dry_run) {
+            return;
+        }
+        self.one_more_answer_place(envelope);
+    }
+
+    /// One more place of answer for `envelope` of a local source, when its place holds it in the
+    /// generation of the call: a call whose end comes after a `pending` its declaration did not
+    /// announce (a job its handler started, a call held by the boundary for its change of
+    /// players dated for a group). Nothing for a call of another source. Without a place, its
+    /// end comes to the overflow of the place.
+    pub(crate) fn one_more_answer_place(&self, envelope: &mut Envelope) {
+        if envelope.local_promised == 0 {
             return;
         }
         if let Some(slot) = self.local_place_of(envelope.invocation.source)

@@ -138,7 +138,7 @@ mod tests {
             ..word
         };
         assert_eq!(table.resolve(texture), Resolved::Stale);
-        let unknown = BufferId::from_raw(RawHandle::new(word.index, NonZeroU32::MIN));
+        let unknown = BufferId::from_raw(t3dd_base::test_support::handle_at(word.index));
         let pipeline = HandleWord {
             kind: HandleKind::Pipeline,
             ..HandleWord::of(HandleKind::Buffer, unknown.raw())

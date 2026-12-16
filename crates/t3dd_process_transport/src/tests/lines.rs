@@ -166,7 +166,7 @@ fn a_stream_held_by_a_program_outside_the_tree_does_not_hold_the_end_of_a_call()
     let done = trial.answer(&pending);
     // The holder outside the tree, alive, stopped by its number whatever the answer.
     let escaped = trial.number("escaped");
-    assert!(trial.lives("escaped"));
+    assert!(trial.dir.lives("escaped"));
     rustix::process::kill_process(
         rustix::process::Pid::from_raw(escaped?).ok_or("no number")?,
         rustix::process::Signal::KILL,
@@ -175,7 +175,7 @@ fn a_stream_held_by_a_program_outside_the_tree_does_not_hold_the_end_of_a_call()
     assert_eq!(done.status, Status::Done, "{done:?}");
     // Its line was read.
     assert!(Probe::count(&trial.probe.lines) >= 1);
-    trial.ended("escaped")?;
+    trial.dir.ended("escaped")?;
     Ok(())
 }
 
@@ -194,7 +194,7 @@ fn the_drain_reads_what_the_pipe_held_at_the_word_and_no_more() -> Outcome {
     }
     let done = done?;
     assert_eq!(done.status, Status::Done, "{done:?}");
-    trial.ended("escaped")?;
+    trial.dir.ended("escaped")?;
     Ok(())
 }
 

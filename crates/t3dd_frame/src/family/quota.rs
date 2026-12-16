@@ -11,7 +11,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, TickIndex};
+use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, SimInstant, TickIndex};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::AccessMode;
 use t3dd_ecs::{
@@ -682,6 +682,44 @@ pub struct QuotaNeed {
     key: ResourceKey,
 }
 
+impl QuotaNeed {
+    /// What `read` answers of the step of its family at `plan`, given whether the family is on
+    /// its cadence and its next opening, when its node plays this step: within the passes of
+    /// the step, with a share of the quota. `None` past them, or without the state of its
+    /// family. A few reads, no allocation.
+    fn playing<R>(
+        &self,
+        plan: &NeedPlan<'_>,
+        read: impl FnOnce(bool, Option<RateOpening>) -> R,
+    ) -> Option<R> {
+        let steps = plan
+            .share()
+            .resource_read_at::<FamilySteps>(self.key)
+            .ok()?;
+        let place = steps.place(self.rank)?;
+        let step = steps.families.get(place.family)?;
+        (self.pass < step.passes.get() && step.share_of(place.slot) > 0)
+            .then(|| read(step.open, step.rate))
+    }
+
+    /// Whether its node may run at `plan`: on the cadence of its family, within the passes of
+    /// the step, with a share of the quota. Shut without the state of its family.
+    fn gate(&self, plan: &NeedPlan<'_>) -> bool {
+        self.playing(plan, |open, _| open).unwrap_or(false)
+    }
+
+    /// When its node, shut off the cadence of its family alone, reopens: the next instant of
+    /// the rate of the family, which the step that ends at or after it opens (`RateOpening`),
+    /// read as it is. `None` open, past the passes of the step, without a share of the quota,
+    /// or for a family without a rate of its own.
+    fn reopens_at(&self, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        self.playing(plan, |open, rate| {
+            rate.filter(|_| !open).map(|rate| SimInstant(rate.at_ns))
+        })
+        .flatten()
+    }
+}
+
 /// The parameter of a system of a family: the units its node may serve at this step, the
 /// entities due, the passes and the duration of a sub-step, and where it reports what it
 /// served. Its gate shuts the node off the rate of the family, past the passes of the step,
@@ -787,15 +825,11 @@ impl<'w> SystemNeed for StepQuota<'w> {
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        let Ok(steps) = plan.share().resource_read_at::<FamilySteps>(state.key) else {
-            return false;
-        };
-        let Some(place) = steps.place(state.rank) else {
-            return false;
-        };
-        steps.families.get(place.family).is_some_and(|step| {
-            step.open && state.pass < step.passes.get() && step.share_of(place.slot) > 0
-        })
+        state.gate(plan)
+    }
+
+    fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        state.reopens_at(plan)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(

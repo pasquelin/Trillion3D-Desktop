@@ -233,10 +233,11 @@ fn reading_cost(items: &[&str], index: &DeclIndex) -> (ParsedSettingsFile, i128)
 #[cfg(feature = "author-files")]
 fn read_counted(text: &str, index: &DeclIndex) -> (ParsedSettingsFile, u64) {
     let mut parsed = None;
-    let counted =
-        allocation_counter::measure(|| parsed = Some(crate::common::project(text, index)));
+    let counted = t3dd_base::test_support::allocations_of!(
+        || parsed = Some(crate::common::project(text, index))
+    );
     match parsed {
-        Some(parsed) => (parsed, counted.count_total),
+        Some(parsed) => (parsed, counted),
         None => panic!("the file is read"),
     }
 }

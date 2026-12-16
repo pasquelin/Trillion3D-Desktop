@@ -15,6 +15,7 @@ mod l2_common;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use t3dd_base::test_support::TEST_MODULE;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
@@ -468,8 +469,8 @@ fn a_trim_allocates_nothing_on_the_conductor() {
         let free = free_slots(&rig, track);
         // A first trim, off the count: what a first lot of service makes once.
         trim_once(&mut rig, track, start);
-        let counted = allocation_counter::measure(|| trim_once(&mut rig, track, start));
-        assert_eq!(counted.count_total, 0, "the conductor allocated");
+        let counted = allocations_of!(|| trim_once(&mut rig, track, start));
+        assert_eq!(counted, 0, "the conductor allocated");
         assert_eq!(
             *seen.lent.locked(),
             [free, free],

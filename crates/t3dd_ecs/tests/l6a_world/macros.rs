@@ -5,7 +5,7 @@
 //! fields and on a type with parameters.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{AssetId, RawHandle, StableId};
+use t3dd_base::{AssetId, StableId};
 use t3dd_ecs::{
     AssetHandle, AssetRef, CellKey64, CellKey128, Component, ComponentSet, DeferredWriter,
     EcsError, EventOutbox, MachineId, ObjectLink, Query, ReflectedValues, SameBits, SystemNeeds,
@@ -152,7 +152,7 @@ fn socle_types_compare_by_bits() -> Result<(), EcsError> {
         },
         owner: MachineId(1),
         asset: AssetRef(AssetId::from_bits(3)),
-        handle: AssetHandle::from_raw(RawHandle::new(4, core::num::NonZeroU32::MIN)),
+        handle: AssetHandle::from_raw(t3dd_base::test_support::handle_at(4)),
         near,
         far: near.widen(),
     };
@@ -175,7 +175,7 @@ fn socle_types_compare_by_bits() -> Result<(), EcsError> {
             ..door
         },
         Door {
-            handle: AssetHandle::from_raw(RawHandle::new(9, core::num::NonZeroU32::MIN)),
+            handle: AssetHandle::from_raw(t3dd_base::test_support::handle_at(9)),
             ..door
         },
         Door {

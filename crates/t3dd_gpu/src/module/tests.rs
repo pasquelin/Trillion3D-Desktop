@@ -9,13 +9,13 @@ use std::time::Instant;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of};
 use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, NO_MODULES, TickIndex};
 use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::test_support::{CommandGate, Heard};
 use t3dd_command::{CallRequest, Capabilities, Envelope, HostFacts, Plan, Registry, Status};
-use t3dd_ecs::test_support::test_world;
-use t3dd_ecs::{TypeRegistry, World};
+use t3dd_ecs::World;
+use t3dd_ecs::test_support::{empty_world, test_world};
 use t3dd_module::test_support::{
     self, PrepareGiven, TEST_DEDICATED_THREADS, host_values, types_of,
 };
@@ -241,6 +241,14 @@ fn prepare(
         clock,
     };
     test_support::prepare(host, scheduler, commands, &given, &|_| start.on)
+}
+
+/// The device of the module, as the state in `world` reaches it.
+pub(crate) fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
+    Ok(world
+        .resource::<GpuState>()?
+        .device()
+        .map_err(|_| "the state reaches the device of the module")?)
 }
 
 /// A service point of the tests, as the facade makes it once the graphs of steps of the
@@ -879,7 +887,7 @@ fn a_world_that_does_not_declare_the_state_refuses_the_module() -> Outcome {
     // by a facade that did not pass the declared resources, refuses the installation: the
     // module stays off and places nothing.
     let mut host = host_of(&P_OPENS, &Start::on(Vec::new()), &scheduler, &commands)?;
-    let mut world = test_world(TypeRegistry::new())?;
+    let mut world = empty_world()?;
     let before = t3dd_journal::newest_sequence();
     let installation = installed(&mut host, &mut world);
     assert!(installation.is_err());
@@ -1107,7 +1115,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             serve_point(&mut host, &mut ctx);
         }
@@ -1115,7 +1123,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     // Chosen and off: no allocation at its service points, no backend made (a thread of the
     // layer is opened by a backend or its device, so none either), no thread asked of the
     // scheduler, no state in the world, no capability, no fact.
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert_eq!(
         host.board().state_of(crate::MODULE_NAME.0),
         Some(ModuleState::Off)
@@ -2491,7 +2499,7 @@ mod objects_served {
             let buffer = device.create_buffer(&buffer_desc(256), None)?;
             let view = view_of(&device, ViewResource::Buffer(buffer));
             let mut refused = 0;
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 for object in [DeviceObject::Buffer(buffer), DeviceObject::View(view)] {
                     refused += usize::from(device.destroy(object).is_err());
                 }
@@ -2504,7 +2512,7 @@ mod objects_served {
             assert_eq!(refused, 0);
             assert!(running.asked());
             running.lot();
-            Ok((buffer, counted.count_total))
+            Ok((buffer, counted))
         };
         // Warm, then once more: the destructions and the service points they ask allocate
         // nothing on their thread.
@@ -2943,14 +2951,6 @@ mod objects_served {
         drop(device);
         running.stop();
         Ok(())
-    }
-
-    /// The device of the module, as the state in `world` reaches it.
-    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
-        Ok(world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?)
     }
 
     /// What asks the service of the module, as the state in `world` holds it.

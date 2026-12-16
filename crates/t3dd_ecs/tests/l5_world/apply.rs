@@ -3,14 +3,13 @@
 //! lanes a step abandoned; and the application that allocates nothing once warm.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
 use t3dd_tasks::NodeRank;
 
 use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
-use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Position, Velocity, layout, reflected, type_key, world,
-};
+use crate::support::{Aims, Bundle, CHUNK_SIZES, Position, Velocity, reflected, type_key, world};
 
 /// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,
 /// the lanes the blocks go to, and whether the odd blocks are written backwards.
@@ -192,7 +191,11 @@ fn deferred_application_matches_the_naive_model() -> Outcome {
                 write_step(&mut deferred, &keys, &writers, step, shape, &known)?;
                 deferred.write_queued_now()?;
                 naive_step(&mut naive, &keys, 2, step, shape, &known)?;
-                assert_eq!(layout(&deferred)?, layout(&naive)?, "step {step}");
+                assert_eq!(
+                    deferred.fingerprint(FingerprintForm::Layout)?,
+                    naive.fingerprint(FingerprintForm::Layout)?,
+                    "step {step}"
+                );
                 assert_eq!(
                     deferred.fingerprint(FingerprintForm::Content)?,
                     naive.fingerprint(FingerprintForm::Content)?,
@@ -538,10 +541,9 @@ pub fn warm_application(
     }
     let mut outcome = Ok(Default::default());
     cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = world.write_queued_now();
-    })
-    .count_total;
+    });
     Ok((allocations, outcome?))
 }
 
@@ -584,7 +586,7 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
         cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
     }
     let mut applied = Ok(Default::default());
-    let full = allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    let full = allocations_of!(|| applied = world.write_queued_now());
     let applied = applied?;
     assert!(applied.created > 0 && applied.destroyed > 0 && applied.row_moves > 0);
     // A point of two writers written and one whose round is left open: the round closes.
@@ -593,15 +595,14 @@ fn points_of_many_writers_allocate_nothing() -> Outcome {
     }
     rounds_left_empty(&mut world, left_open)?;
     let mut mixed_applied = Ok(Default::default());
-    let mixed =
-        allocation_counter::measure(|| mixed_applied = world.write_queued_now()).count_total;
+    let mixed = allocations_of!(|| mixed_applied = world.write_queued_now());
     assert!(mixed_applied?.created > 0);
     rounds_left_empty(&mut world, &writers)?;
     let mut closed = Ok(Default::default());
-    let left_empty = allocation_counter::measure(|| closed = world.write_queued_now()).count_total;
+    let left_empty = allocations_of!(|| closed = world.write_queued_now());
     assert_eq!(closed?, Default::default());
     let mut bare = Ok(Default::default());
-    let quiet = allocation_counter::measure(|| bare = world.write_queued_now()).count_total;
+    let quiet = allocations_of!(|| bare = world.write_queued_now());
     assert_eq!(bare?, Default::default());
     assert_eq!((full, mixed, left_empty, quiet), (0, 0, 0, 0));
     Ok(())
@@ -676,7 +677,7 @@ fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
     })?;
     world.begin_writes(writer, 1)?;
     let mut written = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         written = world.write_deferred(writer, 0, 0, &mut |deferred| {
             deferred.insert(entity, Velocity { x: 2.0 });
             deferred.insert(entity, crate::support::Health(2));
@@ -691,8 +692,7 @@ fn writes_of_a_system_allocate_nothing_once_its_queues_are_made() -> Outcome {
             deferred.emit(Whistle(2));
             deferred.create(&mut Bundle::at(2.0));
         });
-    })
-    .count_total;
+    });
     written?;
     assert_eq!(allocations, 0);
     let report = world.write_queued_now()?;

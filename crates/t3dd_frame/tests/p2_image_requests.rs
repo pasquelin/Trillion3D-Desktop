@@ -20,6 +20,7 @@ mod rest;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -507,16 +508,13 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         let mut now = start.0 + 2 * STEP_120;
         // Cycles at the stage's cadence, nobody asking: the summary read alone, nothing served,
         // nothing drawn, nothing allocated.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..1_000 {
                 now += STEP_120;
                 rig.cycle(Nanos(now));
             }
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "a cycle without request allocated"
-        );
+        assert_eq!(allocations, 0, "a cycle without request allocated");
         assert_eq!(
             served(&rig),
             served_before,
@@ -525,11 +523,11 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         assert_eq!(calls.load(Ordering::Acquire), calls_before);
         assert_eq!((shown.count(), ticking.count()), images_before);
         // A request, and the cycles that serve it and take its image back: nothing allocated.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             requests.request(window);
             rig.settle(Nanos(now));
         });
-        assert_eq!(allocations.count_total, 0, "a request allocated");
+        assert_eq!(allocations, 0, "a request allocated");
         assert_eq!(served(&rig), served_before + 1);
         assert_eq!(shown.count(), images_before.0 + 1);
     });

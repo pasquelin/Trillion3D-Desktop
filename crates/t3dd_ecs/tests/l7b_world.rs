@@ -23,6 +23,7 @@ mod track;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::change::WorldVersion;
@@ -1022,7 +1023,7 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     let live = world.status()?.entities;
     let before = moves.load(Ordering::Relaxed);
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| outcome = cycle(&mut world, 3)).count_total;
+    let allocations = allocations_of!(|| outcome = cycle(&mut world, 3));
     outcome?;
     assert_eq!(allocations, 0);
     // The cycle measured did move rows, and gave them; the world is as it was, the switches
@@ -1379,10 +1380,9 @@ fn spot_batch(
 /// The allocations of the application of `batch`, made whole.
 fn applied(world: &mut World, batch: &mut t3dd_ecs::CreationBatch) -> Result<u64, EcsError> {
     let mut progress = Ok(t3dd_ecs::BatchProgress::default());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         progress = world.apply_creation_batch(batch, t3dd_ecs::BatchOrigin::World);
-    })
-    .count_total;
+    });
     if progress?.done() {
         Ok(allocations)
     } else {

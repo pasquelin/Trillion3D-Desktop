@@ -7,7 +7,8 @@
 //! debug assertions, because the tests of `t3dd_gpu_metal` build them under the profile
 //! `bridge-alloc`, which turns the debug assertions off to count the allocations. The cores of
 //! the machine given to a test ([`TEST_CORES`], ordonnanceur.md amendment 80) stay behind the
-//! two barriers of the rule: no test built under that profile takes them.
+//! two barriers of the rule: no test built under that profile takes them; so does the energy state
+//! a test gives a scheduler ([`energy_state`], ordonnanceur.md amendment 82).
 
 use crate::{CpuTopology, LevelDescription, TopologyDescription, TopologyError};
 
@@ -69,3 +70,15 @@ pub fn levels_machine(levels: &[(&str, u16)]) -> CpuTopology {
 /// no test built under the profile `bridge-alloc` takes it.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub const TEST_CORES: u16 = 4;
+
+/// The energy state a test gives a scheduler: not on low power unless `low_power`, at the thermal
+/// level `thermal`, nothing absent (ordonnanceur.md amendment 82). Behind the two barriers of the
+/// rule.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub fn energy_state(low_power: bool, thermal: crate::ThermalLevel) -> crate::EnergyState {
+    crate::EnergyState {
+        low_power: Some(low_power),
+        thermal: Some(thermal),
+        absent: Vec::new(),
+    }
+}

@@ -18,6 +18,14 @@
 )]
 mod l2_common;
 
+/// The waiter that says what the waits of the conductor's loop do, shared whole.
+#[expect(
+    dead_code,
+    reason = "the loop at rest of the tests, shared whole: this program counts the waits, it relays no image"
+)]
+#[path = "l2_common/rest.rs"]
+mod rest;
+
 /// The settings service of the main track at home, shared with the cases of l3b.
 #[path = "l3b_cases/home_settings.rs"]
 mod home_settings;
@@ -50,11 +58,11 @@ pub(crate) use t3dd_frame::clock::SimStep;
 pub(crate) use t3dd_frame::step::{BoundarySettingsReader, STEP_RESOURCES};
 
 use core::cell::Cell;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, NanoDuration, Nanos, TrackId};
 use t3dd_command::test_support::HeldJobs;
@@ -65,8 +73,8 @@ use t3dd_command::{
 use t3dd_ecs::spatial::{PropagationCosts, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorStop, ConductorWaiter, FrameSettings, LatenessReader, LotKind,
-    ParkWaiter, ServiceBundle, ServiceDemand, ServiceSource, WaitPrecision, WakeCause, WakeHandle,
+    ConductorDrive, ConductorStop, FrameSettings, LotKind, ParkWaiter, ServiceBundle,
+    ServiceDemand, ServiceSource, WakeHandle,
 };
 use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_frame::step::StepTemplate;
@@ -83,6 +91,7 @@ use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
 use crate::l2_common::journal::journal_lines_after;
 use crate::l2_common::settings::{TrialTrack, as_u32, world_value};
 use crate::l2_common::{Rig, config, wait_for, wakes, within, within_alone, world_of};
+use crate::rest::{SeenWaiter, WaitsSeen};
 use crate::tally::{
     SPENT_PERMILLE, TALLY_READER, Tally, TallyBoundarySettings, TallyPlaySettings, read_spent,
     tally_registry,
@@ -183,43 +192,6 @@ static DIRECTORY: &[KnownModule] = &[
     },
 ];
 
-/// What the waits of the conductor's loop did, read from the driver's thread.
-#[derive(Default)]
-struct Waits {
-    /// The waits begun.
-    begun: AtomicU64,
-    /// Inside a wait without a deadline.
-    open: AtomicBool,
-}
-
-/// A park of the conductor's thread that counts its waits.
-struct CountingWaiter {
-    inner: ParkWaiter,
-    waits: Arc<Waits>,
-}
-
-impl ConductorWaiter for CountingWaiter {
-    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
-        self.waits.begun.fetch_add(1, Ordering::SeqCst);
-        self.waits.open.store(deadline.is_none(), Ordering::SeqCst);
-        let cause = self.inner.wait_until(deadline);
-        self.waits.open.store(false, Ordering::SeqCst);
-        cause
-    }
-
-    fn wake_handle(&self) -> WakeHandle {
-        self.inner.wake_handle()
-    }
-
-    fn precision(&self) -> WaitPrecision {
-        self.inner.precision()
-    }
-
-    fn lateness(&self) -> LatenessReader {
-        self.inner.lateness()
-    }
-}
-
 /// How long the conductor stays in one wait without a deadline, no other begun, before a driver
 /// takes it for at rest: long past a lot of the tests on a loaded machine, so that a lot in
 /// flight is never taken for the rest.
@@ -229,7 +201,7 @@ const QUIET: Duration = Duration::from_millis(150);
 #[derive(Clone)]
 struct Outside {
     registry: Arc<Registry>,
-    waits: Arc<Waits>,
+    waits: Arc<WaitsSeen>,
     jobs: Arc<HeldJobs>,
     source: Arc<Mutex<CallSource>>,
     answers: Arc<Mutex<Vec<(InvocationId, Status)>>>,
@@ -245,7 +217,7 @@ impl Outside {
         let mut since = Instant::now();
         let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
             let begun = self.waits.begun.load(Ordering::SeqCst);
-            if begun != seen || !self.waits.open.load(Ordering::SeqCst) || begun <= after {
+            if begun != seen || !self.waits.resting.load(Ordering::SeqCst) || begun <= after {
                 seen = begun;
                 since = Instant::now();
                 false
@@ -429,7 +401,7 @@ impl Bench {
         fails: Option<Arc<AtomicBool>>,
         world: World,
     ) -> Self {
-        let waits = Arc::new(Waits::default());
+        let waits = Arc::new(WaitsSeen::default());
         let settings = FrameSettings::default();
         let window = wakes(settings.wait_precision_window);
         let counted = Arc::clone(&waits);
@@ -438,10 +410,10 @@ impl Bench {
             &settings,
             ConductorDrive::Owned,
             move |scheduler| {
-                Box::new(CountingWaiter {
-                    inner: ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
-                    waits: counted,
-                })
+                Box::new(SeenWaiter::new(
+                    ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
+                    counted,
+                ))
             },
         );
         // The registry on the clock of the scheduler, as the facade builds it: the lot dates
@@ -897,11 +869,11 @@ fn the_service_reasons_allocate_nothing() {
         let mut round = |bench: &mut Bench| {
             lent.asks.store(1, Ordering::Release);
             let at = now(bench);
-            let idle = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
+            let idle = allocations_of!(|| bench.rig.settle_with(&mut lent, at));
             bench.outside.end_a_job();
             let at = now(bench);
-            let done = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
-            idle.count_total + done.count_total
+            let done = allocations_of!(|| bench.rig.settle_with(&mut lent, at));
+            idle + done
         };
         round(&mut bench);
         let counted: u64 = (1..jobs).map(|_| round(&mut bench)).sum();

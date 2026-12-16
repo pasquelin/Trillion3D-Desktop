@@ -4,9 +4,8 @@
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, name_key};
 use t3dd_base::{HostKind, HostProfile, ModuleName, MonotonicClock, Rate, TickIndex, TrackId};
 use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
@@ -203,7 +202,7 @@ pub(crate) fn counted_rounds(
     for round in 0..rounds {
         before(lot_in(&mut *input)?, round)?;
         let mut back = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             back = Some(play(me, *port, keep, slot, base, input));
         });
         let back = back.ok_or("the lot came back")??;
@@ -216,7 +215,7 @@ pub(crate) fn counted_rounds(
         input = back.input;
         after(lot_in(&mut *input)?, round)?;
         if round >= 2 {
-            assert_eq!(counted.count_total, 0, "a lot, round {round}");
+            assert_eq!(counted, 0, "a lot, round {round}");
         }
     }
     scheduler.release_graph_slot(slot)?;

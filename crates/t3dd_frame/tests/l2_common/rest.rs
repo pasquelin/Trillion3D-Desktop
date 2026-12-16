@@ -25,6 +25,8 @@ use crate::l2_common::{Probe, Rig, config, idle_service, wakes};
 /// it leaves the rest.
 #[derive(Default)]
 pub struct WaitsSeen {
+    /// The waits begun.
+    pub begun: AtomicU64,
     /// Inside a wait without a deadline: at rest, or waiting for a lot.
     pub resting: AtomicBool,
     /// The waits with a deadline.
@@ -43,8 +45,16 @@ pub struct SeenWaiter {
     seen: Arc<WaitsSeen>,
 }
 
+impl SeenWaiter {
+    /// The park `inner`, its waits said in `seen`.
+    pub fn new(inner: ParkWaiter, seen: Arc<WaitsSeen>) -> Self {
+        Self { inner, seen }
+    }
+}
+
 impl ConductorWaiter for SeenWaiter {
     fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+        self.seen.begun.fetch_add(1, Ordering::SeqCst);
         if deadline.is_some() {
             self.seen.timed.fetch_add(1, Ordering::AcqRel);
         }
@@ -91,10 +101,10 @@ pub fn seen_rig(track: &str) -> (Rig, Arc<WaitsSeen>) {
         &settings,
         ConductorDrive::Owned,
         move |scheduler| {
-            Box::new(SeenWaiter {
-                inner: ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
-                seen: waiter_seen,
-            })
+            Box::new(SeenWaiter::new(
+                ParkWaiter::new(scheduler.clock(), NanoDuration(0), window),
+                waiter_seen,
+            ))
         },
     );
     let probe = Arc::new(Probe::default());

@@ -4,6 +4,7 @@
 //! log, by the world and by a share of the storage in a step, and nothing allocated once the
 //! rings hold their room.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::{One, close_step, type_key, world_of_sets};
@@ -202,8 +203,7 @@ fn removals_allocate_nothing_once_warm() -> Outcome {
         frame(&mut world, &mut cursor)?;
     }
     let mut outcome = Ok(0);
-    let allocations =
-        allocation_counter::measure(|| outcome = frame(&mut world, &mut cursor)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, &mut cursor));
     // Each step reads its 32 destructions and 16 marks removed.
     assert_eq!(outcome?, 48);
     assert_eq!(allocations, 0);
@@ -242,8 +242,7 @@ fn a_share_reads_the_removals_in_a_step() -> Outcome {
     }
     let before = cursor;
     let mut outcome = Ok(0);
-    let allocations =
-        allocation_counter::measure(|| outcome = frame(&mut world, &mut cursor)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, &mut cursor));
     assert_eq!(outcome?, 16);
     assert_eq!(allocations, 0);
     // Steps without a change past the window: a reader from before the last destructions is

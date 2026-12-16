@@ -2052,10 +2052,9 @@ pub(crate) mod tests {
                 document.remove_subtree(folder, &types, &mut removed)?;
                 continue;
             }
-            counted = allocation_counter::measure(|| {
+            counted = t3dd_base::test_support::allocations_of!(|| {
                 result = document.remove_subtree(folder, &types, &mut removed);
-            })
-            .count_total;
+            });
         }
         result?;
         assert_eq!(removed.len(), 1_001);

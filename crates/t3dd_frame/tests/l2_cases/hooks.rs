@@ -4,6 +4,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, Rate, TrackId};
@@ -120,12 +121,12 @@ fn hooks_cost_nothing_when_empty() {
         }
         // Without a track hook, markers or a presentation clock: nothing is asked or set, and
         // the steady state allocates nothing on the conductor.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for step in 10..200 {
                 rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         });
-        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations, 0);
         let status = rig.conductor.status();
         assert_eq!(status.hook_calls, 0);
         assert_eq!(status.markers, 0);
@@ -310,7 +311,7 @@ fn conductor_end_hook_costs_nothing() {
                 .track_lots(track)
                 .is_some_and(|(lots, _)| lots[1] == 0)
         );
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for step in 1..100 {
                 if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
                     track.resume(start.saturating_add(NanoDuration(step * STEP_120)));
@@ -318,7 +319,7 @@ fn conductor_end_hook_costs_nothing() {
                 rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
             }
         });
-        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations, 0);
         assert_eq!(rig.conductor.status().stage_failed[0], 100);
         assert_eq!(rig.conductor.port_lost(), 0);
     });

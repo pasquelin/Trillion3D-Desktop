@@ -5,7 +5,9 @@
 use proc_macro2::TokenStream;
 use syn::{DeriveInput, Type, parse_quote};
 
-use super::{count, holds, refused, written};
+use super::{count, holds, refused};
+use crate::expand::derive;
+use t3dd_macro_support::test_support::written_by;
 
 /// The set `FrameFamilyBudgets`, of one setting `budget_permille` of type `ty`, its attribute
 /// `#[setting(…)]` ending with `setting`, which gives its default.
@@ -49,7 +51,7 @@ fn refusal_of(name: &str) -> Result<String, String> {
 
 #[test]
 fn keyed_name_with_the_key_in_the_middle_is_written() -> Result<(), String> {
-    let code = written(&keyed("frame.family.*.budget_permille"))?;
+    let code = written_by(derive, &keyed("frame.family.*.budget_permille"))?;
     syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
     holds(&code, "name : \"frame.family.*.budget_permille\"")?;
     holds(
@@ -74,8 +76,8 @@ fn keyed_name_with_the_key_in_the_middle_is_written() -> Result<(), String> {
 fn keyed_name_with_the_key_at_the_end_writes_the_same_declaration() -> Result<(), String> {
     // Written or not, the name with the key at the end is today's: the same expansion, token
     // for token.
-    let without = written(&per_key(&TokenStream::new()))?;
-    let with = written(&keyed("frame.budget_permille.*"))?;
+    let without = written_by(derive, &per_key(&TokenStream::new()))?;
+    let with = written_by(derive, &keyed("frame.budget_permille.*"))?;
     if with == without {
         Ok(())
     } else {
@@ -184,7 +186,7 @@ fn keyed_name_outside_the_grammar_is_refused_at_compile_time() -> Result<(), Str
     ] {
         // The condition and its message, in one assertion.
         holds(
-            &written(&keyed(name))?,
+            &written_by(derive, &keyed(name))?,
             &format!(
                 ":: core :: assert ! (:: t3dd_reflect :: derive_support :: is_name_segment \
                  (\"{segment}\") , \"{{}}\" , \"the name `{name}` of the setting per key \
@@ -199,14 +201,17 @@ fn keyed_name_outside_the_grammar_is_refused_at_compile_time() -> Result<(), Str
 
 #[test]
 fn keyed_former_name_and_replacement_may_hold_the_key_in_the_middle() -> Result<(), String> {
-    let code = written(&per_key(&quote::quote!(
-        name = "frame.family.*.budget_permille",
-        renamed_from = ["frame.family_budget.*", "frame.former.*.budget"],
-        deprecated(
-            replaced_by = "frame.group.*.budget_permille",
-            removed_in = "0.4"
-        )
-    )))?;
+    let code = written_by(
+        derive,
+        &per_key(&quote::quote!(
+            name = "frame.family.*.budget_permille",
+            renamed_from = ["frame.family_budget.*", "frame.former.*.budget"],
+            deprecated(
+                replaced_by = "frame.group.*.budget_permille",
+                removed_in = "0.4"
+            )
+        )),
+    )?;
     // Each segment but the `*` is checked at compile time; the `*` never is, which would
     // refuse every such name.
     for segment in ["family_budget", "former", "budget", "group"] {
@@ -248,13 +253,16 @@ fn keyed_replacement_with_a_misplaced_key_is_refused() -> Result<(), String> {
 #[test]
 fn a_rule_reads_the_keys_of_a_name_by_its_prefix_only() -> Result<(), String> {
     let reading = |read: &str| {
-        written(&budgets(
-            &parse_quote!(KeyedSetting<u32>),
-            &quote::quote!(
-                default = derived(budget_rule, reads = [#read]),
-                keys = "frame_families"
+        written_by(
+            derive,
+            &budgets(
+                &parse_quote!(KeyedSetting<u32>),
+                &quote::quote!(
+                    default = derived(budget_rule, reads = [#read]),
+                    keys = "frame_families"
+                ),
             ),
-        ))
+        )
     };
     // A family by its prefix, its `*` last: it reads every name under the prefix, the keys
     // of a name with its `*` in the middle too.

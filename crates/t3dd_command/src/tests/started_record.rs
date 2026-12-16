@@ -13,7 +13,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::test_support::KeptAnswers;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 // --- The commands of these tests -------------------------------------------------------------
 
@@ -433,10 +433,9 @@ fn a_job_start_allocates_nothing_after_the_first() -> Outcome {
     let mut pending = session.start(&mut source, CallRequest::json("gi.check", &value(1)))?;
     let registry = &session.registry;
     for round in 0..64 {
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             registry.start_recorded(&mut pending, &GI_SCAN, Some(&mut source), |_, _, _| {});
-        })
-        .count_total;
+        });
         assert_eq!(counted, 0, "round {round}");
     }
     let started = session.list(&mut source, "{\"scope\":\"started\",\"limit\":100}")?;
@@ -455,15 +454,14 @@ fn a_reserved_local_source_allocates_nothing_at_its_first_start() -> Outcome {
     // A thread already served: one load of each reader before the count.
     let mut served = crate::record::JobStart::default();
     registry.date_start(TrackId::MAIN, &mut served);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         registry.start_recorded(
             &mut pending,
             &GI_SCAN,
             Some(&mut local.source),
             |_, _, _| {},
         );
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0);
     let started = session.list(&mut local.source, "{\"scope\":\"started\"}")?;
     assert_eq!(started.calls.len(), 1);

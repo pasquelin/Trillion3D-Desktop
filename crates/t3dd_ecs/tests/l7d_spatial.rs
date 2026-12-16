@@ -10,6 +10,7 @@ mod rounds;
 use rounds::{MEASURED, WARM};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_ecs::spatial::{
     ChildPlace, HierarchyDepth, HierarchyLinks, ParentLink, Placement, SPATIAL_TYPES,
@@ -259,7 +260,7 @@ fn measured_rounds(
         let both = made(world)?;
         let written = world.hierarchy_status()?.keeper_rows_written;
         let mut outcome = Ok(None);
-        allocations += allocation_counter::measure(|| outcome = act(world, both)).count_total;
+        allocations += allocations_of!(|| outcome = act(world, both));
         let made_now = outcome?;
         assert!(
             world.hierarchy_status()?.keeper_rows_written > written,

@@ -750,6 +750,8 @@ impl SetArgs {
 mod tests {
     use core::num::NonZeroUsize;
 
+    use t3dd_base::test_support::handle_at;
+
     use super::{
         SAFE_AREA_UNREAD, SetArgs, SetValues, WindowEntry, WindowState, focus_given, mode_arg,
         spec_of, window_of,
@@ -773,7 +775,7 @@ mod tests {
     /// A window open, shown, at the scale of one, of the slot 0.
     fn view() -> WindowView {
         WindowView {
-            id: WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
+            id: WindowId::from_raw(handle_at(0)),
             created: true,
             title: "before".to_owned(),
             size_px: [640, 480],
@@ -1035,7 +1037,7 @@ mod tests {
         // mode and its display, the frame, the input of text.
         let state = state();
         let view = WindowView {
-            id: WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
+            id: WindowId::from_raw(handle_at(0)),
             created: true,
             title: "a".to_owned(),
             size_px: [640, 480],

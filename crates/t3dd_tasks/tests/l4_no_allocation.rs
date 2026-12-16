@@ -31,7 +31,8 @@ use t3dd_tasks::{
     Band, JobTraits, LaneSpec, Scheduler, SchedulerConfig, SteppedJob, SteppedJobState,
     TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, TimerSpec,
 };
-use t3dd_topology::{EnergyState, ThermalLevel, ThreadClass};
+use t3dd_topology::test_support::energy_state;
+use t3dd_topology::{ThermalLevel, ThreadClass};
 
 t3dd_alloc::install_counting_allocator!();
 
@@ -347,12 +348,10 @@ fn steps_and_lanes() -> Result<usize, TaskError> {
         capacity: NonZeroU32::new(64).unwrap_or(NonZeroU32::MIN),
         band: Band::Deferred,
     })?;
-    let energy = |thermal| EnergyState {
-        low_power: Some(false),
-        thermal: Some(thermal),
-        absent: Vec::new(),
-    };
-    let (hot, cool) = (energy(ThermalLevel::Hot), energy(ThermalLevel::Cool));
+    let (hot, cool) = (
+        energy_state(false, ThermalLevel::Hot),
+        energy_state(false, ThermalLevel::Cool),
+    );
     let rounds = WARM_ROUNDS + COUNTED_ROUNDS;
     // The boxes, made before: their owners make them off the frame.
     let mut boxes: Vec<Box<dyn SteppedJob>> = (0..rounds * JOBS)

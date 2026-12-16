@@ -796,9 +796,16 @@ impl World {
         {
             return true;
         }
+        self.resource_written_out_in(step) || step.contains(self.settings_changed_at())
+    }
+
+    /// Whether a resource was written in `step` outside the nodes that declare it (an exclusive
+    /// node, a command at node 1, an insertion, a removal), the resources that change at each
+    /// step apart: one read.
+    pub(crate) fn resource_written_out_in(&self, step: VersionRange) -> bool {
         step.contains(WorldVersion(
             self.cells.resources.written_out.0.load(Ordering::Acquire),
-        )) || step.contains(self.settings_changed_at())
+        ))
     }
 
     /// Whether a resource the node of rank `rank` writes (in `by_rank`, the table of its graph),

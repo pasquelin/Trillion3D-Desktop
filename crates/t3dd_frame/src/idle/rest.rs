@@ -22,36 +22,42 @@
 //!
 //! A ring found pending: the loop disarms, posts the drain and sleeps all the same. The drain,
 //! at its end, arms again by the same steps and posts itself again while a ring is still
-//! pending, **only while the loop rests** (`REST_TURNS` odd: no track of the loop awake, the
-//! count raised by the conductor as it goes to rest after play, and again as soon as one of its
-//! tracks is awake again, before any lot of steps leaves): a chain of drains never runs on into
-//! the play. A drain already at work elsewhere makes this one arm without draining (no check of
-//! the marks): a record written after that arming reads it and wakes the loop, one written before
-//! is in a ring the drain at work takes, and a drain of this kind arms again at its own end. A
-//! drain the queue refuses is counted (`drains_refused`). Refused to the loop, the loop tries
-//! again by the retry of a refused lot, the wake armed meanwhile, so that a record into an
-//! empty ring still wakes it. Refused to a drain that posts the next one, the drain wakes the
-//! loop (`RESTING_LOOP`), which goes through its arming again at once: no record stays
-//! unwritten for want of a wake. The count `REST_TURNS`, the wake of the loop and the wake of
-//! the log are the process's, as the log is: one loop rests on them. `rest_turns` reads the
-//! count for whoever spaces its work at rest: a reader that keeps the count of its last reading
-//! knows the loop rested through the whole interval when the count is odd and unchanged.
+//! pending, **only while the process rests** (`rest_turns` odd: no conductor of the process
+//! plays, and one at least rests): a chain of drains never runs on into the play. A drain
+//! already at work elsewhere makes this one arm without draining (no check of the marks): a
+//! record written after that arming reads it and wakes the loop, one written before is in a ring
+//! the drain at work takes, and a drain of this kind arms again at its own end. A drain the
+//! queue refuses is counted (`drains_refused`). Refused to the loop, the loop tries again by the
+//! retry of a refused lot, the wake armed meanwhile, so that a record into an empty ring still
+//! wakes it. Refused to a drain that posts the next one, the drain wakes what the log wakes —
+//! the loop of the host that holds the waker of the log (`t3dd_journal::wake_idle_loop`), one
+//! source for every wake of the rest —, which goes through its arming again at once: no record
+//! stays unwritten for want of a wake.
+//!
+//! **The rest is a state of each conductor** (`docs/design/frame.md` amendment 13 point 102
+//! (e)): whether it armed the wake and whether it rests are its own. The process keeps only
+//! what every conductor shares, in one word changed by an exchange as a conductor is made,
+//! enters the rest, leaves it, or goes: how many conductors play, how many rest, and the turns
+//! of the rest of the process, raised each time the process goes from play to rest or back.
+//! The process rests while no conductor plays and one at least rests; two conductors at rest
+//! leave it at rest, and one that plays keeps it in play without touching the rest of the
+//! other. `rest_turns` reads the turns for whoever spaces its work at rest: a reader that keeps
+//! the count of its last reading knows the process rested through the whole interval when the
+//! count is odd and unchanged.
 //!
 //! **What it costs.** At rest, each wait arms — an exchange of the word, the fence, one relaxed
 //! load per ring —, and the cycle after it disarms — a relaxed load and an exchange: two
-//! exchanges per image when an output stage keeps the loop busy at rest. `REST_TURNS` is raised
-//! only when the loop goes from play to rest or back. While it plays, the writers read "wake
+//! exchanges per image when an output stage keeps the loop busy at rest. The word of the
+//! process is exchanged only when a conductor goes from play to rest or back. While it plays, the writers read "wake
 //! armed" once at the first record after a drain, and nothing wakes. No allocation, no lock, no
 //! wait.
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
 
 use t3dd_base::Nanos;
 use t3dd_tasks::{AttachedThread, Band, TaskContext, TaskKind, TaskPayload};
 
 use super::wake::wake_track;
-use crate::conductor::WakeHandle;
 use crate::track::{SimTrack, TrackState, TrackTable};
 
 /// What the arming of the wake at rest found. Public, with `arm_at_rest`, so that the race of
@@ -81,41 +87,93 @@ pub fn arm_at_rest() -> RestArming {
     }
 }
 
-/// The turns of the rest of the loop: raised by one by the conductor as it goes to wait at rest
-/// after play, and again as soon as one of its tracks is awake again; odd while the loop rests.
-/// Read by the drain before it arms or posts itself again, and by `rest_turns`. One conductor per
-/// process rests on it, as one loop drains the log of the process: two conductors at rest at
-/// once would give it back even, read as play.
-static REST_TURNS: AtomicU64 = AtomicU64::new(0);
+/// Fixed (structure): the bits of each count of conductors in `PROCESS_REST`, those that play
+/// and those that rest: a process makes a few conductors, far fewer than 65 535.
+const COUNT_BITS: u32 = 16;
+/// Fixed (structure): one count of conductors, as its bits hold it.
+const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
+/// Fixed (structure): where the count of the conductors at rest starts in `PROCESS_REST`.
+const QUIET_SHIFT: u32 = COUNT_BITS;
+/// Fixed (structure): where the turns of the rest of the process start in `PROCESS_REST`: the
+/// bits above both counts. The turns wrap at 2³²; a wrap keeps their parity.
+const TURNS_SHIFT: u32 = 2 * COUNT_BITS;
 
-/// The turns of the rest of the loop: odd while it rests, no track of it awake; raised at each
-/// entry into the rest and at each exit, never in between. A reader that compares it with the
-/// count of its last reading knows whether the loop rested through the whole interval (odd and
-/// unchanged): one load, no lock.
-pub fn rest_turns() -> u64 {
-    REST_TURNS.load(Ordering::Acquire)
+/// The rest of the process, in one word: the conductors that play (made, and not at rest), the
+/// conductors at rest, and the turns of the rest of the process, odd while it rests — no
+/// conductor plays and one at least rests. Changed by an exchange only when a conductor is
+/// made, enters the rest, leaves it, or goes; read by a load.
+static PROCESS_REST: AtomicU64 = AtomicU64::new(0);
+
+/// Where a conductor stands in the rest of the process.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Standing {
+    /// Not made yet, or gone.
+    Gone,
+    /// Made, and not at rest.
+    Playing,
+    /// At rest.
+    Quiet,
 }
 
-/// Fixed (structure): the bit of `REST_TURNS` set while the loop rests, the count being odd.
+/// The word of the rest of the process after a conductor moved from `from` to `to`: its counts
+/// follow, and the turns are raised by one when the process went from play to rest or back. A
+/// pure function of the word, so that each change is one exchange and is proven alone.
+const fn moved_in(word: u64, from: Standing, to: Standing) -> u64 {
+    let mut playing = word & COUNT_MASK;
+    let mut quiet = (word >> QUIET_SHIFT) & COUNT_MASK;
+    let turns = word >> TURNS_SHIFT;
+    let rested = playing == 0 && quiet > 0;
+    match from {
+        Standing::Playing => playing = playing.saturating_sub(1),
+        Standing::Quiet => quiet = quiet.saturating_sub(1),
+        Standing::Gone => {}
+    }
+    match to {
+        Standing::Playing if playing < COUNT_MASK => playing += 1,
+        Standing::Quiet if quiet < COUNT_MASK => quiet += 1,
+        Standing::Playing | Standing::Quiet | Standing::Gone => {}
+    }
+    let rests = playing == 0 && quiet > 0;
+    let turns = if rests == rested {
+        turns
+    } else {
+        turns.wrapping_add(1) & (u64::MAX >> TURNS_SHIFT)
+    };
+    (turns << TURNS_SHIFT) | (quiet << QUIET_SHIFT) | playing
+}
+
+/// A conductor moves from `from` to `to` in the rest of the process: one exchange, never a
+/// wait.
+fn move_conductor(from: Standing, to: Standing) {
+    // AcqRel: what the conductor did before is seen by whoever reads the turns it changed.
+    let _ = PROCESS_REST.update(Ordering::AcqRel, Ordering::Acquire, |word| {
+        moved_in(word, from, to)
+    });
+}
+
+/// The turns of the rest of the process: odd while it rests, no conductor of it playing and one
+/// at least at rest; raised each time it goes from play to rest or back, never in between. A
+/// reader that compares it with the count of its last reading knows whether the process rested
+/// through the whole interval (odd and unchanged): one load, no lock.
+pub fn rest_turns() -> u64 {
+    PROCESS_REST.load(Ordering::Acquire) >> TURNS_SHIFT
+}
+
+/// Fixed (structure): the bit of the turns set while the process rests, the count being odd.
 const AT_REST: u64 = 1;
 
-/// Whether `turns`, a count read by `rest_turns`, says the loop rests: odd. The one reading of
-/// the count, for every reader.
+/// Whether `turns`, a count read by `rest_turns`, says the process rests: odd. The one reading
+/// of the count, for every reader.
 #[inline]
 pub fn at_rest(turns: u64) -> bool {
     turns & AT_REST != 0
 }
 
-/// Whether the loop rests now: `REST_TURNS` odd.
+/// Whether the process rests now.
 #[inline]
 fn resting() -> bool {
     at_rest(rest_turns())
 }
-
-/// The wake of the loop that rests: given by the first conductor made, once in the process; a
-/// drain whose next drain is refused calls it. The wake of the log, unlike it, follows the hold
-/// of the host that runs.
-static RESTING_LOOP: OnceLock<WakeHandle> = OnceLock::new();
 
 /// The drains posted at rest that the queue refused, the loop's and the chain's.
 static DRAINS_REFUSED: AtomicU64 = AtomicU64::new(0);
@@ -144,18 +202,18 @@ fn drain_at_rest(ctx: &TaskContext<'_>, payload: TaskPayload) {
             .spawn_fixed(&JOURNAL_DRAIN, payload, Band::Service)
             .is_err()
     {
-        // The next drain refused: the loop drains at its next cycle, woken now.
+        // The next drain refused: the loop the log wakes drains at its next cycle, woken now
+        // through the wake of the log, armed again so that it is taken.
         DRAINS_REFUSED.fetch_add(1, Ordering::Relaxed);
-        if let Some(wake) = RESTING_LOOP.get() {
-            wake.wake();
-        }
+        t3dd_journal::arm_idle_wake();
+        t3dd_journal::wake_idle_loop();
     }
 }
 
 /// What a drain at rest does once it drained, or found another drain at work (`busy`): while
-/// the loop rests (`resting`), it arms the wake again — by `arm`, which checks the marks, or
+/// the process rests (`resting`), it arms the wake again — by `arm`, which checks the marks, or
 /// by `arm_blind`, which does not, when another drain is at work — and says whether a ring
-/// found pending asks for the next drain. Nothing once the loop plays.
+/// found pending asks for the next drain. Nothing once a conductor plays.
 #[inline]
 fn after_drain(
     resting: bool,
@@ -173,26 +231,33 @@ fn after_drain(
     arm() == RestArming::Pending
 }
 
-/// The rest of the conductor: whether it armed the wake of the log, whether it raised
-/// `REST_TURNS` to odd, and how many tracks are awake, the count kept as their states change,
-/// and counted again once only after a change made from outside.
-#[derive(Default, Debug)]
+/// The rest of a conductor: whether it armed the wake of the log, whether it rests, and how
+/// many tracks are awake, the count kept as their states change, and counted again once only
+/// after a change made from outside. Made, it plays in the rest of the process; gone, it leaves
+/// it.
+#[derive(Debug)]
 pub(crate) struct Rest {
     armed: bool,
     quiet: bool,
     awake: usize,
     recount: bool,
-    /// The turns this rest gave `REST_TURNS`: even once it left the rest it entered.
+    /// The times this rest entered or left the rest: even once it left the rest it entered.
     #[cfg(test)]
     turned: u64,
 }
 
 impl Rest {
-    /// The rest of a conductor woken by `wake`: the wake of the loop that rests, if none was
-    /// given before.
-    pub(crate) fn new(wake: WakeHandle) -> Self {
-        let _ = RESTING_LOOP.set(wake);
-        Self::default()
+    /// The rest of a conductor just made: it plays.
+    pub(crate) fn new() -> Self {
+        move_conductor(Standing::Gone, Standing::Playing);
+        Self {
+            armed: false,
+            quiet: false,
+            awake: 0,
+            recount: false,
+            #[cfg(test)]
+            turned: 0,
+        }
     }
 
     /// A track went from `before` to `after`: the count of the tracks awake follows, and a
@@ -210,10 +275,12 @@ impl Rest {
     }
 
     /// `track` leaves its sleep at real instant `now` (`wake_track`), the count of the tracks
-    /// awake following.
+    /// awake following. Asleep or not, the track is marked woken: under `frame.idle.verify`,
+    /// where it stays awake, the steps the sleep would have skipped end at its next lot.
     #[inline]
     pub(crate) fn wake(&mut self, track: &mut SimTrack, now: Nanos) {
         let before = track.state;
+        track.mark_woken();
         wake_track(track, now);
         self.moved(before, track.state);
     }
@@ -269,7 +336,7 @@ impl Rest {
         }
         if !self.quiet {
             self.quiet = true;
-            self.turn();
+            self.turn(Standing::Playing, Standing::Quiet);
         }
         // Armed, or a drain posted that arms at its end: disarmed at the next cycle either way.
         self.armed = true;
@@ -306,47 +373,45 @@ impl Rest {
         self.armed
     }
 
-    /// The loop stops, or its conductor goes: it leaves the rest, the wake disarmed and
-    /// `REST_TURNS` back to even, so that neither outlives it.
+    /// The loop stops, or its conductor goes: it leaves the rest, the wake disarmed and the
+    /// conductor back to play in the rest of the process, so that neither outlives it.
     #[inline]
     pub(crate) fn quit(&mut self) {
         let _ = self.leave();
         self.play();
     }
 
-    /// Whether the conductor rests: its wake of the log armed, or `REST_TURNS` made odd by it.
+    /// Whether the conductor rests: its wake of the log armed, or at rest in the process.
     #[cfg(test)]
     pub(crate) fn rests(&self) -> bool {
         self.armed || self.quiet
     }
 
-    /// The rest of a conductor that armed the wake and entered the rest: `REST_TURNS` turned
-    /// once, as `before_wait` turns it, so that its exit gives the count back even; the wake of
-    /// the log is not armed (the process's): what a test leaves to the conductor to give back.
+    /// The rest of a conductor that armed the wake and entered the rest, as `before_wait` enters
+    /// it, so that its exit gives the rest of the process back; the wake of the log is not
+    /// armed (the process's): what a test leaves to the conductor to give back.
     #[cfg(test)]
     pub(crate) fn resting() -> Self {
-        let mut rest = Self {
-            armed: true,
-            quiet: true,
-            ..Self::default()
-        };
-        rest.turn();
+        let mut rest = Self::new();
+        rest.armed = true;
+        rest.quiet = true;
+        rest.turn(Standing::Playing, Standing::Quiet);
         rest
     }
 
-    /// A track of the loop is awake again: the loop no longer rests, and a chain of drains
-    /// stops at its next end.
+    /// A track of the loop is awake again: the conductor no longer rests, and a chain of drains
+    /// stops at its next end unless another conductor still rests alone.
     #[inline]
     fn play(&mut self) {
         if core::mem::take(&mut self.quiet) {
-            self.turn();
+            self.turn(Standing::Quiet, Standing::Playing);
         }
     }
 
-    /// One turn of `REST_TURNS`: an entry into the rest, or an exit.
+    /// The conductor enters the rest, or leaves it: one exchange of the word of the process.
     #[inline]
-    fn turn(&mut self) {
-        REST_TURNS.fetch_add(1, Ordering::Release);
+    fn turn(&mut self, from: Standing, to: Standing) {
+        move_conductor(from, to);
         #[cfg(test)]
         {
             self.turned += 1;
@@ -363,18 +428,21 @@ fn awake_in(tracks: &TrackTable) -> usize {
 }
 
 impl Drop for Rest {
-    /// A conductor closed or dropped at rest leaves it.
+    /// A conductor closed or dropped at rest leaves it, then leaves the rest of the process.
     fn drop(&mut self) {
         self.quit();
+        move_conductor(Standing::Playing, Standing::Gone);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use core::cell::Cell;
-    use core::sync::atomic::Ordering;
 
-    use super::{REST_TURNS, Rest, RestArming, after_drain};
+    use super::{
+        COUNT_MASK, QUIET_SHIFT, Rest, RestArming, Standing, TURNS_SHIFT, after_drain, at_rest,
+        moved_in,
+    };
 
     /// While the loop rests, a drain arms the wake again at its end, and asks for the next
     /// drain while a ring is still pending; with another drain at work, it arms without the
@@ -423,10 +491,8 @@ mod tests {
         assert_eq!((armed.get(), blind.get()), (2, 1));
     }
 
-    /// A conductor that goes while it rests leaves the rest: the count of the turns of the
-    /// rest raised by `Rest::play` from odd to even, its wake of the log disarmed.
-    /// A rest made by hand for a test, then left, gives the count back even: its entry is
-    /// counted as its exit is, so that no test turns the count of the process to odd for the
+    /// A rest made by hand for a test, then left, gives the rest of the process back: its
+    /// entry is counted as its exit is, so that no test leaves the process at rest for the
     /// conductors of the other tests.
     #[test]
     fn a_rest_made_by_hand_leaves_the_count_even() {
@@ -440,12 +506,59 @@ mod tests {
         );
     }
 
+    /// The word of the process as conductors move, from none: (playing, quiet, at rest).
+    fn standing(word: u64) -> (u64, u64, bool) {
+        (
+            word & COUNT_MASK,
+            (word >> QUIET_SHIFT) & COUNT_MASK,
+            at_rest(word >> TURNS_SHIFT),
+        )
+    }
+
+    /// Two conductors rest and wake apart: the process rests while both rest, and while one
+    /// rests and the other is gone; one that plays keeps it in play, whatever the other does,
+    /// and its play never takes the other out of its rest. With one count of turns shared by
+    /// both, the second to rest turned the count back to even, read as play.
     #[test]
-    fn a_conductor_gone_leaves_the_rest() {
-        let rest = Rest::resting();
-        let before = REST_TURNS.load(Ordering::Acquire);
-        drop(rest);
-        // Other conductors of this binary may turn the count meanwhile: it moved at least once.
-        assert!(REST_TURNS.load(Ordering::Acquire) > before);
+    fn two_conductors_rest_and_wake_apart() {
+        let mut word = 0;
+        let mut step = |from, to| {
+            word = moved_in(word, from, to);
+            standing(word)
+        };
+        // Two conductors made: both play.
+        assert_eq!(step(Standing::Gone, Standing::Playing), (1, 0, false));
+        assert_eq!(step(Standing::Gone, Standing::Playing), (2, 0, false));
+        // One rests: the other still plays.
+        assert_eq!(step(Standing::Playing, Standing::Quiet), (1, 1, false));
+        // Both rest: the process rests.
+        assert_eq!(step(Standing::Playing, Standing::Quiet), (0, 2, true));
+        // One plays again, then rests again: in play, then at rest, the other untouched.
+        assert_eq!(step(Standing::Quiet, Standing::Playing), (1, 1, false));
+        assert_eq!(step(Standing::Playing, Standing::Quiet), (0, 2, true));
+        // One goes while at rest (it leaves the rest, then the process): the other rests on.
+        assert_eq!(step(Standing::Quiet, Standing::Playing), (1, 1, false));
+        assert_eq!(step(Standing::Playing, Standing::Gone), (0, 1, true));
+        // The last goes: no conductor, no rest.
+        assert_eq!(step(Standing::Quiet, Standing::Playing), (1, 0, false));
+        assert_eq!(step(Standing::Playing, Standing::Gone), (0, 0, false));
+    }
+
+    /// The turns move only when the process goes from play to rest or back, and wrap at their
+    /// width keeping their parity.
+    #[test]
+    fn the_turns_move_only_at_a_change_of_the_process() {
+        let played = moved_in(0, Standing::Gone, Standing::Playing);
+        let both = moved_in(played, Standing::Gone, Standing::Playing);
+        assert_eq!(both >> TURNS_SHIFT, 0, "a conductor made in play");
+        let one_rests = moved_in(both, Standing::Playing, Standing::Quiet);
+        assert_eq!(one_rests >> TURNS_SHIFT, 0, "one rests, one plays");
+        let last_turn = (u64::MAX >> TURNS_SHIFT) << TURNS_SHIFT;
+        let wrapped = moved_in(last_turn | played, Standing::Playing, Standing::Quiet);
+        assert_eq!(wrapped >> TURNS_SHIFT, 0, "the turns wrapped");
+        assert!(
+            at_rest(u64::MAX >> TURNS_SHIFT),
+            "the last turn is odd: the wrap turns to even"
+        );
     }
 }

@@ -521,7 +521,9 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::test_support::{
+        Outcome, TEST_WAIT_LIMIT, allocations_of, handle_at, until_within,
+    };
     use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
@@ -809,7 +811,7 @@ mod tests {
         driven.focus(0, true);
         let window = Driven::native(0);
         for round in 0..4_u32 {
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 driven.key(0, 0x04, true, false);
                 driven.key(0, 0x04, false, false);
                 driven.key(0, 0x04, true, true);
@@ -838,7 +840,7 @@ mod tests {
                 driven.focus(0, true);
                 driven.turn();
             });
-            assert_eq!(counted.count_total, 0, "round {round}");
+            assert_eq!(counted, 0, "round {round}");
             drained(&mut driven.rings);
         }
     }
@@ -1966,7 +1968,7 @@ mod tests {
             Err(crate::codes::LOOP_FAILED)
         );
         // Whatever the window named, the loop gone is said first.
-        let any = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+        let any = WindowId::from_raw(handle_at(0));
         assert_eq!(
             client
                 .request_changes(any, &[WindowChange::Focus])

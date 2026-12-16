@@ -8,7 +8,8 @@ use t3dd_ecs::{EcsError, SystemDecl, World};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
-use crate::support::{ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, STEER, Tally, WRAP, flock, layout};
+use crate::support::{ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, STEER, Tally, WRAP, flock};
+use t3dd_ecs::FingerprintForm;
 
 /// The steps of the tests.
 const STEPS: u64 = 12;
@@ -30,7 +31,7 @@ struct Sight {
 /// What `world` is.
 fn sight(world: &World) -> Result<Sight, EcsError> {
     Ok(Sight {
-        layout: layout(world)?,
+        layout: world.fingerprint(FingerprintForm::Layout)?,
         tally: *world.resource::<Tally>()?,
     })
 }

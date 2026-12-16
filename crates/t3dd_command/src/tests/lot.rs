@@ -3,7 +3,7 @@
 //! registry, and the named tests of the plan of tests.
 
 use std::sync::Arc;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, handle_at};
 
 use super::global_service::wakes_of;
 use super::*;
@@ -22,7 +22,7 @@ use crate::{
 };
 
 fn doc() -> DocumentId {
-    DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN))
+    DocumentId::from_raw(handle_at(0))
 }
 
 fn open_doc(track: &mut Track, value: i64) -> Outcome {
@@ -247,50 +247,20 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
 
 /// A storage that keeps the attempts each lock it creates was given.
 struct AttemptsSeen {
-    inner: MemoryStorage,
     attempts: Arc<Mutex<Vec<u32>>>,
 }
 
-impl crate::persist::StorageBackend for AttemptsSeen {
-    fn begin(
+impl spied_storage::StorageSpy for AttemptsSeen {
+    fn lock(
         &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
-        self.inner.begin(op, wake)
-    }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.inner.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.inner.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.inner.answers_at_once()
-    }
-    fn try_lock(
-        &self,
-        path: &StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.inner.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.inner.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        if let Ok(mut seen) = self.attempts.lock() {
+        asked: spied_storage::LockAsked<'_>,
+    ) -> Result<(), crate::persist::StorageError> {
+        if let spied_storage::LockAsked::Create { attempts, .. } = asked
+            && let Ok(mut seen) = self.attempts.lock()
+        {
             seen.push(attempts);
         }
-        self.inner.create_locked(path, attempts)
+        Ok(())
     }
 }
 
@@ -492,9 +462,11 @@ fn lock_attempts_reach_the_lock() -> Outcome {
         let mut values = settings();
         values.persist_lock_attempts = wanted;
         let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
-        builder.with_storage(Box::new(AttemptsSeen {
-            inner: MemoryStorage::new(),
-            attempts: Arc::clone(&attempts),
+        builder.with_storage(Box::new(spied_storage::Spied {
+            inner: Arc::new(MemoryStorage::new()),
+            spy: AttemptsSeen {
+                attempts: Arc::clone(&attempts),
+            },
         }));
         builder.add_set(&crate::commands::CORE_SET)?;
         let _registry = builder.freeze()?;
@@ -3008,7 +2980,7 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     open_doc(&mut track, 10)?;
-    let second = DocumentId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN));
+    let second = DocumentId::from_raw(handle_at(1));
     track
         .world
         .resource::<OpenDocuments>()

@@ -16,9 +16,8 @@ use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Keys;
-use crate::support::{
-    Aims, Bundle, CHUNK_SIZES, Holds, PartOf, Position, Velocity, layout, type_key,
-};
+use crate::support::{Aims, Bundle, CHUNK_SIZES, Holds, PartOf, Position, Velocity, type_key};
+use t3dd_ecs::FingerprintForm;
 
 /// An entity of the machine `owner`, predicted here or not, with aims.
 fn owned(
@@ -211,7 +210,10 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
             crate::apply::write_step(&mut world, &keys, &writers, step, shape, &known)?;
             world.write_queued_now()?;
         }
-        Ok((layout(&world)?, world.status()?.deferred_refused))
+        Ok((
+            world.fingerprint(FingerprintForm::Layout)?,
+            world.status()?.deferred_refused,
+        ))
     };
     // Without a check, and with one that keeps everything: the same world.
     let keeping = Counting::default();

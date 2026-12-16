@@ -9,13 +9,14 @@ pub use mix::mix;
 pub use t3dd_ecs::test_support::reflected;
 pub use t3dd_ecs::test_support::type_key;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::test_support::give;
 pub use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
     BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError, EntityHandle,
-    Event, EventDecl, FingerprintForm, FrozenTypes, GroupKey, OnTargetDestroyed, QueryFilter,
-    RelationDecl, RelationOrder, RelationTargets, Resource, ResourceDecl, ResourceSet, Role,
-    StableIdentity, Storage, Tracking, TypeRegistry, World,
+    Event, EventDecl, FrozenTypes, GroupKey, OnTargetDestroyed, QueryFilter, RelationDecl,
+    RelationOrder, RelationTargets, Resource, ResourceDecl, ResourceSet, Role, StableIdentity,
+    Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 
@@ -328,11 +329,6 @@ pub fn world(target_bytes: u32) -> Result<World, EcsError> {
 /// The smallest and the greatest chunks the rules admit: a page, and 1 MiB.
 pub const CHUNK_SIZES: [u32; 2] = [4 * 1024, 1024 * 1024];
 
-/// The fingerprint `layout` of `world`.
-pub fn layout(world: &World) -> Result<t3dd_collections::ContentHash, EcsError> {
-    world.fingerprint(FingerprintForm::Layout)
-}
-
 /// A bundle of values, moved: each `Some` is given.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct Bundle {
@@ -385,7 +381,7 @@ pub fn steady_allocations(
         round(world)?;
     }
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
+    let allocations = allocations_of!(|| outcome = round(world));
     outcome?;
     Ok(allocations)
 }

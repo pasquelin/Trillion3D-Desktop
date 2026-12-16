@@ -9,11 +9,7 @@ use quote::quote;
 
 use super::{MACRO_SUPPORT, command_set, marker_name, reflect_crate, topic_static};
 use crate::types::{Role, command_type};
-
-/// `text` without its spaces, so that a search does not depend on how tokens are printed.
-fn compact(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
-}
+use t3dd_macro_support::test_support::{compact, holds};
 
 /// The code `#[command_set(arguments)]` writes for `item`, as text; a failure when it is
 /// refused.
@@ -68,15 +64,6 @@ fn refused(arguments: TokenStream, item: TokenStream) -> Result<String, String> 
             .map(|error| error.to_string())
             .collect::<Vec<_>>()
             .join("\n")),
-    }
-}
-
-/// Whether `text` holds `part`, spaces aside; the failure says both.
-fn holds(text: &str, part: &str) -> Result<(), String> {
-    if compact(text).contains(&compact(part)) {
-        Ok(())
-    } else {
-        Err(format!("`{part}` is not in: {text}"))
     }
 }
 

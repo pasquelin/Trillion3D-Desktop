@@ -162,7 +162,10 @@ pub struct Envelope {
     /// written as it enters its queue; 0 for a call that never entered one. The end of a job it
     /// started is applied only by the same generation of its track.
     pub(crate) generation: u64,
-    /// The step before which it was applied.
+    /// The step whose boundary answered the call, a failure included. The one exception: the
+    /// `pending` of a change of players dated for a group, marked that its answer follows, says
+    /// no step (docs/design/commandes.md, amendment 108 point 5); its end says the step that
+    /// applied the change.
     pub applied_at_tick: Option<TickIndex>,
     /// The stamp of a game action.
     pub stamp: Option<PlayStamp>,
@@ -173,8 +176,11 @@ pub struct Envelope {
     /// The job started.
     pub job: Option<JobId>,
     /// A `pending` that announces a second answer: a wait of its source gives the answer of
-    /// end of this invocation later (`CallSource::answers_later`). Set by the gate, written in
-    /// JSON only when true, so that a caller that does not know it reads the answer as before.
+    /// end of this invocation later (`CallSource::answers_later`), set by the gate; or the
+    /// boundary of its track holds the call until its change of players dated for a group
+    /// applies, and puts out its end then (docs/design/commandes.md, amendment 40 point 2), set
+    /// by the boundary. Written in JSON only when true, so that a caller that does not know it
+    /// reads the answer as before.
     pub answer_follows: bool,
     /// For a `pending` of a command whose end is an event, nobody waiting for it any more: the
     /// command that reads its outcome again by the number of its invocation
@@ -2258,10 +2264,9 @@ mod tests {
             let envelope = with_ids(named)?;
             let mut out = Vec::with_capacity(WRITTEN_ROOM);
             let mut result = Ok(());
-            let allocations = allocation_counter::measure(|| {
+            let allocations = t3dd_base::test_support::allocations_of!(|| {
                 result = envelope.write_json(&registry, &mut out);
-            })
-            .count_total;
+            });
             result?;
             assert_eq!(String::from_utf8_lossy(&out), text);
             assert_eq!(allocations, 0, "named: {named}");

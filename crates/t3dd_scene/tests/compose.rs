@@ -16,7 +16,7 @@ mod placement;
 #[path = "common/written.rs"]
 mod written;
 
-use core::num::NonZeroU32;
+use t3dd_base::test_support::{Outcome, allocations_of, handle_at};
 
 use placement::Placement;
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
@@ -114,7 +114,7 @@ struct Ends(RawHandle, RawHandle);
 
 impl Default for Ends {
     fn default() -> Self {
-        let none = RawHandle::new(0, NonZeroU32::MIN);
+        let none = handle_at(0);
         Self(none, none)
     }
 }
@@ -248,8 +248,6 @@ fn types() -> Result<FrozenTypes, EcsError> {
 fn reversed_types() -> Result<FrozenTypes, EcsError> {
     types_of(&[&EARLY_TYPES, &LATE_TYPES])
 }
-
-use t3dd_base::test_support::Outcome;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {
@@ -414,10 +412,7 @@ impl EntityIds for Handles {
                 self.0.len() - 1
             }
         };
-        Some(RawHandle::new(
-            u32::try_from(at).ok()?,
-            core::num::NonZeroU32::MIN,
-        ))
+        Some(handle_at(u32::try_from(at).ok()?))
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
@@ -1323,15 +1318,14 @@ fn catalog_grows_past_capacity() -> Outcome {
     // Within its room, an opening allocates nothing.
     let mut opened = Vec::with_capacity(64);
     let mut result = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for rank in 0..16 {
             match catalog.open(key_of(0x9000 + rank)) {
                 Ok(found) => opened.push(found),
                 Err(error) => result = Err(error),
             }
         }
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(counted, 0);
     assert!(
@@ -1772,14 +1766,13 @@ fn writing_the_keys_allocates_nothing_once_warm() -> Outcome {
     for _ in 0..64 {
         cycle(&mut room, &mut replaced)?;
     }
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..64 {
             if let Err(error) = cycle(&mut room, &mut replaced) {
                 result = Err(error);
             }
         }
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(counted, 0);
     assert_eq!(written(&room)?, ROOM);
@@ -2541,10 +2534,9 @@ fn warm_allocations(
         open.resolve_with(key, max_depth(), &[], resolver, out)?;
     }
     let mut result = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         result = open.resolve_with(key, max_depth(), &[], resolver, out);
-    })
-    .count_total;
+    });
     result?;
     Ok(counted)
 }
@@ -3129,12 +3121,11 @@ fn a_detachment_moves_the_objects_added_and_allocates_nothing_once_warm() -> Out
         undo.revert(document, &open.types)?;
     }
     let mut result = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         result = plan
             .apply(&from, document, &mut scratch, &mut undo)
             .and_then(|()| undo.revert(document, &open.types));
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(counted, 0);
     assert_eq!(written(document)?, before);
@@ -4209,10 +4200,9 @@ fn a_warm_compaction_allocates_nothing() -> Outcome {
         open.close(key);
         open.open(&user_changing(id(0x9c22_0000_0000_0000, 0x100 + turn)))?;
         let mut result = Ok(());
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             result = open.resolve_with(key, max_depth(), &[], &mut resolver, &mut out);
-        })
-        .count_total;
+        });
         result?;
         let compacted = out.decoded_kept() < kept;
         kept = out.decoded_kept();

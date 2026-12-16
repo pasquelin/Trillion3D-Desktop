@@ -15,13 +15,14 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_while};
+use t3dd_base::test_support::{
+    Lift, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, allocations_of, held_while,
+};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_command::test_support::{listen, result_now, test_registry};
+use t3dd_command::test_support::{listen, result_at_once, test_registry};
 use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
@@ -359,7 +360,7 @@ fn events_of(board: &OutputBoard, names: &[&str]) -> (Arc<Registry>, Vec<TopicId
 
 /// What `frame.status` answers now.
 fn status(registry: &Registry) -> FrameStatus {
-    result_now(registry, FrameStatusCommand::NAME, "{}").unwrap_or_else(|said| panic!("{said}"))
+    result_at_once(registry, FrameStatusCommand::NAME, "{}")
 }
 
 #[test]
@@ -574,15 +575,15 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         // The deposit and the drop of the lease allocate nothing, on the thread of the module.
         let mut request = Some(quiet(&rig.scheduler, "window"));
         let mut lease = None;
-        let deposited = allocation_counter::measure(|| {
+        let deposited = allocations_of!(|| {
             if let Some(request) = request.take() {
                 lease = board.add_stage(request).ok();
             }
         });
         assert!(lease.is_some(), "deposited");
-        let dropped = allocation_counter::measure(|| drop(lease.take()));
+        let dropped = allocations_of!(|| drop(lease.take()));
         assert_eq!(
-            (deposited.count_total, dropped.count_total),
+            (deposited, dropped),
             (0, 0),
             "nothing allocated by the deposit nor by the drop"
         );
@@ -604,9 +605,9 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         let unread = deposit(&board, quiet(&rig.scheduler, "unread"));
         rig.settle(Nanos(start.0 + MS));
         let _ = added(&mut read);
-        let dropped = allocation_counter::measure(move || drop((read, unread)));
+        let dropped = allocations_of!(move || drop((read, unread)));
         assert_eq!(
-            dropped.count_total, 0,
+            dropped, 0,
             "nothing allocated by the drop of an added lease"
         );
         rig.settle(Nanos(start.0 + 2 * MS));
@@ -1356,9 +1357,9 @@ fn a_cycle_without_stage_news_allocates_nothing() {
         };
         play(&mut rig, 300);
         let before = shots.done();
-        let allocations = allocation_counter::measure(|| play(&mut rig, 3_000));
+        let allocations = allocations_of!(|| play(&mut rig, 3_000));
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "a cycle without news of the stages allocates nothing"
         );
         assert!(shots.done() > before, "the stages drew, in turn");
@@ -1816,7 +1817,7 @@ fn a_stage_removed_in_play_allocates_nothing() {
         let at = turn(&mut rig);
         // The drop of the lease and the cycle that removes the stage, in play.
         let mut lease = Some(lease);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             drop(lease.take());
             rig.cycle(Nanos(at + MS));
         });
@@ -1825,10 +1826,7 @@ fn a_stage_removed_in_play_allocates_nothing() {
             1,
             "the stage removed, the other kept"
         );
-        assert_eq!(
-            allocations.count_total, 0,
-            "a removal in play allocates nothing"
-        );
+        assert_eq!(allocations, 0, "a removal in play allocates nothing");
         drop(kept);
     });
 }

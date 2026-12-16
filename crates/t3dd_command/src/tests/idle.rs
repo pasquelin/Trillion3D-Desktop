@@ -2,7 +2,7 @@
 //! clock, no walk of a table; and what comes is still taken at its step.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use t3dd_base::test_support::{Lift, Outcome};
+use t3dd_base::test_support::{Lift, Outcome, allocations_of};
 
 use super::*;
 use crate::envelope::Status;
@@ -809,10 +809,9 @@ fn waking_sleepers_allocates_nothing() -> Outcome {
         registry.sleep_until(job, TrackId::MAIN, TickIndex(first + (rank * 3) % 5));
     }
     let measured = |main: &mut Track| {
-        allocation_counter::measure(|| {
+        allocations_of!(|| {
             main.step(&registry);
         })
-        .count_total
     };
     assert_eq!(measured(&mut main), 0, "the step {first}");
     for (rank, &job) in asleep.iter().enumerate().skip(1).step_by(2) {
@@ -1218,12 +1217,12 @@ impl crate::play::BoundaryHook for SlowChangeHook<'_> {
         &mut self,
         _call: crate::ids::InvocationId,
         _change: &crate::play::PlayerChange,
-    ) -> crate::play::ChangeRoute {
+    ) -> Result<crate::play::ChangeRoute, CommandError> {
         self.asked += 1;
         self.registry
             .boundary_clock_advance
             .store(self.advance_ns, Ordering::Relaxed);
-        crate::play::ChangeRoute::Here
+        Ok(crate::play::ChangeRoute::Here)
     }
 }
 

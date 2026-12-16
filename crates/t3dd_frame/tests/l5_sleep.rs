@@ -31,15 +31,13 @@ mod trial;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
-use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
-use t3dd_ecs::{
-    Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
-};
+use t3dd_ecs::{Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, system};
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, TrackGraphs};
+use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::TrackState;
@@ -50,10 +48,9 @@ use t3dd_tasks::TaskFault;
 use asleep::put_to_sleep;
 use l2_common::facts::test_rules;
 use l2_common::journal::journal_holds;
-use l2_common::source::{TestSource, cycle_until, external, lockstep};
+use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, main_graph,
-    spec, wait_for, within, world_of,
+    Probe, Rig, STEP_120, graph_of, idle_service, main_graph, spec, wait_for, within, world_of,
 };
 use trial::{TestSettings, add_track_in, idle};
 
@@ -87,21 +84,11 @@ const PLAYED_STEPS: u64 = 10_000;
 /// The steps the raise of the level writes for, with a few more: past them, nothing writes.
 const RAISE_STEPS: u64 = 2 * LEVEL_TOP + 4;
 
-/// The step a system asks to be called back at, in the steps of its track.
-const CALLED_BACK_AT: u64 = 6;
-
 /// The step a track is put to sleep until in `an_early_wake_plays_the_last_step_due`.
 const EARLY_UNTIL: u64 = 50;
 
 /// The step due when that track is woken sooner, by its mailbox.
 const EARLY_WAKE: u64 = 17;
-
-/// The steps a track whose steps write nothing plays, held awake, in a mode of its clock that
-/// does not jump over the steps slept.
-const HELD_STEPS: u64 = 4;
-
-/// The images per second of the output a track follows in lockstep, two steps each.
-const LOCKSTEP_IMAGES_HZ: u32 = 60;
 
 /// The beats a source gives before it falls silent, in `a_mode_change_wakes_the_track_first`.
 const BEATS_HEARD: u64 = 4;
@@ -156,19 +143,6 @@ fn raise_level(echo: ResourceRead<'_, Echo>, mut level: ResourceWrite<'_, Level>
 /// Declared to run at each step: it keeps its track awake.
 #[system(module = "idle_test", always)]
 fn keeper() {}
-
-/// The steps of its track the system called back ran at, after its first.
-static CALLED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-
-/// Asks once, at its first run, to be called back at `CALLED_BACK_AT`; then notes each run.
-#[system(module = "idle_test")]
-fn called_back(mut wake: WakeAt<'_>) {
-    if wake.now() == TickIndex(0) {
-        wake.at(TickIndex(CALLED_BACK_AT));
-    } else {
-        CALLED.locked().push(wake.now().0);
-    }
-}
 
 /// A world of the tests: the resources of the step and those of the tests, at their start.
 fn idle_world() -> World {
@@ -261,26 +235,6 @@ fn within_step(clock: &TrackClock, tick: u64) -> Nanos {
         .saturating_add(NanoDuration(STEP_120 / 2))
 }
 
-/// Cycles `rig` at `now` until `track` played `HELD_STEPS`, `beat` run before each cycle:
-/// its steps write nothing, it never falls asleep in `mode`, and the sleeps it asked are
-/// counted.
-fn held_awake(rig: &mut Rig, track: TrackId, now: Nanos, mode: &str, beat: impl Fn(&mut Rig)) {
-    wait_for(mode, || {
-        beat(rig);
-        rig.cycle(now);
-        assert!(
-            !matches!(state_of(rig, track), TrackState::Asleep { .. }),
-            "asleep in {mode}"
-        );
-        steps_of(rig, track) >= HELD_STEPS
-    });
-    assert!(
-        rig.conductor.sleeps_held(track) > Some(0),
-        "{mode}: {:?}",
-        rig.conductor.sleeps_held(track)
-    );
-}
-
 /// Gives the conductor of `rig` a source of the tests that beats while `beating`.
 fn drive_by(rig: &mut Rig, beating: &Arc<AtomicBool>) {
     let source = TestSource {
@@ -299,8 +253,8 @@ fn drive_by(rig: &mut Rig, beating: &Arc<AtomicBool>) {
 }
 
 /// The source of `rig` beats, then falls silent until it is lost: `track`, back to real time,
-/// falls asleep there.
-fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) {
+/// falls asleep there; the step it sleeps from.
+fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) -> TickIndex {
     beating.store(true, Ordering::Release);
     cycle_until(rig, |rig| {
         rig.conductor
@@ -314,14 +268,23 @@ fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) {
             .is_some_and(|state| state.standing.lost)
             && matches!(state_of(rig, track), TrackState::Asleep { .. })
     });
+    match state_of(rig, track) {
+        TrackState::Asleep { since, .. } => since,
+        state => panic!("not asleep: {state:?}"),
+    }
 }
 
-/// `track` is awake and driven by the source again.
-fn awake_in_external(rig: &Rig, track: TrackId, change: &str) {
-    assert!(
-        !matches!(state_of(rig, track), TrackState::Asleep { .. }),
-        "{change}: asleep under the source"
-    );
+/// `track`, asleep in real time from the step `slept_since`, was woken and is driven by the
+/// source again: awake, or asleep again under the source from a later step, which it played.
+fn awake_in_external(rig: &Rig, track: TrackId, slept_since: TickIndex, change: &str) {
+    match state_of(rig, track) {
+        TrackState::Asleep { since, .. } => assert!(
+            since > slept_since,
+            "{change}: still in the sleep of real time, from {}",
+            slept_since.0
+        ),
+        TrackState::Awake | TrackState::Paused { .. } => {}
+    }
     assert_eq!(clock_of(rig, track).mode(), ClockMode::External, "{change}");
 }
 
@@ -623,20 +586,6 @@ fn asleep_track_jumps_at_once_as_fast_as_possible() {
 }
 
 #[test]
-fn a_system_called_back_keeps_its_track_awake() {
-    within(|| {
-        CALLED.locked().clear();
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.called", &[StepSystem::core(&CALLED_BACK)]);
-        play_steps(&mut rig, start, 0, CALLED_BACK_AT + 2);
-        // Its steps write nothing, and it stays awake to the step it asked for, where it runs.
-        assert_eq!(state_of(&rig, track), TrackState::Awake);
-        assert_eq!(*CALLED.locked(), vec![CALLED_BACK_AT]);
-    });
-}
-
-#[test]
 fn an_early_wake_plays_the_last_step_due() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -669,45 +618,6 @@ fn an_early_wake_plays_the_last_step_due() {
 }
 
 #[test]
-fn no_sleep_in_a_mode_without_the_jump() {
-    within(|| {
-        // At a variable step, one step per cycle.
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.variable", &[StepSystem::core(&LEVEL_READER)]);
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.clock.set_step_mode(StepMode::Variable, start);
-        }
-        held_awake(&mut rig, track, start, "a variable step", |_| {});
-        // Driven by the beats of a source, given here by hand, one per cycle.
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.external", &[StepSystem::core(&LEVEL_READER)]);
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.clock.set_external_source(Rate::whole(120));
-            sim.clock.set_mode(ClockMode::External, start);
-        }
-        let beat = |rig: &mut Rig| {
-            if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-                sim.clock.external_beat(None);
-            }
-        };
-        held_awake(&mut rig, track, start, "external", beat);
-        // In lockstep, two steps per image of the output.
-        let mut rig = Rig::new(2, &lockstep(2));
-        let track = add_track(&mut rig, "l5.lockstep", &[StepSystem::core(&LEVEL_READER)]);
-        let start = rig.conductor.time();
-        let images = Arc::new(ImageProbe::default());
-        let graph = image_graph(&rig.scheduler, &images);
-        rig.add_stage(
-            MAIN_OUTPUT,
-            TestStage::new(graph, LOCKSTEP_IMAGES_HZ, start),
-        );
-        held_awake(&mut rig, track, start, "lockstep", |_| {});
-    });
-}
-
-#[test]
 fn a_mode_change_wakes_the_track_first() {
     within(|| {
         let mut rig = Rig::new(2, &external());
@@ -718,21 +628,22 @@ fn a_mode_change_wakes_the_track_first() {
         );
         let first = Arc::new(AtomicBool::new(true));
         drive_by(&mut rig, &first);
-        asleep_once_lost(&mut rig, track, &first);
+        let since = asleep_once_lost(&mut rig, track, &first);
         // A new source: the track, fallen back to real time and asleep there, is woken before
         // it follows the source.
         let second = Arc::new(AtomicBool::new(false));
         drive_by(&mut rig, &second);
-        awake_in_external(&rig, track, "a new source");
-        // The source lost, then found again: woken before it follows the source again.
-        asleep_once_lost(&mut rig, track, &second);
+        awake_in_external(&rig, track, since, "a new source");
+        // The source lost, then found again: woken before it follows the source again, under
+        // which it may fall asleep again once its step wrote nothing.
+        let since = asleep_once_lost(&mut rig, track, &second);
         second.store(true, Ordering::Release);
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
                 .is_some_and(|state| state.tally.restorations >= 1)
         });
-        awake_in_external(&rig, track, "a source found again");
+        awake_in_external(&rig, track, since, "a source found again");
         second.store(false, Ordering::Release);
     });
 }
@@ -956,7 +867,7 @@ fn sleep_and_wake_allocate_nothing() {
         rig.settle(start);
         let mut now = start;
         let mut rounds = 0_u64;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             for _ in 0..PLAYED_STEPS / 100 {
                 // Asleep until three steps on, then woken at that step's instant.
                 let until = TickIndex(clock_of(&rig, track).next_tick().0 + 3);
@@ -967,7 +878,7 @@ fn sleep_and_wake_allocate_nothing() {
             }
         });
         assert_eq!(rounds, PLAYED_STEPS / 100);
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert!(now > start);
     });
 }

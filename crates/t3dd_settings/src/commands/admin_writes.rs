@@ -404,7 +404,7 @@ mod tests {
             names: vec![String::from(crate::fact_names::USER_CONFIG_DIR)],
         };
         let mut answers = [Ok(false), Ok(false), Ok(false), Ok(false)];
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             answers = [
                 session_set_check(&commands, &by_name, agent),
                 session_clear_check(&commands, &by_prefix, agent),
@@ -412,7 +412,7 @@ mod tests {
                 fact_clear_check(&commands, &fact, agent),
             ];
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         for answer in answers {
             assert!(matches!(answer, Ok(true)), "a person confirms: {answer:?}");
         }

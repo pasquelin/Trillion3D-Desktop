@@ -1645,13 +1645,13 @@ mod tests {
         };
         // Warm: the first pass of the thread.
         drop(record());
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..10 {
                 let tape = record();
                 assert!(tape.words() > 0);
             }
         });
-        assert_eq!(counted.count_total, 0);
+        assert_eq!(counted, 0);
     }
 
     /// The words of pushed bytes packed one by one, each in a word of zeros: the reference the

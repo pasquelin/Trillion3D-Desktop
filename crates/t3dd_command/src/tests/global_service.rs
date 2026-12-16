@@ -10,7 +10,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, allocations_of, handle_at, until_within};
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -595,10 +595,7 @@ fn gi_write_apply(
             }
             // A step recorded by the first slice: said by the answer after the last.
             ctx.pushed(UndoRef {
-                document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                    0,
-                    core::num::NonZeroU32::MIN,
-                )),
+                document: DocumentId::from_raw(handle_at(0)),
                 step: crate::ids::StepNumber(2),
             });
             return Ok(JobStep::Continue);
@@ -607,10 +604,7 @@ fn gi_write_apply(
     if value == FAILS_WITH_A_STEP {
         // The end of a failed job may record a step too: the envelope says it.
         ctx.pushed(UndoRef {
-            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                0,
-                core::num::NonZeroU32::MIN,
-            )),
+            document: DocumentId::from_raw(handle_at(0)),
             step: crate::ids::StepNumber(1),
         });
     }
@@ -1489,7 +1483,7 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
 
 /// A job of test: the word of its handle in a wait.
 fn some_job() -> crate::ids::JobId {
-    crate::ids::JobId::from_raw(t3dd_base::RawHandle::new(3, core::num::NonZeroU32::MIN))
+    crate::ids::JobId::from_raw(handle_at(3))
 }
 
 #[test]
@@ -1557,10 +1551,7 @@ fn gi_slice_set(
     if world.value == 0 {
         world.value = 1;
         ctx.pushed(UndoRef {
-            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                0,
-                core::num::NonZeroU32::MIN,
-            )),
+            document: DocumentId::from_raw(handle_at(0)),
             step: crate::ids::StepNumber(3),
         });
         ctx.again();
@@ -2473,27 +2464,24 @@ fn a_take_and_a_full_table_allocate_nothing() -> Outcome {
             queued(registry.call(&mut source, CallRequest::json("demo.set", args)))?;
         }
         // The boundary plays every call; their answers find no room: its table full.
-        let raised = allocation_counter::measure(|| {
+        let raised = allocations_of!(|| {
             main.step(&registry);
-        })
-        .count_total;
+        });
         assert!(table_full());
         assert!(!registry.calls_waiting(TrackId::MAIN));
         // A take frees a place: the track that waits is woken.
         let asked = wakes_of(&wakes);
         let mut taken = None;
-        let take = allocation_counter::measure(|| {
+        let take = allocations_of!(|| {
             taken = registry.take_outbound();
-        })
-        .count_total;
+        });
         taken.ok_or("an envelope out")?;
         assert_eq!(wakes_of(&wakes), asked + 1);
         assert!(registry.calls_waiting(TrackId::MAIN));
         // Its boundary puts an answer out: its table no longer full, the flag comes down.
-        let lowered = allocation_counter::measure(|| {
+        let lowered = allocations_of!(|| {
             main.step(&registry);
-        })
-        .count_total;
+        });
         assert!(!table_full());
         // Every answer out before the next round.
         for _ in 0..(2 * places) {
@@ -2703,8 +2691,8 @@ impl<F: FnMut() + Send> crate::play::BoundaryHook for DuringABoundary<F> {
         &mut self,
         _call: crate::ids::InvocationId,
         _change: &crate::play::PlayerChange,
-    ) -> crate::play::ChangeRoute {
-        crate::play::ChangeRoute::Here
+    ) -> Result<crate::play::ChangeRoute, CommandError> {
+        Ok(crate::play::ChangeRoute::Here)
     }
 }
 
@@ -3026,13 +3014,12 @@ fn deposit_without_waker_costs_nothing() -> Outcome {
     let deposit = || {
         let envelope = filler();
         let mut queued = false;
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             queued = matches!(
                 registry.dispatch(envelope, decl, None, 0),
                 CallTicket::Queued(_)
             );
-        })
-        .count_total;
+        });
         (queued, allocations)
     };
     assert_eq!(deposit(), (true, 0), "without a waker");
@@ -3101,10 +3088,9 @@ fn pass_with_a_start_held_allocates_nothing() -> Outcome {
     // The outbound queue stays full: each pass reads its room and makes nothing again.
     host.lot();
     for round in 0..8 {
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             host.lot();
-        })
-        .count_total;
+        });
         assert_eq!(counted, 0, "round {round}");
     }
     assert_eq!(host.registry.held_starts.len(), 1);
@@ -4190,10 +4176,9 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     let room = host.registry.global_queue.capacity();
     // The end takes a place and makes the retry due; the newer one finds a place, then the
     // retry takes the last: the newer one waits at the head of the queue.
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         host.lot();
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0, "the table never grows past its reserve");
     assert!(host.waiting.len() <= room);
     assert_eq!(host.registry.global_front.len(), 1, "the newer one waits");

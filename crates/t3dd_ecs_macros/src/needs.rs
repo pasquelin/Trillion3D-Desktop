@@ -90,6 +90,17 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 true #(&& <#types as #need>::gate(&state.#ranks, plan))*
             }
 
+            fn reopens_at(
+                state: &Self::State,
+                plan: &#support::NeedPlan<'_>,
+            ) -> ::core::option::Option<#support::SimInstant> {
+                let _ = (state, plan);
+                #support::latest_reopening(&[#((
+                    <#types as #need>::gate(&state.#ranks, plan),
+                    <#types as #need>::reopens_at(&state.#ranks, plan),
+                )),*])
+            }
+
             fn asks_run(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (state, plan);
                 false #(|| <#types as #need>::asks_run(&state.#ranks, plan))*

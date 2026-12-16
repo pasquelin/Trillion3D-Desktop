@@ -1,8 +1,7 @@
 //! A derived type of each kind, each attribute in its descriptor, the starting values, and
 //! the attributes of the editor (docs/design/ecs.md §3.14, §3.22.7).
 
-use core::num::NonZeroU32;
-
+use t3dd_base::test_support::handle_at;
 use t3dd_base::{
     AssetId, ColorSpace, NameKey, PhotometricUnit, Rate, RawHandle, StableId, Timecode,
     TimecodeFormat,
@@ -116,7 +115,7 @@ fn everything() -> Outcome<Everything> {
         lines: Vec::new(),
         name: intern("demo")?,
         stable: StableId::from_bits(0),
-        target: RawHandle::new(0, NonZeroU32::MIN),
+        target: handle_at(0),
         targets: Vec::new(),
         position: WorldPosition::default(),
         mesh: AssetId::from_bits(0),
@@ -311,7 +310,7 @@ fn derived_values_read_and_write_by_rank() -> Outcome {
 
     // Every kind goes through the walk and the reader, into another value.
     value.mode = Mode::BlinkFast { period_ms: 250 };
-    value.targets = vec![RawHandle::new(3, NonZeroU32::MIN)];
+    value.targets = vec![handle_at(3)];
     value.marks = vec![Timecode {
         hours: 1,
         minutes: 0,
@@ -340,11 +339,11 @@ fn derived_values_read_and_write_by_rank() -> Outcome {
         mode.select_variant(4),
         Err(ReflectError::NoDefault)
     ));
-    let handle = RawHandle::new(5, NonZeroU32::MIN);
+    let handle = handle_at(5);
     mode.select_variant_with(4, &handle)?;
     assert_eq!(mode, Mode::Aimed(handle));
-    mode.select_variant_with(4, &RawHandle::new(6, NonZeroU32::MIN))?;
-    assert_eq!(mode, Mode::Aimed(RawHandle::new(6, NonZeroU32::MIN)));
+    mode.select_variant_with(4, &handle_at(6))?;
+    assert_eq!(mode, Mode::Aimed(handle_at(6)));
     assert!(mode.field(0).is_some() && mode.field(1).is_none());
     Ok(())
 }
@@ -430,15 +429,15 @@ fn starting_values_from_default_or_from_every_field() -> Outcome {
     // None: a reference to an entity has no starting value.
     assert!(Pin::starting().is_none() && Pin::TYPE_DESC.default_value.is_none());
     let mut pin = Pin {
-        target: RawHandle::new(1, NonZeroU32::MIN),
+        target: handle_at(1),
     };
     transfer(
         &Pin {
-            target: RawHandle::new(2, NonZeroU32::MIN),
+            target: handle_at(2),
         },
         &mut pin,
     )?;
-    assert_eq!(pin.target, RawHandle::new(2, NonZeroU32::MIN));
+    assert_eq!(pin.target, handle_at(2));
     // A list of a derived type grows from the starting value of its item, unboxed.
     let mut list: Vec<Budget> = Vec::new();
     list.resize_items(2)?;

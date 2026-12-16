@@ -68,3 +68,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [057.md](057.md) | 41 | Amendement 57 (2026-12-08 ; brouillon écrit par l'implémenteur du lot P1-audit-macros, branche lot/P1-audit-macros, sous le numéro 36 ; renuméroté 57 … |
 | [058.md](058.md) | 17 | Amendement 58, « Les mots répétés de l'outillage écrits une fois : xtask/src/words.rs » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [059.md](059.md) | 20 | Amendement 59, « Les pièces que chaque expansion écrit pareil, une fois dans t3dd_macro_support » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |
+| [060.md](060.md) | 12 | Amendement 60, « Les aides des essais des crates de macros, écrites une fois dans `t3dd_macro_support` » — à valider par le mainteneur (questionnaire). … |

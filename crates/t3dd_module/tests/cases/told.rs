@@ -8,12 +8,13 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
     settings_service, until, values, world, write_setting,
 };
+use super::facts::{GIVEN, gives_given};
 use super::settings::TunedSettings;
 use super::threads::LingerSettings;
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
@@ -494,12 +495,12 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
         put_facts(&mut service, &commands, facts);
         let told = QUIET_TOLD.load(Ordering::Relaxed);
         let mut report = ServeReport::default();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             report = serve_with(&mut host, &mut ctx, &mut service);
         });
         assert_eq!(report.facts_told, 1, "{what}: {report:?}");
         assert_eq!(QUIET_TOLD.load(Ordering::Relaxed), told + 1, "{what}");
-        assert_eq!(counted.count_total, 0, "{what}: {counted:?}");
+        assert_eq!(counted, 0, "{what}");
     }
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
@@ -546,9 +547,6 @@ fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
     assert!(closed(host), "the host kept its board");
     Ok(())
 }
-
-/// The fact the giver of the tests gives and its family: both its own.
-const GIVEN: &str = t3dd_settings::fact_names::OS;
 
 /// A module that gives the fact `os` and the family `platform.a11y.*`, and publishes nothing.
 struct Giver;
@@ -676,9 +674,7 @@ struct Publisher;
 
 impl ModuleDefinition for Publisher {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.fact(GIVEN);
-        })
+        super::common::declaring(gives_given)
     }
 
     fn prepare(

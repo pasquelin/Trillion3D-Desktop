@@ -4,6 +4,7 @@
 //! when told, plans a lot, and the lot ends at once.
 
 use t3dd_base::Fnv;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_MS, NanoDuration, Nanos, Rate, TickIndex};
 use t3dd_collections::intern;
 use t3dd_frame::clock::{
@@ -236,10 +237,10 @@ fn segment_index_never_grows() {
     let mut index = SegmentIndex::reserved(clock.limits().max_pending_ticks);
 
     // The output stalls: the slot fills to its reserved steps, then the lag is dropped.
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         assert_eq!(stalled(&mut clock, &mut index, 0, 100), 8);
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert_eq!(index.pending(), 16);
     assert!(clock.dropped().events > 0);
 
@@ -253,10 +254,10 @@ fn segment_index_never_grows() {
         max_pending_ticks: 24,
     };
     index.steps.clear();
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         assert!(stalled(&mut clock, &mut index, 1_000, 150) <= 8);
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert_eq!(index.pending(), 16);
 
     // The service point reloads the ring: the index is reserved for the new limit, then the
