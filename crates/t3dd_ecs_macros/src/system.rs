@@ -570,6 +570,17 @@ fn parallel_parts(
                 true #(&& <#types as #need>::gate(&states.#ranks, plan))*
             }
 
+            fn reopens_at(
+                states: &Self::States,
+                plan: &#support::NeedPlan<'_>,
+            ) -> ::core::option::Option<#support::SimInstant> {
+                let _ = (states, plan);
+                #support::latest_reopening(&[#((
+                    <#types as #need>::gate(&states.#ranks, plan),
+                    <#types as #need>::reopens_at(&states.#ranks, plan),
+                )),*])
+            }
+
             fn asks_run(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (states, plan);
                 false #(|| <#types as #need>::asks_run(&states.#ranks, plan))*

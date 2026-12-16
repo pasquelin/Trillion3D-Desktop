@@ -12,11 +12,11 @@ use core::any::Any;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_start};
+use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_at, tick_start};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::step::RunVersions;
@@ -76,6 +76,19 @@ pub trait SystemNeed {
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         let _ = (state, plan);
         true
+    }
+
+    /// When its gate is shut by a cadence alone and the parameter knows when it reopens: the
+    /// instant of simulated time from which the end of a step reopens it — the first step that
+    /// ends at or after it is the first it opens at. Read once, when the gate of the node is
+    /// shut past a deadline its system asked for: the node keeps that step as the deadline the
+    /// end of the step reads (the step it falls on at a fixed step, the instant compared at a
+    /// variable one), so that its track sleeps until the gate opens. `None` by default: an
+    /// open gate, or one shut for another reason (a quota of zero, a module off), which holds
+    /// nothing: the deadline waits in the node for the gate to open.
+    fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let _ = (state, plan);
+        None
     }
 
     /// Whether the parameter asks its node to run at this plan although no type, resource nor
@@ -768,20 +781,27 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
-/// Aligned on `DEADLINE_CELL_ALIGN_BYTES`, its three words never straddle two lines of cache.
+/// And two flags, out of the words: whether the words are the step a gate shut by a cadence
+/// reopens at (`reopen`), found under the anchor and the step mode of the world, so found again
+/// when either changes; and whether its node waits for its gate in a world no track stepped
+/// yet, which has no anchor to make a step of the reopening (`held`), seen by
+/// `World::next_deadline` as the next step. Aligned on `DEADLINE_CELL_ALIGN_BYTES`, its words
+/// never straddle two lines of cache.
 #[derive(Debug)]
 #[repr(align(32))]
 pub struct DeadlineCell {
     due: AtomicU64,
     tick: AtomicU64,
     instant: AtomicU64,
+    held: AtomicBool,
+    reopen: AtomicBool,
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes. A block of a power of two of bytes, aligned on its size,
-/// lies within one line of cache of any size from it up; every line of cache known is at least
-/// this long. The shared block of the cell of a system that asks to be called back takes 64
-/// bytes: its two counts, then the cell on its own alignment.
+/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes,
+/// aligned on its size, lies within one line of cache of any size from it up; every line of
+/// cache known is at least this long. The shared block of the cell of a system that asks to be called back takes
+/// 64 bytes: its two counts, then the cell on its own alignment.
 const DEADLINE_CELL_ALIGN_BYTES: usize = 32;
 
 // The attribute above cannot name the constant: the two must agree, and the words must fit.
@@ -804,6 +824,15 @@ impl DeadlineWords {
     pub(crate) const NONE: Self = Self {
         due: NO_DEADLINE,
         tick: NO_DEADLINE,
+        instant: NO_DEADLINE,
+    };
+
+    /// Due at the next step, whatever the step mode: the step asked and the due step at
+    /// `COMPARE_INSTANT`, step 0, which every track has passed, so that the next plan finds it
+    /// reached; no instant.
+    const DUE_NEXT: Self = Self {
+        due: COMPARE_INSTANT,
+        tick: COMPARE_INSTANT,
         instant: NO_DEADLINE,
     };
 
@@ -860,7 +889,34 @@ impl DeadlineCell {
             due: AtomicU64::new(NO_DEADLINE),
             tick: AtomicU64::new(NO_DEADLINE),
             instant: AtomicU64::new(NO_DEADLINE),
+            held: AtomicBool::new(false),
+            reopen: AtomicBool::new(false),
         }
+    }
+
+    /// Its node waits for its gate in a world without an anchor (`held`), or no longer does:
+    /// one store, made by the plan of the node alone.
+    pub(crate) fn set_held(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
+    }
+
+    /// Its words are the step a gate shut by a cadence reopens at (`reopen`), or no longer
+    /// are: one store, made by the plan of the node, or as a step abandoned gives its words
+    /// back.
+    pub(crate) fn set_reopen(&self, reopen: bool) {
+        self.reopen.store(reopen, Ordering::Release);
+    }
+
+    /// Whether its words are the step a gate shut by a cadence reopens at. One read.
+    pub(crate) fn reopens(&self) -> bool {
+        self.reopen.load(Ordering::Acquire)
+    }
+
+    /// It holds no deadline and no flag, as the plan of its node leaves it: five stores.
+    pub(crate) fn clear(&self) {
+        self.store(DeadlineWords::NONE);
+        self.set_held(false);
+        self.set_reopen(false);
     }
 
     /// What it holds: three reads of one cell.
@@ -897,6 +953,25 @@ impl DeadlineCell {
             .fetch_min(due_of_instant(at, mode), Ordering::AcqRel);
     }
 
+    /// The gate of its node, shut by a cadence past its deadline, reopens at the first step
+    /// that ends at or after `at`: kept as the deadline the end of the step reads, never before
+    /// `next`. At a fixed step, that step itself — the one that holds the nanosecond before
+    /// `at`, one division —; at a variable one, the instant, compared at each step; both marked
+    /// `reopen`, found again when the anchor or the step mode changes (`settle`). In a world no
+    /// track stepped yet, the next step (`held`). Made by the plan of the node alone.
+    pub(crate) fn ask_reopen(&self, at: SimInstant, next: TickIndex, mode: Option<StepMode>) {
+        match mode {
+            Some(StepMode::Fixed(anchor)) => {
+                let ends_there = tick_at(anchor, SimInstant(at.0.saturating_sub(1)));
+                self.ask_tick(TickIndex(ends_there.0.max(next.0)));
+            }
+            Some(StepMode::Variable) => self.ask_instant(at, StepMode::Variable),
+            None => {}
+        }
+        self.set_held(mode.is_none());
+        self.set_reopen(mode.is_some());
+    }
+
     /// Whether its deadline is reached at the step `now`, which the world holds: at a fixed
     /// step, one read (the due step).
     pub(crate) fn reached(&self, now: TickIndex, versions: &RunVersions) -> bool {
@@ -906,6 +981,40 @@ impl DeadlineCell {
                 self.instant.load(Ordering::Acquire),
             )
         })
+    }
+
+    /// The step it asked (`at`, `after`), or the step a gate shut by a cadence reopens at, at a
+    /// fixed step; `next` while its node waits for its gate in a world without an anchor
+    /// (`held`): a deadline counted in steps, which a track at a variable step reaches only by
+    /// playing them. `None` for an instant alone. Two reads.
+    pub(crate) fn asked_step(&self, next: TickIndex) -> Option<TickIndex> {
+        if self.held.load(Ordering::Acquire) {
+            return Some(next);
+        }
+        match self.tick.load(Ordering::Acquire) {
+            NO_DEADLINE => None,
+            tick => Some(TickIndex(tick)),
+        }
+    }
+
+    /// The instant it asked (`after_duration`), if it asked one. One read.
+    pub(crate) fn asked_instant(&self) -> Option<SimInstant> {
+        match self.instant.load(Ordering::Acquire) {
+            NO_DEADLINE => None,
+            instant => Some(SimInstant(instant)),
+        }
+    }
+
+    /// The first step its node may run at to call back: `next` while it waits for its gate in a
+    /// world without an anchor (`held`), which has no step for the reopening; otherwise
+    /// `earliest_tick`, the step a gate shut by a cadence reopens at included. A deadline a gate
+    /// shut without a reopening keeps waits in its node, out of the cell: nothing. What
+    /// `World::next_deadline` reads: two reads.
+    pub(crate) fn earliest_call(&self, next: TickIndex) -> Option<TickIndex> {
+        if self.held.load(Ordering::Acquire) {
+            return Some(next);
+        }
+        self.earliest_tick(next)
     }
 
     /// The first step it may call back at, if it asked one: its due step; the step `next` while
@@ -932,9 +1041,16 @@ impl DeadlineCell {
     }
 
     /// Its due step found again for the step mode `mode`, after a change of the anchor or of
-    /// the step mode: the instant read first, and only a cell that holds one written. Out of a
+    /// the step mode: the instant read first, and only a cell that holds one written. A cell
+    /// that holds the step a gate shut by a cadence reopens at (`reopen`), found under the
+    /// anchor or the mode before, is due at the next step: its node finds it reached, its gate
+    /// shut, and asks the reopening again under the new anchor, never a period late. Out of a
     /// step, or as one opens, when no task of it runs.
     pub(crate) fn settle(&self, mode: StepMode) {
+        if self.reopens() {
+            self.store(DeadlineWords::DUE_NEXT);
+            return;
+        }
         let instant = self.instant.load(Ordering::Acquire);
         if instant == NO_DEADLINE {
             return;

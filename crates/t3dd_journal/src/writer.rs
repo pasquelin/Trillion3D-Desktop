@@ -558,8 +558,10 @@ pub fn idle_wake_armed() -> bool {
 }
 
 /// Wakes the idle loop if it is armed: the writer or request that takes the armed mark wakes
-/// it, or leaves it to the writer that holds the waker.
-pub(crate) fn wake_idle_loop() {
+/// it, or leaves it to the writer that holds the waker. Public for the loop's own drain at
+/// rest, which wakes through it the loop the log wakes when its next drain is refused: one
+/// source for every wake of the rest.
+pub fn wake_idle_loop() {
     if take_idle_wake() {
         call_idle_waker();
     }

@@ -19,7 +19,8 @@ use t3dd_command::{
     PlayerChange, PlayerTable, Registry, Status,
 };
 use t3dd_ecs::{Component, ReflectedValues, World, system};
-use t3dd_frame::conductor::{FrameSettings, LotKind};
+use t3dd_frame::clock::StepMode;
+use t3dd_frame::conductor::{FrameSettings, LotKind, MAIN_OUTPUT, OutputRedraw};
 use t3dd_frame::service::SettingsFanout;
 use t3dd_frame::step::{
     BoundaryDeadline, BoundarySettingsReader, StepSystem, StepTarget, StepTemplate, codes,
@@ -39,7 +40,9 @@ use super::trial::node_names;
 use super::trial::{TestSettings, add_track_in, idle};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialTrack;
-use crate::l2_common::{Rig, STEP_120, within, world_of};
+use crate::l2_common::{
+    ImageProbe, Rig, STEP_120, TestStage, image_graph, step_lots, wait_for, within, world_of,
+};
 
 /// A system of no work that runs at each step: it keeps the track of a test awake, so that its
 /// steps are played, without a lock nor a trace.
@@ -161,6 +164,17 @@ impl Bench {
     /// Plays what is due at the next step of time: one step of each track that plays.
     fn step(&mut self) {
         self.rig.settle(Nanos(self.now));
+        self.now += STEP_120;
+    }
+
+    /// Cycles once at the next step of time and waits for the lots out to come back: a track
+    /// at a variable step plays one step per cycle without a stage, which `step` would never
+    /// see end.
+    fn turn(&mut self) {
+        self.rig.cycle(Nanos(self.now));
+        wait_for("the lots back", || {
+            self.rig.conductor.lots_back() >= self.rig.conductor.in_flight()
+        });
         self.now += STEP_120;
     }
 
@@ -609,6 +623,59 @@ fn asleep_track_wakes_for_a_call() {
         bench.call(track, AddDigitCommand::NAME, r#"{"digit": 5}"#);
         bench.step();
         assert_eq!(bench.tally(track), 5);
+    });
+}
+
+/// The images a second of the master of the test of the call at a variable step.
+const VARIABLE_IMAGES_HZ: u32 = 60;
+
+/// The cycles, a step of time apart, the test of the call at a variable step plays to see its
+/// track asleep: a few images of the master.
+const VARIABLE_TURNS: u64 = 16;
+
+#[test]
+fn asleep_at_a_variable_step_a_call_is_played_and_the_track_sleeps_again() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.variable_call", &[], false, Some(TALLY_READER));
+        let start = Nanos(bench.now);
+        bench
+            .rig
+            .sim_mut(track)
+            .clock
+            .set_step_mode(StepMode::Variable, start);
+        // Its first step before the stage, one per cycle without one: it falls asleep without
+        // a deadline, and a master that draws on demand has nothing to draw for it.
+        bench.turn();
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&bench.rig.scheduler, &images);
+        let mut stage = TestStage::new(graph, VARIABLE_IMAGES_HZ, start);
+        stage.rule = OutputRedraw::OnDemand;
+        bench.rig.add_stage(MAIN_OUTPUT, stage);
+        for _ in 0..VARIABLE_TURNS {
+            if asleep(&bench, track) {
+                break;
+            }
+            bench.turn();
+        }
+        assert!(asleep(&bench, track), "the track fell asleep");
+        let played = bench.rig.conductor.track_steps(track);
+        let lots = step_lots(&bench.rig, track);
+        // A call between two images wakes it: a lot of no step plays it at once, and the image
+        // it then asks of the master plays its next step, after which it sleeps again.
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 5}"#);
+        bench.turn();
+        assert!(step_lots(&bench.rig, track) > lots, "no lot for the call");
+        assert_eq!(bench.rig.conductor.track_steps(track), played);
+        for _ in 0..VARIABLE_TURNS {
+            bench.turn();
+        }
+        assert_eq!(bench.tally(track), 5);
+        assert!(
+            bench.rig.conductor.track_steps(track) > played,
+            "its next step was played"
+        );
+        assert!(asleep(&bench, track), "asleep again");
     });
 }
 

@@ -10,6 +10,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
+use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
@@ -27,6 +28,7 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
 use crate::commands::MainServiceCounts;
+use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
@@ -88,6 +90,31 @@ pub struct TrackLot {
     /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
     /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
     pub(crate) resume: Option<PublishCursor>,
+    /// Set by the conductor on the first lot of steps after the track was resumed from a pause
+    /// (`SimTrack::resume`) or woken by the loop (`Rest::wake`): the steps the sleep would have
+    /// skipped end there, since either wakes an asleep track (`docs/design/frame.md` amendment
+    /// 13 point 99 (b), amendment 63).
+    pub(crate) resumed: bool,
+    /// The steps of a turn of its clock in lockstep, set by the conductor at each lot of steps;
+    /// 0 in the other modes. Under `frame.idle.verify`, an asleep track in lockstep plays whole
+    /// the turn that holds its deadline: the steps the sleep would have skipped end at its first.
+    pub(crate) turn_steps: u32,
+    /// At a variable step, what its deadlines need of the images of the master, set by node 10
+    /// at the end of the last step of the lot (`SleepRule::images_wanted`); `ImagesWanted::None`
+    /// at a fixed step. Nothing for a lot whose variant does not decide the sleep, or that never
+    /// closed its last step: the conductor keeps what the lot before said; it is emptied at the
+    /// launch of each lot of steps.
+    pub(crate) images_wanted: Option<ImagesWanted>,
+    /// Under `frame.idle.verify`, the systems that wrote in a step the sleep would have
+    /// skipped, filled by node 10 before it closes the step (`World::writers_in`): its room
+    /// reserved for the nodes of each graph of steps installed for the track
+    /// (`reserve_writers`), never taken during a step.
+    pub(crate) writers: NodeSet,
+    /// The nodes `writers` has room for.
+    writers_room: u32,
+    /// Under `frame.idle.verify`, what wrote in that step without naming a system, by cause
+    /// (`World::unnamed_writes_in`), read by node 10 with `writers`.
+    pub(crate) unnamed: UnnamedWrites,
 }
 
 impl TrackLot {
@@ -119,6 +146,21 @@ impl TrackLot {
             service: ServiceLoad::default(),
             boundary,
             resume: None,
+            resumed: false,
+            turn_steps: 0,
+            images_wanted: None,
+            writers: NodeSet::default(),
+            writers_room: 0,
+            unnamed: UnnamedWrites::default(),
+        }
+    }
+
+    /// Room in `writers` for the ranks of a graph of steps of `nodes` nodes, installed for the
+    /// track: taken off the steps, when the graph is installed, only if the room is short.
+    pub(crate) fn reserve_writers(&mut self, nodes: u32) {
+        if nodes > self.writers_room {
+            self.writers = NodeSet::for_graph(crate::step::STEP_GRAPH, nodes);
+            self.writers_room = nodes;
         }
     }
 
