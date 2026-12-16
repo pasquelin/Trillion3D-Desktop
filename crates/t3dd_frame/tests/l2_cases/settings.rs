@@ -471,19 +471,14 @@ fn sleeping_track_is_woken_by_its_settings() {
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(matches!(
-            rig.conductor
-                .tracks()
-                .get(sleeping)
-                .map(|track| track.state),
-            Some(TrackState::Asleep { .. })
+            rig.track_state(sleeping),
+            TrackState::Asleep { .. }
         ));
         let before = sleeping_probe.count_of(sleeping);
         // A version for it: it wakes, and its next lot applies the version.
         script.write("trial.track.weight@sleeping", 3);
         rig.ask_service(main);
-        for step in 2..5 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 2, 3);
         assert_eq!(rig.conductor.status().holds.woken_by_settings, 1);
         let applied = sleeping_probe.applied.locked().clone();
         assert_eq!(applied.len(), 1);
@@ -822,9 +817,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
             rig.settle(Nanos(now));
             assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
         }
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause(Nanos(now));
-        }
+        let _ = rig.sim_mut(track).pause(Nanos(now));
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;
         rig.settle(Nanos(now));

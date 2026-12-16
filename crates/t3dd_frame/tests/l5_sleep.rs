@@ -531,12 +531,8 @@ fn asleep_track_plays_its_deadline_step_on_time() {
         assert_eq!(rig.track_state(track), TrackState::Awake);
         assert_eq!(rig.conductor.steps_slept(track), Some(8));
         // Its next step keeps its instant: the real anchor was kept.
-        let next = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .map(|sim| (sim.clock.next_tick(), sim.clock.due_at(after)));
-        assert_eq!(next, Some((after, due_after)));
+        let next = rig.track_clock(track);
+        assert_eq!((next.next_tick(), next.due_at(after)), (after, due_after));
     });
 }
 
@@ -660,9 +656,7 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
     assert!(matches!(rig.track_state(asleep), TrackState::Asleep { .. }));
     let pause = paused_at(&clock, SLEPT_STEPS);
     for track in [asleep, awake] {
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = sim.pause(pause);
-        }
+        let _ = rig.sim_mut(track).pause(pause);
     }
     let at = TickIndex(SLEPT_STEPS + 1);
     for track in [asleep, awake] {
@@ -672,9 +666,7 @@ fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
     // Resumed later, together: the time of the pause is not counted, and both play on alike.
     let resumed = within_step(&clock, 2 * SLEPT_STEPS);
     for track in [asleep, awake] {
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.resume(resumed);
-        }
+        rig.sim_mut(track).resume(resumed);
     }
     rig.settle(resumed);
     assert_eq!(tick_played(&mut rig, asleep), at.0);
@@ -720,9 +712,7 @@ fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
         assert_eq!(rig.track_state(track), TrackState::Paused { at });
         assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS));
         let resumed = within_step(&clock, 2 * SLEPT_STEPS);
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.resume(resumed);
-        }
+        rig.sim_mut(track).resume(resumed);
         rig.settle(resumed);
         assert_eq!(probe.steps_of(track).last(), Some(&at.0));
         // Its lot of steps fails, the track put to sleep while the lot is out: paused the same
@@ -785,9 +775,8 @@ fn a_sleep_without_deadline_keeps_game_time() {
         // Asleep again, then resumed by the host ten seconds on: the steps it skipped are
         // counted by this way out of its sleep too.
         let _ = put_to_sleep(&mut rig, track, None);
-        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
-            sim.resume(within_step(&clock, 2 * SLEPT_STEPS));
-        }
+        rig.sim_mut(track)
+            .resume(within_step(&clock, 2 * SLEPT_STEPS));
         assert_eq!(
             rig.conductor.steps_slept(track),
             Some(2 * (SLEPT_STEPS - 1))

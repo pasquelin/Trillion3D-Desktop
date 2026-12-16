@@ -924,7 +924,7 @@ impl Rig {
     }
 
     /// The track `track`, which the test made: the test fails here when it is missing.
-    pub fn sim(&self, track: TrackId) -> &SimTrack {
+    fn sim(&self, track: TrackId) -> &SimTrack {
         match self.conductor.tracks().get(track) {
             Some(sim) => sim,
             None => panic!("no track {}", track.to_raw()),
