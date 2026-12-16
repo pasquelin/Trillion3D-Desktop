@@ -4,10 +4,14 @@
 //! the rows its groups cover checked in a set the world keeps; a batch holding handles reserved
 //! for rows not applied is not emptied.
 
+#[path = "common/holders.rs"]
+mod holders;
 #[path = "common/rounds.rs"]
 mod rounds;
 
+use holders::holders_of;
 use rounds::{MEASURED, WARM};
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key, types_of};
 use t3dd_ecs::{
@@ -118,19 +122,6 @@ fn fill(batch: &mut CreationBatch, keys: &Keys, rows: u32) -> Result<(), EcsErro
     Ok(())
 }
 
-/// Every entity of `world` that holds a count, in `found`: those of a round.
-fn counted_entities(
-    world: &mut World,
-    state: &mut QueryState<&'static Count>,
-    found: &mut Vec<EntityHandle>,
-) -> Result<(), EcsError> {
-    found.clear();
-    let since = world.version();
-    world
-        .query(state, since)?
-        .for_each_chunk(|view| found.extend_from_slice(view.entities()))
-}
-
 /// What fills an empty batch for the round of its number: the count of entities it makes.
 type Filler<'a> = dyn FnMut(&mut CreationBatch, u32) -> Result<usize, EcsError> + 'a;
 
@@ -148,7 +139,7 @@ fn reused_rounds(
     let mut allocations = 0;
     for round in 0..rounds {
         let mut outcome: Result<usize, EcsError> = Ok(0);
-        allocations += allocation_counter::measure(|| {
+        allocations += allocations_of!(|| {
             outcome = (|| {
                 batch.clear()?;
                 let made = filler(batch, round)?;
@@ -157,10 +148,9 @@ fn reused_rounds(
                 assert_eq!(progress.links_refused, 0);
                 Ok(made)
             })();
-        })
-        .count_total;
+        });
         let made = outcome?;
-        counted_entities(world, &mut state, &mut found)?;
+        holders_of(world, &mut state, &mut found)?;
         assert_eq!(found.len(), made, "the round made its entities");
         for &entity in &found {
             world.destroy_now(entity)?;

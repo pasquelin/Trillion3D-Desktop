@@ -11,11 +11,10 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{Outcome, TEST_PAUSE};
 
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
@@ -786,13 +785,13 @@ fn image_nodes_allocate_nothing_once_warm() -> Outcome {
         assert_eq!(images.run(image)?, RunOutcome::Done);
     }
     let mut ran = Ok(RunOutcome::Done);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..COUNTED_IMAGES {
             ran = images.run(image).map_err(|error| error.to_string());
         }
     });
     assert_eq!(ran?, RunOutcome::Done);
-    assert_eq!(counted.count_total, 0, "allocations once warm");
+    assert_eq!(counted, 0, "allocations once warm");
     assert_eq!(slot.last_outcome(), ImageTapesOutcome::TakenBack);
     assert_eq!(recorder.lost.load(Ordering::SeqCst), 0);
     images.scheduler.stop();

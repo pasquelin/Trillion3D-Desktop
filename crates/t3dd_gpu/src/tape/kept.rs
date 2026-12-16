@@ -884,15 +884,12 @@ pub(crate) mod tests {
         let tape = copy_tape(&device, &HEADER, |recorder| {
             recorder.fill_buffer(range, 1);
         });
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             let kept = tape.keep();
             assert!(kept.as_ref().is_ok_and(|kept| kept.part.is_some()));
             drop(kept);
         });
-        assert_eq!(
-            counted.count_total, 0,
-            "keeping and letting go allocate nothing"
-        );
+        assert_eq!(counted, 0, "keeping and letting go allocate nothing");
         assert_eq!(device.free_kept_parts(), parts, "the part is free again");
     }
 

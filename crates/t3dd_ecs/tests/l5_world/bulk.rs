@@ -4,13 +4,15 @@
 //! relabelling its columns.
 
 use t3dd_base::test_support::Outcome;
-use t3dd_ecs::{Component, ComponentKey, EcsError, EntityHandle, QueryFilter, World, WriterId};
+use t3dd_ecs::{
+    Component, ComponentKey, EcsError, EntityHandle, FingerprintForm, QueryFilter, World, WriterId,
+};
 
 use crate::apply::{Shape, deferred_world, write_step};
 use crate::script::{Census, Keys, Mix};
 use crate::support::{
     Bundle, CHUNK_SIZES, Frozen, Health, Heavy, Holds, MOODY, Mood, Position, Velocity,
-    WARM_ROUNDS, layout, reflected, steady_allocations, type_key,
+    WARM_ROUNDS, reflected, steady_allocations, type_key,
 };
 
 /// Moving, not frozen.
@@ -142,7 +144,10 @@ fn bulk_matches_per_entity() -> Outcome {
     for chunk in CHUNK_SIZES {
         let (mut bulk_world, _, bulk_writer) = populated(chunk)?;
         let (mut each_world, census, each_writer) = populated(chunk)?;
-        assert_eq!(layout(&bulk_world)?, layout(&each_world)?);
+        assert_eq!(
+            bulk_world.fingerprint(FingerprintForm::Layout)?,
+            each_world.fingerprint(FingerprintForm::Layout)?
+        );
         let velocity = type_key::<Velocity>(&bulk_world)?;
         let mood = type_key::<Mood>(&bulk_world)?;
         let operations = [
@@ -164,8 +169,8 @@ fn bulk_matches_per_entity() -> Outcome {
             assert_eq!(report.records, each.records, "operation {rank}");
             assert_eq!(report.destroyed, each.destroyed, "operation {rank}");
             assert_eq!(
-                layout(&bulk_world)?,
-                layout(&each_world)?,
+                bulk_world.fingerprint(FingerprintForm::Layout)?,
+                each_world.fingerprint(FingerprintForm::Layout)?,
                 "operation {rank}"
             );
         }
@@ -215,7 +220,10 @@ fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     let one_by_one = each.write_queued_now()?;
     assert_eq!(one_by_one.destroyed, 1_000);
     assert!(one_by_one.row_moves > 0);
-    assert_eq!(layout(&each)?, layout(&world)?);
+    assert_eq!(
+        each.fingerprint(FingerprintForm::Layout)?,
+        world.fingerprint(FingerprintForm::Layout)?
+    );
     Ok(())
 }
 

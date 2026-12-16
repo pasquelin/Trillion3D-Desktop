@@ -426,10 +426,9 @@ mod tests {
         assert!(BlockValue::new(&mut tree, node).copy("list", "copy"));
         let node = fill(&mut tree)?;
         let mut copied = false;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             copied = BlockValue::new(&mut tree, node).copy("list", "copy");
-        })
-        .count_total;
+        });
         assert!(copied);
         assert_eq!(counted, 0);
         Ok(())

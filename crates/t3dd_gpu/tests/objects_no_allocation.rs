@@ -29,6 +29,7 @@ use t3dd_alloc::counting::AllocationWindow;
 use t3dd_alloc::{MemoryAccount, declare_account};
 use t3dd_collections::{NameId, intern};
 use t3dd_gpu::reference::{ReferenceBackend, ReferenceDevice};
+use t3dd_gpu::test_support::length_of;
 use t3dd_gpu::{
     AdapterId, BufferDesc, BufferUsage, DeviceObject, DeviceOptions, GpuDevice, GpuError,
     GpuSystem, HeapDesc, MemoryKind, MemoryPressure, PassHeader, PassRegion, Placement, QueueRole,
@@ -73,11 +74,6 @@ struct Setup {
     listed_budget: u64,
     /// The bytes of a block.
     block_bytes: u64,
-}
-
-/// The length of `bytes`, as a send counts it.
-fn length_of(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// One round: everything made, used, destroyed and released, under a critical pressure every

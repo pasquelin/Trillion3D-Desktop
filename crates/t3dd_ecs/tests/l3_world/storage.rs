@@ -3,6 +3,7 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::test_support::log_held;
 use t3dd_ecs::{ArchetypeId, EcsError, EntityHandle, GroupKey, World};
@@ -440,7 +441,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     world.reserve_rows(&[position], 1024, None)?;
     let chunks = world.status()?.chunks;
     let mut refused = 0;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         for rank in 0..1024_u16 {
             if world
                 .create_now(&mut One(Some(at(f32::from(rank)))))
@@ -449,8 +450,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
                 refused += 1;
             }
         }
-    })
-    .count_total;
+    });
     assert_eq!(refused, 0);
     assert_eq!(world.status()?.entities, 1024);
     assert_eq!(world.status()?.chunks, chunks);
@@ -458,7 +458,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
     assert!(allocations <= 1, "{allocations} allocations");
     // On an archetype that holds rows already: its group grows without any allocation.
     world.reserve_rows(&[position], 1024, None)?;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         for rank in 0..1024_u16 {
             if world
                 .create_now(&mut One(Some(at(f32::from(rank)))))
@@ -467,8 +467,7 @@ fn reserved_rows_make_no_chunk_later() -> Outcome {
                 refused += 1;
             }
         }
-    })
-    .count_total;
+    });
     assert_eq!(refused, 0);
     assert_eq!(world.status()?.entities, 2048);
     assert_eq!(allocations, 0, "{allocations} allocations");
@@ -486,7 +485,7 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
     world.reserve_rows(&[position, zone], 1024, Some(Zone(5).group_value()))?;
     world.reserve_rows(&[position, zone], 1024, Some(Zone(7).group_value()))?;
     let mut refused = 0;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         for zone in [5, 7] {
             for rank in 0..1024_u16 {
                 if world
@@ -497,8 +496,7 @@ fn reserved_rows_of_a_group_allocate_nothing() -> Outcome {
                 }
             }
         }
-    })
-    .count_total;
+    });
     assert_eq!(refused, 0);
     assert_eq!(allocations, 0, "{allocations} allocations");
     Ok(())
@@ -665,7 +663,7 @@ fn steady_state_allocates_nothing() -> Outcome {
     // (`a_stepping_world_changes_its_structure_without_allocating`).
     world.reserve_log(1024)?;
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| outcome = cycle(&mut world)).count_total;
+    let allocations = allocations_of!(|| outcome = cycle(&mut world));
     outcome?;
     assert_eq!(allocations, 0);
     drop(share);

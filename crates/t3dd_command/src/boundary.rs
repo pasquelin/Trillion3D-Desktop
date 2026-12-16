@@ -4393,13 +4393,12 @@ mod tests {
             // another track then tries to take a place out before the answer is deposited.
             let other = crate::tests::filler();
             let answer = crate::tests::filler();
-            counted = allocation_counter::measure(|| {
+            counted = t3dd_base::test_support::allocations_of!(|| {
                 if pass.may_begin() {
                     let _ = registry.outbound.push(other);
                     put_out(&registry, pass.waiting, answer, &mut pass.woke);
                 }
-            })
-            .count_total;
+            });
             after = pass.waiting.len();
         })?;
         assert_eq!(counted, 0, "the table never grows past its reserve");

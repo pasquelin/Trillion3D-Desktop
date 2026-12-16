@@ -11,6 +11,7 @@ mod machine;
 mod page_rules;
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_ecs::query::{Enabled, QueryState};
 use t3dd_ecs::{
@@ -261,10 +262,9 @@ fn says_its_rows(
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
     let mut outcome = Ok(());
-    let allocated = allocation_counter::measure(|| {
+    let allocated = allocations_of!(|| {
         outcome = say_rows(&mut seeds, deferred);
-    })
-    .count_total;
+    });
     SAYING_ALLOCATED.fetch_add(allocated, Ordering::Relaxed);
     SAYING_CALLS.fetch_add(1, Ordering::Relaxed);
     outcome

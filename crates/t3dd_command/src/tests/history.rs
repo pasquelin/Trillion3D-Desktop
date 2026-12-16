@@ -8,7 +8,7 @@ use crate::history::{StepSink, TileDiff, TileTarget, UndoRequest, write_tiles_al
 use crate::ids::{
     Author, AuthorId, AuthorKind, BatchId, InvocationId, StepGroup, StepNumber, StepScope,
 };
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 pub(super) fn scope(seq: u32, group: StepGroup) -> StepScope {
     StepScope {
@@ -26,7 +26,7 @@ pub(super) fn scope(seq: u32, group: StepGroup) -> StepScope {
 }
 
 fn document(index: u32) -> DocumentId {
-    DocumentId::from_raw(t3dd_base::RawHandle::new(index, core::num::NonZeroU32::MIN))
+    DocumentId::from_raw(t3dd_base::test_support::handle_at(index))
 }
 
 fn open(documents: &mut OpenDocuments, id: DocumentId) {
@@ -302,10 +302,9 @@ fn a_step_past_the_bound_moves_no_step() -> Outcome {
         let next = entry();
         let before = store.step_places(id);
         let mut recorded = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             recorded = Some(store.record(&scope(seq, StepGroup::Call), id, next));
-        })
-        .count_total;
+        });
         assert_eq!(recorded.ok_or("recorded")??.removed_steps, 1);
         assert_eq!(counted, 0, "a step past the bound allocates nothing");
         // The oldest left by the front; every step that stays is where it was.

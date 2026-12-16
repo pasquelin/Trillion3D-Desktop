@@ -30,6 +30,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Barrier;
 use std::thread;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{HostKind, TrackId};
 use t3dd_command::{CommandError, WorldRead, with_resource};
@@ -201,14 +202,13 @@ fn share_reads_a_resource_like_the_world() -> Outcome {
     // writes the resource right after.
     let reader: &dyn WorldRead = &share;
     let mut points = 0;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         reader.with_resource(TypeId::of::<Score>(), &mut |value| {
             if let Some(score) = value.downcast_ref::<Score>() {
                 points = score.points;
             }
         });
-    })
-    .count_total;
+    });
     assert_eq!(points, POINTS);
     assert_eq!(allocations, 0);
     world.resource_mut::<Score>()?.points += 1;
@@ -364,15 +364,14 @@ fn resource_by_key_matches_by_type() -> Outcome {
     drop(written);
     // A read by its key allocates nothing, by the world or by the share.
     let mut read = Ok(0);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         read = world
             .resource_at::<Score>(keys.score)
             .and_then(|world_score| {
                 let share_score = share.resource_read_at::<Score>(keys.score)?;
                 Ok(world_score.points + share_score.points)
             });
-    })
-    .count_total;
+    });
     assert_eq!(read?, POINTS + POINTS);
     assert_eq!(allocations, 0);
     // The same versions marked. A borrow to write that writes nothing raises nothing.
@@ -474,8 +473,7 @@ fn measured_run(
     rank: NodeRank,
 ) -> Result<(u64, AloneReport), EcsError> {
     let mut report = Err(EcsError::NodeNotBound);
-    let allocations =
-        allocation_counter::measure(|| report = world.run_alone_at(system, rank)).count_total;
+    let allocations = allocations_of!(|| report = world.run_alone_at(system, rank));
     Ok((allocations, report?))
 }
 

@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_frame::conductor::WakeHandle;
@@ -238,7 +239,7 @@ fn pipeline_on_the_image_path_allocates_nothing() {
     assert_eq!(pass.set_pipeline(ready), Ok(()));
     let handles = device.handles();
     let described = render_desc(&sealed, 1);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         // The key a description is deduplicated by: hashed in pieces, nothing allocated.
         let _key = device.pipeline_key(&described);
         assert_eq!(pass.set_pipeline(ready), Ok(()));
@@ -250,10 +251,7 @@ fn pipeline_on_the_image_path_allocates_nothing() {
         assert_eq!(device.pipeline_state(ready), PipelineState::Ready);
         ends.take(&mut ended);
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "nothing of a pipeline allocates in an image"
-    );
+    assert_eq!(counted, 0, "nothing of a pipeline allocates in an image");
 }
 
 /// The word of a tape that names `id`.
@@ -1423,14 +1421,13 @@ mod through_the_module {
     //! played by the workers of service, ready with no step of the test.
 
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_ecs::World;
     use t3dd_module::ServiceContext;
 
     use super::*;
-    use crate::commands::status::GpuState;
     use crate::module::GpuModule;
     use crate::module::tests::{
-        Start, commands, host_of, new_world, present, realization, scheduler, serve_point,
+        Start, commands, device_of, host_of, new_world, present, realization, scheduler,
+        serve_point,
     };
 
     type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -1457,14 +1454,6 @@ mod through_the_module {
     static P_VULKAN: t3dd_module::PresentModule = present(&ON_VULKAN);
     static ON_DIRECT3D: GpuModule = GpuModule::new(&[realization(direct3d)], None);
     static P_DIRECT3D: t3dd_module::PresentModule = present(&ON_DIRECT3D);
-
-    /// The device of the module in `world`.
-    fn device_of(world: &World) -> Outcome<Arc<GpuDevice>> {
-        Ok(world
-            .resource::<GpuState>()?
-            .device()
-            .map_err(|_| "the state reaches the device of the module")?)
-    }
 
     /// `creation_is_an_indivisible_job_on_every_api` (amendment 67 line 7): on every column, a
     /// pipeline asked of the device of the module is made by a work of the background, without any

@@ -3,6 +3,7 @@
 //! are read exactly.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::TickIndex;
 use t3dd_reflect::Reflect;
@@ -467,7 +468,7 @@ fn system_node_allocates_nothing() -> Result<(), EcsError> {
     let frame = |world: &mut World| -> Result<u64, EcsError> {
         let (step, version) = open(world)?;
         let mut outcome: Result<(u32, u32, u32), EcsError> = Ok((0, 0, 0));
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             outcome = (|| {
                 let moved = drift.plan_at(version).blocks;
                 drift.run_blocks(0, 0..moved)?;
@@ -477,8 +478,7 @@ fn system_node_allocates_nothing() -> Result<(), EcsError> {
                 react.run_blocks(0, 0..reacted)?;
                 Ok((moved, spawned, reacted))
             })();
-        })
-        .count_total;
+        });
         let (moved, spawned, reacted) = outcome?;
         // All ran: an allocation-free step that runs nothing proves nothing.
         assert!(moved > 1 && spawned > 1, "{moved} {spawned}");
@@ -630,7 +630,7 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
         let (_, version) = open(world)?;
         STUMBLE_FAILS.store(true, Ordering::Release);
         let mut outcome = Ok(());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             let blocks = stumble.plan_at(version).blocks;
             let ran = stumble.run_blocks(0, 0..blocks);
             outcome = match ran {
@@ -638,8 +638,7 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
                 other => other.and(Err(EcsError::WrongType)),
             };
             world.close_dropped_step();
-        })
-        .count_total;
+        });
         outcome?;
         let (step, version) = open(world)?;
         let blocks = stumble.plan_at(version).blocks;
@@ -840,7 +839,7 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     ran.insert(NodeRank(0));
     let steps = |world: &mut World| -> Result<u64, EcsError> {
         let mut outcome: Result<(), EcsError> = Ok(());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             outcome = (0..rounds).try_for_each(|_| {
                 world.create_now(&mut ReflectedValues(&[(
                     Position::DECL,
@@ -850,8 +849,7 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
                 world.written_in(step, &ran);
                 Ok(())
             });
-        })
-        .count_total;
+        });
         outcome?;
         Ok(allocations)
     };

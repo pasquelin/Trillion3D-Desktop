@@ -232,12 +232,11 @@ mod tests {
         assert!(column.is_empty());
         assert!(column.row(0).is_none());
         // Its room kept: filled again, it allocates nothing.
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for value in 0..100_u32 {
                 let _ = column.push_reflected(&Level { value });
             }
-        })
-        .count_total;
+        });
         assert_eq!(column.len(), 100);
         assert_eq!(counted, 0);
         Ok(())

@@ -24,7 +24,7 @@ use t3dd_mcp::{
     TextMirror, serve_lines_on,
 };
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 #[path = "common/channel_input.rs"]
 mod channel_input;
@@ -358,9 +358,9 @@ fn router_wake_allocates_nothing() -> Outcome {
     let mut woken = None;
     until("the boundary that applies the call", || {
         let mut applied = 0;
-        let counted = allocation_counter::measure(|| applied = boundary.step(&registry));
+        let counted = allocations_of!(|| applied = boundary.step(&registry));
         if applied > 0 {
-            woken = Some(counted.count_total);
+            woken = Some(counted);
         }
         applied > 0
     })?;
@@ -2611,10 +2611,9 @@ fn an_answer_without_json_is_kept_as_a_short_refusal() -> Outcome {
 /// each is written once: none is written again in the code of this host.
 #[test]
 fn each_refusal_of_a_key_is_written_once() -> Outcome {
-    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let again = t3dd_command::test_support::refusals_written_again(&sources)?;
-    assert!(again.is_empty(), "{again:?}");
-    Ok(())
+    Ok(t3dd_command::test_support::refusals_written_once(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+    )?)
 }
 
 /// The command a client calls to add a player: a change of players, which the hook of a group

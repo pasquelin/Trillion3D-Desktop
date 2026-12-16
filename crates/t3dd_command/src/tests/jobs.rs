@@ -2025,50 +2025,20 @@ fn disk_registries_ended_leave_nothing_and_a_death_at_freeze_is_harvested() -> O
 
 /// A storage that erases a checkpoint at the moment its reading begins, as a resume of
 /// another registry would between a listing and its reading.
-struct VanishingReads(std::sync::Arc<crate::persist::MemoryStorage>);
+struct VanishingReads;
 
-impl crate::persist::StorageBackend for VanishingReads {
+impl spied_storage::StorageSpy for VanishingReads {
     fn begin(
         &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
+        storage: &crate::persist::MemoryStorage,
+        op: &crate::persist::StorageOp<'_>,
+    ) -> Option<crate::persist::StorageStart> {
         if let crate::persist::StorageOp::Read(path) = op
             && path.relative.ends_with(".ckpt")
         {
-            let _gone = self.0.remove(path);
+            let _gone = storage.remove(path);
         }
-        self.0.begin(op, wake)
-    }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.0.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.0.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.0.answers_at_once()
-    }
-    fn try_lock(
-        &self,
-        path: &crate::persist::StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.0.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path, attempts)
+        None
     }
 }
 
@@ -2077,7 +2047,10 @@ fn a_point_gone_between_its_listing_and_its_reading_is_skipped() -> Outcome {
     let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
     let _paths = dead_folder(&storage, 1)?;
     let reader = registry_on_storage(
-        Box::new(VanishingReads(std::sync::Arc::clone(&storage))),
+        Box::new(spied_storage::Spied {
+            inner: std::sync::Arc::clone(&storage),
+            spy: VanishingReads,
+        }),
         &settings(),
         &[&DEMO_SET_OF],
     )?;
@@ -2434,7 +2407,6 @@ fn a_living_neighbour_is_tried_once() -> Outcome {
 /// resume records, the listings of the folder of `ck.points.generate`, the `sync` of each
 /// locked write; and that fails its tries of locks on demand.
 struct Watching {
-    inner: std::sync::Arc<crate::persist::MemoryStorage>,
     point_reads: std::sync::atomic::AtomicUsize,
     records: std::sync::atomic::AtomicUsize,
     point_lists: std::sync::atomic::AtomicUsize,
@@ -2443,14 +2415,18 @@ struct Watching {
 }
 
 impl Watching {
-    fn over(inner: &std::sync::Arc<crate::persist::MemoryStorage>) -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self {
+    fn over(
+        inner: &std::sync::Arc<crate::persist::MemoryStorage>,
+    ) -> std::sync::Arc<spied_storage::Spied<Self>> {
+        std::sync::Arc::new(spied_storage::Spied {
             inner: std::sync::Arc::clone(inner),
-            point_reads: std::sync::atomic::AtomicUsize::new(0),
-            records: std::sync::atomic::AtomicUsize::new(0),
-            point_lists: std::sync::atomic::AtomicUsize::new(0),
-            syncs: std::sync::Mutex::new(Vec::new()),
-            fail_locks: std::sync::atomic::AtomicBool::new(false),
+            spy: Self {
+                point_reads: std::sync::atomic::AtomicUsize::new(0),
+                records: std::sync::atomic::AtomicUsize::new(0),
+                point_lists: std::sync::atomic::AtomicUsize::new(0),
+                syncs: std::sync::Mutex::new(Vec::new()),
+                fail_locks: std::sync::atomic::AtomicBool::new(false),
+            },
         })
     }
 
@@ -2462,14 +2438,14 @@ impl Watching {
     }
 }
 
-impl crate::persist::StorageBackend for Watching {
+impl spied_storage::StorageSpy for Watching {
     fn begin(
         &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
+        _storage: &crate::persist::MemoryStorage,
+        op: &crate::persist::StorageOp<'_>,
+    ) -> Option<crate::persist::StorageStart> {
         use std::sync::atomic::Ordering::Relaxed;
-        match &op {
+        match op {
             crate::persist::StorageOp::Read(path) if path.relative.ends_with(".ckpt") => {
                 self.point_reads.fetch_add(1, Relaxed);
             }
@@ -2485,53 +2461,39 @@ impl crate::persist::StorageBackend for Watching {
             }
             _ => {}
         }
-        self.inner.begin(op, wake)
+        None
     }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.inner.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.inner.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.inner.answers_at_once()
-    }
-    fn try_lock(
+
+    fn lock(
         &self,
-        path: &crate::persist::StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        if self.fail_locks.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(crate::persist::StorageError {
-                path: path.to_text(),
-                cause: "failure of test".to_owned(),
-                not_found: false,
-                waiting: false,
-            });
+        asked: spied_storage::LockAsked<'_>,
+    ) -> Result<(), crate::persist::StorageError> {
+        match asked {
+            spied_storage::LockAsked::Try(path)
+                if self.fail_locks.load(std::sync::atomic::Ordering::Relaxed) =>
+            {
+                return Err(crate::persist::StorageError {
+                    path: path.to_text(),
+                    cause: "failure of test".to_owned(),
+                    not_found: false,
+                    waiting: false,
+                });
+            }
+            spied_storage::LockAsked::Write { sync, .. } => {
+                if let Ok(mut syncs) = self.syncs.lock() {
+                    syncs.push(sync);
+                }
+            }
+            _ => {}
         }
-        self.inner.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        if let Ok(mut syncs) = self.syncs.lock() {
-            syncs.push(sync);
-        }
-        self.inner.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.inner.create_locked(path, attempts)
+        Ok(())
     }
 }
 
 /// A registry over a watching storage.
-fn watched_registry(watching: &std::sync::Arc<Watching>) -> Outcome<Registry> {
+fn watched_registry(
+    watching: &std::sync::Arc<spied_storage::Spied<Watching>>,
+) -> Outcome<Registry> {
     registry_on_storage(
         Box::new(std::sync::Arc::clone(watching)),
         &settings(),
@@ -2547,10 +2509,10 @@ fn a_point_is_written_without_record_nor_reading_the_previous_one() -> Outcome {
     let runner = held_jobs(&registry);
     let costs = point_costs(&registry, &runner, &storage, 10)?;
     use std::sync::atomic::Ordering::Relaxed;
-    assert_eq!(watching.point_reads.load(Relaxed), 0);
-    assert_eq!(watching.records.load(Relaxed), 0);
+    assert_eq!(watching.spy.point_reads.load(Relaxed), 0);
+    assert_eq!(watching.spy.records.load(Relaxed), 0);
     // Its folder listed once per point: the same operations for each.
-    assert_eq!(watching.point_lists.load(Relaxed), 10);
+    assert_eq!(watching.spy.point_lists.load(Relaxed), 10);
     let middle = &costs[..costs.len() - 1];
     assert!(middle.iter().all(|cost| *cost == costs[0]), "{costs:?}");
     Ok(())
@@ -2580,7 +2542,7 @@ fn a_write_asks_the_storage_its_sync() -> Outcome {
                     &options,
                 )?;
             }
-            let syncs = watching.syncs();
+            let syncs = watching.spy.syncs();
             assert!(!syncs.is_empty());
             assert!(
                 syncs
@@ -2655,6 +2617,7 @@ fn a_try_of_a_lock_that_fails_is_tried_again() -> Outcome {
     // The first housekeeping cannot try its lock; the next harvests it.
     three_points_after(&registry, &runner, &|fail| {
         watching
+            .spy
             .fail_locks
             .store(fail, std::sync::atomic::Ordering::Relaxed);
     })?;
@@ -4511,57 +4474,28 @@ fn a_stop_is_read_from_the_code_of_the_refusal() -> Outcome {
 
 /// A storage that fails each look for a file (`exists`) while `fail` is up.
 struct FailingLooks {
-    inner: std::sync::Arc<crate::persist::MemoryStorage>,
     fail: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl crate::persist::StorageBackend for FailingLooks {
+impl spied_storage::StorageSpy for FailingLooks {
     fn begin(
         &self,
-        op: crate::persist::StorageOp<'_>,
-        wake: crate::persist::StorageWake,
-    ) -> crate::persist::StorageStart {
+        _storage: &crate::persist::MemoryStorage,
+        op: &crate::persist::StorageOp<'_>,
+    ) -> Option<crate::persist::StorageStart> {
         if let crate::persist::StorageOp::Exists(path) = op
             && self.fail.load(std::sync::atomic::Ordering::Relaxed)
         {
-            return crate::persist::StorageStart::Ready(Err(crate::persist::StorageError {
-                path: path.to_string(),
-                cause: "failure of test".to_owned(),
-                not_found: false,
-                waiting: false,
-            }));
+            return Some(crate::persist::StorageStart::Ready(Err(
+                crate::persist::StorageError {
+                    path: path.to_string(),
+                    cause: "failure of test".to_owned(),
+                    not_found: false,
+                    waiting: false,
+                },
+            )));
         }
-        self.inner.begin(op, wake)
-    }
-    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
-        self.inner.take(ticket)
-    }
-    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
-        self.inner.woken(out);
-    }
-    fn answers_at_once(&self) -> bool {
-        self.inner.answers_at_once()
-    }
-    fn try_lock(
-        &self,
-        path: &crate::persist::StoragePath,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.inner.try_lock(path)
-    }
-    fn write_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
-        self.inner.write_locked(path, bytes, sync)
-    }
-    fn create_locked(
-        &self,
-        path: &crate::persist::StoragePath,
-        attempts: u32,
-    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.inner.create_locked(path, attempts)
+        None
     }
 }
 
@@ -4573,9 +4507,11 @@ fn a_failed_look_at_the_first_point_of_a_cancel_says_so() -> Outcome {
     let old = dead.into_iter().next().ok_or("a point")?;
     let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let heir = registry_on_storage(
-        Box::new(FailingLooks {
+        Box::new(spied_storage::Spied {
             inner: std::sync::Arc::clone(&storage),
-            fail: std::sync::Arc::clone(&fail),
+            spy: FailingLooks {
+                fail: std::sync::Arc::clone(&fail),
+            },
         }),
         &settings(),
         &[&DEMO_SET_OF, &CLOSING_SET],

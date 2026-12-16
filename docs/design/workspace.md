@@ -44,7 +44,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [03-01-3-architecture.md](workspace/03-01-3-architecture.md) | 561 | 3. Architecture … 3.6 Contrôles et CI |
 | [09-01-9-surface-de-commande.md](workspace/09-01-9-surface-de-commande.md) | 91 | 9. Surface de commande … Dans l'éditeur |
 | [13-01-13-ecarts-risques-questions-ouvertes.md](workspace/13-01-13-ecarts-risques-questions-ouvertes.md) | 244 | 13. Écarts, risques, questions ouvertes … Questions de l'amendement 1 (lot LT de P1) |
-| [amendements/README.md](workspace/amendements/README.md) | 70 | amendements 1, 2-31, 32-53, 55-59 : un fichier par amendement, une ligne chacun dans cet index (62 fichiers) |
+| [amendements/README.md](workspace/amendements/README.md) | 71 | amendements 1, 2-31, 32-53, 55-60 : un fichier par amendement, une ligne chacun dans cet index (63 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -560,7 +560,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](workspace/amendements/README.md) | 1, 2-31, 32-53, 55-59 | 70 |
+| [amendements/README.md](workspace/amendements/README.md) | 1, 2-31, 32-53, 55-60 | 71 |
 
 ## 16. Validation
 

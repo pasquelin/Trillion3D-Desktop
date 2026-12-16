@@ -3,6 +3,8 @@
 //! version 0 too, and still tests its switches; the switch accesses keep their own marks. An
 //! ordinary run, `since` past 0, keeps only the rows changed after it, and neither allocates.
 
+#[path = "common/lamp_steps.rs"]
+mod lamp_steps;
 #[path = "common/machine.rs"]
 mod machine;
 #[path = "common/page_rules.rs"]
@@ -14,12 +16,15 @@ mod page_rules;
 )]
 mod track;
 
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_base::test_support::allocations_of;
+use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{AnyRowsChanged, Enabled, QueryState, RowsChanged, Switch};
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, EcsError, ReflectedValues, World, component_set,
 };
 use t3dd_reflect::Reflect;
+
+use lamp_steps::{ENTITIES, FIRST_STEP, NODES, WARM_STEPS, WITH_FLAG, has_lamp, open, steps};
 
 use t3dd_base::test_support::Outcome;
 
@@ -46,26 +51,8 @@ static FIRST_READ: ComponentSet = component_set!(first_read: Seed, Lamp, Flag);
 /// The version of a reader that never read.
 const NEVER_READ: WorldVersion = WorldVersion(0);
 
-/// The nodes of the steps of these tests.
-const NODES: u32 = 4;
-
-/// The entities made before the first step, at version 0.
-const ENTITIES: u32 = 600;
-
-/// One rank in this many holds no lamp.
-const WITHOUT_LAMP: u32 = 5;
-
-/// One rank in this many holds a flag, switched off.
-const WITH_FLAG: u32 = 3;
-
 /// In a step, a walk that writes changes the seed of one rank in this many.
 const WRITTEN_EVERY: u32 = 7;
-
-/// The base of the first step.
-const FIRST_STEP: u64 = 10;
-
-/// The steps run before the one measured, so that every buffer has its room.
-const WARM_STEPS: usize = 40;
 
 /// A world of the types of the trial, of chunks of a page of the machine, from one row, so that
 /// the entities fill several chunks.
@@ -74,22 +61,6 @@ fn world() -> Result<World, EcsError> {
         &t3dd_ecs::test_support::types_of(&[&FIRST_READ])?,
         &page_rules::page_rules(),
     )
-}
-
-/// The versions of the step of base `base`.
-fn steps(base: u64) -> VersionRange {
-    t3dd_ecs::test_support::step_versions(base, u64::from(NODES))
-}
-
-/// Opens the step of base `base`, then enters its first node.
-fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
-    world.open_step(steps(base), crate::track::next(world))?;
-    world.enter_node(WorldVersion(base + 1))
-}
-
-/// Whether the rank `rank` holds a lamp.
-fn has_lamp(rank: u32) -> bool {
-    !rank.is_multiple_of(WITHOUT_LAMP)
 }
 
 /// Creates `ENTITIES` entities: a seed of its rank each, a lamp but every `WITHOUT_LAMP`-th,
@@ -256,7 +227,7 @@ fn a_first_pass_and_an_ordinary_pass_allocate_nothing() -> Outcome {
         base += stride;
     }
     let mut outcome = Ok(Seen::default());
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
     let seen = outcome?;
     // The first pass kept every row; the ordinary pass, the rows written alone.
     assert_eq!(seen.first, usize::try_from(ENTITIES)?);

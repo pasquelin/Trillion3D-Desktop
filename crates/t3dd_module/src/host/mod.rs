@@ -1631,10 +1631,10 @@ mod tests {
         );
         let inputs = inputs(clock)?;
         let mut lent = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             lent = Some(host.lend_offers(place, inputs, Vec::new()));
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert_eq!(Arc::strong_count(list), 2, "the list is shared, not copied");
         drop(lent);
         assert_eq!(Arc::strong_count(list), 1);

@@ -420,7 +420,7 @@ mod tests {
             sum.write_block(block, ArchetypeId(0), 0, rank, &mut [value(rank)])?;
         }
         let mut ended = Ok(None);
-        let allocations = allocation_counter::measure(|| ended = sum.finish()).count_total;
+        let allocations = t3dd_base::test_support::allocations_of!(|| ended = sum.finish());
         assert_eq!(ended?.map(f64::to_bits), whole.map(f64::to_bits));
         assert_eq!(allocations, 0, "the end of the tree allocates nothing");
         Ok(())

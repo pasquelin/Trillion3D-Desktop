@@ -68,6 +68,21 @@ const STABLE_PHRASES: [&str; 4] = [
     "read its result another way",
 ];
 
+/// Whether the host whose crate is at `crate_root` takes from this crate every refusal its keys of
+/// request make, where each is written once: `Err` names each file of its `src` that writes one
+/// again, with what was found (`refusals_written_again`), or the folder that cannot be read.
+/// The one check of the hosts that keep calls under a key (`t3dd_mcp`, `t3dd_link`;
+/// commandes.md amendment 109). Read whole, off any frame.
+pub fn refusals_written_once(crate_root: &std::path::Path) -> Result<(), String> {
+    let again = refusals_written_again(&crate_root.join("src"))
+        .map_err(|error| format!("the code of {} is read: {error}", crate_root.display()))?;
+    if again.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("refusals written again: {again:?}"))
+    }
+}
+
 /// The files under `sources`, a folder of the code of a host, that write again a refusal its keys
 /// of request make (the refusal `busy` of a call again, the `timeout` of a call again joined, the
 /// short refusals kept in the place of an answer: `Envelope::call_again_waits`,
@@ -84,7 +99,7 @@ const STABLE_PHRASES: [&str; 4] = [
 /// # Panics
 ///
 /// A stable phrase no longer in the text of its refusal: the list is to be written again.
-pub fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
+fn refusals_written_again(sources: &std::path::Path) -> std::io::Result<Vec<String>> {
     let ended = Envelope::link_interrupted(crate::InvocationId::NONE);
     let refusals = [
         Envelope::call_again_waits(0),
@@ -237,6 +252,28 @@ pub fn result_now<T: Reflect + Clone>(
         CallRequest::json(name, args),
     )?;
     result_of(name, &envelope)
+}
+
+/// The result of `name` called with `args` as [`result_now`] reads it; a call refused, one that
+/// waits or a result of another form fails the test, named (commandes.md amendment 109).
+pub fn result_at_once<T: Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
+    result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
+}
+
+/// The JSON of `result`, written by the writer the envelope writes its result with
+/// (`ValueToSerde`); a writer that refuses it fails the test (commandes.md amendment 109).
+pub fn result_json(result: &dyn Reflect) -> String {
+    serde_json::to_string(&t3dd_reflect::ValueToSerde(result))
+        .unwrap_or_else(|error| panic!("the result is written: {error}"))
+}
+
+/// The JSON of the result `envelope` carries, as [`result_json`] writes it; an answer without a
+/// result fails the test.
+pub fn answered_json(envelope: &Envelope) -> String {
+    match envelope.result.as_deref() {
+        Some(result) => result_json(result),
+        None => panic!("an answer with a result: {envelope:?}"),
+    }
 }
 
 /// The envelope `envelope` of `registry`, as JSON: a writer that refuses it fails the test.

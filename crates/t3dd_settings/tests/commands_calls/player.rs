@@ -2,7 +2,7 @@
 //! `docs/design/frame.md`, amendment 7, point 7): a value posed at once, the file written once,
 //! `setting.user_save_delay_ms` after the last change; a replayed call writes no file.
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
@@ -134,7 +134,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
     for round in 0..8_u64 {
         let (first, second) = (user_write(round), user_write(round + 50));
         let mut version = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             service.begin_lot(Nanos(round), commands);
             let _ = service.apply_call(live, first);
             let _ = service.apply_call(replayed, second);
@@ -144,7 +144,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
             service.give_back_version(version);
         }
         service.free_released();
-        counts.push(counted.count_total);
+        counts.push(counted);
     }
     // The first rounds size the buffers; then nothing is allocated.
     assert!(counts[4..].iter().all(|count| *count == 0), "{counts:?}");

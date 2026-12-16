@@ -2264,10 +2264,9 @@ mod tests {
             let envelope = with_ids(named)?;
             let mut out = Vec::with_capacity(WRITTEN_ROOM);
             let mut result = Ok(());
-            let allocations = allocation_counter::measure(|| {
+            let allocations = t3dd_base::test_support::allocations_of!(|| {
                 result = envelope.write_json(&registry, &mut out);
-            })
-            .count_total;
+            });
             result?;
             assert_eq!(String::from_utf8_lossy(&out), text);
             assert_eq!(allocations, 0, "named: {named}");

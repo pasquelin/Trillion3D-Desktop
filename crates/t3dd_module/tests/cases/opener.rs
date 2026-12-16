@@ -12,6 +12,7 @@ use super::common::{
     Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
     present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
 };
+use super::service_due::DueSeen;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, PresentModule,
@@ -118,31 +119,10 @@ fn opening_at_the_service_node_is_allowed() -> Outcome {
     Ok(())
 }
 
-/// What one server of the tests counts and hands out.
-struct ServerSeen {
-    /// The calls of its `serve`.
-    served: AtomicUsize,
-    /// The opener of its last preparation.
-    opener: KeptOpener,
-}
-
-impl ServerSeen {
-    const fn new() -> Self {
-        Self {
-            served: AtomicUsize::new(0),
-            opener: KeptOpener::new(),
-        }
-    }
-
-    fn served(&self) -> usize {
-        self.served.load(Ordering::Relaxed)
-    }
-}
-
 /// A module that counts the calls of its `serve`, hands out the opener of its preparation, and
 /// may ask its service from its preparation.
 struct Server {
-    seen: &'static ServerSeen,
+    seen: &'static DueSeen,
     ask_at_prepare: bool,
 }
 
@@ -163,7 +143,7 @@ impl ModuleDefinition for Server {
 
 /// The server prepared, then running.
 struct Serving {
-    seen: &'static ServerSeen,
+    seen: &'static DueSeen,
 }
 
 impl PreparedModule for Serving {
@@ -180,13 +160,13 @@ impl RunningModule for Serving {
     t3dd_module::stops_nothing!();
 }
 
-static AT_REST_SEEN: ServerSeen = ServerSeen::new();
+static AT_REST_SEEN: DueSeen = DueSeen::new();
 static AT_REST: Server = Server {
     seen: &AT_REST_SEEN,
     ask_at_prepare: false,
 };
 static P_AT_REST: PresentModule = present("at_rest", &[], &AT_REST);
-static NEIGHBOUR_SEEN: ServerSeen = ServerSeen::new();
+static NEIGHBOUR_SEEN: DueSeen = DueSeen::new();
 static NEIGHBOUR: Server = Server {
     seen: &NEIGHBOUR_SEEN,
     ask_at_prepare: false,
@@ -218,7 +198,7 @@ fn serve_is_not_called_at_rest() -> Outcome {
     Ok(())
 }
 
-static ASKED_SEEN: ServerSeen = ServerSeen::new();
+static ASKED_SEEN: DueSeen = DueSeen::new();
 static ASKED: Server = Server {
     seen: &ASKED_SEEN,
     ask_at_prepare: false,
@@ -244,7 +224,7 @@ fn serve_is_called_when_asked() -> Outcome {
     Ok(())
 }
 
-static COMMANDED_SEEN: ServerSeen = ServerSeen::new();
+static COMMANDED_SEEN: DueSeen = DueSeen::new();
 static COMMANDED: Server = Server {
     seen: &COMMANDED_SEEN,
     ask_at_prepare: false,
@@ -282,7 +262,7 @@ fn a_command_requests_its_module_service() -> Outcome {
     Ok(())
 }
 
-static EARLY_SEEN: ServerSeen = ServerSeen::new();
+static EARLY_SEEN: DueSeen = DueSeen::new();
 static EARLY: Server = Server {
     seen: &EARLY_SEEN,
     ask_at_prepare: true,
@@ -605,7 +585,7 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
     Ok(())
 }
 
-static DEAD_SEEN: ServerSeen = ServerSeen::new();
+static DEAD_SEEN: DueSeen = DueSeen::new();
 static DEAD: Server = Server {
     seen: &DEAD_SEEN,
     ask_at_prepare: false,

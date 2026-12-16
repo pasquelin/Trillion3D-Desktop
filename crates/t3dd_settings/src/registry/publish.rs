@@ -591,14 +591,13 @@ mod tests {
         let mut copies = copies(count);
         let ranks: Vec<usize> = (0..count).collect();
         let mut deltas: Vec<TrackDelta> = (2..6).map(|value| delta(&ranks, value)).collect();
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             for delta in &mut deltas {
                 copies.clear_changed();
                 copies.apply_delta(delta);
             }
             copies.clear_changed();
-        })
-        .count_total;
+        });
         assert_eq!(allocations, 0);
         assert!(copies.changed.iter().all(FieldBits::is_clear));
     }

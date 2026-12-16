@@ -32,6 +32,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -956,7 +957,7 @@ fn sleep_and_wake_allocate_nothing() {
         rig.settle(start);
         let mut now = start;
         let mut rounds = 0_u64;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             for _ in 0..PLAYED_STEPS / 100 {
                 // Asleep until three steps on, then woken at that step's instant.
                 let until = TickIndex(clock_of(&rig, track).next_tick().0 + 3);
@@ -967,7 +968,7 @@ fn sleep_and_wake_allocate_nothing() {
             }
         });
         assert_eq!(rounds, PLAYED_STEPS / 100);
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert!(now > start);
     });
 }

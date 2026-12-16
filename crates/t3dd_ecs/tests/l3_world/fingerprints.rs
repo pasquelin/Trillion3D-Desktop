@@ -3,6 +3,7 @@
 
 use t3dd_base::StableId;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_collections::ContentHash;
 use t3dd_ecs::{
     ComponentFilter, EcsError, EcsRules, EntityHandle, FingerprintForm, FingerprintsWritten,
@@ -187,7 +188,7 @@ fn component_fingerprints_allocate_nothing_once_warm() -> Outcome {
     let first = out;
     run(&mut out)?;
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| outcome = run(&mut out)).count_total;
+    let allocations = allocations_of!(|| outcome = run(&mut out));
     outcome?;
     assert_eq!(allocations, 0);
     // The same fingerprints from one call to the next.

@@ -9,12 +9,12 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, Outcome, held_until};
+use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 
 use super::common::{
-    Heard, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
+    Heard, Holding, ask, behind, closed, commands, grace_service, head_of, history, long_grace_ms,
     open_thread, past, place, prepared_host_with, present, result, said_host, scheduler, serve,
-    serve_until_with, serve_with, short_grace_ms, trim_panics_if, until, values, world,
+    serve_until_with, serve_with, short_grace_ms, until, values, world,
 };
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
@@ -145,32 +145,6 @@ impl ModuleDefinition for Lingering {
             trim_panics: self.trim_panics,
         }))
     }
-}
-
-/// A lingering module prepared, then running: the channel of its thread, open while it
-/// lives, closed as it drops — a flag, so that closing it allocates nothing —; under
-/// `trim_panics`, its trim panics.
-struct Holding {
-    closed: Arc<AtomicBool>,
-    trim_panics: bool,
-}
-
-impl Drop for Holding {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::Release);
-    }
-}
-
-impl PreparedModule for Holding {
-    t3dd_module::installs_as_is!();
-}
-
-impl RunningModule for Holding {
-    fn trim(&mut self, _scope: TrimScope, _report: &mut TrimReport) {
-        trim_panics_if(self.trim_panics);
-    }
-
-    t3dd_module::stops_nothing!();
 }
 
 /// The settings service of the lingering modules, the margin `grace_ms`.
@@ -547,7 +521,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     ));
     ask(&host, "quiet_stop", false, 9)?;
     let mut report = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
@@ -556,7 +530,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
         0,
         "the thread outlives the stop"
     );
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     assert_eq!(heard.said(&commands).len(), 1, "the stop is said");
     assert_eq!(watched(&commands)?, 1, "its thread is watched");
     drop(let_go);
@@ -757,11 +731,11 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     assert!(until(|| FIRST_SEEN.last_finished()));
     ask(&host, "second_stop", false, 92)?;
     let mut report = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     drop(second_go);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

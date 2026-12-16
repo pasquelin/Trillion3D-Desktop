@@ -556,12 +556,12 @@ mod tests {
         ranges.close_block(0);
         // Opened again: its lists kept, nothing allocated.
         let mut opened = false;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             let lists = ranges.needs_lists(0).then(Lists::new);
             opened = ranges.open_block(0, CLOSED_BLOCK_BYTES, lists);
         });
         assert!(opened);
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! world and what the propagation did, read as the table counts them.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::commands::{
     ArchetypeListResult, ChangeListResult, EntityListResult, FingerprintResult, RandomSetResult,
     ResourceListResult, TypesReloadResult,
@@ -286,13 +287,12 @@ fn a_fingerprint_read_again_allocates_no_room() -> Outcome {
     }
     let world = &bench.world;
     let first = world.fingerprint(t3dd_ecs::FingerprintForm::Content)?;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         assert_eq!(
             world.fingerprint(t3dd_ecs::FingerprintForm::Content),
             Ok(first)
         );
-    })
-    .count_total;
+    });
     assert_eq!(allocations, 0, "the room of the world is kept");
     Ok(())
 }

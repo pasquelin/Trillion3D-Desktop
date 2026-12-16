@@ -2163,7 +2163,7 @@ mod tests {
     use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::num::NonZeroUsize;
 
-    use t3dd_base::test_support::{Lift, Outcome};
+    use t3dd_base::test_support::{Lift, Outcome, allocations_of};
     use t3dd_base::{HostKind, HostProfile, ModuleName, TrackId};
     use t3dd_collections::SequencedRing;
 
@@ -2246,11 +2246,11 @@ mod tests {
             .board
             .place_of("diamond_top")
             .ok_or("the top is present")?;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
             host.want_another_set();
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         let mut still_asked: Vec<&str> = host
             .board
             .entries
@@ -2604,7 +2604,7 @@ mod tests {
         let mut counts = Vec::new();
         for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
             missed_pass(&mut service, &commands, &board, grace_ms);
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 host.serve(
                     &mut ctx,
                     crate::host::ServeLent {
@@ -2613,7 +2613,7 @@ mod tests {
                     },
                 );
             });
-            counts.push(counted.count_total);
+            counts.push(counted);
         }
         assert_eq!(counts.get(1), Some(&0), "{counts:?}");
         assert_eq!(MISSED_TOLD.calls.load(Ordering::Acquire), 2);
@@ -2738,7 +2738,7 @@ mod tests {
                 let Some(entry) = board.entries.first() else {
                     return 1;
                 };
-                let counted = allocation_counter::measure(|| {
+                allocations_of!(|| {
                     let mut turn = 0_u64;
                     while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
                         let at = usize::from(turn % 2 == 1);
@@ -2748,8 +2748,7 @@ mod tests {
                         board.counts.write_refusal(generation, name_head(code));
                         turn = turn.wrapping_add(1);
                     }
-                });
-                counted.count_total
+                })
             });
             // Raised as the reader ends, an assertion failed or not: the writer stops.
             let reader_done = Lift::releasing(&done);

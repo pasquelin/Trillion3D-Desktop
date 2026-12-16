@@ -4,6 +4,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName, SessionSeed};
 use t3dd_command::test_support::CountingSink;
@@ -201,10 +202,9 @@ fn drain_sent_commands_allocates_nothing() -> Outcome {
     }
     round(&mut world)?;
     let mut outcome = Ok(false);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = world.drain_sent_commands(&mut sink);
-    })
-    .count_total;
+    });
     outcome?;
     assert_eq!(allocations, 0);
     assert_eq!(world.resource::<Score>()?.points, 12_478);

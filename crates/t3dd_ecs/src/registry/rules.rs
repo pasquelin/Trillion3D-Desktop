@@ -1498,8 +1498,9 @@ mod tests {
         let mut new = old;
         new.log_max_bytes = 1 << 30;
         let mut applied = RulesApplied::default();
-        let allocations =
-            allocation_counter::measure(|| applied = RulesApplied::between(&old, &new)).count_total;
+        let allocations = t3dd_base::test_support::allocations_of!(
+            || applied = RulesApplied::between(&old, &new)
+        );
         assert_eq!(allocations, 0);
         assert!(applied.now.contains(RuleField::LogMaxBytes));
     }

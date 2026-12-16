@@ -748,11 +748,11 @@ mod tests {
         );
         errors.clear();
         let mut read = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             read = reader.read(key, &admitted, (&mut errors, &lines), cap);
         });
         assert_eq!(read, Some(EntryValue::Value(SettingValue::Unsigned(100))));
-        assert_eq!(counted.count_total, 0, "allocations of a value admitted");
+        assert_eq!(counted, 0, "allocations of a value admitted");
         let counted = allocation_counter::measure(|| {
             read = reader.read(key, &refused, (&mut errors, &lines), cap);
         });

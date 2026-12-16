@@ -12,6 +12,7 @@ mod documents;
 #[path = "common/written.rs"]
 mod written;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_scene::diff::tree::{
     EntrySides, ObjectSides, Place, TableAddress, TableSides, TreeVisitor, TreeWalk,
 };
@@ -218,11 +219,11 @@ fn a_warm_walk_allocates_nothing() -> Outcome {
     let mut walk = TreeWalk::new();
     let mut quiet = Quiet;
     walk.walk_three(&base, &ours, &theirs, &mut quiet);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         walk.walk_three(&base, &ours, &theirs, &mut quiet);
         walk.walk_two(&base, &ours, &mut quiet);
     });
-    assert_eq!(counted.count_total, 0, "a warm walk allocates nothing");
+    assert_eq!(counted, 0, "a warm walk allocates nothing");
     Ok(())
 }
 
@@ -282,7 +283,7 @@ fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
 #[cfg(feature = "engine")]
 mod engine {
 
-    use super::Outcome;
+    use super::{Outcome, allocations_of};
     use crate::common;
     use crate::documents::{open_document, read_context};
     use t3dd_scene::test_support::tree_of;
@@ -1800,13 +1801,10 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
         let mut diff = SceneDiff::new();
         let mut count = 0_usize;
         let report = diff.diff(&a, &b, DiffWindow::ALL, &mut |_| count += 1);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             diff.diff(&a, &b, DiffWindow::ALL, &mut |_| count += 1);
         });
-        assert_eq!(
-            counted.count_total, 0,
-            "a warm comparison allocates nothing"
-        );
+        assert_eq!(counted, 0, "a warm comparison allocates nothing");
         assert_eq!(count, usize::try_from(report.total * 2)?);
         Ok(())
     }
@@ -1865,7 +1863,7 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
 
     #[test]
     fn a_field_never_saved_resolves_no_reference() -> Outcome {
-        let prey = RawHandle::new(7, core::num::NonZeroU32::MIN);
+        let prey = t3dd_base::test_support::handle_at(7);
         let chaser = Chaser {
             speed: 2.0,
             prey: Some(prey),
