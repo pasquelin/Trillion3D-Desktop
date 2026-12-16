@@ -378,10 +378,7 @@ fn cased(cases: u64) -> StepTemplate {
 
 /// The ordinary template with the drift.
 fn drifting() -> [StepSystem; 1] {
-    [StepSystem {
-        decl: &DRIFT,
-        presence: None,
-    }]
+    [StepSystem::core(&DRIFT)]
 }
 
 #[test]

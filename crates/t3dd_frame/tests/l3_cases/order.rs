@@ -14,7 +14,7 @@ use t3dd_frame::test_support::declare_test_family;
 use t3dd_frame::track::FrameError;
 use t3dd_tasks::OrderConstraint;
 
-use super::trial::{Mark, STRAY, core, trial_world};
+use super::trial::{Mark, STRAY, trial_world};
 use crate::l2_common::within;
 
 #[system(module = "trial", family = "trial_order")]
@@ -123,7 +123,7 @@ fn follows(graph: &StepGraph, at: usize, first: usize) -> bool {
 #[test]
 fn after_a_substep_system_follows_its_last_pass() {
     within(|| {
-        let graph = assembled(&[core(&SA), core(&X)]);
+        let graph = assembled(&[StepSystem::core(&SA), StepSystem::core(&X)]);
         let last_pass = place(&graph, "trial.sa", 1);
         let x = place(&graph, "trial.x", 0);
         assert!(x > last_pass);
@@ -134,7 +134,7 @@ fn after_a_substep_system_follows_its_last_pass() {
 #[test]
 fn before_a_substep_system_precedes_its_first_pass() {
     within(|| {
-        let graph = assembled(&[core(&SA), core(&Z)]);
+        let graph = assembled(&[StepSystem::core(&SA), StepSystem::core(&Z)]);
         let z = place(&graph, "trial.z", 0);
         let first_pass = place(&graph, "trial.sa", 0);
         assert!(z < first_pass);
@@ -145,7 +145,7 @@ fn before_a_substep_system_precedes_its_first_pass() {
 #[test]
 fn member_after_member_in_the_same_pass() {
     within(|| {
-        let graph = assembled(&[core(&SB), core(&SA)]);
+        let graph = assembled(&[StepSystem::core(&SB), StepSystem::core(&SA)]);
         for pass in 0..2 {
             let a = place(&graph, "trial.sa", pass);
             let b = place(&graph, "trial.sb", pass);
@@ -163,9 +163,21 @@ fn system_splitting_a_family_is_refused() {
         // `x` after `sa`, `sc` after `x`: `x` would sit between two members of one block. The
         // family is named whatever the order of the declarations.
         for systems in [
-            [core(&SA), core(&X), core(&SC)],
-            [core(&X), core(&SA), core(&SC)],
-            [core(&SC), core(&X), core(&SA)],
+            [
+                StepSystem::core(&SA),
+                StepSystem::core(&X),
+                StepSystem::core(&SC),
+            ],
+            [
+                StepSystem::core(&X),
+                StepSystem::core(&SA),
+                StepSystem::core(&SC),
+            ],
+            [
+                StepSystem::core(&SC),
+                StepSystem::core(&X),
+                StepSystem::core(&SA),
+            ],
         ] {
             let refused = try_assemble(&systems);
             let Err(error) = refused else {
@@ -184,7 +196,7 @@ fn system_splitting_a_family_is_refused() {
 #[test]
 fn order_cycle_in_a_phase_is_refused() {
     within(|| {
-        let refused = try_assemble(&[core(&P), core(&Q)]);
+        let refused = try_assemble(&[StepSystem::core(&P), StepSystem::core(&Q)]);
         assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
     });
 }
@@ -192,9 +204,9 @@ fn order_cycle_in_a_phase_is_refused() {
 #[test]
 fn order_ties_follow_the_declaration_order() {
     within(|| {
-        let graph = assembled(&[core(&U), core(&V)]);
+        let graph = assembled(&[StepSystem::core(&U), StepSystem::core(&V)]);
         assert!(place(&graph, "trial.u", 0) < place(&graph, "trial.v", 0));
-        let graph = assembled(&[core(&V), core(&U)]);
+        let graph = assembled(&[StepSystem::core(&V), StepSystem::core(&U)]);
         assert!(place(&graph, "trial.v", 0) < place(&graph, "trial.u", 0));
     });
 }
@@ -203,7 +215,7 @@ fn order_ties_follow_the_declaration_order() {
 fn unknown_phase_named_before_order() {
     within(|| {
         // `w` must run before a system of a phase the step does not have: the phase is said.
-        let refused = try_assemble(&[core(&W), core(&STRAY)]);
+        let refused = try_assemble(&[StepSystem::core(&W), StepSystem::core(&STRAY)]);
         assert!(matches!(refused, Err(error) if error.code == codes::UNKNOWN_PHASE));
     });
 }
@@ -211,7 +223,7 @@ fn unknown_phase_named_before_order() {
 #[test]
 fn family_across_phases_refused() {
     within(|| {
-        let refused = try_assemble(&[core(&SS), core(&SR)]);
+        let refused = try_assemble(&[StepSystem::core(&SS), StepSystem::core(&SR)]);
         let Err(error) = refused else {
             panic!("a family of passes over two phases is refused");
         };
@@ -232,7 +244,7 @@ fn selfish(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 #[test]
 fn system_after_itself_is_refused() {
     within(|| {
-        let refused = try_assemble(&[core(&SELFISH)]);
+        let refused = try_assemble(&[StepSystem::core(&SELFISH)]);
         assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
     });
 }
@@ -291,7 +303,11 @@ fn body_inward(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 fn after_a_module_follows_its_last_system() {
     within(|| {
         // Declared first, it runs after both systems of the module, each by an edge.
-        let graph = assembled(&[core(&AFTER_BODY), core(&BODY_A), core(&BODY_B)]);
+        let graph = assembled(&[
+            StepSystem::core(&AFTER_BODY),
+            StepSystem::core(&BODY_A),
+            StepSystem::core(&BODY_B),
+        ]);
         let after = place(&graph, "trial.after_body", 0);
         for name in ["trial_body.body_a", "trial_body.body_b"] {
             let aimed = place(&graph, name, 0);
@@ -305,7 +321,11 @@ fn after_a_module_follows_its_last_system() {
 fn before_a_module_precedes_its_first_system() {
     within(|| {
         // Declared last, it runs before both systems of the module, each by an edge.
-        let graph = assembled(&[core(&BODY_A), core(&BODY_B), core(&BEFORE_BODY)]);
+        let graph = assembled(&[
+            StepSystem::core(&BODY_A),
+            StepSystem::core(&BODY_B),
+            StepSystem::core(&BEFORE_BODY),
+        ]);
         let before = place(&graph, "trial.before_body", 0);
         for name in ["trial_body.body_a", "trial_body.body_b"] {
             let aimed = place(&graph, name, 0);
@@ -319,11 +339,14 @@ fn before_a_module_precedes_its_first_system() {
 fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
     within(|| {
         // A module the project does not hold: the order of the declarations.
-        let graph = assembled(&[core(&AFTER_GONE), core(&U)]);
+        let graph = assembled(&[StepSystem::core(&AFTER_GONE), StepSystem::core(&U)]);
         let gone = place(&graph, "trial.after_gone", 0);
         assert!(gone < place(&graph, "trial.u", 0));
         // After a module whose systems run in an earlier phase: no edge to them.
-        let graph = assembled(&[core(&BODY_A), core(&LATE_AFTER_BODY)]);
+        let graph = assembled(&[
+            StepSystem::core(&BODY_A),
+            StepSystem::core(&LATE_AFTER_BODY),
+        ]);
         let late = place(&graph, "trial.late_after_body", 0);
         assert!(!follows(
             &graph,
@@ -331,7 +354,7 @@ fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
             place(&graph, "trial_body.body_a", 0)
         ));
         // Before a module whose systems run in a later phase: no edge from them.
-        let graph = assembled(&[core(&BEFORE_BODY), core(&BODY_LATE)]);
+        let graph = assembled(&[StepSystem::core(&BEFORE_BODY), StepSystem::core(&BODY_LATE)]);
         let late = place(&graph, "trial_body.body_late", 0);
         assert!(!follows(
             &graph,
@@ -340,7 +363,11 @@ fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
         ));
         // After a module with no system in the phase, one of whose systems the order of the
         // phases already puts before and one after: not refused (`assembled` would fail).
-        assembled(&[core(&BODY_A), core(&BODY_PUBLISHED), core(&LATE_AFTER_BODY)]);
+        assembled(&[
+            StepSystem::core(&BODY_A),
+            StepSystem::core(&BODY_PUBLISHED),
+            StepSystem::core(&LATE_AFTER_BODY),
+        ]);
     });
 }
 
@@ -352,12 +379,15 @@ fn order_to_a_module_of_a_contradicted_phase_is_refused() {
         // the system, the module and the two phases, as for a system so named.
         for (systems, system, phases) in [
             (
-                [core(&AFTER_BODY), core(&BODY_LATE)],
+                [StepSystem::core(&AFTER_BODY), StepSystem::core(&BODY_LATE)],
                 "trial.after_body",
                 ["simulate", "react"],
             ),
             (
-                [core(&BODY_A), core(&LATE_BEFORE_BODY)],
+                [
+                    StepSystem::core(&BODY_A),
+                    StepSystem::core(&LATE_BEFORE_BODY),
+                ],
                 "trial.late_before_body",
                 ["react", "simulate"],
             ),
@@ -377,8 +407,8 @@ fn order_to_a_module_of_a_contradicted_phase_is_refused() {
 fn system_ordered_against_its_own_module_is_refused() {
     within(|| {
         for systems in [
-            vec![core(&BODY_INWARD)],
-            vec![core(&BODY_A), core(&BODY_INWARD)],
+            vec![StepSystem::core(&BODY_INWARD)],
+            vec![StepSystem::core(&BODY_A), StepSystem::core(&BODY_INWARD)],
         ] {
             let refused = try_assemble(&systems);
             let Err(error) = refused else {
@@ -407,7 +437,7 @@ fn after_a_module_with_a_substep_family_follows_its_last_pass() {
     within(|| {
         // Declared first, after a module whose system is a family of two passes: it follows
         // the last pass, by an edge.
-        let graph = assembled(&[core(&AFTER_SOLID), core(&SOLID)]);
+        let graph = assembled(&[StepSystem::core(&AFTER_SOLID), StepSystem::core(&SOLID)]);
         let last_pass = place(&graph, "trial_solid.solid", 1);
         let after = place(&graph, "trial.after_solid", 0);
         assert!(after > last_pass);
@@ -420,9 +450,11 @@ fn order_to_a_module_contradicted_on_two_phases_names_the_nearest() {
     within(|| {
         // After a module whose systems run in `react` and in `publish`, from `simulate`: the
         // message names `react`, the nearest.
-        let Err(error) =
-            try_assemble(&[core(&AFTER_BODY), core(&BODY_LATE), core(&BODY_PUBLISHED)])
-        else {
+        let Err(error) = try_assemble(&[
+            StepSystem::core(&AFTER_BODY),
+            StepSystem::core(&BODY_LATE),
+            StepSystem::core(&BODY_PUBLISHED),
+        ]) else {
             panic!("a constraint the order of the phases contradicts is refused");
         };
         assert_eq!(error.code, codes::ORDER_CYCLE);
@@ -441,7 +473,7 @@ fn before_a_module_with_a_substep_family_precedes_its_first_pass() {
     within(|| {
         // Declared last, before a module whose system is a family of two passes: it precedes
         // the first pass, which follows it by an edge.
-        let graph = assembled(&[core(&SOLID), core(&BEFORE_SOLID)]);
+        let graph = assembled(&[StepSystem::core(&SOLID), StepSystem::core(&BEFORE_SOLID)]);
         let before = place(&graph, "trial.before_solid", 0);
         let first_pass = place(&graph, "trial_solid.solid", 0);
         assert!(before < first_pass);
@@ -459,7 +491,11 @@ fn order_through_a_module_splitting_a_family_is_refused() {
     within(|| {
         // `solid`, of the module `trial_solid`, and `sa` are one block, the family of two
         // passes `trial_order`: after the module and before `sa`, `wedge` would sit inside it.
-        let Err(error) = try_assemble(&[core(&SOLID), core(&SA), core(&WEDGE)]) else {
+        let Err(error) = try_assemble(&[
+            StepSystem::core(&SOLID),
+            StepSystem::core(&SA),
+            StepSystem::core(&WEDGE),
+        ]) else {
             panic!("a system between two members of a family of passes is refused");
         };
         assert_eq!(error.code, codes::ORDER_CYCLE);

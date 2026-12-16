@@ -137,3 +137,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [106.md](106.md) | 12 | Amendement 106, « La borne d'un réglage de chemin, le refus d'un jeton sans octets aléatoires et les listes de systèmes du lien écrits une fois » … |
 | [107.md](107.md) | 19 | Amendement 107, « Le nom d'une commande écrit une fois, dans sa déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [108.md](108.md) | 20 | Amendement 108, « Les signatures de `commandes-L13` : le changement de joueurs daté d'un groupe et la réponse gardée par `GateHost` » — brouillon, à valider. … |
+| [110.md](110.md) | 14 | Amendement 110, « L'essai des noms d'un ensemble et le réveil par le registre, écrits une fois » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |

@@ -91,19 +91,6 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     CpuTopology::from_description(&description).ok()
 }
 
-/// The real setting `name` a rule reads, or its declared default when the view does not
-/// give it (a test of a rule on facts alone).
-fn real_setting(view: &FactView<'_>, name: &str, default: f64) -> f64 {
-    view.setting(name)
-        .and_then(SettingValue::as_float)
-        .unwrap_or(default)
-}
-
-/// The whole setting `name` a rule reads, or its declared default.
-fn whole_setting(view: &FactView<'_>, name: &str, default: u32) -> u32 {
-    resolved_count(view, name).unwrap_or(default)
-}
-
 /// The values of the rule of §3.3 (`task.rule.*`) that `value` gives by the name of each
 /// setting, each its declared default where `value` gives none: the one reading of the five,
 /// from a view (`rules_of`) or from a registry (`rules_in`).
@@ -244,16 +231,8 @@ fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
 /// The service workers retained: the count the view gives, written or derived, or else the
 /// rule on the plan `plan` gives, asked only then.
 fn service_retained<'p>(view: &FactView<'_>, plan: impl FnOnce() -> &'p WorkerPlan) -> u32 {
-    resolved_count(view, TaskSettings::SERVICE_WORKERS_NAME)
+    view.setting_u32(TaskSettings::SERVICE_WORKERS_NAME)
         .unwrap_or_else(|| service_workers_within(plan().service))
-}
-
-/// The value of the count `name` the view gives, written or derived; `None` where the view
-/// gives none, and the rule then plays its own.
-fn resolved_count(view: &FactView<'_>, name: &str) -> Option<u32> {
-    view.setting(name)
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|count| u32::try_from(count).ok())
 }
 
 /// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`
@@ -317,7 +296,8 @@ fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
     let plan = core::cell::OnceCell::new();
     let plan = || plan.get_or_init(|| plan_of_facts(view));
     let service = service_retained(view, plan);
-    let frame = resolved_count(view, TaskSettings::FRAME_WORKERS_NAME)
+    let frame = view
+        .setting_u32(TaskSettings::FRAME_WORKERS_NAME)
         .unwrap_or_else(|| frame_workers_within(plan().frame, service));
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
@@ -348,8 +328,8 @@ fn reserve_of(
     default: ReserveRule,
 ) -> ReserveRule {
     ReserveRule {
-        per_participant: whole_setting(view, per_participant, default.per_participant),
-        least: whole_setting(view, least, default.least),
+        per_participant: view.setting_u32_or(per_participant, default.per_participant),
+        least: view.setting_u32_or(least, default.least),
     }
 }
 
@@ -383,13 +363,11 @@ pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 
 /// registry always gives both.
 fn reserved_of(view: &FactView<'_>) -> u32 {
     reserve_participants(
-        whole_setting(
-            view,
+        view.setting_u32_or(
             TaskSettings::MAX_PARTICIPANTS_NAME,
             *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
-        whole_setting(
-            view,
+        view.setting_u32_or(
             TaskSettings::ATTACHED_PARTICIPANTS_MAX_NAME,
             TaskSettings::ATTACHED_PARTICIPANTS_MAX_DEFAULT,
         ),
@@ -604,22 +582,17 @@ fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `task.throttle.slowdown_factor`: the ratio of the levels times one plus the margin; empty
 /// when the ratio is.
 fn slowdown_factor_rule(view: &FactView<'_>) -> SettingValue {
-    let ratio = view
-        .setting(TaskThrottleSettings::LEVEL_RATIO_NAME)
-        .and_then(SettingValue::as_float);
-    let margin = real_setting(
-        view,
-        TaskThrottleSettings::FACTOR_MARGIN_NAME,
-        TaskThrottleSettings::FACTOR_MARGIN_DEFAULT,
-    );
+    let ratio = view.setting_float(TaskThrottleSettings::LEVEL_RATIO_NAME);
+    // The declared default where the view does not give it (a test of a rule on facts alone).
+    let margin = view
+        .setting_float(TaskThrottleSettings::FACTOR_MARGIN_NAME)
+        .unwrap_or(TaskThrottleSettings::FACTOR_MARGIN_DEFAULT);
     optional_float(throttle_factor_rule(ratio, margin))
 }
 
 /// `task.throttle.release_factor`: halfway between 1 and the factor; empty when it is.
 fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let factor = view
-        .setting(TaskThrottleSettings::SLOWDOWN_FACTOR_NAME)
-        .and_then(SettingValue::as_float);
+    let factor = view.setting_float(TaskThrottleSettings::SLOWDOWN_FACTOR_NAME);
     optional_float(release_factor_rule(factor))
 }
 
@@ -627,13 +600,11 @@ fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// rereading, within the bounds of the setting — what the scheduler applies
 /// (`ThrottleConfig::probe_age_limit`).
 fn probe_age_rule(view: &FactView<'_>) -> SettingValue {
-    let interval = whole_setting(
-        view,
+    let interval = view.setting_u32_or(
         TaskTopologySettings::REREAD_INTERVAL_MS_NAME,
         TaskTopologySettings::REREAD_INTERVAL_MS_DEFAULT,
     );
-    let intervals = whole_setting(
-        view,
+    let intervals = view.setting_u32_or(
         TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_NAME,
         TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_DEFAULT,
     );

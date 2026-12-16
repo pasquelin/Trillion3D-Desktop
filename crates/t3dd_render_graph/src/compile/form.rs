@@ -231,28 +231,35 @@ impl CompiledRenderGraph {
     }
 
     /// The form, the code of each of its passes taken from the contributions `sets`, whose
-    /// declarations are its own: each pass finds its code by its contribution, its rank in it and
-    /// its name; `None` when every pass already holds the code it would take. Off the image, at
-    /// the point of service; nothing compiled.
+    /// declarations are its own (`take_records`): `None` when every pass already holds the code
+    /// it would take — nothing copied. Off the image, at the point of service; nothing compiled.
     pub(crate) fn with_records(&self, sets: &[crate::declare::PassSet]) -> Option<Self> {
-        let record_of = |pass: &FormPass| {
-            sets.iter()
-                .find(|set| set.contribution == pass.contribution)
-                .and_then(|set| set.passes.get(usize::from(pass.local)))
-                .filter(|declared| declared.name == pass.name)
-                .and_then(|declared| declared.record.as_ref())
-                .filter(|record| !Arc::ptr_eq(record, &pass.record))
-        };
-        if !self.passes.iter().any(|pass| record_of(pass).is_some()) {
-            return None;
-        }
+        let first = self
+            .passes
+            .iter()
+            .position(|pass| record_from(sets, pass).is_some())?;
         let mut form = self.clone();
-        for pass in &mut form.passes {
-            if let Some(record) = record_of(pass).map(Arc::clone) {
+        form.take_records_from(sets, first);
+        Some(form)
+    }
+
+    /// Takes into the form itself the code of each of its passes from the contributions `sets`,
+    /// whose declarations are its own: each pass finds its code by its contribution, its rank in
+    /// it and its name. Whether a pass took a code; nothing copied but the references taken.
+    pub(crate) fn take_records(&mut self, sets: &[crate::declare::PassSet]) -> bool {
+        self.take_records_from(sets, 0)
+    }
+
+    /// `take_records` from the pass at `first` on: those before it take nothing.
+    fn take_records_from(&mut self, sets: &[crate::declare::PassSet], first: usize) -> bool {
+        let mut taken = false;
+        for pass in self.passes.iter_mut().skip(first) {
+            if let Some(record) = record_from(sets, pass).map(Arc::clone) {
                 pass.record = record;
+                taken = true;
             }
         }
-        Some(form)
+        taken
     }
 
     /// Assembles the form from the results of the steps.
@@ -570,4 +577,18 @@ impl CompiledRenderGraph {
     pub(crate) fn resource(&self, resource: u32) -> Option<&FormResource> {
         self.resources.get(usize::try_from(resource).ok()?)
     }
+}
+
+/// The code the contributions `sets` hold for `pass`, found by its contribution, its rank in it
+/// and its name; `None` when it holds that code already, or when no contribution declares it.
+fn record_from<'a>(
+    sets: &'a [crate::declare::PassSet],
+    pass: &FormPass,
+) -> Option<&'a Arc<dyn PassRecord>> {
+    sets.iter()
+        .find(|set| set.contribution == pass.contribution)
+        .and_then(|set| set.passes.get(usize::from(pass.local)))
+        .filter(|declared| declared.name == pass.name)
+        .and_then(|declared| declared.record.as_ref())
+        .filter(|record| !Arc::ptr_eq(record, &pass.record))
 }

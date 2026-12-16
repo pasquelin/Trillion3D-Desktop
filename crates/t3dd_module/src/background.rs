@@ -85,7 +85,7 @@
 
 use core::any::Any;
 use core::num::NonZeroUsize;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex};
 
 use t3dd_alloc::TaskScratch;
@@ -96,6 +96,7 @@ use t3dd_command::JobStep;
 use t3dd_tasks::{JobHandle, JobTraits, SteppedJob, TaskContext};
 
 use crate::host::{BoardEntry, ModuleBoard};
+use crate::kit::{self, Flag, Gate, Queue as _, Word};
 
 /// The names of the settings this crate cites under their declaration by the facade, which checks
 /// each against it (`t3dd_base::named_below!`).
@@ -185,6 +186,18 @@ impl BackgroundTicket {
     pub(crate) const fn new(case: u32, sequence: u32) -> Self {
         Self { case, sequence }
     }
+
+    /// Its case on the shelf of its module, as `module.background.list` shows it and
+    /// `module.background.cancel` takes it.
+    pub const fn case(self) -> u32 {
+        self.case
+    }
+
+    /// Its number of post, as `module.background.list` shows it and `module.background.cancel`
+    /// takes it.
+    pub const fn sequence(self) -> u32 {
+        self.sequence
+    }
 }
 
 /// The end of a work of the background, as its module receives it at node S3.
@@ -219,28 +232,6 @@ impl core::fmt::Debug for BackgroundEnd {
     }
 }
 
-/// A flag of the shelf.
-pub(crate) trait KitFlag: Send + Sync {
-    /// A flag holding `value`.
-    fn new(value: bool) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> bool;
-    /// Stores it.
-    fn store(&self, value: bool, order: Ordering);
-}
-
-/// A word of the shelf.
-pub(crate) trait KitWord: Send + Sync {
-    /// A word holding `value`.
-    fn new(value: u64) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> u64;
-    /// Adds `value`: the word before.
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64;
-    /// Exchanges `current` for `new`: the word seen.
-    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64>;
-}
-
 /// The lock of a case.
 pub(crate) trait KitLock<T>: Send + Sync {
     /// A lock holding `value`.
@@ -251,29 +242,19 @@ pub(crate) trait KitLock<T>: Send + Sync {
     fn try_with<R>(&self, with: impl FnOnce(&mut T) -> R) -> Option<R>;
 }
 
-/// A queue of the shelf, bounded.
-pub(crate) trait KitQueue<T>: Send + Sync {
-    /// A queue of `capacity` places.
-    fn with_capacity(capacity: NonZeroUsize) -> Self;
-    /// Pushes `value`; gives it back when full.
-    fn push(&self, value: T) -> Result<(), T>;
-    /// The oldest value.
-    fn pop(&self) -> Option<T>;
-    /// The values it holds now.
-    fn len(&self) -> usize;
-}
-
 /// What a shelf is made of: the atomics, the locks and the queues of the engine, or those of the
 /// model checker (`background_model.rs`), which explores the engine's own protocol.
 pub(crate) trait ShelfKit: Sized + 'static {
     /// A flag.
-    type Flag: KitFlag;
+    type Flag: Flag;
     /// A word.
-    type Word: KitWord;
+    type Word: Word;
+    /// A gate.
+    type Gate: Gate;
     /// The lock of a case.
     type Lock<T: Send>: KitLock<T>;
     /// A queue.
-    type Queue<T: Send>: KitQueue<T>;
+    type Queue<T: Send>: kit::Queue<T>;
     /// What names a job in the scheduler.
     type Job: Copy + Send + Sync + 'static;
     /// A barrier.
@@ -282,38 +263,6 @@ pub(crate) trait ShelfKit: Sized + 'static {
 
 /// The atomics, locks and queues of the engine.
 pub(crate) struct Hardware;
-
-impl KitFlag for AtomicBool {
-    fn new(value: bool) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> bool {
-        Self::load(self, order)
-    }
-
-    fn store(&self, value: bool, order: Ordering) {
-        Self::store(self, value, order);
-    }
-}
-
-impl KitWord for AtomicU64 {
-    fn new(value: u64) -> Self {
-        Self::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u64 {
-        Self::load(self, order)
-    }
-
-    fn fetch_add(&self, value: u64, order: Ordering) -> u64 {
-        Self::fetch_add(self, value, order)
-    }
-
-    fn compare_exchange(&self, current: u64, new: u64, order: Ordering) -> Result<u64, u64> {
-        Self::compare_exchange(self, current, new, order, Ordering::Relaxed)
-    }
-}
 
 impl<T: Send> KitLock<T> for Mutex<T> {
     fn new(value: T) -> Self {
@@ -331,27 +280,10 @@ impl<T: Send> KitLock<T> for Mutex<T> {
     }
 }
 
-impl<T: Send> KitQueue<T> for BoundedQueue<T> {
-    fn with_capacity(capacity: NonZeroUsize) -> Self {
-        Self::new(capacity)
-    }
-
-    fn push(&self, value: T) -> Result<(), T> {
-        Self::push(self, value)
-    }
-
-    fn pop(&self) -> Option<T> {
-        Self::pop(self)
-    }
-
-    fn len(&self) -> usize {
-        Self::len(self)
-    }
-}
-
 impl ShelfKit for Hardware {
     type Flag = AtomicBool;
     type Word = AtomicU64;
+    type Gate = AtomicU8;
     type Lock<T: Send> = Mutex<T>;
     type Queue<T: Send> = BoundedQueue<T>;
     type Job = JobHandle;
@@ -394,6 +326,10 @@ struct Case<K: ShelfKit> {
     /// Raised by a cancel of the work it holds, or by the end of its life; lowered by the next
     /// post, under the lock.
     cancelled: K::Flag,
+    /// Disputed by the first step of the work it holds and by a cancel at rest
+    /// (`cancel_idle`), one compare-and-exchange each: one of the two wins, never both. Opened
+    /// by the next post, under the lock.
+    gate: K::Gate,
     /// The post that runs on it, its number; `DROPPED_IN_POST` added when its work fell during
     /// the post, before the post knew whether the scheduler took it; 0 out of a post.
     posting: K::Word,
@@ -402,6 +338,14 @@ struct Case<K: ShelfKit> {
 /// Fixed (structure): the mark, above the 32 bits of a number of post, of a work that fell while
 /// its post ran.
 const DROPPED_IN_POST: u64 = 1 << u32::BITS;
+
+/// Fixed (structure): the gate of a case no step of its work has passed, nor a cancel at rest
+/// closed.
+const GATE_OPEN: u8 = 0;
+/// Fixed (structure): the gate of a case whose work began a step, or ended.
+const GATE_PASSED: u8 = 1;
+/// Fixed (structure): the gate of a case a cancel at rest closed: its work never steps.
+const GATE_CLOSED: u8 = 2;
 
 /// The shelf of the works of the background of one module.
 pub(crate) struct Shelf<K: ShelfKit> {
@@ -445,6 +389,18 @@ pub(crate) enum TakenEnd {
     Handed(BackgroundDone),
 }
 
+/// What a job that falls without its end found (`Shelf::fall`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Fall {
+    /// It fell during its post: the post gives its case back or pushes its end.
+    InPost,
+    /// Out of its post: whether its ticket was cancelled.
+    Out {
+        /// Whether its ticket was cancelled — at rest or not.
+        cancelled: bool,
+    },
+}
+
 /// What reads the module of a shelf, and says its ends wait: the board of the engine, or the
 /// state of the model.
 pub(crate) trait ModuleLook {
@@ -468,6 +424,7 @@ impl<K: ShelfKit> Shelf<K> {
                 .map(|_| Case {
                     held: K::Lock::new(None),
                     cancelled: K::Flag::new(false),
+                    gate: K::Gate::new(GATE_OPEN),
                     posting: K::Word::new(0),
                 })
                 .collect(),
@@ -526,6 +483,7 @@ impl<K: ShelfKit> Shelf<K> {
         case.posting.fetch_add(posting, Ordering::SeqCst);
         let (spawned, fell) = case.held.with(|held| {
             case.cancelled.store(false, Ordering::Release);
+            case.gate.store(GATE_OPEN, Ordering::Release);
             let spawned = spawn().map(|job| {
                 *held = Some(Held {
                     sequence: ticket.sequence,
@@ -539,13 +497,16 @@ impl<K: ShelfKit> Shelf<K> {
             // Out of the post: a work that falls from now on pushes its end itself.
             let fell = case
                 .posting
-                .compare_exchange(posting, 0, Ordering::SeqCst)
+                .compare_exchange(posting, 0, Ordering::SeqCst, Ordering::Relaxed)
                 .is_err();
             if fell {
                 // It fell during the post: the word holds the mark, taken out here.
-                let _ =
-                    case.posting
-                        .compare_exchange(posting | DROPPED_IN_POST, 0, Ordering::SeqCst);
+                let _ = case.posting.compare_exchange(
+                    posting | DROPPED_IN_POST,
+                    0,
+                    Ordering::SeqCst,
+                    Ordering::Relaxed,
+                );
             }
             (spawned, fell)
         });
@@ -587,7 +548,12 @@ impl<K: ShelfKit> Shelf<K> {
         let posting = u64::from(ticket.sequence);
         self.case_of(ticket.case)
             .posting
-            .compare_exchange(posting, posting | DROPPED_IN_POST, Ordering::SeqCst)
+            .compare_exchange(
+                posting,
+                posting | DROPPED_IN_POST,
+                Ordering::SeqCst,
+                Ordering::Relaxed,
+            )
             .is_ok()
     }
 
@@ -664,6 +630,53 @@ impl<K: ShelfKit> Shelf<K> {
             }
             _ => None,
         })
+    }
+
+    /// Cancels the work of `ticket`, posted by the life `instance`, only while it is at rest —
+    /// no step of it ran nor runs (`docs/design/core.md` amendment 100 point 1) —: under the lock
+    /// of its case, its gate closed from open by one compare-and-exchange, then its flag raised;
+    /// the job to cancel in the scheduler. `None` when the case holds another post or none, or
+    /// when a step passed the gate first — it runs or ran, and goes to its end.
+    pub(crate) fn cancel_idle(&self, ticket: BackgroundTicket, instance: u32) -> Option<K::Job> {
+        let case = self.case(ticket.case)?;
+        case.held.with(|held| match held {
+            Some(work) if work.sequence == ticket.sequence && work.instance == instance => {
+                case.gate
+                    .compare_exchange(GATE_OPEN, GATE_CLOSED, Ordering::AcqRel, Ordering::Relaxed)
+                    .ok()?;
+                case.cancelled.store(true, Ordering::Release);
+                Some(work.job)
+            }
+            _ => None,
+        })
+    }
+
+    /// Passes the gate of the case of `ticket` before the first step of its work, or at its end:
+    /// one compare-and-exchange from open. False when a cancel at rest closed it first: the work
+    /// is never stepped.
+    pub(crate) fn pass_gate(&self, ticket: BackgroundTicket) -> bool {
+        self.case_of(ticket.case).gate.compare_exchange(
+            GATE_OPEN,
+            GATE_PASSED,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) != Err(GATE_CLOSED)
+    }
+
+    /// The fall of the job of `ticket` without its end, `begun` when a step passed its gate. The
+    /// gate passed first when no step did: a cancel at rest that comes after answers false; one
+    /// that closed it before answered true, and the fall is cancelled without a look at the flag,
+    /// which that cancel may not have raised yet (`docs/design/core.md` amendment 100 point 1: a
+    /// true always ends `Cancelled` with the work). Then the post asked (`fell_in_post`), then the
+    /// flag of the case read.
+    pub(crate) fn fall(&self, ticket: BackgroundTicket, begun: bool) -> Fall {
+        let closed = !begun && !self.pass_gate(ticket);
+        if self.fell_in_post(ticket) {
+            return Fall::InPost;
+        }
+        Fall::Out {
+            cancelled: closed || self.case_of(ticket.case).cancelled.load(Ordering::Acquire),
+        }
     }
 
     /// The end of every life but `living` (0: none lives), at node S3, never a wait: each case
@@ -846,6 +859,8 @@ pub(crate) struct BackgroundJob {
     name: &'static str,
     /// Whether its end was pushed.
     done: bool,
+    /// Whether it passed the gate of its case, before its first step.
+    begun: bool,
 }
 
 impl BackgroundJob {
@@ -866,6 +881,7 @@ impl BackgroundJob {
             ticket,
             name,
             done: false,
+            begun: false,
         }
     }
 
@@ -874,12 +890,16 @@ impl BackgroundJob {
         self.board.shelf(self.place)
     }
 
-    /// Pushes its end, `end` (`None`: let go), once.
+    /// Pushes its end, `end` (`None`: let go), once — its gate passed first when no step did,
+    /// so that a cancel at rest of an ended work answers false.
     fn push(&mut self, end: Option<BackgroundEnd>) {
         self.done = true;
         let Some((_, shelf)) = self.shelf() else {
             return;
         };
+        if !self.begun {
+            shelf.pass_gate(self.ticket);
+        }
         let look = OnBoard {
             board: &self.board,
             place: self.place,
@@ -912,6 +932,14 @@ impl BackgroundJob {
         self.let_go_work();
         self.push(None);
     }
+
+    /// A cancel at rest closed its gate before its first step: the work, whole, ends
+    /// `Cancelled`.
+    fn end_closed(&mut self) -> JobStep {
+        let end = self.work.take().map(BackgroundEnd::Cancelled);
+        self.push(end);
+        JobStep::Done
+    }
 }
 
 /// What a step of a job found.
@@ -930,6 +958,13 @@ impl SteppedJob for BackgroundJob {
         let stepped = match (self.board.shelf(self.place), self.work.as_mut()) {
             (Some((entry, shelf)), Some(work)) if entry.lives(self.instance) => {
                 let case = shelf.case_of(self.ticket.case);
+                // Before the first step only: a cancel at rest that closed the gate first keeps
+                // the work whole, never stepped, and its end comes `Cancelled`.
+                let passed = self.begun || shelf.pass_gate(self.ticket);
+                self.begun = true;
+                if !passed {
+                    return self.end_closed();
+                }
                 let context = BackgroundContext {
                     task: ctx,
                     cancelled: &case.cancelled,
@@ -968,10 +1003,10 @@ impl SteppedJob for BackgroundJob {
 }
 
 impl Drop for BackgroundJob {
-    /// Fallen without its end: during its post, the post gives its case back or pushes its end;
-    /// out of it, its life living, `Cancelled` with its work when its ticket was cancelled,
-    /// `Interrupted` otherwise — the work dropped, caught —; its life ended, the work dropped and
-    /// an end let go.
+    /// Fallen without its end (`Shelf::fall`, its gate passed first): during its post, the post
+    /// gives its case back or pushes its end; out of it, its life living, `Cancelled` with its
+    /// work when its ticket was cancelled, `Interrupted` otherwise — the work dropped, caught —;
+    /// its life ended, the work dropped and an end let go.
     fn drop(&mut self) {
         if self.done {
             return;
@@ -979,20 +1014,22 @@ impl Drop for BackgroundJob {
         let Some((entry, shelf)) = self.shelf() else {
             return;
         };
-        if shelf.fell_in_post(self.ticket) {
+        let fall = shelf.fall(self.ticket, self.begun);
+        let lives = entry.lives(self.instance);
+        // The gate passed by the fall: the push does not pass it again.
+        self.begun = true;
+        if fall == Fall::InPost {
             self.done = true;
             self.let_go_work();
             return;
         }
-        if !entry.lives(self.instance) {
+        if !lives {
             self.let_go_ended();
             return;
         }
-        let cancelled = shelf
-            .case_of(self.ticket.case)
-            .cancelled
-            .load(Ordering::Acquire);
-        if cancelled && let Some(work) = self.work.take() {
+        if fall == (Fall::Out { cancelled: true })
+            && let Some(work) = self.work.take()
+        {
             self.push(Some(BackgroundEnd::Cancelled(work)));
             return;
         }

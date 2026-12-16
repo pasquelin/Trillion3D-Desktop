@@ -19,7 +19,7 @@ use t3dd_frame::conductor::{
     codes as conductor_codes,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate, TrackBirth, codes};
-use t3dd_frame::step::{StepGraph, StepTarget, StepTemplate};
+use t3dd_frame::step::{StepGraph, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
@@ -30,8 +30,8 @@ use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, core, install_born, main_settings,
-    ran, service_graph,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, add_track, install_born, main_settings, ran,
+    service_graph,
 };
 use super::world_value;
 use crate::l2_common::facts::{named_session_write, registry_of, test_rules};
@@ -327,8 +327,13 @@ fn service_graph_installed_between_lots() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, world) =
-            add_served_track(&mut rig, "l3b.graphs", &[core(&AWAKE)], false, service);
+        let (track, world) = add_served_track(
+            &mut rig,
+            "l3b.graphs",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            service,
+        );
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
         rig.settle_with(&mut facade, start);
@@ -363,7 +368,13 @@ fn installed_step_graphs_are_told() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, _) = add_served_track(&mut rig, "l3b.told", &[core(&AWAKE)], false, service);
+        let (track, _) = add_served_track(
+            &mut rig,
+            "l3b.told",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            service,
+        );
         let start = rig.conductor.time();
         rig.settle_with(&mut facade, start);
         // Lots that carry no graph of steps tell nothing.
@@ -409,7 +420,7 @@ fn graphs_of(rig: &mut Rig, track: TrackId, mode: Option<AuthorityCheck>) -> Com
     if let Some(mode) = mode {
         target.authority = mode;
     }
-    let step = StepTemplate::ordinary().assemble(&target, &[core(&SECOND)]);
+    let step = StepTemplate::ordinary().assemble(&target, &[StepSystem::core(&SECOND)]);
     track_graphs(rig, step, mode)
 }
 
@@ -418,8 +429,13 @@ fn a_waiting_authority_mode_launches_one_service_lot_per_retry() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, _) =
-            add_served_track(&mut rig, "l3b.mode_retry", &[core(&SECOND)], false, service);
+        let (track, _) = add_served_track(
+            &mut rig,
+            "l3b.mode_retry",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         let start = rig.conductor.time();
         for step in 0..3 {
             rig.settle_with(
@@ -465,8 +481,13 @@ fn authority_switch_never_loses_the_track() {
     within(|| {
         let (mut rig, mut facade, _) = main_rig();
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, _) =
-            add_served_track(&mut rig, "l3b.authority", &[core(&SECOND)], false, service);
+        let (track, _) = add_served_track(
+            &mut rig,
+            "l3b.authority",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         let slots = rig.conductor.track_slots(track).cloned();
         let start = rig.conductor.time();
         for step in 0..3 {
@@ -623,7 +644,7 @@ fn a_track_in_flight_is_removed_once_home() {
         let (track, _) = add_served_track(
             &mut rig,
             "l3b.removed_out",
-            &[core(&HOLDER)],
+            &[StepSystem::core(&HOLDER)],
             false,
             service,
         );
@@ -677,7 +698,7 @@ fn a_track_in_flight_is_removed_once_home() {
         let (playing, _) = add_served_track(
             &mut rig,
             "l3b.removed_home",
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             false,
             service,
         );

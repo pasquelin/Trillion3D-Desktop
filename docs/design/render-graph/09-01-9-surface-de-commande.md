@@ -69,7 +69,7 @@ rien écrire). Sources `project, platform, user, session` sauf dit ; `writer = a
 | `render_graph.timing.per_pass` | booléen | `true` ; T-EFX-24 ; coût mesuré par B-GPU-11 | — | — | global | à la compilation suivante | — |
 | `render_graph.events.per_pass` | booléen | `false` ; raisonnement : un événement regroupé par point de service suffit | — | — | session | immédiat | — |
 | `render_graph.contribution_queue` | entier | 64 ; raisonnement : un éditeur qui rouvre sa disposition dépose une demi-douzaine de contributions par fenêtre | 4 à 4 096 | places | global | rechargement (module) | — |
-| `render_graph.compile.retry_after_ms` *(amendement 3, brouillon, point 9)* | entier | 20 ; raisonnement : une place de la réserve des travaux, ou une case d'une vie finie, se libère à la fin d'un travail ; au pire une à deux images de 60 Hz de plus avec l'ancienne forme ; à mesurer si un banc remplit la réserve | 1 à 10 000 | ms | global | immédiat (la prochaine échéance) | — |
+| `render_graph.compile.retry_after_ms` *(amendement 3, validé, point 9)* | entier | 20 ; raisonnement : une place de la réserve des travaux, ou une case d'une vie finie, se libère à la fin d'un travail ; au pire une à deux images de 60 Hz de plus avec l'ancienne forme ; à mesurer si un banc remplit la réserve | 1 à 10 000 | ms | global | immédiat (la prochaine échéance) | — |
 | `render_graph.limits.passes` | entier | 4 096 ; raisonnement : dix fois un graphe de rendu complet | 16 à 65 535 | passes | global | à la compilation suivante | — |
 | `render_graph.limits.resources` | entier | 16 384 ; raisonnement | 16 à 1 048 575 | ressources | global | à la compilation suivante | — |
 | `render_graph.debug.serial` | booléen | `false` | — | — | session | immédiat (recompilation) | — |
@@ -91,7 +91,7 @@ le graphe. `render_graph.async.min_gain_permille` n'existe pas : un gain au-del�
 | `graphe-politiques` | `async.mode` |
 | `graphe-diagnostic` | `events.per_pass`, `debug.serial`, `debug.no_alias`, `debug.extend`, `debug.fill`, `debug.fill_value` |
 | `graphe-variantes` | `cache.variants` |
-| `graphe-compilation-de-fond` *(amendement 3, brouillon)* | `compile.retry_after_ms` |
+| `graphe-compilation-de-fond` *(amendement 3, validé)* | `compile.retry_after_ms` |
 
 **Constantes gardées en dur, et pourquoi chacune ne peut pas être un réglage.**
 

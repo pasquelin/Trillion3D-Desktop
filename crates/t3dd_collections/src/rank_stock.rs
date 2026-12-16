@@ -30,34 +30,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use t3dd_alloc::{CacheAligned, ZeroedRefused, zeroed_atomics_u32};
 
-/// An atomic word of 64 bits of a memory model.
-trait Word64: Send + Sync {
-    fn new(value: u64) -> Self;
-    fn load(&self, order: Ordering) -> u64;
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64>;
-}
-
-/// An atomic word of 32 bits of a memory model.
-trait Word32: Send + Sync {
-    fn new(value: u32) -> Self;
-    fn load(&self, order: Ordering) -> u32;
-    fn store(&self, value: u32, order: Ordering);
-    fn compare_exchange(
-        &self,
-        current: u32,
-        new: u32,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u32, u32>;
-    fn fetch_add(&self, value: u32, order: Ordering) -> u32;
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32;
-}
+use crate::atomics::{Word32, Word64};
 
 /// The atomics the stock is written with: the machine's, or, in the tests, a model checker's
 /// that explores every interleaving.
@@ -68,67 +41,6 @@ trait MemoryModel {
 
 /// The machine's atomics.
 struct Hardware;
-
-impl Word64 for AtomicU64 {
-    #[inline]
-    fn new(value: u64) -> Self {
-        AtomicU64::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        AtomicU64::load(self, order)
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        AtomicU64::compare_exchange(self, current, new, success, failure)
-    }
-}
-
-impl Word32 for AtomicU32 {
-    #[inline]
-    fn new(value: u32) -> Self {
-        AtomicU32::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u32 {
-        AtomicU32::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, value: u32, order: Ordering) {
-        AtomicU32::store(self, value, order);
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u32,
-        new: u32,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u32, u32> {
-        AtomicU32::compare_exchange(self, current, new, success, failure)
-    }
-
-    #[inline]
-    fn fetch_add(&self, value: u32, order: Ordering) -> u32 {
-        AtomicU32::fetch_add(self, value, order)
-    }
-
-    #[inline]
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32 {
-        AtomicU32::fetch_sub(self, value, order)
-    }
-}
 
 impl MemoryModel for Hardware {
     type Wide = AtomicU64;

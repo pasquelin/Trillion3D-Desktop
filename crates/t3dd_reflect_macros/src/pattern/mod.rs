@@ -16,9 +16,9 @@ pub(crate) mod tables;
 mod tests;
 mod utf8;
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{Ident, LitByteStr, LitStr};
+use syn::{LitByteStr, LitStr};
 
 use self::automaton::{Tables, tables};
 use self::syntax::{PATTERN_INTERVALS_MOST, compile};
@@ -110,7 +110,7 @@ pub(crate) fn pattern_expression(
     } = compiled(&pattern.value(), PATTERN_PROGRAM_CAPACITY)
         .map_err(|error| syn::Error::new(pattern.span(), refusal(error, subject)))?;
     let classes = LitByteStr::new(&classes, pattern.span());
-    let name = Ident::new("PATTERN", Span::mixed_site());
+    let name = t3dd_macro_support::local("PATTERN");
     let refused = format!("the tables written for {subject} are refused by the reflection");
     Ok(quote! {
         const {

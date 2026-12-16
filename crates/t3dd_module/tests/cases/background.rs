@@ -1304,3 +1304,230 @@ fn a_host_dropped_cancels_its_works_running() -> Outcome {
     scheduler.stop();
     Ok(())
 }
+
+/// A work of one step per call that counts its steps and goes on until its gate opens, deaf to
+/// its cancel.
+struct Counted {
+    steps: Arc<AtomicU32>,
+    gate: Arc<AtomicBool>,
+}
+
+impl BackgroundWork for Counted {
+    fn step(&mut self, _ctx: &BackgroundContext<'_>) -> BackgroundStep {
+        self.steps.fetch_add(1, Ordering::AcqRel);
+        if self.gate.load(Ordering::Acquire) {
+            BackgroundStep::Done
+        } else {
+            BackgroundStep::Continue
+        }
+    }
+}
+
+static IDLE_QUEUED_SEEN: Seen = Seen::new();
+static IDLE_QUEUED: Poster = Poster {
+    seen: &IDLE_QUEUED_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_IDLE_QUEUED: PresentModule = present("bg_idle_queued", &[], &IDLE_QUEUED);
+
+/// A cancel at rest of a work in queue — the one worker of service held — answers true: the work
+/// never steps, and its end comes back `Cancelled`, whole (`core.md` amendment 100 point 1; fault
+/// planted: the gate never closed, the cancel answering false; the work in queue runs and ends
+/// `Finished`).
+#[test]
+fn an_idle_cancel_cancels_a_queued_work() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_IDLE_QUEUED], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut host, &mut ctx));
+    let places = HeldPlaces::default();
+    let let_go = Lift::releasing(places.let_go());
+    places.hold(&scheduler, 1)?;
+    assert!(until(|| places.started() == 1));
+    let opener = IDLE_QUEUED_SEEN.opener.take()?;
+    let ticket = opener.spawn_background(Box::new(Sum::of(33)), indivisible())?;
+    assert!(opener.cancel_background_idle(ticket));
+    drop(let_go);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        IDLE_QUEUED_SEEN.handed() > 0
+    }));
+    assert_eq!(IDLE_QUEUED_SEEN.finished.load(Ordering::Acquire), 0);
+    assert_eq!(IDLE_QUEUED_SEEN.cancelled.load(Ordering::Acquire), 1);
+    // Never stepped: its total is still 0.
+    assert_eq!(IDLE_QUEUED_SEEN.value.load(Ordering::Acquire), 0);
+    assert!(!opener.cancel_background_idle(ticket), "its end was handed");
+    drop((opener, commands));
+    assert!(end_of_test(host, &mut ctx, scheduler, &[&IDLE_QUEUED_SEEN]));
+    Ok(())
+}
+
+static IDLE_RAN_SEEN: Seen = Seen::new();
+static IDLE_RAN: Poster = Poster {
+    seen: &IDLE_RAN_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_IDLE_RAN: PresentModule = present("bg_idle_ran", &[], &IDLE_RAN);
+
+/// A cancel at rest of a work whose step began answers false, and the work goes to its end
+/// `Finished`: an indivisible step that runs, held by a gate; a work that gives way whose first
+/// step answered `Continue` and waits for its next (`core.md` amendment 100 point 1; fault
+/// planted: the gate taken out, the cancel of `cancel_background`; both end `Cancelled`).
+#[test]
+fn an_idle_cancel_leaves_a_work_whose_step_ran() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_IDLE_RAN], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut host, &mut ctx));
+    let opener = IDLE_RAN_SEEN.opener.take()?;
+    // An indivisible step that runs.
+    let (entered, open) = (Arc::new(AtomicBool::new(false)), gate());
+    let opened = Lift::releasing(&open);
+    let ticket = opener.spawn_background(
+        Box::new(Held {
+            entered: Arc::clone(&entered),
+            gate: Arc::clone(&open),
+            value: 6,
+        }),
+        indivisible(),
+    )?;
+    assert!(until(|| entered.load(Ordering::Acquire)));
+    assert!(!opener.cancel_background_idle(ticket));
+    drop(opened);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        IDLE_RAN_SEEN.handed() > 0
+    }));
+    assert_eq!(IDLE_RAN_SEEN.finished.load(Ordering::Acquire), 1);
+    // A work that gives way, one step past.
+    let (steps, open) = (Arc::new(AtomicU32::new(0)), gate());
+    let opened = Lift::releasing(&open);
+    let ticket = opener.spawn_background(
+        Box::new(Counted {
+            steps: Arc::clone(&steps),
+            gate: Arc::clone(&open),
+        }),
+        giving_way(JobPriority::Normal),
+    )?;
+    assert!(until(|| steps.load(Ordering::Acquire) > 0));
+    assert!(!opener.cancel_background_idle(ticket));
+    drop(opened);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        IDLE_RAN_SEEN.handed() > 1
+    }));
+    assert_eq!(IDLE_RAN_SEEN.finished.load(Ordering::Acquire), 2);
+    assert_eq!(IDLE_RAN_SEEN.cancelled.load(Ordering::Acquire), 0);
+    drop((opener, commands));
+    assert!(end_of_test(host, &mut ctx, scheduler, &[&IDLE_RAN_SEEN]));
+    Ok(())
+}
+
+static IDLE_OTHER_LIFE_SEEN: Seen = Seen::new();
+static IDLE_OTHER_LIFE: Poster = Poster {
+    seen: &IDLE_OTHER_LIFE_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_IDLE_OTHER_LIFE: PresentModule = present("bg_idle_other_life", &[], &IDLE_OTHER_LIFE);
+
+/// A cancel at rest by the opener of a life that ended, of a ticket of the case and number of
+/// post the living life holds, answers false: the work of the living life is not touched and
+/// ends `Finished` (`core.md` amendment 100 point 5; fault planted: the comparison of the life
+/// taken out of the cancel at rest; the gate of the living work closed, it ends `Cancelled`).
+#[test]
+fn an_idle_cancel_of_another_life_is_false() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_IDLE_OTHER_LIFE], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut host, &mut ctx));
+    let former = IDLE_OTHER_LIFE_SEEN.opener.take()?;
+    ask(&host, "bg_idle_other_life", false, 81)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "bg_idle_other_life",
+        ModuleState::Off
+    ));
+    ask(&host, "bg_idle_other_life", true, 82)?;
+    assert!(serve_until(
+        &mut host,
+        &mut ctx,
+        "bg_idle_other_life",
+        ModuleState::On
+    ));
+    let places = HeldPlaces::default();
+    let let_go = Lift::releasing(places.let_go());
+    places.hold(&scheduler, 1)?;
+    assert!(until(|| places.started() == 1));
+    let opener = IDLE_OTHER_LIFE_SEEN.opener.take()?;
+    let ticket = opener.spawn_background(Box::new(Sum::of(12)), indivisible())?;
+    // A ticket the former life kept, of the same case and number of post.
+    let kept = t3dd_module::test_support::ticket(ticket.case(), ticket.sequence());
+    assert!(!former.cancel_background_idle(kept));
+    drop(let_go);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        IDLE_OTHER_LIFE_SEEN.handed() > 0
+    }));
+    assert_eq!(IDLE_OTHER_LIFE_SEEN.finished.load(Ordering::Acquire), 1);
+    assert_eq!(IDLE_OTHER_LIFE_SEEN.value.load(Ordering::Acquire), 24);
+    drop((former, opener, commands));
+    assert!(end_of_test(
+        host,
+        &mut ctx,
+        scheduler,
+        &[&IDLE_OTHER_LIFE_SEEN]
+    ));
+    Ok(())
+}
+
+static TICKET_READ_SEEN: Seen = Seen::new();
+static TICKET_READ: Poster = Poster {
+    seen: &TICKET_READ_SEEN,
+    at_prepare: AtPrepare::Nothing,
+};
+static P_TICKET_READ: PresentModule = present("bg_ticket_read", &[], &TICKET_READ);
+
+/// A ticket reads the case and the number of post its line of `module.background.list` shows
+/// (`core.md` amendment 100 point 2; fault planted: the two reads crossed, `case` giving the
+/// number of post).
+#[test]
+fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {
+    let scheduler = scheduler()?;
+    let (mut host, commands) = said_host(&[&P_TICKET_READ], true, &scheduler)?;
+    let mut world = world()?;
+    let mut ctx = ServiceContext::main(&mut world);
+    assert!(rest(&mut host, &mut ctx));
+    let places = HeldPlaces::default();
+    let let_go = Lift::releasing(places.let_go());
+    places.hold(&scheduler, 1)?;
+    assert!(until(|| places.started() == 1));
+    let opener = TICKET_READ_SEEN.opener.take()?;
+    let tickets = [
+        opener.spawn_background(Box::new(Sum::of(1)), indivisible())?,
+        opener.spawn_background(Box::new(Sum::of(2)), indivisible())?,
+    ];
+    assert_ne!(tickets[0].case(), tickets[1].case());
+    assert_ne!(tickets[0].sequence(), tickets[1].sequence());
+    let list: BackgroundList = result(&commands, "module.background.list", "{}")?;
+    assert_eq!(list.works.len(), 2, "{list:?}");
+    for ticket in tickets {
+        assert!(
+            list.works
+                .iter()
+                .any(|work| (work.case, work.sequence) == (ticket.case(), ticket.sequence())),
+            "{ticket:?} in {list:?}"
+        );
+    }
+    drop(let_go);
+    assert!(until(|| {
+        serve(&mut host, &mut ctx);
+        TICKET_READ_SEEN.handed() == 2
+    }));
+    drop((opener, commands));
+    assert!(end_of_test(host, &mut ctx, scheduler, &[&TICKET_READ_SEEN]));
+    Ok(())
+}

@@ -31,43 +31,7 @@ use std::num::NonZeroUsize;
 
 use t3dd_collections::BoundedQueue;
 
-/// An atomic word of 64 bits.
-pub(crate) trait Word: Send + Sync {
-    /// A word holding `value`.
-    fn new(value: u64) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> u64;
-    /// Stores it.
-    fn store(&self, value: u64, order: Ordering);
-    /// Compares and exchanges it.
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64>;
-}
-
-/// An atomic flag.
-pub(crate) trait Flag: Send + Sync {
-    /// A flag holding `value`.
-    fn new(value: bool) -> Self;
-    /// Loads it.
-    fn load(&self, order: Ordering) -> bool;
-    /// Stores it.
-    fn store(&self, value: bool, order: Ordering);
-}
-
-/// A bounded queue of ranks of places, without a lock in the engine.
-pub(crate) trait Ranks: Send + Sync {
-    /// A queue of `capacity` ranks.
-    fn with_capacity(capacity: NonZeroUsize) -> Self;
-    /// Pushes `rank`; gives it back when the queue is full.
-    fn push(&self, rank: u32) -> Result<(), u32>;
-    /// The oldest rank.
-    fn pop(&self) -> Option<u32>;
-}
+use crate::kit::{Flag, Queue, Word};
 
 /// The atomics the queue is built on.
 pub(crate) trait QueueAtomics: Send + Sync + 'static {
@@ -75,71 +39,10 @@ pub(crate) trait QueueAtomics: Send + Sync + 'static {
     type Word: Word;
     /// A flag.
     type Flag: Flag;
-    /// A queue of ranks.
-    type Ranks: Ranks;
+    /// A queue of ranks of places, without a lock in the engine.
+    type Ranks: Queue<u32>;
     /// A fence.
     fn fence(order: Ordering);
-}
-
-impl Word for AtomicU64 {
-    #[inline]
-    fn new(value: u64) -> Self {
-        Self::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        Self::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, value: u64, order: Ordering) {
-        Self::store(self, value, order);
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        Self::compare_exchange(self, current, new, success, failure)
-    }
-}
-
-impl Flag for AtomicBool {
-    #[inline]
-    fn new(value: bool) -> Self {
-        Self::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> bool {
-        Self::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, value: bool, order: Ordering) {
-        Self::store(self, value, order);
-    }
-}
-
-impl Ranks for BoundedQueue<u32> {
-    fn with_capacity(capacity: NonZeroUsize) -> Self {
-        Self::new(capacity)
-    }
-
-    #[inline]
-    fn push(&self, rank: u32) -> Result<(), u32> {
-        Self::push(self, rank)
-    }
-
-    #[inline]
-    fn pop(&self) -> Option<u32> {
-        Self::pop(self)
-    }
 }
 
 /// The atomics of the hardware, and the lock-free queues of the collections of the engine.

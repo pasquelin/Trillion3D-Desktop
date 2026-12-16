@@ -25,7 +25,7 @@ use t3dd_settings::{
     SettingSetDecl, SettingSetValue, SettingType, SettingValue, Settings,
 };
 
-use crate::settings::memory::{allowed_of, real, whole};
+use crate::settings::memory::allowed_of;
 use crate::working::working_folder;
 
 /// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
@@ -154,11 +154,14 @@ pub enum RoleChoice {
 
 /// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
 fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(view, JournalSettings::RINGS_MEMORY_FRACTION_NAME)
+    let fraction = view
+        .setting_float(JournalSettings::RINGS_MEMORY_FRACTION_NAME)
         .unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
-    let floor = whole(view, JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME)
+    let floor = view
+        .setting_unsigned(JournalSettings::RINGS_DERIVED_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
-    let cap = whole(view, JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME)
+    let cap = view
+        .setting_unsigned(JournalSettings::RINGS_DERIVED_CAP_BYTES_NAME)
         .unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
     SettingValue::Unsigned(journal_budget_rule(allowed_of(view), fraction, floor, cap))
 }
@@ -186,10 +189,9 @@ fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
 /// `engine.post_retry_us`: the budget of a lot, the time the workers take to empty a full shelf
 /// of the service or a full reserve, never under its lowest bound.
 fn post_retry_us(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(post_retry_of(whole(
-        view,
-        ServiceOnlySettings::LOT_BUDGET_US_NAME,
-    )))
+    SettingValue::Unsigned(post_retry_of(
+        view.setting_unsigned(ServiceOnlySettings::LOT_BUDGET_US_NAME),
+    ))
 }
 
 /// The rule of `engine.post_retry_us` on the budget of a lot read, the step of a new game while
