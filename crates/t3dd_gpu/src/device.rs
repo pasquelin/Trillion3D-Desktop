@@ -138,6 +138,7 @@ impl GpuDevice {
             (
                 options.tapes.kept_tapes()?,
                 crate::verify::entry::declared_entry_places(options)?,
+                crate::verify::entry::background_entry_places(options)?,
             ),
             in_flight,
         );

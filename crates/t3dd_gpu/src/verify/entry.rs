@@ -42,6 +42,29 @@ pub fn declared_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, Gpu
     })
 }
 
+/// The places of the declared entry of a case of ticket of a device opened with `options`
+/// (`docs/design/gpu.md` amendment 79 line 2): none when nothing reads it; else
+/// `gpu.validate.background_passes` passes, `gpu.validate.declared_per_pass` accesses per pass,
+/// and a cut per access plus one per pass.
+///
+/// # Errors
+///
+/// `gpu.setting_out_of_range` for one of these values outside its range.
+pub(crate) fn background_entry_places(options: &DeviceOptions) -> Result<EntryPlaces, GpuError> {
+    let validate = &options.validate;
+    if !validate.declares() {
+        return Ok(EntryPlaces::default());
+    }
+    let passes = validate.background_passes()?.get();
+    let uses = to_places(passes.saturating_mul(validate.declared_per_pass()?.get()));
+    let passes = to_places(passes);
+    Ok(EntryPlaces {
+        passes,
+        uses,
+        cuts: uses.saturating_add(passes),
+    })
+}
+
 /// A count of places, as an index.
 fn to_places(count: u32) -> usize {
     usize::try_from(count).unwrap_or(usize::MAX)

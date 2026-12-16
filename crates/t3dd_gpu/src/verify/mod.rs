@@ -8,6 +8,8 @@ use crate::tape::cut::{AccessMask, StageMask};
 #[cfg(any(test, feature = "reference-backend"))]
 pub(crate) mod state;
 
+pub(crate) mod birth;
+
 pub(crate) mod entry;
 
 pub(crate) mod replay;

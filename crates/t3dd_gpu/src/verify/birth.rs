@@ -1,0 +1,143 @@
+//! The facts of each buffer and texture as its creation writes them for the verifier
+//! (`docs/design/gpu.md` amendment 79 line 3): its levels and layers, its heap and its range
+//! when placed, read by the verifier at its first sight of the object without the lock of the
+//! table of the objects, by a sequence of its generation.
+
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+
+use crate::memory::kinds::DeviceObject;
+use crate::model::error::GpuError;
+use crate::retire::Backing;
+
+/// The facts of an object, as the verifier reads them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Facts {
+    /// Its levels and its layers; one each for a buffer.
+    pub(crate) mips: u32,
+    pub(crate) layers: u32,
+    /// Its heap, by rank, its offset and its bytes, when placed.
+    pub(crate) placed: Option<(u32, u64, u64)>,
+}
+
+impl Facts {
+    /// The facts of a resource of `bytes` bytes, `mips` levels and `layers` layers, as its
+    /// making `made` gave its backing: placed in a heap, its heap and its range; else none.
+    pub(crate) fn of<N>(
+        made: &Result<(N, Backing, u64), GpuError>,
+        bytes: u64,
+        (mips, layers): (u32, u32),
+    ) -> Self {
+        let placed = match made {
+            Ok((_, Backing::Placed { heap, offset }, _)) => {
+                Some((heap.raw().index(), *offset, bytes))
+            }
+            _ => None,
+        };
+        Self {
+            mips,
+            layers,
+            placed,
+        }
+    }
+}
+
+/// The facts of the occupant of one slot of a table of objects.
+#[derive(Debug, Default)]
+struct Birth {
+    /// The generation of its occupant, written last; 0 while its facts are written.
+    generation: AtomicU32,
+    /// Its levels (low half) and its layers (high half).
+    shape: AtomicU64,
+    /// Its heap, its rank plus one; 0 when not placed.
+    heap: AtomicU32,
+    offset: AtomicU64,
+    bytes: AtomicU64,
+}
+
+/// The facts of the buffers and of the textures of a device, one per slot of their tables,
+/// reserved at the opening when the verifier tracks (nothing otherwise).
+#[derive(Debug)]
+pub(crate) struct Births {
+    buffers: Box<[Birth]>,
+    textures: Box<[Birth]>,
+}
+
+impl Births {
+    /// The facts of `buffers` buffers and `textures` textures; none when `tracking` is off.
+    pub(crate) fn new(tracking: bool, buffers: u32, textures: u32) -> Self {
+        let slots = |count: u32| -> Box<[Birth]> {
+            if tracking {
+                (0..count).map(|_| Birth::default()).collect()
+            } else {
+                Box::default()
+            }
+        };
+        Self {
+            buffers: slots(buffers),
+            textures: slots(textures),
+        }
+    }
+
+    /// The table of `object` and its slot and generation; `None` for neither a buffer nor a
+    /// texture.
+    fn slot_of(&self, object: DeviceObject) -> Option<(&Birth, u32)> {
+        let (table, raw) = match object {
+            DeviceObject::Buffer(id) => (&self.buffers, id.raw()),
+            DeviceObject::Texture(id) => (&self.textures, id.raw()),
+            DeviceObject::Heap(_) | DeviceObject::View(_) | DeviceObject::Sampler(_) => {
+                return None;
+            }
+        };
+        let birth = table.get(usize::try_from(raw.index()).ok()?)?;
+        Some((birth, raw.generation().get()))
+    }
+
+    /// Writes the facts of `object`, just made: called by the thread that made it, whose slot
+    /// is its alone since it took it from the stock of ranks. Nothing when nothing is reserved.
+    pub(crate) fn write(&self, object: DeviceObject, facts: Facts) {
+        let Some((birth, generation)) = self.slot_of(object) else {
+            return;
+        };
+        // The sequence opened: a reader that reads the facts below reads 0 again after them.
+        birth.generation.store(0, Ordering::Relaxed);
+        // Release: the stores below come after the store of 0 for whoever sees one of them.
+        fence(Ordering::Release);
+        birth.shape.store(
+            t3dd_base::word_of_halves(facts.mips, facts.layers),
+            Ordering::Relaxed,
+        );
+        let (heap, offset, bytes) = facts.placed.map_or((0, 0, 0), |(heap, offset, bytes)| {
+            (heap.saturating_add(1), offset, bytes)
+        });
+        birth.heap.store(heap, Ordering::Relaxed);
+        birth.offset.store(offset, Ordering::Relaxed);
+        birth.bytes.store(bytes, Ordering::Relaxed);
+        // Release: whoever reads this generation (acquire) reads the facts above.
+        birth.generation.store(generation, Ordering::Release);
+    }
+
+    /// The facts of `object`, when its slot holds them for its generation: `None` when its
+    /// slot was taken again (the object gone), or written while read, or never written.
+    pub(crate) fn read(&self, object: DeviceObject) -> Option<Facts> {
+        let (birth, generation) = self.slot_of(object)?;
+        // Acquire: the facts written before this generation are seen below.
+        if birth.generation.load(Ordering::Acquire) != generation {
+            return None;
+        }
+        let shape = birth.shape.load(Ordering::Relaxed);
+        let heap = birth.heap.load(Ordering::Relaxed);
+        let offset = birth.offset.load(Ordering::Relaxed);
+        let bytes = birth.bytes.load(Ordering::Relaxed);
+        // Acquire: a writer whose facts were read above wrote its 0 before them, which the
+        // load below sees.
+        fence(Ordering::Acquire);
+        if birth.generation.load(Ordering::Relaxed) != generation {
+            return None;
+        }
+        Some(Facts {
+            mips: t3dd_base::low_half(shape),
+            layers: t3dd_base::high_half(shape),
+            placed: heap.checked_sub(1).map(|heap| (heap, offset, bytes)),
+        })
+    }
+}

@@ -43,6 +43,7 @@ use crate::retire::{
 use crate::settings::memory::ObjectSizes;
 #[cfg(test)]
 use crate::test_support::OnceStep;
+use crate::verify::birth::Facts;
 
 /// Fixed (format): the account of the blocks a device makes itself, and the name each block
 /// carries.
@@ -413,6 +414,7 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
+        let facts = Facts::of(&made, desc.bytes, (1, 1));
         self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
             resource: ResourceInfo {
                 bytes: desc.bytes,
@@ -425,6 +427,7 @@ impl GpuDevice {
             usage: desc.usage,
         })
         .map(BufferId::from_raw)
+        .inspect(|id| self.verify.born(DeviceObject::Buffer(*id), facts))
     }
 
     /// Makes a texture of `desc`, as `create_buffer` makes a buffer; a view on it awaiting its
@@ -446,6 +449,7 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
+        let facts = Facts::of(&made, desc.packed_bytes(), (desc.mips, desc.layers));
         let shape = TextureShape {
             width: desc.width,
             height: desc.height,
@@ -469,6 +473,7 @@ impl GpuDevice {
             )
         })
         .map(TextureId::from_raw)
+        .inspect(|id| self.verify.born(DeviceObject::Texture(*id), facts))
     }
 
     /// Publishes in the slot `index` of `slots` the resource `made` gave, kept as `info` makes

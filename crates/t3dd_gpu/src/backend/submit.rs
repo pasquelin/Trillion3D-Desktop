@@ -365,6 +365,11 @@ impl DeclaredEntry {
         self.uses.capacity()
     }
 
+    /// The places of its passes: what a refusal of the entry of a background submission names.
+    pub(crate) fn places_of_passes(&self) -> usize {
+        self.passes.capacity()
+    }
+
     /// Gives each wait left at zero the value `value_of` reads for its queue waited for: the
     /// waits of a deposit, read as it leaves. A wait whose queue has no value is taken out.
     pub(crate) fn finish_waits(&mut self, value_of: impl Fn(QueueRole) -> Option<u64>) {

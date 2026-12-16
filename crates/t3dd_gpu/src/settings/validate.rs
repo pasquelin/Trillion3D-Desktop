@@ -21,7 +21,7 @@ pub(crate) const ACCESS_PERMILLE_LOWEST: u32 = 1;
 pub(crate) const ACCESS_PERMILLE_HIGHEST: u32 = 200;
 /// Setting bound (gpu.validate.max_subresources): `reasoning:` a thousand cases, a scene of tests.
 pub(crate) const MAX_SUBRESOURCES_LOWEST: u32 = 1_024;
-/// Setting bound (gpu.validate.max_subresources): `reasoning:` 64 Mi cases, 4 GiB of cases of 64
+/// Setting bound (gpu.validate.max_subresources): `reasoning:` 64 Mi cases, 512 MiB of cases of 8
 /// bytes, past which no host of development reserves.
 pub(crate) const MAX_SUBRESOURCES_HIGHEST: u32 = 67_108_864;
 /// Setting bound (gpu.validate.declared_per_pass): `reasoning:` one access, a pass that writes
@@ -30,6 +30,11 @@ pub(crate) const DECLARED_PER_PASS_LOWEST: u32 = 1;
 /// Setting bound (gpu.validate.declared_per_pass): `reasoning:` a thousand accesses, past which a
 /// pass is a graph of its own.
 pub(crate) const DECLARED_PER_PASS_HIGHEST: u32 = 1_024;
+/// Setting bound (gpu.validate.background_passes): `reasoning:` one pass, a submission of one tape.
+pub(crate) const BACKGROUND_PASSES_LOWEST: u32 = 1;
+/// Setting bound (gpu.validate.background_passes): `reasoning:` 64 Ki passes, more than an image
+/// holds, past which a background submission is to be cut.
+pub(crate) const BACKGROUND_PASSES_HIGHEST: u32 = 65_536;
 /// Setting bound (gpu.validate.error_ring): `reasoning:` sixteen faults, a few distinct ones.
 pub(crate) const ERROR_RING_LOWEST: u32 = 16;
 /// Setting bound (gpu.validate.error_ring): `reasoning:` 64 Ki faults, a long session of faults
@@ -73,11 +78,11 @@ pub struct GpuValidateSettings {
               takes_effect = reload(module, reason = "the verifier reserves its cases at the opening of the device"))]
     pub tracking: bool,
 
-    /// The cases of subresources the verifier reserves, 64 bytes each; past them, a texture is
+    /// The cases of subresources the verifier reserves, 8 bytes each (a layout and a link); past them, a texture is
     /// followed whole and counted (`coarse` of `gpu.validate.status`), never refused.
     #[reflect(range(MAX_SUBRESOURCES_LOWEST..=MAX_SUBRESOURCES_HIGHEST), unit = "count(cases)")]
     #[setting(default = 262_144, machine = none,
-              origin = "reasoning: 16 MiB reserved in a host of development; a scene of 20 000 textures of 8 subresources and 50 000 buffers takes 210 000; to_measure: bench/rendu-1m-instances, the count coarse",
+              origin = "reasoning: 2 MiB reserved in a host of development; a scene of 20 000 textures of 8 subresources and 50 000 buffers takes 210 000; to_measure: bench/rendu-1m-instances, the count coarse",
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the cases are reserved at the opening of the device and never grow"))]
     pub max_subresources: u32,
@@ -91,6 +96,17 @@ pub struct GpuValidateSettings {
               sources = "project, platform, user, session", writer = author,
               takes_effect = reload(module, reason = "the entries of the lists are reserved at the opening of the device and never grow"))]
     pub declared_per_pass: u32,
+
+    /// The passes a background submission declares at most, which sizes the declared entry of
+    /// each case of ticket (this, `gpu.validate.declared_per_pass` accesses per pass, and as many
+    /// cuts plus one per pass); past them, the submission is refused by its name
+    /// (`gpu.table_full`), nothing deposited.
+    #[reflect(range(BACKGROUND_PASSES_LOWEST..=BACKGROUND_PASSES_HIGHEST), unit = "count(passes)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a background submission (a loading, a build of an acceleration structure, a computation outside the image) holds a few tens of tapes; about 45 KiB per case of ticket at the defaults; to_measure: bench/gpu-soumission, the refusals gpu.table_full of the background",
+              sources = "project, platform, user, session", writer = author,
+              takes_effect = reload(module, reason = "the entries of the cases of ticket are reserved at the opening of the device and never grow"))]
+    pub background_passes: u32,
 
     /// The faults of the verifier kept, told apart by their fingerprint; past them, the oldest
     /// is replaced.
@@ -156,6 +172,20 @@ impl GpuValidateSettings {
         Ok(NonZeroU32::new(accesses).unwrap_or(NonZeroU32::MIN))
     }
 
+    /// The passes of the entry of a case of ticket, checked against their range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn background_passes(&self) -> Result<NonZeroU32, GpuError> {
+        let passes = within(
+            Self::BACKGROUND_PASSES,
+            Self::BACKGROUND_PASSES_RANGE,
+            self.background_passes,
+        )?;
+        Ok(NonZeroU32::new(passes).unwrap_or(NonZeroU32::MIN))
+    }
+
     /// The places of the ring of the faults, checked against their range.
     ///
     /// # Errors
@@ -201,14 +231,17 @@ mod tests {
         );
         assert_eq!(settings.declared_per_pass().map(NonZeroU32::get), Ok(8));
         assert_eq!(settings.error_ring().map(NonZeroU32::get), Ok(256));
+        assert_eq!(settings.background_passes().map(NonZeroU32::get), Ok(64));
         let past = GpuValidateSettings {
             declared_per_pass: 0,
+            background_passes: 0,
             error_ring: ERROR_RING_HIGHEST + 1,
             max_subresources: 1,
             ..GpuValidateSettings::default()
         };
         assert!(past.declared_per_pass().is_err());
         assert!(past.error_ring().is_err());
+        assert!(past.background_passes().is_err());
         assert!(past.max_subresources().is_err());
     }
 }

@@ -52,7 +52,8 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 
 use crate::backend::objects::{NativeQueue, NativeWait};
 use crate::backend::submit::{
-    BatchKind, BatchList, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts, KeptBatch, NativeBatch,
+    BatchKind, BatchList, DeclaredEntry, DeclaredWait, EncodeReport, EntryPlaces, HeadCuts,
+    KeptBatch, NativeBatch,
 };
 use crate::device::GpuDevice;
 #[cfg(test)]
@@ -175,6 +176,10 @@ struct TicketCase {
     /// The code of its refusal, its rank in `codes::ALL`, written before the word says
     /// `REFUSED`: one atomic word, which no reader can hold against a later writer.
     refusal: AtomicU32,
+    /// The declared entry of its submission (`docs/design/gpu.md` amendment 79 line 1): filled
+    /// by the thread that took the case, exchanged with the list of its queue as it leaves.
+    /// Reserved only when something reads it.
+    entry: AtomicRefCell<DeclaredEntry>,
 }
 
 /// The rank of `code` in `codes::ALL`, to keep in one atomic word; past the list for a code
@@ -304,11 +309,13 @@ impl BackgroundWork {
     /// (`gpu.images_in_flight_capacity`) with a list of `max_per_queue` places each
     /// (`gpu.pools.max_per_queue`) and `kept_tapes` kept entries (`gpu.kept.max_tapes`),
     /// `max_per_queue` cases of ticket, and a queue of `max_per_queue` + `images` places.
-    /// Each list declares its passes in an entry of `entry` places (`verify::entry::declared_entry_places`).
+    /// Each list declares its passes in an entry of `entry` places (`verify::entry::declared_entry_places`),
+    /// each case of ticket in an entry of `background` places
+    /// (`verify::entry::background_entry_places`).
     pub(crate) fn new(
         natives: u32,
         max_per_queue: u32,
-        (kept_tapes, entry): (u32, EntryPlaces),
+        (kept_tapes, entry, background): (u32, EntryPlaces, EntryPlaces),
         images: u32,
     ) -> Self {
         let places = |count: u32| NonZeroUsize::new(widen(count)).unwrap_or(NonZeroUsize::MIN);
@@ -324,6 +331,7 @@ impl BackgroundWork {
             word: AtomicU64::new(0),
             generation: AtomicU32::new(0),
             refusal: AtomicU32::new(code_rank(codes::QUEUE_BUSY)),
+            entry: AtomicRefCell::new(DeclaredEntry::with_places(background)),
         };
         let case = || ImageCase {
             load: AtomicRefCell::new(CaseLoad {
@@ -649,7 +657,7 @@ impl GpuDevice {
         list: &mut BatchList,
         waits: &[NativeWait],
     ) -> Result<u64, GpuError> {
-        let judged = self.verify.judge(&self.objects, self.queues(), list)?;
+        let judged = self.verify.judge(self.queues(), list)?;
         let sent = self.backend_ref().submit(queue, list, waits);
         if let (Some(judged), Ok(value)) = (judged, &sent) {
             judged.sent(*value);
@@ -1342,8 +1350,19 @@ impl GpuDevice {
                 return Err(deposit);
             }
         }
+        let ticket = deposits.tickets.get(widen(deposit.case));
+        // Its entry leaves with it, exchanged with that of the list, and comes back after: the
+        // case is the deposit's until its word is written.
+        let mut entry = ticket.and_then(|ticket| ticket.entry.try_borrow_mut().ok());
+        if let Some(entry) = entry.as_deref_mut() {
+            core::mem::swap(list.declared_mut(), entry);
+        }
         let waits = deposit.waits.get(..deposit.count).unwrap_or(&[]);
         let submitted = self.submit_list(queue, &mut list, waits);
+        if let Some(entry) = entry.as_deref_mut() {
+            core::mem::swap(list.declared_mut(), entry);
+        }
+        drop(entry);
         if matches!(submitted, Err(GpuError::QueueBusy)) {
             // The list left as it was: its batch back into the deposit.
             if let Some(batch) = list.drain().next() {
@@ -1352,7 +1371,7 @@ impl GpuDevice {
             return Err(deposit);
         }
         drop(list);
-        let Some(ticket) = deposits.tickets.get(widen(deposit.case)) else {
+        let Some(ticket) = ticket else {
             return Ok(());
         };
         let ring = self.upload_ring();
@@ -1445,6 +1464,7 @@ impl GpuDevice {
             });
         }
         let queue = self.queues().native(role);
+        let waits_given = waits;
         let (waits, count) = self.native_waits(queue, waits)?;
         let deposits = self
             .background
@@ -1460,7 +1480,6 @@ impl GpuDevice {
             return Err(GpuError::QueueBusy);
         };
         let ticket = self.take_ticket(role, queue, deposits, case);
-        let mut batch = NativeBatch::empty(BatchKind::Background, queue);
         // A wait on its own native queue (a logical queue folded on it): the first pass begins
         // with a cut, which the boundary lets the wait go for; the wait is kept all the same, for
         // an empty batch or a first command of another kind (§3.9).
@@ -1479,6 +1498,15 @@ impl GpuDevice {
         let owed = self.image.owed_now(self, queue);
         // One rank at most: never full.
         let _ = cuts.add(0, owed);
+        if let Err(error) =
+            self.declare_background(deposits, case, (role, tapes, waits_given), &cuts)
+        {
+            give_encoding_back(tapes);
+            // A place per case: never full.
+            let _ = deposits.free_tickets.push(case);
+            return Err(error);
+        }
+        let mut batch = NativeBatch::empty(BatchKind::Background, queue);
         let report = self
             .backend_ref()
             .encode(tapes, &self.handles(), 0, cuts, &mut batch);
@@ -1540,6 +1568,74 @@ impl GpuDevice {
             Ok(BackgroundState::Submitted(point)) => Ok(BackgroundSubmit::Submitted(point)),
             _ => Ok(BackgroundSubmit::Queued(ticket)),
         }
+    }
+
+    /// Declares in the entry of the case of ticket `case` the passes of `tapes`, a background
+    /// submission on `role` after `waits`, its tapes marked by `cuts` (`docs/design/gpu.md`
+    /// amendment 79 line 1), and its waits by logical queue: each queue it waits for at its
+    /// value, `SAME_QUEUE` for one folded on its native queue. Nothing when the entry is not
+    /// reserved.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.table_full` when a pass, an access or a cut finds no place, said in the journal.
+    fn declare_background(
+        &self,
+        deposits: &QueueDeposits,
+        case: u32,
+        (role, tapes, waits): (QueueRole, &[&CommandTape], &[TimelinePoint]),
+        cuts: &HeadCuts,
+    ) -> Result<(), GpuError> {
+        let Some(mut entry) = deposits
+            .tickets
+            .get(widen(case))
+            .and_then(|ticket| ticket.entry.try_borrow_mut().ok())
+        else {
+            return Ok(());
+        };
+        if !entry.reserved() {
+            return Ok(());
+        }
+        entry.clear();
+        let handles = self.handles();
+        let verify = &self.verify;
+        let mut retired = |pass, object| verify.retired(pass, object);
+        for (rank, tape) in (0_u32..).zip(tapes) {
+            let head = cuts.after_of(rank).unwrap_or(PassKinds::NONE);
+            if declare_tape(&mut entry, tape, &handles, head, &mut retired).is_err() {
+                let passes = t3dd_base::saturated_u32(entry.places_of_passes());
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "{}: the declared entry of a background submission of {} passes is full; raise {}",
+                    codes::TABLE_FULL,
+                    passes,
+                    GpuValidateSettings::BACKGROUND_PASSES_NAME
+                );
+                return Err(GpuError::TableFull {
+                    table: "declared entry of a background submission",
+                    capacity: passes,
+                    setting: GpuValidateSettings::BACKGROUND_PASSES_NAME,
+                });
+            }
+        }
+        let queues = self.queues();
+        for point in waits
+            .iter()
+            .filter(|point| point.value > 0 && point.role != role)
+        {
+            let folded = queues.native(point.role) == queues.native(role);
+            entry.add_wait(DeclaredWait {
+                on: role,
+                of: point.role,
+                value: if folded {
+                    DeclaredWait::SAME_QUEUE
+                } else {
+                    point.value
+                },
+            });
+        }
+        Ok(())
     }
 
     /// The waits of `waits` brought to the highest value per native queue, each checked against
@@ -1717,6 +1813,14 @@ impl GpuDevice {
     pub(crate) fn image_case_word(&self, queue: NativeQueue, region: u32) -> Option<u64> {
         let case = self.background.queue(queue)?.images.get(widen(region))?;
         Some(case.word.load(Ordering::Acquire))
+    }
+
+    /// For the tests: the cases of ticket of `queue` free.
+    #[cfg(test)]
+    pub(crate) fn free_ticket_cases(&self, queue: NativeQueue) -> usize {
+        self.background
+            .queue(queue)
+            .map_or(0, |deposits| deposits.free_tickets.len())
     }
 }
 

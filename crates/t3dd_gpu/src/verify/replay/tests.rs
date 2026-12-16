@@ -85,9 +85,7 @@ fn list_of(device: &GpuDevice, tapes: &[(&CommandTape, PassKinds)]) -> BatchList
 
 /// Judges `list` on `device` and sends it at `value` when the verifier lets it go.
 fn judge(device: &GpuDevice, list: &BatchList, value: Option<u64>) -> Result<(), GpuError> {
-    let judged = device
-        .verify
-        .judge(&device.objects, device.queues(), list)?;
+    let judged = device.verify.judge(device.queues(), list)?;
     if let (Some(judged), Some(value)) = (judged, value) {
         judged.sent(value);
     }
@@ -384,14 +382,11 @@ fn a_judgement_while_held_is_busy() {
     let list = list_of(&device, &[(&write, PassKinds::NONE)]);
     let held = device
         .verify
-        .judge(&device.objects, device.queues(), &list)
+        .judge(device.queues(), &list)
         .unwrap_or_else(|error| panic!("a judgement: {error}"));
     assert!(held.is_some());
     assert_eq!(
-        device
-            .verify
-            .judge(&device.objects, device.queues(), &list)
-            .err(),
+        device.verify.judge(device.queues(), &list).err(),
         Some(GpuError::QueueBusy)
     );
     drop(held);
@@ -549,4 +544,262 @@ fn declared_entry_follows_the_list_order() {
     assert!(device.take_back_image_tapes().is_some());
     assert_eq!(crate::encode::tests::refused_images(&device), 0);
     assert_eq!(faults(&device), Vec::<ErrorCode>::new());
+}
+
+/// A buffer of `bytes` bytes placed at `offset` of `heap`.
+fn placed(
+    device: &GpuDevice,
+    heap: crate::model::handles::HeapId,
+    offset: u64,
+    bytes: u64,
+) -> BufferId {
+    let desc = crate::retire::tests::buffer_desc(bytes);
+    let desc = crate::memory::kinds::BufferDesc {
+        usage: desc.usage.with(BufferUsage::COPY_DESTINATION),
+        ..desc
+    };
+    device
+        .create_buffer(
+            &desc,
+            Some(crate::memory::kinds::Placement { heap, offset }),
+        )
+        .unwrap_or_else(|error| panic!("a placed buffer: {error}"))
+}
+
+/// The facts of a buffer are written by its creation and read by the verifier without the table
+/// of the objects (`docs/design/gpu.md` amendment 79 line 3): its heap and its range when
+/// placed, none for an allocation of its own, nothing for a handle whose slot was taken again.
+/// Fault seen failing: the facts not written at the creation, none is read.
+#[test]
+fn facts_are_read_at_creation_without_the_table() {
+    let device = tracked_device();
+    let heap = device
+        .create_heap(&crate::retire::tests::heap_desc(8_192))
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let target = placed(&device, heap, 4_096, 1_024);
+    assert_eq!(
+        device.verify.births.read(DeviceObject::Buffer(target)),
+        Some(crate::verify::birth::Facts {
+            mips: 1,
+            layers: 1,
+            placed: Some((heap.raw().index(), 4_096, 1_024)),
+        })
+    );
+    let own = buffer(&device);
+    assert_eq!(
+        device
+            .verify
+            .births
+            .read(DeviceObject::Buffer(own))
+            .map(|facts| facts.placed),
+        Some(None)
+    );
+    device
+        .destroy(DeviceObject::Buffer(target))
+        .unwrap_or_else(|error| panic!("a destruction: {error}"));
+    for _ in 0..3 {
+        crate::submit::tests::service_point(&device);
+    }
+    let again = placed(&device, heap, 0, 1_024);
+    if again.raw().index() == target.raw().index() {
+        assert_eq!(
+            device.verify.births.read(DeviceObject::Buffer(target)),
+            None,
+            "the slot taken again: the old handle reads nothing"
+        );
+    }
+}
+
+/// Three buffers of one heap: the third overlaps the first and not the second. Accessed after
+/// both without a cut `Alias`, it is said, though the second was accessed last; behind its cut,
+/// nothing more is said. Fault seen failing: only the object accessed last in the heap
+/// compared, nothing is said.
+#[test]
+fn an_alias_is_judged_against_every_overlapping_object() {
+    let device = tracked_device();
+    let heap = device
+        .create_heap(&crate::retire::tests::heap_desc(8_192))
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let first = placed(&device, heap, 0, 2_048);
+    let second = placed(&device, heap, 4_096, 2_048);
+    let third = placed(&device, heap, 1_024, 2_048);
+    let scratch = buffer(&device);
+    let writes = |pass, target, cuts: &[SyncCut]| {
+        pass_tape(&device, pass, &[copy_access(target, true)], cuts, scratch)
+    };
+    let (one, two) = (writes(1, first, &[]), writes(2, second, &[]));
+    judge(
+        &device,
+        &list_of(&device, &[(&one, PassKinds::NONE), (&two, PassKinds::NONE)]),
+        Some(1),
+    )
+    .unwrap_or_else(|error| panic!("two buffers apart: {error}"));
+    assert_eq!(faults(&device), Vec::<ErrorCode>::new());
+    let unaliased = writes(3, third, &[]);
+    judge(
+        &device,
+        &list_of(&device, &[(&unaliased, PassKinds::NONE)]),
+        Some(2),
+    )
+    .unwrap_or_else(|error| panic!("an alias said, not refused: {error}"));
+    assert_eq!(faults(&device), vec![codes::ALIAS_STILL_LIVE]);
+    // The first takes its memory back behind its cut, then the third behind its own.
+    let back = writes(
+        4,
+        first,
+        &[SyncCut::Alias {
+            before: Some(DeviceObject::Buffer(third)),
+            after: DeviceObject::Buffer(first),
+        }],
+    );
+    let aliased = writes(
+        5,
+        third,
+        &[SyncCut::Alias {
+            before: Some(DeviceObject::Buffer(first)),
+            after: DeviceObject::Buffer(third),
+        }],
+    );
+    judge(
+        &device,
+        &list_of(
+            &device,
+            &[(&back, PassKinds::NONE), (&aliased, PassKinds::NONE)],
+        ),
+        Some(3),
+    )
+    .unwrap_or_else(|error| panic!("the aliases cut: {error}"));
+    assert_eq!(faults(&device), vec![codes::ALIAS_STILL_LIVE]);
+}
+
+/// A background tape of the pass `pass` on the main queue, declaring `accesses`, beginning with
+/// `cuts`, then filling `filled`.
+fn background_tape(
+    device: &GpuDevice,
+    pass: u32,
+    accesses: &[DeclaredAccess],
+    cuts: &[SyncCut],
+    filled: BufferId,
+) -> CommandTape {
+    let header = PassHeader {
+        accesses,
+        ..PassHeader::main(pass, PassRegion::without())
+    };
+    crate::encode::tests::copy_tape(device, &header, |recorder| {
+        if !cuts.is_empty() {
+            recorder.cuts(cuts);
+        }
+        recorder.fill_buffer(whole(filled, 16), pass);
+    })
+}
+
+/// An image list and a background submission deposited behind a held token keep their declared
+/// entry until they leave: each writes a buffer, and a read of it without a cut after they left
+/// is refused against that write (`gpu.cut_missing`). Fault seen failing: the entry of the case
+/// of ticket not carried by the list as it leaves, the write of the background is not known and
+/// the read after it goes.
+#[test]
+fn a_deposited_list_keeps_its_entry() {
+    use crate::submit::BackgroundSubmit;
+
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
+    let device = std::sync::Arc::new(device(&options));
+    let mut images = crate::encode::tests::images(&device, 2, true);
+    let main = device.queues().native(QueueRole::Main);
+    let reference = crate::retire::tests::reference(&device);
+    let (by_image, by_background, scratch) = (buffer(&device), buffer(&device), buffer(&device));
+    // A read after `written` left, without a cut: refused against its write.
+    let read_after = |pass, written| {
+        let read = pass_tape(&device, pass, &[copy_access(written, false)], &[], scratch);
+        match judge(
+            &device,
+            &list_of(&device, &[(&read, PassKinds::NONE)]),
+            None,
+        ) {
+            Err(GpuError::CutMissing { last, .. }) => assert!(last.write),
+            other => panic!("the write of the deposit known: {other:?}"),
+        }
+    };
+    // The image: a write, deposited behind the token, then drained.
+    reference.hold_token(main, true);
+    assert_eq!(device.claim_image_cases(0), Ok(()));
+    let refused = crate::encode::tests::refused_images(&device);
+    crate::encode::tests::lend_all(
+        &device,
+        vec![crate::encode::ImageTape::Recorded(pass_tape(
+            &device,
+            1,
+            &[copy_access(by_image, true)],
+            &[],
+            scratch,
+        ))],
+    );
+    images.run();
+    assert!(device.take_back_image_tapes().is_some());
+    assert_eq!(device.image_case_word(main, 0), Some(u64::MAX), "deposited");
+    reference.hold_token(main, false);
+    device.drain_every_queue();
+    assert_eq!(crate::encode::tests::refused_images(&device), refused);
+    read_after(2, by_image);
+    // The background: a write, deposited behind the token, then drained.
+    reference.hold_token(main, true);
+    let write = background_tape(
+        &device,
+        3,
+        &[copy_access(by_background, true)],
+        &[],
+        scratch,
+    );
+    let queued = device
+        .submit_background(QueueRole::Main, &[&write], &[], None)
+        .unwrap_or_else(|error| panic!("deposited: {error}"));
+    assert!(
+        matches!(queued, BackgroundSubmit::Queued(_)),
+        "deposited behind the token: {queued:?}"
+    );
+    reference.hold_token(main, false);
+    device.drain_every_queue();
+    read_after(4, by_background);
+}
+
+/// A background submission of more passes than `gpu.validate.background_passes` is refused by
+/// `gpu.table_full`, nothing deposited, its case of ticket given back. Fault seen failing: the
+/// entry not filled, it goes.
+#[test]
+fn a_background_entry_full_is_refused() {
+    let mut options = DeviceOptions::default();
+    options.validate.background_passes = 1;
+    let device = device(&options);
+    let main = device.queues().native(QueueRole::Main);
+    let free = device.free_ticket_cases(main);
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = background_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let again = background_tape(
+        &device,
+        2,
+        &[copy_access(target, true)],
+        &[COPY_CUT],
+        scratch,
+    );
+    let refused = device.submit_background(QueueRole::Main, &[&write, &again], &[], None);
+    assert!(
+        matches!(
+            refused,
+            Err(GpuError::TableFull { setting, capacity: 1, .. })
+                if setting == crate::GpuValidateSettings::BACKGROUND_PASSES_NAME
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(device.free_ticket_cases(main), free, "its case given back");
+    let alone = device.submit_background(QueueRole::Main, &[&write], &[], None);
+    assert!(alone.is_ok(), "{alone:?}");
+}
+
+/// A case of subresource holds its layout and its link in eight bytes, what
+/// `gpu.validate.max_subresources` says it reserves per case. Fault seen failing: a field added
+/// to the case, its size grows past what the setting says.
+#[test]
+fn a_case_of_subresource_holds_eight_bytes() {
+    assert_eq!(size_of::<Subresource>(), 8);
 }
