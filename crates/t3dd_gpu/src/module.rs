@@ -17,7 +17,6 @@ use t3dd_base::{
     MonotonicClock, NameKey,
 };
 use t3dd_collections::NameId;
-use t3dd_ecs::World;
 use t3dd_journal::{JournalLevel, journal};
 use t3dd_module::codes::PREPARE_INTERRUPTED;
 use t3dd_module::{
@@ -980,20 +979,12 @@ impl PreparedModule for Prepared {
         ctx.world
             .insert_resource(state)
             .map_err(|error| refusal(&error))?;
-        output.resource(HeldResource {
-            name: STATE_RESOURCE,
-            remove: remove_state,
-        });
+        output.resource(HeldResource::of::<GpuState>(STATE_RESOURCE));
         if live.is_none() {
             output.withhold_capability(HOST_CAPABILITY);
         }
         Ok(Box::new(Running { live }))
     }
-}
-
-/// Takes the state of the module out of `world`: whether it was there.
-fn remove_state(world: &mut World) -> bool {
-    matches!(world.remove_resource::<GpuState>(), Ok(Some(_)))
 }
 
 /// The module running: its device, when the host opens one.

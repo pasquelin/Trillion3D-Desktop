@@ -421,10 +421,7 @@ impl PreparedModule for Prepared {
             .insert_resource(state)
             .map_err(|error| not_in_world(&error))?;
         unstarted.installed();
-        output.resource(HeldResource {
-            name: STATE_RESOURCE,
-            remove: remove_state,
-        });
+        output.resource(HeldResource::of::<WindowState>(STATE_RESOURCE));
         Ok(Box::new(Running { client }))
     }
 }
@@ -437,11 +434,6 @@ pub fn window_client(world: &World) -> Option<WindowClient> {
         .resource::<WindowState>()
         .ok()
         .map(|state| state.client.clone())
-}
-
-/// Takes the state of the module out of `world`: whether it was there.
-fn remove_state(world: &mut World) -> bool {
-    matches!(world.remove_resource::<WindowState>(), Ok(Some(_)))
 }
 
 /// The module running: the client of its loop.

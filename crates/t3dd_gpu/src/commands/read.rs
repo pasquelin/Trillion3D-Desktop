@@ -1118,12 +1118,6 @@ mod declared_names {
 
     #[test]
     fn the_names_of_the_set_are_pinned() {
-        let mut names: Vec<&str> = super::set::SET
-            .commands
-            .iter()
-            .map(|decl| decl.name)
-            .collect();
-        names.sort_unstable();
-        assert_eq!(names, NAMES);
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
     }
 }

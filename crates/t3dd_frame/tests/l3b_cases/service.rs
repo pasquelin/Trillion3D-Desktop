@@ -31,7 +31,7 @@ use t3dd_tasks::{ExclusiveOutcome, RunInput, TaskContext, TaskFault};
 use super::boundary::AWAKE;
 use super::commands::{project_write, test_commands, test_settings_service};
 use super::trial::{
-    SECOND, add_served_track, add_track, core, install_born, main_settings, play, service_graph,
+    SECOND, add_served_track, add_track, install_born, main_settings, play, service_graph,
 };
 use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::journal::journal_lines_after;
@@ -68,7 +68,7 @@ pub(crate) fn two_tracks_of(
     prepare: impl FnOnce(&mut SettingsService),
     fanout: Option<Box<dyn SettingsFanout>>,
 ) -> (Rig, TrackId, TrackId) {
-    two_tracks_with(sets, prepare, fanout, &[core(&SECOND)], |rig| {
+    two_tracks_with(sets, prepare, fanout, &[StepSystem::core(&SECOND)], |rig| {
         service_graph(rig, ServiceTemplate::track())
     })
 }
@@ -102,7 +102,13 @@ pub(crate) fn two_tracks_served(
     let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
     let main_service = ServiceTemplate::main(Arc::clone(&registry));
     let service = main(&rig, main_service);
-    let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
+    let (main, _) = add_served_track(
+        &mut rig,
+        "l3b.main",
+        &[StepSystem::core(&SECOND)],
+        false,
+        service,
+    );
     let service = other(&rig);
     let (other, _) = add_served_track(&mut rig, "l3b.other", systems, false, service);
     let tracks = [(main, "main"), (other, "other")];
@@ -437,7 +443,13 @@ fn service_respects_budget() {
         let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
         let overrun = Arc::new(AtomicBool::new(false));
         let service = main_service_overrunning(&rig, &registry, &overrun);
-        let (main, _) = add_served_track(&mut rig, "l3b.main", &[core(&SECOND)], false, service);
+        let (main, _) = add_served_track(
+            &mut rig,
+            "l3b.main",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         let prepare = |service: &mut SettingsService| {
             // Written in the file of the project, its only source.
             let index = service.registry().decl_index();
@@ -533,7 +545,7 @@ fn service_does_not_stop_other_tracks() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_graph(main_service(&rig.scheduler, &script));
         let (held, _) = add_served_track(&mut rig, "l3b.served", &[], false, service);
-        let (other, _) = add_track(&mut rig, "l3b.playing", &[core(&AWAKE)], false);
+        let (other, _) = add_track(&mut rig, "l3b.playing", &[StepSystem::core(&AWAKE)], false);
         let start = rig.conductor.time();
         rig.settle(start);
         // A lot of service of the first track that does not end while it is held.

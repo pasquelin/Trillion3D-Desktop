@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_macro_support"
-description = "Shared parsing helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault."
+description = "Shared helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault, and the pieces every expansion writes alike."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,11 @@ design = "docs/design/workspace.md"
 # The analysis of the syntax, and nothing of the engine (docs/design/workspace.md amendment 33,
 # point 2): only the crates of procedural macros take this crate, so it is built for the machine
 # that compiles and never enters a program. No `web-target`: it compiles on that machine only.
+# `quote` writes the few pieces of an expansion every macro writes alike (a check at compile
+# time, an optional value; amendment 59).
 [dependencies]
 syn = { workspace = true }
+quote = { workspace = true }
 proc-macro2 = { workspace = true }
 
 [lints]

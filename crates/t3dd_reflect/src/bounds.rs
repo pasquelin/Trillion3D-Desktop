@@ -358,11 +358,6 @@ impl Trail {
         }
     }
 
-    /// The bytes of the step `rank` in a path.
-    fn step_bytes(rank: usize) -> usize {
-        FieldPath::step_bytes(t3dd_base::saturated_u32(rank))
-    }
-
     /// Whether the value reached lies deeper than a path reaches, the reader refusing to write
     /// it (`PathTooLong`): only for a value checked as read.
     fn too_deep(&self) -> bool {
@@ -407,7 +402,7 @@ fn check_at(
     rank: usize,
     trail: &mut Trail,
 ) -> Result<(), Refusal> {
-    let bytes = Trail::step_bytes(rank);
+    let bytes = FieldPath::step_bytes_at(rank);
     trail.depth += bytes;
     let checked = check_value(bounds, value, trail);
     trail.depth -= bytes;
@@ -506,7 +501,7 @@ fn check_list(bounds: Bounds, value: &dyn Reflect, trail: &mut Trail) -> Result<
                 ValueKind::Optional | ValueKind::List { .. }
             )
     });
-    let last_step = Trail::step_bytes(count.saturating_sub(1));
+    let last_step = FieldPath::step_bytes_at(count.saturating_sub(1));
     let one_walk = simple.is_some()
         && !(trail.as_read && past_its_length)
         && !(trail.as_read && trail.depth + last_step > FIELD_PATH_BYTES);
@@ -571,7 +566,7 @@ fn check_composite(
         return Ok(());
     }
     // The step of the variant refuses nothing of itself: the values under it meet the depth.
-    let bytes = Trail::step_bytes(rank);
+    let bytes = FieldPath::step_bytes_at(rank);
     trail.depth += bytes;
     let checked = check_fields(fields, value, infinities, trail);
     trail.depth -= bytes;
