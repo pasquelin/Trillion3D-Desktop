@@ -24,7 +24,7 @@ use t3dd_base::{HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
-    ServiceWaker, Status, WrittenEnvelope,
+    Status, WakeThroughRegistry, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -524,17 +524,6 @@ fn resolved<T: Reflect + Clone + Default>(served: &ServedBy, decl: &'static Sett
         .unwrap_or_default()
 }
 
-/// What wakes the service of the tool's registry when a provider answers.
-struct WakeTheService(Weak<Registry>);
-
-impl ServiceWaker for WakeTheService {
-    fn wake(&self) {
-        if let Some(registry) = self.0.upgrade() {
-            registry.wake_service();
-        }
-    }
-}
-
 /// How the provider `dev` is launched: `cargo xtask` in the folder of the tooling above the
 /// current folder, by the program `project.cargo.program`, with `cli.provider.*` as they are at
 /// each call.
@@ -676,7 +665,7 @@ fn serve(
             provider: Arc::clone(&context.provider),
             _told: transport_told,
         }),
-        Box::new(WakeTheService(Arc::downgrade(&registry))),
+        Box::new(WakeThroughRegistry(Arc::downgrade(&registry))),
     ));
     if let Err(refused) = declared {
         t3dd_journal::journal!(

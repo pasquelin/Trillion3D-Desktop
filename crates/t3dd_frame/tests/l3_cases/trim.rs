@@ -6,8 +6,9 @@ use t3dd_alloc::TrimScope;
 use t3dd_base::TrackId;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::step::StepSystem;
 
-use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
+use super::trial::{Mark, SECOND, add_served_track, service_graph};
 use crate::l2_common::trim::{leave_room, still_given_back};
 use crate::l2_common::{Rig, TrimOnce, service_lots, wait_for, within};
 
@@ -33,7 +34,13 @@ fn world_trimmed_only_when_the_demand_asks_it() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (track, _) = add_served_track(&mut rig, "l3.trim", &[core(&SECOND)], false, service);
+        let (track, _) = add_served_track(
+            &mut rig,
+            "l3.trim",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         let start = rig.conductor.time();
         // A lot of service without the trim, played: the world keeps its room.
         empty_chunks(&mut rig, track);

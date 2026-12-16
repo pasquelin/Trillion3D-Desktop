@@ -123,6 +123,19 @@ impl PassRecord for Clear {
     }
 }
 
+/// A pass that records nothing: shared by the tests of the crate.
+pub(crate) struct Nothing;
+
+impl PassRecord for Nothing {
+    fn record(
+        &self,
+        _ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        Ok(())
+    }
+}
+
 /// Every resource a kibibyte: shared by the tests of the crate.
 pub(crate) struct Flat;
 

@@ -21,7 +21,7 @@ use t3dd_command::{ModuleWait, SourceId};
 use t3dd_ecs::{AuthorityCheck, STEP_GRAPH_RELOAD};
 use t3dd_settings::ReloadTarget;
 use t3dd_settings::commands::SettingsService;
-use t3dd_tasks::TaskOpener;
+use t3dd_tasks::{JobHandle, TaskOpener};
 
 use super::history::{ChangeCause, ModuleChange};
 use super::module_reload::{ReloadFlags, every_target};
@@ -838,10 +838,31 @@ impl ModuleBoard {
         instance: u32,
         opener: Option<&TaskOpener>,
     ) -> bool {
-        let Some(job) = self
+        let job = self
             .shelf(place)
-            .and_then(|(_, shelf)| shelf.cancel(ticket, instance))
-        else {
+            .and_then(|(_, shelf)| shelf.cancel(ticket, instance));
+        Self::cancel_found(job, opener)
+    }
+
+    /// Cancels the work of the background of `ticket` as `cancel_background` does, only while
+    /// it is at rest — no step of it ran nor runs (`docs/design/core.md` amendment 100 point 1):
+    /// false once a step passed its gate.
+    pub(crate) fn cancel_background_idle(
+        &self,
+        place: usize,
+        ticket: BackgroundTicket,
+        instance: u32,
+        opener: Option<&TaskOpener>,
+    ) -> bool {
+        let job = self
+            .shelf(place)
+            .and_then(|(_, shelf)| shelf.cancel_idle(ticket, instance));
+        Self::cancel_found(job, opener)
+    }
+
+    /// The job a cancel found, cancelled in the scheduler by `opener`: whether there was one.
+    fn cancel_found(job: Option<JobHandle>, opener: Option<&TaskOpener>) -> bool {
+        let Some(job) = job else {
             return false;
         };
         if let Some(opener) = opener {

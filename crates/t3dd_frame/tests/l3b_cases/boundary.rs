@@ -36,7 +36,7 @@ use super::tally::{
     tally_commands_with, tally_registry,
 };
 use super::trial::node_names;
-use super::trial::{TestSettings, add_track_in, core, idle};
+use super::trial::{TestSettings, add_track_in, idle};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
@@ -285,7 +285,11 @@ const ORDER_ROWS: u32 = 20_000;
 /// recorded.
 fn order_on(workers: u32) -> (Tally, Played) {
     let mut bench = Bench::new(workers);
-    let systems = [core(&SEND), core(&SEND_TOO), core(&SEND_BY_BLOCKS)];
+    let systems = [
+        StepSystem::core(&SEND),
+        StepSystem::core(&SEND_TOO),
+        StepSystem::core(&SEND_BY_BLOCKS),
+    ];
     let world = tally_world_of(ORDER_ROWS);
     let track = bench.track_in("l3b.order", &systems, false, Some(TALLY_READER), world);
     bench.step();
@@ -350,7 +354,12 @@ fn budget_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn boundary_budget_follows_settings_version() {
     within(|| {
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.budget", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let track = bench.track(
+            "l3b.budget",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "budget");
         bench.step();
@@ -385,8 +394,18 @@ fn per_tick_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn play_limits_follow_track_settings() {
     within(|| {
         let mut bench = Bench::new(2);
-        let first = bench.track("l3b.limits_a", &[core(&AWAKE)], false, Some(TALLY_READER));
-        let second = bench.track("l3b.limits_b", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let first = bench.track(
+            "l3b.limits_a",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
+        let second = bench.track(
+            "l3b.limits_b",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, first, "limits_a");
         settings.born(&mut bench.rig, second, "limits_b");
@@ -429,7 +448,12 @@ fn boundary_settings_read_only_on_change() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.reads", &[core(&AWAKE)], false, Some(reader));
+        let track = bench.track(
+            "l3b.reads",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(reader),
+        );
         // Read once, at the opening of the table.
         assert_eq!(READS.load(Ordering::Relaxed), 1);
         for _ in 0..20 {
@@ -507,7 +531,7 @@ fn track_without_commands_skips_the_boundary() {
         // A track whose table is not opened: its steps play, its calls are refused at the gate,
         // its world is never touched.
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.closed", &[core(&AWAKE)], false, None);
+        let track = bench.track("l3b.closed", &[StepSystem::core(&AWAKE)], false, None);
         let request = CallRequest {
             track: Some(track),
             ..CallRequest::json(AddDigitCommand::NAME, r#"{"digit": 1}"#)
@@ -710,7 +734,7 @@ fn reads_over_budget_wait_next_step() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.late", &[core(&AWAKE)], false, Some(reader));
+        let track = bench.track("l3b.late", &[StepSystem::core(&AWAKE)], false, Some(reader));
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "late");
         let budget = "tally.boundary.budget_permille";

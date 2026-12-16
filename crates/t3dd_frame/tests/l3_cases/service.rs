@@ -18,8 +18,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use super::commands::{test_commands, test_settings_service};
 use super::trial::{
-    ENTERED, HOLD, HOLDER, SECOND, add_served_track, core, install_born, main_settings,
-    service_graph,
+    ENTERED, HOLD, HOLDER, SECOND, add_served_track, install_born, main_settings, service_graph,
 };
 use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::settings::{TrialOutput, TrialTrack, world_value};
@@ -84,7 +83,7 @@ fn weight(rig: &mut Rig, track: TrackId) -> Option<SettingValue> {
 /// A rig with a main track and a second track, both born in a settings service that the
 /// conductor holds, with `entries` waiting in it.
 fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
-    two_tracks_of(entries, &[core(&SECOND)], false)
+    two_tracks_of(entries, &[StepSystem::core(&SECOND)], false)
 }
 
 /// As `two_tracks`, the second track playing `systems`.
@@ -98,7 +97,13 @@ fn two_tracks_of(
     let registry = Arc::new(test_commands(Some(rig.scheduler.clock())));
     let main_service = ServiceTemplate::main(Arc::clone(&registry));
     let service = service_graph(&rig, main_service);
-    let (main, _) = add_served_track(&mut rig, "l3.main", &[core(&SECOND)], false, service);
+    let (main, _) = add_served_track(
+        &mut rig,
+        "l3.main",
+        &[StepSystem::core(&SECOND)],
+        false,
+        service,
+    );
     let other_service = if other_main {
         ServiceTemplate::main(Arc::clone(&registry))
     } else {
@@ -209,7 +214,7 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
     within(|| {
         let (mut rig, main, other) = two_tracks_of(
             vec![write("trial.track.weight@other", 7)],
-            &[core(&HOLDER)],
+            &[StepSystem::core(&HOLDER)],
             false,
         );
         let start = rig.conductor.time();
@@ -276,13 +281,25 @@ fn default_main_track_is_the_first_main_one() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let service = service_graph(&rig, ServiceTemplate::track());
-        let (first, _) = add_served_track(&mut rig, "l3.first", &[core(&SECOND)], false, service);
+        let (first, _) = add_served_track(
+            &mut rig,
+            "l3.first",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         assert_eq!(rig.conductor.main_track(), None);
         // The registry on the clock of the scheduler, as the facade builds it.
         let main_service =
             ServiceTemplate::main(Arc::new(test_commands(Some(rig.scheduler.clock()))));
         let service = service_graph(&rig, main_service);
-        let (second, _) = add_served_track(&mut rig, "l3.second", &[core(&SECOND)], false, service);
+        let (second, _) = add_served_track(
+            &mut rig,
+            "l3.second",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         assert_ne!(first, second);
         assert_eq!(rig.conductor.main_track(), Some(second));
     });
@@ -293,7 +310,7 @@ fn main_track_change_keeps_settings_served() {
     within(|| {
         let (mut rig, _, other) = two_tracks_of(
             vec![write("trial.track.weight@other", 7)],
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             true,
         );
         assert!(rig.conductor.set_main_track(other).is_ok());
@@ -381,13 +398,18 @@ fn service_graph_installed_at_the_return() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let service = giving_graph(&rig, true);
-        let (main, _) =
-            add_served_track(&mut rig, "l3.giving_main", &[core(&SECOND)], false, service);
+        let (main, _) = add_served_track(
+            &mut rig,
+            "l3.giving_main",
+            &[StepSystem::core(&SECOND)],
+            false,
+            service,
+        );
         let service = giving_graph(&rig, false);
         let (other, _) = add_served_track(
             &mut rig,
             "l3.giving_other",
-            &[core(&SECOND)],
+            &[StepSystem::core(&SECOND)],
             false,
             service,
         );

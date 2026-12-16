@@ -1,5 +1,6 @@
-//! The settings `render_graph.*` of the lot `graphe-L1` (`docs/design/render-graph.md` §9): each
-//! declared once with its default, its bounds, its sources and when it takes effect.
+//! The settings `render_graph.*` of the lots `graphe-L1` and `graphe-compilation-de-fond`
+//! (`docs/design/render-graph.md` §9, amendment 3 point 9): each declared once with its default,
+//! its bounds, its sources and when it takes effect.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::Settings;
@@ -294,6 +295,21 @@ pub struct RenderGraphNeutralSettings {
     pub buffer_bytes: u32,
 }
 
+/// The settings `render_graph.compile.*` (amendment 3 point 9).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "render_graph.compile_settings", version = 1, default)]
+#[settings(domain = "render_graph.compile", group = none)]
+pub struct RenderGraphCompileSettings {
+    /// How long a compilation whose post the reserve of the jobs refused — or the cases a life
+    /// of the module that ended still holds — waits before it is posted again: one post at most
+    /// per wait, the form in place kept meanwhile.
+    #[reflect(range(1..=10_000), unit = "ms")]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: a place of the reserve, or a case of a life that ended, comes free at the end of a work or a step, a millisecond to a few tens; 20 ms leave one or two images of 60 Hz more with the form in place, for at most fifty posts refused a second; to measure if a bench shows the reserve full",
+              sources = "project, platform, user, session", writer = author)]
+    pub retry_after_ms: u32,
+}
+
 /// Declares, from one list of the sets of the module, each written once: the list of their
 /// declarations, the values the module holds (one field per set), the reading of them at the
 /// preparation, and the writing of one changed.
@@ -357,6 +373,8 @@ setting_sets! {
     limits: RenderGraphLimitsSettings,
     /// `render_graph.neutral.*`.
     neutral: RenderGraphNeutralSettings,
+    /// `render_graph.compile.*`.
+    compile: RenderGraphCompileSettings,
 }
 
 impl RenderGraphSettings {
@@ -402,6 +420,10 @@ impl RenderGraphSettings {
             .0,
             neutral_buffer_bytes: u64::from(self.neutral.buffer_bytes),
             timing_images: self.stats.history_images,
+            retry_after_ns: t3dd_base::NanoDuration::from_millis(u64::from(
+                self.compile.retry_after_ms,
+            ))
+            .0,
         }
     }
 }

@@ -194,14 +194,9 @@ pub fn contrasts(pairs: &[(String, String)], launches: &[Launch]) -> Vec<Value> 
 }
 
 /// What this bench's rule says of its own: how the step of a path is given.
-const OWN_RULE: &str = "the step given is the largest resolution the launches wrote for the path (the step of the \
+pub const OWN_RULE: &str = "the step given is the largest resolution the launches wrote for the path (the step of the \
      clock, or the sweep of `steal` when coarser), divided by the units N of a lot (its fires, its \
      bound nodes, its batches, its tasks; per poster for `retake` and `task-end`)";
-
-/// The rule as the result writes it: the common text, then what is this bench's own.
-pub fn noise_rule() -> String {
-    bench_runner::pair::noise_rule(OWN_RULE)
-}
 
 #[cfg(test)]
 mod tests {

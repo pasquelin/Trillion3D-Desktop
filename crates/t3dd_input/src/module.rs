@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NS_PER_MS, NanoDuration, Nanos};
 use t3dd_collections::{NameError, intern};
-use t3dd_ecs::{EcsError, World};
+use t3dd_ecs::EcsError;
 use t3dd_module::{
     HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
@@ -612,10 +612,7 @@ impl PreparedModule for Prepared {
         ctx.world
             .insert_resource(state)
             .map_err(|error| not_in_world(&error))?;
-        output.resource(HeldResource {
-            name: STATE_RESOURCE,
-            remove: remove_state,
-        });
+        output.resource(HeldResource::of::<InputState>(STATE_RESOURCE));
         Ok(Box::new(Running {
             _rings: rings,
             _kit: kit,
@@ -647,11 +644,6 @@ fn apply(state: &mut InputState, values: &dyn SettingSetValue) {
         state.time_window_ms = inject.time_window_ms;
         state.max_motion = inject.max_motion;
     }
-}
-
-/// Takes the state of the module out of `world`: whether it was there.
-fn remove_state(world: &mut World) -> bool {
-    matches!(world.remove_resource::<InputState>(), Ok(Some(_)))
 }
 
 /// The module running: the reading side of its rings, which the boundary of the steps reads,

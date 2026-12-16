@@ -1230,9 +1230,9 @@ mod tests {
     #[test]
     fn the_real_slangc_seals_a_triangle() -> Outcome {
         // A relative `T3DD_SLANGC` is read from the root of the repository, as the seal reads it.
-        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let repository = bench_runner::test_support::repository_root();
         let found = super::find_slangc(
-            &repository,
+            repository,
             "",
             std::env::var_os(super::SLANGC_VARIABLE).as_deref(),
             std::env::var_os("PATH").as_deref(),

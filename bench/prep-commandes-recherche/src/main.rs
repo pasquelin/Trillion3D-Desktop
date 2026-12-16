@@ -25,7 +25,7 @@
 //! | `T3DD_PREP_RECHERCHE_INTENTIONS` | `bench/prep-commandes-recherche/data/intentions.tsv` | the intentions, from the root or absolute |
 //! | `T3DD_PREP_RECHERCHE_SUMMARIES` | `bench/prep-commandes-recherche/data/summaries.tsv` | the English summaries of the real catalogue |
 //! | `T3DD_PREP_RECHERCHE_SYNONYMS` | unset | the table of synonyms; unset or empty, the parts that need it are blocked |
-//! | `T3DD_PREP_RECHERCHE_DESIGNS` | the seven designs of P1 | the designs whose command tables make the real catalogue |
+//! | `T3DD_PREP_RECHERCHE_DESIGNS` | the seven designs of P1 | the folders of the parts of the designs whose command tables make the real catalogue: in each, the one part whose name ends with `-surface-de-commande.md` |
 //! | `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 | commands of the synthetic catalogue, the real ones included |
 //! | `T3DD_PREP_RECHERCHE_SEED` | 20261119 | seed of the synthetic catalogue |
 //! | `T3DD_PREP_RECHERCHE_BM25_K1` | 1.2 | parameter `k1` of BM25 |
@@ -61,7 +61,7 @@ use prep_commandes_recherche_ranking::{
     Bm25, Document, Fingerprint, Index, Searcher, Synonyms, fingerprint_of,
 };
 use serde_json::{Map, Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const TIMED: Build = prep_commandes_common::timed_build!("timed", "");
@@ -80,9 +80,13 @@ macro_rules! synonyms_setting {
 const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
-/// catalogue the demand names.
-const DEFAULT_DESIGNS: &str = "docs/design/commandes.md,docs/design/core.md,docs/design/ecs.md,\
-     docs/design/frame.md,docs/design/ordonnanceur.md,docs/design/reglages.md,docs/design/scene.md";
+/// catalogue the demand names: the folder of each design's parts, in which the part of its §9
+/// holds its one command table ([`COMMAND_SURFACE_SUFFIX`]).
+const DEFAULT_DESIGNS: &str = "docs/design/commandes,docs/design/core,docs/design/ecs,\
+     docs/design/frame,docs/design/ordonnanceur,docs/design/reglages,docs/design/scene";
+/// Fixed (format): how the name of the part of a design that holds its command table ends, the
+/// part of its §9, « Surface de commande »: one part of each folder named, and one only.
+const COMMAND_SURFACE_SUFFIX: &str = "-surface-de-commande.md";
 /// The size of the synthetic catalogue the demand and the design name (`commandes.md` §3.12.2).
 const DEFAULT_SYNTHETIC: u64 = 2000;
 const DEFAULT_SEED: u64 = 20_261_119;
@@ -342,6 +346,73 @@ fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
     std::fs::read_to_string(root.join(file)).map_err(|e| refused(setting, file, &e.to_string()))
 }
 
+/// The part of a design that holds its command table.
+#[derive(Debug, PartialEq)]
+struct SurfacePart {
+    /// The path to read, given as its folder was (from the root or absolute).
+    path: PathBuf,
+    /// The path as the result and the messages write it: the folder as given, `/`, the name of
+    /// the part; the same form on every system.
+    written: String,
+}
+
+/// The part `part` of the folder `folder` as the result and the messages write it, the same on
+/// every system: the folder without its last separators, each `\` a `/`, then `/` and the part.
+fn written_path(folder: &str, part: &str) -> String {
+    let folder = folder.trim_end_matches(['/', '\\']).replace('\\', "/");
+    format!("{folder}/{part}")
+}
+
+/// The part that holds the command table of the design whose parts are in `folder` (from the
+/// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`];
+/// refused when the folder cannot be read, or holds none or several; refused too when it names a
+/// file, the form the setting had before.
+fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> {
+    let read = |e: std::io::Error| refused(DESIGNS_SETTING, folder, &e.to_string());
+    let found = root.join(folder);
+    // A file is looked for only when the folder cannot be read: no extra look on the way.
+    let entries = std::fs::read_dir(&found).map_err(|e| {
+        if found.is_file() {
+            refused(
+                DESIGNS_SETTING,
+                folder,
+                "a file; the setting names the folder of the parts of a design \
+                 (docs/design/<x>), in which the bench reads the part of its command table",
+            )
+        } else {
+            read(e)
+        }
+    })?;
+    let mut parts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(read)?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Only the files of the folder, never a hidden one (an editor's lock, `.#…`).
+        if entry.file_type().map_err(read)?.is_file()
+            && !name.starts_with('.')
+            && name.ends_with(COMMAND_SURFACE_SUFFIX)
+        {
+            parts.push(name);
+        }
+    }
+    match parts.as_slice() {
+        [part] => Ok(SurfacePart {
+            path: Path::new(folder).join(part),
+            written: written_path(folder, part),
+        }),
+        _ => Err(refused(
+            DESIGNS_SETTING,
+            folder,
+            &format!(
+                "{} parts end with « {COMMAND_SURFACE_SUFFIX} » ({}); one, and one only, holds \
+                 the command table of a design",
+                parts.len(),
+                parts.join(", ")
+            ),
+        )),
+    }
+}
+
 /// A file of a setting refused for `why`.
 fn refused(setting: &str, file: &str, why: &str) -> Stop {
     Stop::Usage(format!("{setting}: {file}: {why}"))
@@ -360,9 +431,12 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let mut real: Vec<Command> = Vec::new();
     let mut designs = Vec::new();
     let mut ends = Vec::new();
-    for design in &p.designs {
-        let text = read_file(root, DESIGNS_SETTING, design)?;
-        let given = catalogue::add_design(&mut real, design, &text).map_err(Stop::Usage)?;
+    for folder in &p.designs {
+        let part = command_surface_part(root, folder)?;
+        let design = part.written;
+        let text = std::fs::read_to_string(root.join(&part.path))
+            .map_err(|e| refused(DESIGNS_SETTING, &design, &e.to_string()))?;
+        let given = catalogue::add_design(&mut real, &design, &text).map_err(Stop::Usage)?;
         ends.push(format!(
             "{design}: «{}»",
             catalogue::row_cited(&given.last_row)
@@ -879,6 +953,7 @@ impl Bench for PrepCommandesRecherche {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::repository_root as root;
 
     fn params() -> Params {
         Params {
@@ -906,8 +981,56 @@ mod tests {
         }
     }
 
-    fn root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+    /// A folder of design gives its one part of command surface, an editor's lock and a folder
+    /// of that name not counted; none, or two, are refused, and so is a file named instead of
+    /// the folder.
+    #[test]
+    fn a_design_gives_its_one_part_of_command_surface() {
+        let root = bench_runner::test_support::TestFolder::with(
+            "prep-recherche-parts",
+            &[
+                ("design/01-index.md", "index"),
+                ("design/.#09-01-9-surface-de-commande.md", "lock"),
+                ("design/09-00-surface-de-commande.md/inside.md", "folder"),
+            ],
+        );
+        const PART: &str = "09-01-9-surface-de-commande.md";
+        let part = |folder: &str| command_surface_part(&root, folder).ok();
+        assert_eq!(part("design"), None);
+        assert!(std::fs::write(root.join("design").join(PART), "table").is_ok());
+        assert_eq!(
+            part("design"),
+            Some(SurfacePart {
+                path: Path::new("design").join(PART),
+                written: format!("design/{PART}"),
+            })
+        );
+        // A folder given absolute: the part read under it, written after it with `/`.
+        let absolute = root.join("design").display().to_string();
+        assert_eq!(
+            part(&absolute),
+            Some(SurfacePart {
+                path: Path::new(&absolute).join(PART),
+                written: format!("{absolute}/{PART}"),
+            })
+        );
+        // A file named, the form the setting had before: refused, saying what it names now.
+        let file = format!("design/{PART}");
+        let refusal = match command_surface_part(&root, &file) {
+            Err(Stop::Usage(message)) => message,
+            other => format!("{other:?}"),
+        };
+        assert!(
+            refusal.contains("a file; the setting names the folder"),
+            "{refusal}"
+        );
+        assert!(std::fs::write(root.join("design/09-02-surface-de-commande.md"), "x").is_ok());
+        assert_eq!(part("design"), None);
+        // The written form is the same whatever the separators of the folder given.
+        assert_eq!(
+            written_path("docs\\design\\x\\/", PART),
+            format!("docs/design/x/{PART}")
+        );
     }
 
     #[test]

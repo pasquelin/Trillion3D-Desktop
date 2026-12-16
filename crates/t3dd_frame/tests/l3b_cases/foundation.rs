@@ -5,11 +5,11 @@
 
 use t3dd_ecs::TypeRegistry;
 use t3dd_ecs::spatial::PROPAGATE;
-use t3dd_frame::step::StepVariant;
+use t3dd_frame::step::{StepSystem, StepVariant};
 
 use super::STEP_RESOURCES;
 use super::trial::node_names;
-use super::trial::{SECOND, THIRD, TRIAL, assemble, core, trial_world};
+use super::trial::{SECOND, THIRD, TRIAL, assemble, trial_world};
 use crate::l2_common::facts::test_rules;
 use crate::l2_common::{within, world_of};
 
@@ -21,7 +21,7 @@ fn foundation_systems_lead_their_phase() {
         types.declare_resources(&STEP_RESOURCES);
         let placed = world_of(&types, &test_rules());
         // A system of the simulation and one of the reactions, the phase of the propagation.
-        let systems = [core(&SECOND), core(&THIRD)];
+        let systems = [StepSystem::core(&SECOND), StepSystem::core(&THIRD)];
         let nodes = node_names(&assemble(&placed, &systems, StepVariant::default()));
         let at = |name: &str| nodes.iter().position(|node| *node == name);
         let propagate = PROPAGATE.name;

@@ -1497,14 +1497,6 @@ mod tests {
         let _ = rows;
     }
 
-    /// A system of the core, without a flag of presence.
-    fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
-        StepSystem {
-            decl,
-            presence: None,
-        }
-    }
-
     /// A world of the placement, the display sets, the glows and the resources of the step, its
     /// blocks sized for a small cache: `first` entities of one archetype, then `second` of another
     /// (their global placement left out), each with a glow. The world and its entities.
@@ -1793,7 +1785,13 @@ mod tests {
     fn channel_out_allocates_nothing_once_warm() -> Outcome {
         let (world, entities) = scene(600, 60)?;
         let mut gone = entities.iter().rev().copied();
-        let mut bench = Bench::of(world, &[core(&BRIGHTEN_THIRDS), core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(
+            world,
+            &[
+                StepSystem::core(&BRIGHTEN_THIRDS),
+                StepSystem::core(&WRITE_GLOWS),
+            ],
+        )?;
         // Each step: every third row brighter (several runs of rows in a block, by `fill`); each
         // lot: two entities destroyed (the head case says them).
         let mut lot_of = |bench: &mut Bench, before: &mut dyn FnMut(&mut TrackLot) -> Outcome| {
@@ -1866,7 +1864,10 @@ mod tests {
     #[test]
     fn the_channel_cursor_stops_before_the_first_writer() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS), core(&GLOW_LATE)])?;
+        let mut bench = Bench::of(
+            world,
+            &[StepSystem::core(&WRITE_GLOWS), StepSystem::core(&GLOW_LATE)],
+        )?;
         let late = entities.get(1).ok_or("an entity of index 1")?.raw().index();
         // The step `LATE_TICK` changes a glow after the writer: the step after it reads it.
         let (seen, _) = bench.play::<Glows>(8, nothing)?;
@@ -1883,7 +1884,13 @@ mod tests {
     #[test]
     fn a_round_never_handed_is_written_again() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS), core(&BREAK_LATE)])?;
+        let mut bench = Bench::of(
+            world,
+            &[
+                StepSystem::core(&WRITE_GLOWS),
+                StepSystem::core(&BREAK_LATE),
+            ],
+        )?;
         let _ = bench.play::<Glows>(8, nothing)?;
         // The step `BREAK_TICK` fails after the writer ran: its round is never handed over.
         let changed = BTreeSet::from([*entities.get(4).ok_or("an entity")?]);
@@ -1909,7 +1916,7 @@ mod tests {
         // Without a slot, the step is never open to the writers.
         let (world, entities) = scene(40, 0)?;
         let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let (outcome, _) = bench.launch(4, |lot| {
             lot.slot = None;
             glow(&mut lot.world, &all, brighter)
@@ -1931,7 +1938,7 @@ mod tests {
             world,
             StepTemplate::new(variant),
             true,
-            &[core(&WRITE_GLOWS)],
+            &[StepSystem::core(&WRITE_GLOWS)],
         )?;
         let _ = bench.play::<Glows>(4, nothing)?;
         let (seen, _) = bench.play::<Glows>(4, |lot| glow(&mut lot.world, &all, brighter))?;
@@ -1944,7 +1951,7 @@ mod tests {
     #[test]
     fn a_channel_after_a_gap_of_the_log_is_complete() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(4, nothing)?;
         // A removal after the cursor, then more steps than the log keeps, the writer shut out by
         // lots without a slot: the log loses the removal.
@@ -1981,7 +1988,7 @@ mod tests {
             Placement::DECL,
             &Placement::default(),
         )]))?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         // A removal alone asks the writer to run: its head says it.
         let (seen, _) = bench.play::<Glows>(1, |lot| Ok(lot.world.destroy_now(stranger)?))?;
@@ -2035,7 +2042,7 @@ mod tests {
         let burst = 3_000;
         let (world, entities) = scene(burst + 40, 0)?;
         let account = t3dd_alloc::declare_account(Bursts::ACCOUNT)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_BURSTS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_BURSTS)])?;
         let _ = bench.play::<Bursts>(2, nothing)?;
         let before = account.stats().reserved_bytes;
         let doomed: Vec<EntityHandle> = entities.iter().take(3_000).copied().collect();
@@ -2082,7 +2089,7 @@ mod tests {
     fn a_lost_value_is_repaired_by_a_complete_publication() -> Outcome {
         let (world, entities) = scene(200, 0)?;
         let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         let grown = bench.tally::<Glows>()?.cases_grown;
         // Every row brighter, and one row that says far more than its shape: the values past the
@@ -2127,7 +2134,7 @@ mod tests {
     #[test]
     fn two_runs_of_a_block_fill_one_case() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         let picked: Vec<EntityHandle> = [2, 3, 7, 8]
             .iter()
@@ -2152,7 +2159,7 @@ mod tests {
         let burst = 2_000_usize;
         let (world, entities) = scene(2_100, 0)?;
         let rest: BTreeSet<EntityHandle> = entities.iter().skip(burst).copied().collect();
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         let doomed: Vec<EntityHandle> = entities.iter().take(burst).copied().collect();
         let _ = bench.play::<Glows>(8, |lot| {
@@ -2187,7 +2194,7 @@ mod tests {
             None,
         )?;
         let template = StepTemplate::ordinary().with_families(families);
-        match template.assemble(&StepTarget::of(&world), &[core(system)]) {
+        match template.assemble(&StepTarget::of(&world), &[StepSystem::core(system)]) {
             Ok(_) => Err(format!("{} is refused", system.name).into()),
             Err(error) => Ok(error),
         }
@@ -2265,7 +2272,7 @@ mod tests {
             world,
             StepTemplate::ordinary(),
             false,
-            &[core(&WRITE_GLOWS)],
+            &[StepSystem::core(&WRITE_GLOWS)],
         )?;
         let (seen, _) = bench.play::<Glows>(4, |lot| glow(&mut lot.world, &all, brighter))?;
         assert!(
@@ -2355,7 +2362,7 @@ mod tests {
     #[test]
     fn a_resume_on_a_feed_that_handed_rounds_reads_again() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         let resume = bench.lot()?.world.version();
         let changed = BTreeSet::from([*entities.get(5).ok_or("an entity")?]);
@@ -2382,7 +2389,7 @@ mod tests {
     fn the_slot_never_says_later_than_the_channels() -> Outcome {
         let (world, entities) = scene(40, 0)?;
         let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         for _ in 0..3 {
             let _ = bench.play::<Glows>(2, |lot| glow(&mut lot.world, &all, brighter))?;
             let through = bench
@@ -2405,7 +2412,7 @@ mod tests {
     #[test]
     fn a_plan_that_fails_keeps_no_round_owed() -> Outcome {
         let (world, _) = scene(4, 0)?;
-        let bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let mut watch = super::RoundWatch::of(&bench.feed);
         let rounds = bench.feed.rounds();
         rounds.owe();
@@ -2423,7 +2430,7 @@ mod tests {
     fn the_cases_of_blocks_give_their_room_back_after_a_trim() -> Outcome {
         let (world, entities) = scene(3_000, 0)?;
         let account = t3dd_alloc::declare_account(Shrinks::ACCOUNT)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_SHRINKS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_SHRINKS)])?;
         let _ = bench.play::<Shrinks>(2, nothing)?;
         let peak = account.stats().reserved_bytes;
         let kept: BTreeSet<EntityHandle> = entities.iter().skip(2_960).copied().collect();
@@ -2464,7 +2471,7 @@ mod tests {
         }
         let refused = StepTemplate::ordinary()
             .with_channels(board)
-            .assemble(&StepTarget::of(&world), &[core(&WRITE_GLOWS)]);
+            .assemble(&StepTarget::of(&world), &[StepSystem::core(&WRITE_GLOWS)]);
         let Err(error) = refused else {
             return Err("a full registry refuses the channel".into());
         };
@@ -2523,7 +2530,7 @@ mod tests {
         let (world, entities) = scene(200, 0)?;
         let all: BTreeSet<EntityHandle> = entities.iter().copied().collect();
         let loud = BTreeSet::from([*entities.get(3).ok_or("an entity")?]);
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(2, nothing)?;
         // A step that loses values: the cursor of the channels goes to « never ».
         let _ = bench.play::<Glows>(1, |lot| {
@@ -2578,8 +2585,10 @@ mod tests {
     #[test]
     fn an_exclusive_system_in_publish_is_refused() -> Outcome {
         let (world, _) = scene(4, 0)?;
-        let refused = StepTemplate::ordinary()
-            .assemble(&StepTarget::of(&world), &[core(&EXCLUSIVE_IN_PUBLISH)]);
+        let refused = StepTemplate::ordinary().assemble(
+            &StepTarget::of(&world),
+            &[StepSystem::core(&EXCLUSIVE_IN_PUBLISH)],
+        );
         let Err(error) = refused else {
             return Err("an exclusive system of publication is refused".into());
         };
@@ -2590,8 +2599,10 @@ mod tests {
             error.message.template().hint.is_some(),
             "it says what to change"
         );
-        let deferred =
-            StepTemplate::ordinary().assemble(&StepTarget::of(&world), &[core(&DEFERS_IN_PUBLISH)]);
+        let deferred = StepTemplate::ordinary().assemble(
+            &StepTarget::of(&world),
+            &[StepSystem::core(&DEFERS_IN_PUBLISH)],
+        );
         assert!(deferred.is_ok(), "a change deferred passes");
         Ok(())
     }
@@ -2613,7 +2624,7 @@ mod tests {
     #[test]
     fn a_graph_that_adds_a_system_of_publish_since_alone_publishes_complete() -> Outcome {
         let (world, _) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(4, nothing)?;
         let through = bench
             .lot()?
@@ -2621,7 +2632,10 @@ mod tests {
             .as_ref()
             .and_then(|slot| slot.publication().through())
             .ok_or("the slot published")?;
-        bench.replace(&[core(&WRITE_GLOWS), core(&READS_SINCE)])?;
+        bench.replace(&[
+            StepSystem::core(&WRITE_GLOWS),
+            StepSystem::core(&READS_SINCE),
+        ])?;
         let _ = bench.play::<Glows>(1, |lot| {
             lot.resume = Some(through);
             Ok(())
@@ -2636,7 +2650,7 @@ mod tests {
     #[test]
     fn a_graph_after_a_graph_without_writers_publishes_what_changed_meanwhile() -> Outcome {
         let (world, entities) = scene(40, 0)?;
-        let mut bench = Bench::of(world, &[core(&WRITE_GLOWS)])?;
+        let mut bench = Bench::of(world, &[StepSystem::core(&WRITE_GLOWS)])?;
         let _ = bench.play::<Glows>(4, nothing)?;
         bench.replace(&[])?;
         let changed = BTreeSet::from([*entities.get(6).ok_or("an entity")?]);
@@ -2644,7 +2658,7 @@ mod tests {
         assert!(matches!(outcome, RunOutcome::Done), "{outcome:?}");
         // Where the graph after goes on: past the change made while the second graph ran.
         let resume = PublishCursor::at(bench.lot()?.world.version());
-        bench.replace(&[core(&WRITE_GLOWS)])?;
+        bench.replace(&[StepSystem::core(&WRITE_GLOWS)])?;
         let (seen, _) = bench.play::<Glows>(1, |lot| {
             lot.resume = Some(resume);
             Ok(())

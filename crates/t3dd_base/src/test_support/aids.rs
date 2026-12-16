@@ -30,8 +30,9 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (core.md amendment 69): a tool without a
-/// dependency on the engine (`tools/conformity`) keeps its own.
+/// one writing of the folder of a test of every crate (core.md amendment 69): what has no
+/// dependency on the engine (the benches, `tools/conformity`) takes that of `bench-runner`,
+/// `bench_runner::test_support::TestFolder`.
 #[must_use = "the folder is removed when the value goes"]
 pub struct TestFolder(PathBuf);
 

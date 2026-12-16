@@ -1,9 +1,12 @@
 //! What the crates of procedural macros share to read their attributes: a key given once, a
 //! key without value, a word among a list, a key of another attribute passed over, and the
 //! `///` lines of an item; with one message for each fault of the author, whatever the macro.
+//! And the few pieces every expansion writes alike: a value read as a text, a name given as a
+//! text or as the path of its constant, a local name, a check at compile time, an optional value,
+//! and the refusals gathered so that one compilation names them all.
 //!
 //! Work package P1, lot `P1-audit-macros`. Design: `docs/design/workspace.md`, amendment 33,
-//! points 1 to 8, and amendment 57.
+//! points 1 to 8, amendment 57 and amendment 59.
 //!
 //! A crate of procedural macros exports macros only: what they share lives here, in an
 //! ordinary library. It knows no attribute: each crate of macros keeps its keys, its lists of
@@ -11,16 +14,18 @@
 //! compiles and never enters a program; `dev.crate_graph.check` refuses a game that reaches it
 //! otherwise.
 //!
-//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`], [`known_word`] and
-//! [`set_once`] are generic in a public interface between crates: the rule that forbids it
-//! serves the rebuilds of the engine and of a game, which this crate never touches; one copy
-//! per type of value would multiply the functions for nothing.
+//! [`word_named`], [`word_of`], [`word_value`], [`quoted_word`], [`known_word`], [`set_once`]
+//! and [`Refusals::at`] (whose text is any `Display`, as `syn::Error::new` takes it) are generic
+//! in a public interface between crates: the rule that forbids it serves the rebuilds of the
+//! engine and of a game, which this crate never touches; one copy per type of value would
+//! multiply the functions for nothing.
 
-use proc_macro2::{Span, TokenTree};
+use proc_macro2::{Span, TokenStream, TokenTree};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::parse::discouraged::Speculative;
 use syn::spanned::Spanned;
-use syn::{Attribute, Expr, Ident, Lit, LitStr, Token};
+use syn::{Attribute, Expr, Ident, Lit, LitStr, Path, Token};
 
 /// Fixed (format): the refusal of a key given a second time, in every attribute of every
 /// macro.
@@ -187,6 +192,103 @@ pub fn doc_of(attrs: &[Attribute]) -> String {
         })
         .collect();
     lines.join("\n")
+}
+
+/// Reads `= "…"`.
+pub fn text_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
+    meta.value()?.parse()
+}
+
+/// A name given in an attribute as written, or as the path of the constant that declares it
+/// (`module = crate::MODULE_NAME`, `passes = Settings::NAME`), so that the name is written once,
+/// by its declaration.
+pub enum TextOrPath {
+    /// The name written.
+    Text(LitStr),
+    /// The path of its constant.
+    Declared(Path),
+}
+
+impl TextOrPath {
+    /// Where the name is written, for a refusal.
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Text(text) => text.span(),
+            Self::Declared(path) => path.span(),
+        }
+    }
+}
+
+/// The name as an expansion writes it: the text, or the path of its constant.
+impl ToTokens for TextOrPath {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Self::Text(text) => text.to_tokens(tokens),
+            Self::Declared(path) => path.to_tokens(tokens),
+        }
+    }
+}
+
+/// Reads `= "<name>"` or `= <path>`; anything else, `=` missing included, is refused by `form`,
+/// the message that says the two forms. A path followed by more than the next key (a call, an
+/// operation) is no path either.
+pub fn text_or_path(meta: &ParseNestedMeta, form: &str) -> syn::Result<TextOrPath> {
+    if !meta.input.peek(Token![=]) {
+        return Err(meta.error(form));
+    }
+    let value = meta.value()?;
+    if value.peek(LitStr) {
+        Ok(TextOrPath::Text(value.parse()?))
+    } else if let Ok(path) = value.parse::<Path>()
+        && (value.is_empty() || value.peek(Token![,]))
+    {
+        Ok(TextOrPath::Declared(path))
+    } else {
+        Err(meta.error(form))
+    }
+}
+
+/// A name of an expansion, invisible to the code around it.
+pub fn local(name: &str) -> Ident {
+    Ident::new(name, Span::mixed_site())
+}
+
+/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
+pub fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
+    let text = LitStr::new(text, Span::call_site());
+    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
+}
+
+/// `Option::Some(value)`, or `None`, by full paths.
+pub fn optional(value: Option<TokenStream>) -> TokenStream {
+    match value {
+        Some(value) => quote!(::core::option::Option::Some(#value)),
+        None => quote!(::core::option::Option::None),
+    }
+}
+
+/// The refusals of an expansion, gathered so that one compilation names them all.
+#[derive(Default)]
+pub struct Refusals(Option<syn::Error>);
+
+impl Refusals {
+    /// Adds a refusal at `span`.
+    pub fn at(&mut self, span: Span, text: impl core::fmt::Display) {
+        self.push(syn::Error::new(span, text));
+    }
+
+    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
+    pub fn push(&mut self, error: syn::Error) {
+        match &mut self.0 {
+            Some(all) => all.combine(error),
+            None => self.0 = Some(error),
+        }
+    }
+
+    /// The refusals, if any.
+    pub fn finish(self) -> syn::Result<()> {
+        self.0.map_or(Ok(()), Err)
+    }
 }
 
 // The aids the tests of the crates of macros share, under the two barriers of the rule of the test

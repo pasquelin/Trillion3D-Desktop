@@ -7,7 +7,9 @@ use syn::meta::ParseNestedMeta;
 use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, LitBool, LitFloat, LitInt, LitStr, Token};
-use t3dd_macro_support::{Words, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once};
+use t3dd_macro_support::{
+    Words, doc_of, flag, quoted_word, refuse_twice, refuse_value, set_once, text_value,
+};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -226,11 +228,6 @@ fn each_key(
         }
     }
     Ok(())
-}
-
-/// Reads `= "…"`.
-fn text_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
-    meta.value()?.parse()
 }
 
 /// Reads `= true` or `= false`.

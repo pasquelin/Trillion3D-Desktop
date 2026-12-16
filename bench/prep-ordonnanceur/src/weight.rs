@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn the_files_of_a_copy_exist() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = bench_runner::test_support::repository_root();
         for file in FILES {
             assert!(root.join(WITNESS).join(file).is_file(), "{file}");
         }

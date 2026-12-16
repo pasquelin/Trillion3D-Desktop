@@ -435,10 +435,7 @@ impl PreparedModule for Prepared {
         ctx.world
             .insert_resource(PresentState::new(Arc::clone(&life.shared)))
             .map_err(|error| refused(error.code()))?;
-        output.resource(HeldResource {
-            name: STATE_RESOURCE,
-            remove: remove_state,
-        });
+        output.resource(HeldResource::of::<PresentState>(STATE_RESOURCE));
         // Its outputs posed at once, without waiting for another event.
         life.opener.request_service();
         life.serve(ctx);
@@ -479,11 +476,6 @@ fn target_of(handle: SettingRef) -> Option<ReloadTarget> {
         return None;
     };
     Some(target)
-}
-
-/// Takes the state of the module out of `world`.
-fn remove_state(world: &mut World) -> bool {
-    matches!(world.remove_resource::<PresentState>(), Ok(Some(_)))
 }
 
 /// The module running.

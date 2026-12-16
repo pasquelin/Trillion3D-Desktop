@@ -1505,18 +1505,6 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
     Ok(())
 }
 
-/// The wake of a provider of a host the facade carries: through a weak reference to the
-/// registry, the wake of its service (docs/design/editeur.md, amendment 20 point 9).
-struct ThroughTheRegistry(std::sync::Weak<Registry>);
-
-impl ServiceWaker for ThroughTheRegistry {
-    fn wake(&self) {
-        if let Some(registry) = self.0.upgrade() {
-            registry.wake_service();
-        }
-    }
-}
-
 #[test]
 fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
@@ -1524,7 +1512,7 @@ fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome
     let service = count_service_wakes(&registry);
     let script = declare_dev_waking(
         &registry,
-        Box::new(ThroughTheRegistry(Arc::downgrade(&registry))),
+        Box::new(crate::WakeThroughRegistry(Arc::downgrade(&registry))),
     )?;
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::new(Vec::new());

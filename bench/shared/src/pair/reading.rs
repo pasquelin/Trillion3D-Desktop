@@ -25,7 +25,7 @@ const READING_WORDS: &str = "the head is first, the reference second; at p50, th
 /// The rule as the result of a bench of two builds writes it: the common text of the noise rule,
 /// then `own`, what is the bench's own (how the step of a path is given), then the reading of the
 /// two builds.
-pub fn noise_rule(own: &str) -> String {
+pub(crate) fn noise_rule(own: &str) -> String {
     format!(
         "{}; {own}; {READING_WORDS}",
         noise_rule_text_with_the_clock()

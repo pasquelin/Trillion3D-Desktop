@@ -24,7 +24,7 @@ use t3dd_settings::{
     Settings,
 };
 
-use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of, whole, whole_32};
+use crate::settings::memory::{MEMORY_BYTES_HIGHEST, allowed_of};
 
 /// Setting bound (job.checkpoint_dir): empty, which says the folder is not given; the least
 /// of `session.calls_file`, `persist.backup_dir`, `command.search.synonyms` and
@@ -49,8 +49,7 @@ fn checkpoint_dir(view: &FactView<'_>) -> SettingValue {
 
 /// `history.max_total_bytes`: its share of the memory allowed to the process.
 fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
-    let permille = whole_32(
-        view,
+    let permille = view.setting_u32_or(
         HistorySettings::TOTAL_MEMORY_PERMILLE_NAME,
         d::HISTORY_TOTAL_MEMORY_PERMILLE,
     );
@@ -59,7 +58,8 @@ fn history_total_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `job.max_running`: the calls a track takes at once.
 fn max_running(view: &FactView<'_>) -> SettingValue {
-    let capacity = whole(view, CommandSettings::INBOUND_CAPACITY_NAME)
+    let capacity = view
+        .setting_unsigned(CommandSettings::INBOUND_CAPACITY_NAME)
         .unwrap_or(u64::from(d::JOB_MAX_RUNNING));
     SettingValue::Unsigned(capacity)
 }
@@ -67,13 +67,11 @@ fn max_running(view: &FactView<'_>) -> SettingValue {
 /// `event.max_source_subscriptions`: `event.max_subscriptions` divided by
 /// `event.source_subscriptions_divisor`, at least one.
 fn max_source_subscriptions(view: &FactView<'_>) -> SettingValue {
-    let topic = whole_32(
-        view,
+    let topic = view.setting_u32_or(
         EventSettings::MAX_SUBSCRIPTIONS_NAME,
         d::EVENT_MAX_SUBSCRIPTIONS,
     );
-    let divisor = whole_32(
-        view,
+    let divisor = view.setting_u32_or(
         EventSettings::SOURCE_SUBSCRIPTIONS_DIVISOR_NAME,
         d::EVENT_SOURCE_SUBSCRIPTIONS_DIVISOR,
     );

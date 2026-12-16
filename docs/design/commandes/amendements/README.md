@@ -137,3 +137,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [106.md](106.md) | 12 | Amendement 106, « La borne d'un réglage de chemin, le refus d'un jeton sans octets aléatoires et les listes de systèmes du lien écrits une fois » … |
 | [107.md](107.md) | 19 | Amendement 107, « Le nom d'une commande écrit une fois, dans sa déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [109.md](109.md) | 14 | Amendement 109, « Le résultat d'un appel d'essai, son JSON et la vérification des refus des hôtes, écrits une fois » — à valider par le mainteneur (questionnaire). … |
+| [110.md](110.md) | 14 | Amendement 110, « L'essai des noms d'un ensemble et le réveil par le registre, écrits une fois » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |

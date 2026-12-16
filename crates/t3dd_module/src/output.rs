@@ -6,7 +6,7 @@
 //! presence keeps them from running once it stops.
 
 use t3dd_base::TrackId;
-use t3dd_ecs::World;
+use t3dd_ecs::{Resource, World};
 
 /// A resource a module placed in the world, and how to take it out again.
 #[derive(Clone, Copy, Debug)]
@@ -15,6 +15,24 @@ pub struct HeldResource {
     pub name: &'static str,
     /// Takes it out of `world`: whether it was there.
     pub remove: fn(&mut World) -> bool,
+}
+
+impl HeldResource {
+    /// The resource of type `T` a module placed in the world under `name`, taken out by
+    /// `World::remove_resource`: the one writing of the removal of a module's state
+    /// (docs/design/core.md amendment 107). Generic as the resources of the world are, by their
+    /// type; made once per module, at its installation, never in a frame.
+    pub fn of<T: Resource>(name: &'static str) -> Self {
+        Self {
+            name,
+            remove: remove_resource_of::<T>,
+        }
+    }
+}
+
+/// Takes the resource of type `T` out of `world`: whether it was there.
+fn remove_resource_of<T: Resource>(world: &mut World) -> bool {
+    matches!(world.remove_resource::<T>(), Ok(Some(_)))
 }
 
 /// What an installation registers: the resources it placed in the world, and the capabilities

@@ -16,7 +16,7 @@
 
 use core::any::TypeId;
 
-use t3dd_base::FIELD_PATH_BYTES;
+use t3dd_base::{FIELD_PATH_BYTES, FieldPath};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{FieldDesc, Reflect, ReflectError, TypeDesc, ValueKind};
 
@@ -25,9 +25,7 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
-use super::values::{
-    Reach, entity_in, fields_of_every_variant, is_reference, step_bytes, write_mapped,
-};
+use super::values::{Reach, entity_in, fields_of_every_variant, is_reference, write_mapped};
 
 /// Fixed (structure): the mark of a type, in `roots`, that holds no reference.
 const HOLDS_NONE: u32 = u32::MAX;
@@ -238,7 +236,7 @@ fn steps_of(desc: &'static TypeDesc) -> impl Iterator<Item = (usize, &'static Fi
         let step = if matches!(desc.value_kind, ValueKind::Optional) {
             0
         } else {
-            step_bytes(0)
+            FieldPath::step_bytes_at(0)
         };
         (step, item)
     });
@@ -248,10 +246,14 @@ fn steps_of(desc: &'static TypeDesc) -> impl Iterator<Item = (usize, &'static Fi
             desc.fields
                 .iter()
                 .enumerate()
-                .map(|(index, field)| (step_bytes(index), field))
+                .map(|(index, field)| (FieldPath::step_bytes_at(index), field))
                 .chain(desc.variants.iter().enumerate().flat_map(|(variant, of)| {
                     of.fields.iter().enumerate().map(move |(index, field)| {
-                        (step_bytes(variant).saturating_add(step_bytes(index)), field)
+                        (
+                            FieldPath::step_bytes_at(variant)
+                                .saturating_add(FieldPath::step_bytes_at(index)),
+                            field,
+                        )
                     })
                 }))
         })
@@ -457,7 +459,11 @@ impl ReferenceTable {
             Opened::Items { item, stepped } => {
                 let mut index = 0;
                 while let Some(part) = value.field(index) {
-                    let bytes = if stepped { step_bytes(index) } else { 0 };
+                    let bytes = if stepped {
+                        FieldPath::step_bytes_at(index)
+                    } else {
+                        0
+                    };
                     self.read(item, part, reach.at(bytes))?;
                     index += 1;
                 }
@@ -466,7 +472,7 @@ impl ReferenceTable {
                 for part in parts {
                     let index = at(part.index);
                     if let Some(field) = value.field(index) {
-                        let bytes = head.saturating_add(step_bytes(index));
+                        let bytes = head.saturating_add(FieldPath::step_bytes_at(index));
                         self.read(part.to, field, reach.at(bytes))?;
                     }
                 }
@@ -508,7 +514,7 @@ impl ReferenceTable {
             {
                 Some(variant) => Opened::Fields {
                     parts: self.group(node.groups.saturating_add(variant)),
-                    head: step_bytes(at(variant)),
+                    head: FieldPath::step_bytes_at(at(variant)),
                 },
                 None => Opened::Nothing,
             },
@@ -530,7 +536,11 @@ impl ReferenceTable {
             Opened::Items { item, stepped } => {
                 let mut index = 0;
                 while let Some(part) = value.field_mut(index) {
-                    let bytes = if stepped { step_bytes(index) } else { 0 };
+                    let bytes = if stepped {
+                        FieldPath::step_bytes_at(index)
+                    } else {
+                        0
+                    };
                     self.enter(item, part, map, reach.at(bytes))?;
                     index += 1;
                 }
@@ -539,7 +549,7 @@ impl ReferenceTable {
                 for part in parts {
                     let index = at(part.index);
                     if let Some(field) = value.field_mut(index) {
-                        let bytes = head.saturating_add(step_bytes(index));
+                        let bytes = head.saturating_add(FieldPath::step_bytes_at(index));
                         self.enter(part.to, field, map, reach.at(bytes))?;
                     }
                 }

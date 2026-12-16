@@ -137,27 +137,9 @@ fn page_of(view: &FactView<'_>) -> u32 {
         .unwrap_or(FALLBACK_PAGE_BYTES)
 }
 
-/// A setting a rule reads, as a whole number; `None` where the view gives none.
-pub(crate) fn whole(view: &FactView<'_>, name: &str) -> Option<u64> {
-    view.setting(name).and_then(SettingValue::as_unsigned)
-}
-
-/// A setting a rule reads, as a real.
-pub(crate) fn real(view: &FactView<'_>, name: &str) -> Option<f64> {
-    view.setting(name).and_then(SettingValue::as_float)
-}
-
-/// A whole number of 32 bits a rule reads, or `fallback`.
-pub(crate) fn whole_32(view: &FactView<'_>, name: &str, fallback: u32) -> u32 {
-    whole(view, name)
-        .and_then(|value| u32::try_from(value).ok())
-        .unwrap_or(fallback)
-}
-
 /// `memory.arena.initial_bytes`: `memory.arena.initial_pages` pages read.
 fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
-    let pages = whole_32(
-        view,
+    let pages = view.setting_u32_or(
         MemoryArenaSettings::INITIAL_PAGES_NAME,
         DEFAULT_ARENA_INITIAL_PAGES,
     );
@@ -166,8 +148,7 @@ fn arena_initial_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pool.default_block_bytes`: `memory.pool.default_block_pages` pages read.
 fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
-    let pages = whole_32(
-        view,
+    let pages = view.setting_u32_or(
         MemoryPoolSettings::DEFAULT_BLOCK_PAGES_NAME,
         DEFAULT_POOL_DEFAULT_BLOCK_PAGES,
     );
@@ -176,19 +157,19 @@ fn pool_block_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pool.max_bytes`: the memory budget.
 fn pool_max_bytes(view: &FactView<'_>) -> SettingValue {
-    let budget = whole(view, MemorySettings::BUDGET_BYTES_NAME).unwrap_or(BUDGET_BYTES_LOWEST);
+    let budget = view
+        .setting_unsigned(MemorySettings::BUDGET_BYTES_NAME)
+        .unwrap_or(BUDGET_BYTES_LOWEST);
     SettingValue::Unsigned(rules::pool_max_rule(budget))
 }
 
 /// `memory.release.nudge_delay_ms`: the purge delay plus its margin.
 fn nudge_delay_ms(view: &FactView<'_>) -> SettingValue {
-    let purge = whole_32(
-        view,
+    let purge = view.setting_u32_or(
         MemoryAllocatorSettings::PURGE_DELAY_MS_NAME,
         alloc::DEFAULT_ALLOCATOR_PURGE_DELAY_MS,
     );
-    let margin = whole_32(
-        view,
+    let margin = view.setting_u32_or(
         MemoryReleaseSettings::NUDGE_DELAY_MARGIN_MS_NAME,
         DEFAULT_NUDGE_DELAY_MARGIN_MS,
     );
@@ -204,16 +185,12 @@ pub(crate) fn allowed_of(view: &FactView<'_>) -> u64 {
 
 /// `memory.pressure.available_warning_bytes`: the smaller of its ceiling and its share.
 fn warning_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(
-        view,
-        MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
-    )
-    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
-    let cap = whole(
-        view,
-        MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME,
-    )
-    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
+    let fraction = view
+        .setting_float(MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME)
+        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION);
+    let cap = view
+        .setting_unsigned(MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME)
+        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_warning_rule(
         allowed_of(view),
         fraction,
@@ -223,16 +200,12 @@ fn warning_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.pressure.available_critical_bytes`: the smaller of its ceiling and its share.
 fn critical_bytes(view: &FactView<'_>) -> SettingValue {
-    let fraction = real(
-        view,
-        MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
-    )
-    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
-    let cap = whole(
-        view,
-        MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME,
-    )
-    .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
+    let fraction = view
+        .setting_float(MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME)
+        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION);
+    let cap = view
+        .setting_unsigned(MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME)
+        .unwrap_or(DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES);
     SettingValue::Unsigned(rules::pressure_critical_rule(
         allowed_of(view),
         fraction,
@@ -242,12 +215,12 @@ fn critical_bytes(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.block.direct_min_bytes`: the larger of its floor and its pages read.
 fn direct_min_bytes(view: &FactView<'_>) -> SettingValue {
-    let pages = whole_32(
-        view,
+    let pages = view.setting_u32_or(
         MemoryBlockSettings::DIRECT_MIN_PAGES_NAME,
         DEFAULT_DIRECT_MIN_PAGES,
     );
-    let floor = whole(view, MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME)
+    let floor = view
+        .setting_unsigned(MemoryBlockSettings::DIRECT_MIN_FLOOR_BYTES_NAME)
         .unwrap_or(DEFAULT_DIRECT_MIN_FLOOR_BYTES);
     match rules::direct_block_rule(page_of(view), pages, floor) {
         DirectMinBytes::Bytes(bytes) => SettingValue::Unsigned(bytes),
@@ -279,7 +252,7 @@ fn class_cap(view: &FactView<'_>) -> SettingValue {
 
 /// `memory.budget_bytes`: the smaller of the allowed memory and the cap of its class.
 fn budget_bytes(view: &FactView<'_>) -> SettingValue {
-    let cap = whole(view, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME);
+    let cap = view.setting_unsigned(MemoryBudgetSettings::CLASS_CAP_BYTES_NAME);
     SettingValue::Unsigned(rules::memory_budget_rule(allowed_of(view), cap))
 }
 

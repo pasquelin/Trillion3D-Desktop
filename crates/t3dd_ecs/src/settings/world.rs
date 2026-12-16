@@ -111,16 +111,6 @@ pub(crate) const CACHED_TYPES_SETTING: BuildSetting = build_setting!(
 
 // ----- the facts and the settings the rules read --------------------------------------------
 
-/// The value of the unsigned setting `name` the view reads.
-fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
-    view.setting(name).and_then(SettingValue::as_unsigned)
-}
-
-/// The value of the real setting `name` the view reads.
-fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
-    view.setting(name).and_then(SettingValue::as_float)
-}
-
 /// The first-level data cache of the level that carries the frame workers: the fastest level
 /// in use (`cpu.levels` lists them from the fastest, and where only the names of the levels
 /// are known the scheduler puts its frame workers on the fastest level in use alone,
@@ -135,11 +125,13 @@ fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
 
 /// `ecs.chunk.target_bytes`: the rule of §3.5 on the facts and the two settings it reads.
 fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let fraction = setting_float(view, EcsChunkSettings::L1_FRACTION_NAME)
+    let fraction = view
+        .setting_float(EcsChunkSettings::L1_FRACTION_NAME)
         .unwrap_or(EcsChunkSettings::L1_FRACTION_DEFAULT);
-    let unread = setting_unsigned(view, EcsChunkSettings::UNREAD_L1D_BYTES_NAME)
-        .and_then(|bytes| u32::try_from(bytes).ok())
-        .unwrap_or(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT);
+    let unread = view.setting_u32_or(
+        EcsChunkSettings::UNREAD_L1D_BYTES_NAME,
+        EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT,
+    );
     // A page the system does not say: the smallest page of the systems aimed at, the lower
     // bound of the setting.
     let page = view
@@ -157,14 +149,15 @@ fn chunk_target_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `ecs.log.max_bytes`: a share of the memory allowed to the process, between a floor and a
 /// cap, each a setting.
 fn log_max_bytes_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let fraction = setting_float(view, EcsLogSettings::MEMORY_FRACTION_NAME)
+    let fraction = view
+        .setting_float(EcsLogSettings::MEMORY_FRACTION_NAME)
         .unwrap_or(EcsLogSettings::MEMORY_FRACTION_DEFAULT);
     SettingValue::Unsigned(log_max_bytes_rule(
         view.unsigned(MEMORY_ALLOWED_BYTES).unwrap_or(0),
         fraction,
-        setting_unsigned(view, EcsLogSettings::DERIVED_FLOOR_BYTES_NAME)
+        view.setting_unsigned(EcsLogSettings::DERIVED_FLOOR_BYTES_NAME)
             .unwrap_or(EcsLogSettings::DERIVED_FLOOR_BYTES_DEFAULT),
-        setting_unsigned(view, EcsLogSettings::DERIVED_CAP_BYTES_NAME)
+        view.setting_unsigned(EcsLogSettings::DERIVED_CAP_BYTES_NAME)
             .unwrap_or(EcsLogSettings::DERIVED_CAP_BYTES_DEFAULT),
     ))
 }
