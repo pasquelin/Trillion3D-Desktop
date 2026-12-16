@@ -2,8 +2,9 @@
 //! amendment 68, point 7): a terminal, MCP and UTCP reach the commands of the editor and those of
 //! the engine through it, one registry, one gate, one catalogue. The bridge of the editor opens it
 //! on the thread of the host once the window holds the main track (the first call of a client finds
-//! that track open), on a dedicated thread of the scheduler of the host (`ServedBy::spawn_dedicated`),
-//! as a host without a window opens its server; it stops with the bridge.
+//! that track open), on a dedicated thread of the scheduler of the host
+//! (`ServedBy::spawn_dedicated`), as a host without a window opens its server, when the module
+//! `link` is on; it stops with the bridge.
 //!
 //! The settings `link.*` it opens with are the host's, as its start resolved them; those that take
 //! effect without a restart follow their changes. Nothing here runs on the thread of the window.
@@ -27,8 +28,13 @@ impl LinkServing {
     /// installed in the registry, its private folder, its token, its socket and its announcement
     /// made; the values of `link.*` the host holds now, and their changes followed; whether it
     /// serves told to the window by `state`, which it wakes. Off the images: it touches files and
-    /// starts a thread. Why it did not open, otherwise.
-    pub(crate) fn open(served: &ServedBy, state: &Arc<HostWake>) -> Result<Self, String> {
+    /// starts a thread. None when `module.link.initial_state` switches the module off: nothing
+    /// made, no thread, no socket, no file (`core.md` amendment 110). Why it did not open,
+    /// otherwise.
+    pub(crate) fn open(served: &ServedBy, state: &Arc<HostWake>) -> Result<Option<Self>, String> {
+        if !served.module_initially_on(t3dd_link::MODULE_NAME) {
+            return Ok(None);
+        }
         let registry = served.commands();
         let settings = served
             .resolved(LinkSettings::DECL)
@@ -50,7 +56,7 @@ impl LinkServing {
         // The values that take effect without a restart reach the loop of the entry point as the
         // host changes them; the others wait for the next opening, as the declaration says.
         let live = handle.clone();
-        let _followed = served.follow(
+        let followed = served.follow(
             LinkSettings::DECL,
             Box::new(move |values| {
                 if let Some(settings) = value_as::<LinkSettings>(values) {
@@ -58,6 +64,12 @@ impl LinkServing {
                 }
             }),
         );
+        if !followed {
+            eprintln!(
+                "t3dd-editor: the entry point does not follow the settings link.*: a change waits \
+                 for its next opening"
+            );
+        }
         // The doorbell lives as long as the thread that serves: the loop it lent goes back to it.
         let kept = Arc::clone(&doorbell);
         // Said open before its thread starts, said cut when its loop ends: a loop that ends at once
@@ -79,7 +91,7 @@ impl LinkServing {
                 state.set_link_open(false);
                 format!("its thread: {}", t3dd_engine::error_text(&error))
             })?;
-        Ok(Self { handle })
+        Ok(Some(Self { handle }))
     }
 }
 
@@ -99,8 +111,9 @@ mod tests {
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
     use t3dd_link::{ClientCall, ClientIdentity, HostAnnouncement, LinkClient};
 
-    use crate::engine_host::{EDITOR_PROGRAM, HostStart, HostWake, arguments};
+    use crate::engine_host::{EDITOR_PROGRAM, EngineHostLink, HostStart, HostWake, arguments};
     use crate::session::{Host, PanelId, Session, StepRate};
+    use crate::test_kit::HostTestFolder;
 
     /// Fixed (structure): the rate the steps of the session of the test are numbered at.
     const RATE_HZ: u32 = 120;
@@ -131,14 +144,110 @@ mod tests {
     }
 
     /// What a terminal reads through the link, on its own thread: the commands of the domain
-    /// `editor` the catalogue lists, whether it describes `setting.set`, the state of the editor,
-    /// and the answer of a panel opened from the terminal.
+    /// `editor` the catalogue lists, the tools of MCP and of the manual of UTCP made from the
+    /// catalogue it reads, whether it describes `setting.set`, the state of the editor, and the
+    /// answer of a panel opened from the terminal.
     struct Read {
         listed: Vec<String>,
+        mcp_tools: Vec<String>,
+        utcp_tools: Vec<String>,
         setting_set: Value,
         state: Value,
         opened: Value,
     }
+
+    /// The host of a server of MCP that knows only the catalogue `catalog`, read by the link: what
+    /// `tools/list` answers from. It is asked no call.
+    struct CatalogOnly {
+        catalog: Vec<u8>,
+    }
+
+    impl t3dd_mcp::McpHost for CatalogOnly {
+        fn generation(&self) -> u64 {
+            1
+        }
+
+        fn catalog(&self) -> Vec<u8> {
+            self.catalog.clone()
+        }
+
+        fn call(&self, _call: &t3dd_mcp::HostCall<'_>) -> Vec<u8> {
+            Vec::new()
+        }
+    }
+
+    /// The names of the tools a server of MCP lists for the full catalogue `catalog`, every tool
+    /// on one page.
+    fn mcp_tools_of(catalog: &[u8]) -> Result<Vec<String>, String> {
+        let settings = t3dd_mcp::McpSettings::default()
+            .with_exposure(t3dd_mcp::Exposure::All)
+            .with_list_page_size(MCP_PAGE)
+            .map_err(|refused| format!("{refused:?}"))?;
+        let mut server = t3dd_mcp::McpServer::new(
+            Box::new(CatalogOnly {
+                catalog: catalog.to_vec(),
+            }),
+            settings,
+        );
+        let messages = [
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": MCP_REVISION, "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"}}}),
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ];
+        let mut input = Vec::new();
+        for message in &messages {
+            input.extend(message.to_string().into_bytes());
+            input.push(b'\n');
+        }
+        let mut written = Vec::new();
+        t3dd_mcp::serve_lines(
+            &mut server,
+            Box::new(std::io::Cursor::new(input)),
+            &mut written,
+        )
+        .map_err(|error| format!("the server of MCP: {error}"))?;
+        let listed = written
+            .split(|byte| *byte == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .find(|line| line["id"] == 2)
+            .ok_or("no answer to tools/list")?;
+        if listed["result"].get("nextCursor").is_some() {
+            return Err(format!("every tool on one page: {listed}"));
+        }
+        Ok(names_of(&listed["result"]["tools"]))
+    }
+
+    /// The names of the tools of the manual of UTCP written for the full catalogue `catalog`.
+    fn utcp_tools_of(catalog: &[u8]) -> Result<Vec<String>, String> {
+        let endpoints = t3dd_utcp::UtcpEndpoints::new(
+            t3dd_utcp::TemplateSet::NONE.with(t3dd_utcp::Template::Cli),
+        )
+        .with_system(t3dd_utcp::ClientSystem::Unix);
+        let manual = t3dd_utcp::utcp_manual(catalog, &endpoints)
+            .map_err(|refused| format!("the manual of UTCP: {refused:?}"))?;
+        let manual: Value = serde_json::from_slice(manual.as_bytes())
+            .map_err(|error| format!("the manual of UTCP is JSON: {error}"))?;
+        Ok(names_of(&manual["tools"]))
+    }
+
+    /// The names of a list of tools.
+    fn names_of(tools: &Value) -> Vec<String> {
+        tools
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    /// Fixed (structure): the tools a page of the server of MCP of the test holds, its greatest:
+    /// the whole catalogue of the editor on one page.
+    const MCP_PAGE: u32 = 1_000;
+
+    /// Fixed (format): the revision of MCP the client of the test asks.
+    const MCP_REVISION: &str = "2025-11-25";
 
     /// A terminal attached to the host of `announcement` reads [`Read`].
     fn terminal_reads(announcement: &Path) -> Result<Read, String> {
@@ -175,6 +284,16 @@ mod tests {
                 break;
             }
         }
+        // The catalogue whole, by the same link: what a server of MCP and a manual of UTCP are
+        // made from.
+        let catalog = call("command.get_catalog", r#"{"format":"full"}"#)?;
+        let catalog = catalog["result"]["catalog"]
+            .as_str()
+            .ok_or_else(|| format!("the catalogue: {catalog}"))?
+            .as_bytes()
+            .to_vec();
+        let mcp_tools = mcp_tools_of(&catalog)?;
+        let utcp_tools = utcp_tools_of(&catalog)?;
         let setting_set = call("command.describe", r#"{"name":"setting.set"}"#)?;
         let state = call("editor.state.get", "{}")?;
         let log = PanelId::Log.rank();
@@ -184,6 +303,8 @@ mod tests {
         )?;
         Ok(Read {
             listed,
+            mcp_tools,
+            utcp_tools,
             setting_set,
             state,
             opened,
@@ -203,22 +324,22 @@ mod tests {
         }
     }
 
-    /// One registry in the process, reached by one link (docs/design/editeur.md, step 3; T-PIL-3,
-    /// C-8): the window takes the main track of the host and the entry point opens; a terminal
-    /// attached to it lists every command of the editor in the one catalogue, with `setting.set`,
-    /// reads `editor.state.get` and opens a panel the session then shows open; the session calls
-    /// the registry of the host itself; the state the status bar shows is cut before the track is
-    /// held, open while the entry point serves, cut once it stopped. Faults caught: the editor's own
-    /// registry beside the host's (a command of the editor unknown to the terminal, or a registry
-    /// that is not the host's); the entry point never opened; a call of the terminal never played
-    /// by the window; a status bar that says the link open when it is not, or cut when it serves.
-    #[test]
-    fn a_terminal_reaches_the_editor_and_the_host_by_one_link() {
-        let mut turn = crate::test_kit::host_turn();
-        let folder = turn.alone();
+    /// The host of the editor started on `folder` with the settings `given`, its main track held
+    /// by the session of a window: what the window holds once it opened.
+    struct Window {
+        link: EngineHostLink,
+        host: Host,
+        session: Session,
+        registry: Arc<t3dd_command::Registry>,
+        wake: Arc<HostWake>,
+    }
+
+    /// Starts the host of the editor on `folder` with `given` and opens a session that holds its
+    /// main track; the status bar says the link cut until then.
+    fn held_by_the_window(folder: &HostTestFolder, given: &[(&str, String)]) -> Window {
         let wake = HostWake::new();
         let started = HostStart::begin(
-            arguments(&folder.project(), &[], &folder.facts_with_runtime()),
+            arguments(&folder.project(), given, &folder.facts_with_runtime()),
             (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
             (Arc::clone(&wake), EDITOR_PROGRAM),
@@ -245,11 +366,41 @@ mod tests {
             !wake.link_open(),
             "the status bar says the link cut until the window holds the track"
         );
-        let (mut host, mut session) = match Host::open(swarm, (rate, settings), Some(opener), &wake)
-        {
+        let (host, session) = match Host::open(swarm, (rate, settings), Some(opener), &wake) {
             Ok(opened) => opened,
             Err(error) => panic!("the session takes the track: {error}"),
         };
+        Window {
+            link,
+            host,
+            session,
+            registry,
+            wake,
+        }
+    }
+
+    /// One registry in the process, reached by one link (docs/design/editeur.md, step 3; T-PIL-3,
+    /// C-8): the window takes the main track of the host and the entry point opens; a terminal
+    /// attached to it lists every command of the editor in the one catalogue, finds each of them
+    /// among the tools of MCP and of the manual of UTCP made from the catalogue it reads by that
+    /// link, has `setting.set` described, reads `editor.state.get` and opens a panel the session
+    /// then shows open; the session calls the registry of the host itself; the state the status
+    /// bar shows is open while the entry point serves, cut once it stopped. Faults caught: the
+    /// editor's own registry beside the host's (a command of the editor unknown to the terminal,
+    /// or a registry that is not the host's); a command of the editor missing from one surface;
+    /// the entry point never opened; a call of the terminal never played by the window; a status
+    /// bar that says the link open when it is not, or cut when it serves.
+    #[test]
+    fn a_terminal_reaches_the_editor_and_the_host_by_one_link() {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let Window {
+            link,
+            mut host,
+            mut session,
+            registry,
+            wake,
+        } = held_by_the_window(&folder, &[]);
         assert!(
             std::ptr::eq(host.registry(), &*registry),
             "the session calls the registry of the host: one registry in the process"
@@ -283,6 +434,16 @@ mod tests {
         let mut listed: Vec<&str> = read.listed.iter().map(String::as_str).collect();
         listed.sort_unstable();
         assert_eq!(listed, declared, "every command of the editor, by the link");
+        for name in &declared {
+            assert!(
+                read.mcp_tools.iter().any(|tool| tool == name),
+                "{name} is a tool of MCP"
+            );
+            assert!(
+                read.utcp_tools.iter().any(|tool| tool == name),
+                "{name} is a tool of the manual of UTCP"
+            );
+        }
         assert_eq!(
             read.setting_set["status"], "done",
             "setting.set by the same link: {}",
@@ -301,5 +462,92 @@ mod tests {
             crate::test_kit::until(|| !wake.link_open()),
             "the status bar says the link cut once its loop ended"
         );
+    }
+
+    /// A waker of the registry that wakes nothing: what the test of the switch of the module
+    /// `link` installs after the stop, taken only when the entry point installed none.
+    struct WakesNothing;
+
+    impl t3dd_command::OutboundWaker for WakesNothing {
+        fn wake(&self) {}
+    }
+
+    /// Whether the entry point of a host started with `module.link.initial_state` at `state`
+    /// opened once the window held the track: its doorbell was installed in the registry, which
+    /// then refuses another waker. Read after the stop, which the order to open came before.
+    fn entry_point_opened(state: &str) -> bool {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let switch = format!("module.{}.initial_state", t3dd_link::MODULE_NAME.0);
+        let window = held_by_the_window(&folder, &[(switch.as_str(), String::from(state))]);
+        let Window {
+            link,
+            host,
+            session,
+            registry,
+            ..
+        } = window;
+        drop((host, session));
+        link.stop();
+        !registry.set_waker(Box::new(WakesNothing))
+    }
+
+    /// The entry point follows the switch of its module (core.md amendment 110; règle 10 and
+    /// DEC-101): `module.link.initial_state` off, nothing of it is made once the window holds the
+    /// track; on, it opens. Fault caught: an entry point opened whatever its module says.
+    #[test]
+    fn the_entry_point_opens_only_when_its_module_is_on() {
+        assert!(!entry_point_opened("off"), "switched off, nothing opens");
+        assert!(entry_point_opened("on"), "switched on, it opens");
+    }
+
+    /// A call of a terminal still waiting on the main track when the editor closes is played on
+    /// the session, not refused (core.md amendment 68, point 6 (iv)): a last boundary, then the
+    /// track closed, then the host told to stop. Fault caught: a track closed before its last
+    /// boundary, the call answered `command.unavailable`.
+    #[test]
+    fn a_call_waiting_at_the_close_is_played_not_refused() {
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone();
+        let Window {
+            mut link,
+            host,
+            mut session,
+            ..
+        } = held_by_the_window(&folder, &[]);
+        let log = PanelId::Log.rank();
+        let args = serde_json::json!({ "panel": log, "open": true }).to_string();
+        let asked = match link.call("editor.panel.set", &args) {
+            t3dd_command::CallTicket::Queued(asked) => asked,
+            t3dd_command::CallTicket::Ready(envelope) => {
+                panic!("the call waits for a boundary: {:?}", envelope.error)
+            }
+        };
+        host.close_after(&mut session, |_, _| ());
+        let mut came = None;
+        let answered = crate::test_kit::until(|| {
+            while let Some(envelope) = link.next_answer() {
+                if envelope.invocation == asked {
+                    came = Some(envelope);
+                } else {
+                    link.give_back(envelope);
+                }
+            }
+            came.is_some()
+        });
+        let Some(envelope) = came.filter(|_| answered) else {
+            panic!("the call waiting is answered");
+        };
+        assert_eq!(
+            envelope.error_code(),
+            None,
+            "played on the session, not refused"
+        );
+        assert!(
+            session.editor.open(PanelId::Log),
+            "the panel the call opened is open"
+        );
+        link.give_back(envelope);
+        link.stop();
     }
 }

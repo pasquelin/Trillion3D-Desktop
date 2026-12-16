@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{EngineError, TickIndex, TrackId};
+use t3dd_base::{EngineError, ModuleName, TickIndex, TrackId};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, BoundaryReads, CallOrigin, CallSource, Effect, Grants, PlayLimits,
     Registry, ServiceWaker, StepSink, TrackCommands, WorldAccess, WorldRead,
@@ -43,9 +43,20 @@ pub trait ServerCounters: Send + Sync {
     fn calls_waiting_for_a_place(&self) -> u64;
 }
 
-/// What follows a set the program passed: called on the thread of the facade, at the lot that
-/// changed the set, with its new values.
+/// What follows a set the program passed, or a set of a module it declares: called on the thread
+/// of the facade, at the lot that changed the set, with its new values.
 pub type SetFollower = Box<dyn Fn(&dyn Reflect) + Send + Sync>;
+
+/// What a host that only declares the modules of its program keeps of them for that program
+/// (`docs/design/core.md` amendment 110): the modules present, and the sets of settings they
+/// declare. Empty for a host without declared modules.
+#[derive(Default)]
+pub(crate) struct DeclaredSettings {
+    /// The modules present, in the order of the start.
+    pub(crate) modules: Vec<ModuleName>,
+    /// Their sets of settings, in the order of the start.
+    pub(crate) sets: Vec<&'static SettingSetDecl>,
+}
 
 /// The state of the host, counted by its loop and read without a lock by `engine.host.status`;
 /// published with the registry of commands. It holds nothing that holds the registry: the
@@ -212,8 +223,9 @@ impl LaunchGrants {
 const ADMIN_SCOPE: &str = "admin";
 
 /// What a server of the host receives: the frozen
-/// registry, the source of calls of an agent, dedicated threads, and the resolved values of
-/// the sets the program passed.
+/// registry, the source of calls of an agent, dedicated threads, the resolved values of
+/// the sets the program passed and of those of the modules it declares, and whether each of these
+/// modules starts on.
 pub struct ServedBy {
     pub(crate) commands: Arc<Registry>,
     /// Who holds the main track of the host (`docs/design/core.md` amendment 68).
@@ -230,8 +242,13 @@ pub struct ServedBy {
     pub(crate) agent: u32,
     pub(crate) scheduler: Weak<Scheduler>,
     pub(crate) grants: LaunchGrants,
-    pub(crate) sets: &'static [&'static SettingSetDecl],
+    /// The sets the program passed, then those of the modules it declares: the ranks of
+    /// `resolved` and of the followers of the state.
+    pub(crate) sets: Arc<[&'static SettingSetDecl]>,
     pub(crate) resolved: Vec<Box<dyn Reflect>>,
+    /// The modules the program declares, each with `module.<name>.initial_state` as the start
+    /// resolved it.
+    pub(crate) modules_on: Box<[(ModuleName, bool)]>,
     pub(crate) state: Arc<HostState>,
     pub(crate) threads: Arc<Mutex<Vec<DedicatedThread>>>,
 }
@@ -320,21 +337,32 @@ impl ServedBy {
         Ok(())
     }
 
-    /// The resolved values of `set`, one of the sets the program passed, as the start resolved
-    /// them; `None` for another set.
+    /// The resolved values of `set`, one of the sets the program passed or one a module it
+    /// declares declares (`docs/design/core.md` amendment 110), as the start resolved them; `None`
+    /// for another set. A read, no allocation.
     pub fn resolved(&self, set: &'static SettingSetDecl) -> Option<&dyn Reflect> {
-        rank_of(self.sets, set)
+        rank_of(&self.sets, set)
             .and_then(|rank| self.resolved.get(rank))
             .map(|values| &**values)
     }
 
-    /// Follows `set`, one of the sets the program passed: `follower` is called with its new
-    /// values at each lot that changes it. Once per set; `false` for another set, or when it
-    /// is followed already.
+    /// Follows `set`, one of the sets the program passed or one a module it declares declares:
+    /// `follower` is called with its new values at each lot that changes it. Once per set; `false`
+    /// for another set, or when it is followed already.
     pub fn follow(&self, set: &'static SettingSetDecl, follower: SetFollower) -> bool {
-        rank_of(self.sets, set)
+        rank_of(&self.sets, set)
             .and_then(|rank| self.state.followers.get(rank))
             .is_some_and(|slot| slot.set(follower).is_ok())
+    }
+
+    /// Whether `module`, one the program declares, starts on: `module.<name>.initial_state` as the
+    /// start resolved it (`docs/design/core.md` amendment 110). `false` for a module the program
+    /// does not declare: it is not in the host. A read, no allocation.
+    pub fn module_initially_on(&self, module: ModuleName) -> bool {
+        self.modules_on
+            .iter()
+            .find(|(name, _)| *name == module)
+            .is_some_and(|(_, on)| *on)
     }
 
     /// Gives the host the counters of its server, which `engine.host.status` reads while the

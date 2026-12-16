@@ -616,9 +616,14 @@ pub(crate) struct EngineSettings {
     /// Whether the main track of the host was open when the answers being read were taken: a
     /// refusal read while it was not came from the track.
     main_open: bool,
-    /// When a page refused `busy` (the queue of the main track full, a burst of calls from a
-    /// terminal or an agent) is asked again: once the delay the track advises has passed, at the
-    /// look the loop of the window wakes for ([`Self::page_due`]); never before.
+    /// Whether a page was refused `busy` (the queue of the main track full, a burst of calls from
+    /// a terminal or an agent) and waits for a boundary of the track played: its delay counts from
+    /// there ([`Self::boundary_played`]), never from the refusal, so that a delay of nothing never
+    /// turns the loop while the queue stays full.
+    page_busy: bool,
+    /// When a page refused `busy` is asked again: once the delay the track advises has passed since
+    /// a boundary played, at the look the loop of the window wakes for ([`Self::page_due`]); never
+    /// before.
     page_again_at: Option<std::time::Instant>,
     /// The delay the main track advised when the answers being read were taken.
     busy_retry: std::time::Duration,
@@ -751,6 +756,7 @@ impl EngineSettings {
             asked: Vec::new(),
             page_refused: false,
             main_open: false,
+            page_busy: false,
             page_again_at: None,
             busy_retry: std::time::Duration::ZERO,
             absent: Some(absent),
@@ -1940,6 +1946,15 @@ impl EngineSettings {
         }
     }
 
+    /// A boundary of the main track was played: a page refused `busy` is asked again once the delay
+    /// the track advises has passed from now. One read of a flag when none waits.
+    pub(crate) fn boundary_played(&mut self) {
+        if self.page_busy {
+            self.page_busy = false;
+            self.page_again_at = Some(std::time::Instant::now() + self.busy_retry);
+        }
+    }
+
     /// When the loop of the window wakes to ask again a page refused `busy`; none when none waits.
     pub(crate) fn page_due(&self) -> Option<std::time::Instant> {
         self.page_again_at
@@ -1950,6 +1965,7 @@ impl EngineSettings {
         // The list read again from the first: a page refused before is asked by it, not twice.
         if cursor.is_none() {
             self.page_refused = false;
+            self.page_busy = false;
             self.page_again_at = None;
         }
         let args = match cursor {
@@ -2205,8 +2221,9 @@ impl EngineSettings {
                     let code = envelope.error_code();
                     if code == Some(t3dd_command::codes::BUSY) {
                         // The queue full for a moment: asked again once the delay the track
-                        // advises has passed, the loop of the window woken then.
-                        self.page_again_at = Some(std::time::Instant::now() + self.busy_retry);
+                        // advises has passed after a boundary played, the loop of the window woken
+                        // then.
+                        self.page_busy = true;
                     } else if !self.main_open
                         && code.is_some_and(|code| {
                             code == t3dd_command::codes::NOT_FOUND
@@ -4567,13 +4584,24 @@ mod tests {
         assert!(full, "the burst fills the queue");
         // Its schema read and its first page asked while the queue is full: refused `busy`.
         assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
+        assert!(settings.page_busy, "the page refused busy waits");
+        // No boundary played yet: no due, the loop never turned for it while the queue is full.
+        assert_eq!(
+            settings.page_due(),
+            None,
+            "its delay counts from a boundary"
+        );
+        // A boundary played, as the session does at each of its own.
+        held.play_alone(limits, budget, 0);
+        settings.boundary_played();
         let Some(due) = settings.page_due() else {
             panic!("the page refused busy is asked again later");
         };
         assert_eq!(settings.stop_budget(), None, "no value yet");
-        let mut tick = 0_u64;
+        let mut tick = 1_u64;
         let shown = crate::test_kit::until(|| {
             held.play_alone(limits, budget, tick);
+            settings.boundary_played();
             tick += 1;
             settings.serve(&mut link);
             settings.stop_budget() == Some(7_321)
@@ -5037,6 +5065,7 @@ mod tests {
             "t3dd_input",
             "t3dd_platform",
             "t3dd_present",
+            "t3dd_link",
         ];
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());
         for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {

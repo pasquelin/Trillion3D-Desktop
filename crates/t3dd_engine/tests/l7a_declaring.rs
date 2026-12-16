@@ -13,6 +13,7 @@ mod calls;
 )]
 mod common;
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::NO_MODULES;
@@ -278,4 +279,96 @@ fn a_declaring_host_refuses_a_stop_wait_not_in_milliseconds() {
     for name in ["module hasty ", "hasty.stop_wait"] {
         assert!(said.contains(name), "{said} names {name}");
     }
+}
+
+/// A width written by a call, which the follower of the set of the module waits for.
+const WRITTEN_WIDTH: u32 = 9;
+
+/// What the server of a host that declares the module of the tests read of it.
+#[derive(Debug, PartialEq)]
+struct ReadByTheServer {
+    /// The widths of `lanes.width.*` as the start resolved them.
+    widths: Option<Vec<u32>>,
+    /// Whether the module of the tests starts on.
+    lanes_on: bool,
+    /// Whether a module the program does not declare starts on.
+    other_on: bool,
+    /// Whether a width written by a call reached the follower of the set.
+    followed: bool,
+}
+
+/// Serves an editor without a track that declares the module of the tests, on `project` with
+/// `more`: its server reads the values of the set of the module and whether it starts on, follows
+/// the set, then writes `lanes.width.near` and waits for the follower to see it.
+fn read_by_the_server(project: &Project, more: &[&str]) -> ReadByTheServer {
+    let launch = HostLaunch {
+        kind: HostKind::Editor,
+        ..project.launching(more, &[])
+    };
+    let host = started(start_declaring(launch, &LINKED, NO_MODULES));
+    let (tell, told) = std::sync::mpsc::channel();
+    let (code, _report) = host.serve_and_report(Box::new(move |served| {
+        let widths = served
+            .resolved(LaneSettings::DECL)
+            .and_then(t3dd_reflect::value_as::<LaneSettings>)
+            .map(|lanes| lanes.width.as_slice().to_vec());
+        let seen = Arc::new(AtomicBool::new(false));
+        let noted = Arc::clone(&seen);
+        let follows = served.follow(
+            LaneSettings::DECL,
+            Box::new(move |values| {
+                if t3dd_reflect::value_as::<LaneSettings>(values)
+                    .is_some_and(|lanes| lanes.width.as_slice().contains(&WRITTEN_WIDTH))
+                {
+                    noted.store(true, Ordering::Release);
+                }
+            }),
+        );
+        let registry = served.commands();
+        let args = format!(r#"{{"name":"lanes.width.near","value":"{WRITTEN_WIDTH}"}}"#);
+        let ticket = registry.call(
+            &mut t3dd_command::test_support::interface_person(),
+            t3dd_command::CallRequest::json("setting.set", &args),
+        );
+        if let t3dd_command::CallTicket::Queued(invocation) = ticket {
+            let mut answers = t3dd_command::test_support::KeptAnswers::default();
+            let _answered = common::look_for(|| answers.take_final(&registry, invocation));
+        }
+        let followed =
+            follows && common::look_for(|| seen.load(Ordering::Acquire).then_some(())).is_some();
+        let _told = tell.send(ReadByTheServer {
+            widths,
+            lanes_on: served.module_initially_on(ModuleName("lanes")),
+            other_on: served.module_initially_on(ModuleName("no_such_module")),
+            followed,
+        });
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    told.recv()
+        .unwrap_or_else(|_| panic!("the server says what it read"))
+}
+
+/// The program of a host that only declares a module reads the values of the sets of that module
+/// as the start resolved them, follows their changes, and reads whether the module starts on, as
+/// `module.<name>.initial_state` resolves (`docs/design/core.md` amendment 110). Fault caught: a
+/// program that declares a module and cannot read its settings, nor tell whether it is switched
+/// off.
+#[test]
+fn a_program_reads_and_follows_the_settings_of_a_module_it_declares() {
+    let _alone = alone();
+    let project = Project::named("declared-read", None);
+    let off = read_by_the_server(&project, &[]);
+    assert_eq!(
+        off,
+        ReadByTheServer {
+            widths: Some(vec![4, 4]),
+            lanes_on: false,
+            other_on: false,
+            followed: true,
+        },
+        "off by its manifest, its values read and followed"
+    );
+    let on = read_by_the_server(&project, &["--set=module.lanes.initial_state=on"]);
+    assert!(on.lanes_on, "switched on by the launch: {on:?}");
 }

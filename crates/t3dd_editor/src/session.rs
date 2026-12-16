@@ -1407,6 +1407,8 @@ impl Host {
                 // What the boundary left (calls cut by its budget or played again, reads not
                 // begun) is played at the next turn: the holder never wakes itself.
                 self.reads_left = report.goes_on;
+                // A page of the settings refused `busy` counts its delay from here.
+                session.settings.boundary_played();
                 report.applied
             }
             MainTrack::Own(track) => {
@@ -1453,6 +1455,25 @@ impl Host {
             held.play_alone(self.limits, self.budget, self.tick);
             self.tick += 1;
         }
+    }
+
+    /// Lets go of the main track at the close of the editor, in the order of core.md amendment 68,
+    /// point 6 (iv): a last boundary played on `session`, so that a call of a terminal or an agent
+    /// still waiting (`editor.*` among them) is played, not refused; then `wait`, while the host is
+    /// still served (the settings of its stop read, the track played alone); then the track closed
+    /// for good, every call it holds answered. The host is told to stop only after: what `wait`
+    /// gave is returned for it. Without a host, the boundary and `wait` alone.
+    pub(crate) fn close_after<T>(
+        mut self,
+        session: &mut Session,
+        wait: impl FnOnce(&mut Session, &mut Self) -> T,
+    ) -> T {
+        self.boundary(session);
+        let waited = wait(session, &mut self);
+        if let MainTrack::Held(held) = self.track {
+            held.close();
+        }
+        waited
     }
 
     /// Whether a read was left by the deadline of the last boundary, to be played at the next.

@@ -94,6 +94,18 @@ impl DeclaredModules {
             .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
     }
 
+    /// The modules present and the sets of settings they declare, in the order of the start: what
+    /// a host that only declares them keeps for its program, which reads and follows those values
+    /// (`docs/design/core.md` amendment 110).
+    pub(crate) fn settings_held(&self) -> crate::host::DeclaredSettings {
+        let mut held = crate::host::DeclaredSettings::default();
+        for (module, declared) in self.host.declarations() {
+            held.modules.push(module);
+            held.sets.extend_from_slice(declared.setting_sets());
+        }
+        held
+    }
+
     /// The channels of the journal the modules declared, each with its module and its default
     /// level.
     pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {

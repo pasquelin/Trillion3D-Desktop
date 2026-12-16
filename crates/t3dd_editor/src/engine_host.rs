@@ -38,7 +38,7 @@ use t3dd_engine::{
     HostLaunch, MainTrackHolder, ProgramCommands, ProgramStep, ProgramTrack, ProgramTrackOpener,
     ServedBy, error_text, start_declaring,
 };
-use t3dd_module::PresentModule;
+use t3dd_module::{InitialState, PresentModule};
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
@@ -51,11 +51,11 @@ use crate::engine_settings::FollowBox;
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 
 /// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
-/// 68, point 3): its commands, its codes and those of the entry point it opens ([`crate::link`]),
-/// and the main track, which its window holds.
+/// 68, point 3): its commands, its codes, and the main track, which its window holds. Those of the
+/// entry point it opens ([`crate::link`]) come with the declaration of the module `link`.
 pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&crate::command::commands::SET],
-    codes: &[&crate::command::codes::LIST, &t3dd_link::codes::LIST],
+    codes: &[&crate::command::codes::LIST],
     main_track: MainTrackHolder::Program,
 };
 
@@ -114,12 +114,24 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
+static LINK: PresentModule = PresentModule {
+    initial_state: InitialState {
+        development: true,
+        shipped: false,
+    },
+    ..PresentModule::new(
+        t3dd_link::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
+        &t3dd_link::MODULE,
+    )
+};
+
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
 /// requirements, declared to its host (`core.md` amendment 63): their sets, their keys, the
-/// channels of their journal. Not `link`: the editor opens its entry point itself
-/// ([`crate::link`]), and passes its settings and its codes ([`passed_sets`], [`EDITOR_PROGRAM`]),
-/// whose values a host that declares a module never gives (docs/design/editeur.md, amendment 28).
-pub(crate) static MODULES: [&PresentModule; 4] = [&GPU, &INPUT, &WINDOW, &PRESENT];
+/// channels of their journal. The editor opens the entry point of `link` itself ([`crate::link`]),
+/// on the values of its set and its switch as the host resolved them (`core.md` amendment 110).
+pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
 static DIRECTORY: [KnownModule; 0] = [];
@@ -147,8 +159,6 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .copied(),
             )
             .chain([t3dd_mcp::McpSettings::DECL])
-            // The values its entry point opens with, and their changes (crate::link).
-            .chain([t3dd_link::LinkSettings::DECL])
             .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .collect()
     })
@@ -321,6 +331,12 @@ impl HeldTrack {
         if let Some(order) = self.opens_link.take() {
             let _ = order.send(BridgeOrder::TrackTaken);
         }
+    }
+
+    /// Closes the track for good, before the host is told to stop (core.md amendment 68, point 6
+    /// (iv)): every call it holds answered, then the service woken, which lets go a stop held.
+    pub(crate) fn close(self) {
+        self.track.close();
     }
 
     /// Plays the boundary of the step `tick` of the track on no world, within the bounds `limits`
@@ -558,17 +574,20 @@ impl HostStart {
                     serve_the_editor(&served, follow, (&woken, opens_link), &ready_given);
                     // Until the editor closes or drops its end (its order `Stop`), even while an
                     // opener of the track is held and never opened: the entry point opened once the
-                    // session holds the main track, and stopped with the bridge.
+                    // session holds the main track, when the module `link` is on, and stopped with
+                    // the bridge.
                     let mut entry = None;
                     while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
                         if entry.is_none() {
-                            entry = crate::link::LinkServing::open(&served, &woken)
-                                .map_err(|why| {
+                            entry = crate::link::LinkServing::open(&served, &woken).unwrap_or_else(
+                                |why| {
                                     eprintln!(
-                                        "t3dd-editor: the host of the engine opens no entry point: {why}"
+                                        "t3dd-editor: the host of the engine opens no entry \
+                                         point: {why}"
                                     );
-                                })
-                                .ok();
+                                    None
+                                },
+                            );
                         }
                     }
                     drop(entry);

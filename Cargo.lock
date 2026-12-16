@@ -3403,6 +3403,7 @@ dependencies = [
  "t3dd_scene",
  "t3dd_settings",
  "t3dd_tasks",
+ "t3dd_utcp",
  "winit",
 ]
 

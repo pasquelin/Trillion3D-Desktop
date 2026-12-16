@@ -9053,15 +9053,27 @@ impl App {
             let mut host_link = host_link;
             // The main track of the first host, held by the window while it waits for its
             // settings, played on no world so that they are answered; closed before it stops.
+            // A track that does not open is said with its cause: the settings then wait for none.
             let mut held = track.zip(host_link.as_ref()).and_then(|(opener, link)| {
-                let limits = crate::session::track_limits_of_any_rate().ok()?;
-                let (_, held) = opener.open(&limits, link.wake()).ok()?;
-                Some((held, limits))
+                let opened = crate::session::track_limits_of_any_rate().and_then(|limits| {
+                    let (_, held) = opener.open(&limits, link.wake())?;
+                    Ok((held, limits))
+                });
+                opened
+                    .map_err(|why| {
+                        eprintln!(
+                            "t3dd-editor: the window does not hold the main track of the first \
+                             host while it waits for its end: {why}"
+                        );
+                        self.events.fact(format_args!(
+                            "the main track of the first host of the engine did not open: {why}"
+                        ));
+                    })
+                    .ok()
             });
             // Its steps numbered at the rate assumed: no screen is read yet.
-            let budget = crate::session::step_budget(
-                settings.followed().present.now().assumed_rate_hz.max(1),
-            );
+            let budget =
+                crate::session::step_budget(settings.followed().present.now().assumed_rate_hz);
             let mut tick = 0_u64;
             let bound =
                 settings.stop_wait(host_link.as_mut(), self.options.host_wait(), &mut || {
@@ -9070,7 +9082,10 @@ impl App {
                         tick += 1;
                     }
                 }) * settings.followed().engine_host.now().restart_wait_factor;
-            drop(held);
+            // Closed before the host is told to stop: every call it holds answered.
+            if let Some((held, _)) = held {
+                held.close();
+            }
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -11445,15 +11460,20 @@ impl App {
             file.finish();
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
-        // written before it returns (`engine.stop.user_files_budget_ms`).
-        // The main track the session holds, played on no world while the window waits: what it
-        // asked of the host crosses it (docs/design/editeur.md, step 3).
-        let host = &mut running.host;
-        let bound = running.session.settings.stop_wait(
-            running.host_link.as_mut(),
-            self.options.host_wait(),
-            &mut || host.play_alone(),
-        );
+        // written before it returns (`engine.stop.user_files_budget_ms`). The main track the
+        // session holds is let go first (core.md amendment 68, point 6 (iv)): a last boundary on
+        // the session, which plays the calls of a terminal still waiting; then, played on no world
+        // while the window waits, what it asked of the host crosses it (docs/design/editeur.md,
+        // step 3); then it is closed, before the host is told to stop.
+        let host_wait = self.options.host_wait();
+        let host_link = &mut running.host_link;
+        let bound = running
+            .host
+            .close_after(&mut running.session, |session, host| {
+                session
+                    .settings
+                    .stop_wait(host_link.as_mut(), host_wait, &mut || host.play_alone())
+            });
         let mut ended = running
             .host_link
             .take()
@@ -11579,7 +11599,6 @@ impl App {
             "t3dd-editor: an image, mean: boundary and panels {layer:.2} ms, copy of the layer \
              {copy:.2} ms, 3D view {view:.2} ms, bars and presentation {rest:.2} ms"
         );
-        let mut running = running;
         // Every window closed by its own end: its thread ends, its surface with it, and what it
         // holds on the device is let go, before the device ends.
         let panes = running
