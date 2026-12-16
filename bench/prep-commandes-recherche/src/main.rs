@@ -346,11 +346,21 @@ fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
     std::fs::read_to_string(root.join(file)).map_err(|e| refused(setting, file, &e.to_string()))
 }
 
+/// The part of a design that holds its command table.
+#[derive(Debug, PartialEq)]
+struct SurfacePart {
+    /// The path to read, given as its folder was (from the root or absolute).
+    path: PathBuf,
+    /// The path as the result and the messages write it: the folder as given, `/`, the name of
+    /// the part; the same form on every system.
+    written: String,
+}
+
 /// The part that holds the command table of the design whose parts are in `folder` (from the
-/// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`],
-/// as a path given the same way; refused when the folder cannot be read, or holds none or
-/// several; refused too when it names a file, the form the setting had before.
-fn command_surface_part(root: &Path, folder: &str) -> Result<PathBuf, Stop> {
+/// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`];
+/// refused when the folder cannot be read, or holds none or several; refused too when it names a
+/// file, the form the setting had before.
+fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> {
     let read = |e: std::io::Error| refused(DESIGNS_SETTING, folder, &e.to_string());
     let found = root.join(folder);
     // A file is looked for only when the folder cannot be read: no extra look on the way.
@@ -379,7 +389,10 @@ fn command_surface_part(root: &Path, folder: &str) -> Result<PathBuf, Stop> {
         }
     }
     match parts.as_slice() {
-        [part] => Ok(Path::new(folder).join(part)),
+        [part] => Ok(SurfacePart {
+            path: Path::new(folder).join(part),
+            written: format!("{}/{part}", folder.trim_end_matches('/')),
+        }),
         _ => Err(refused(
             DESIGNS_SETTING,
             folder,
@@ -412,8 +425,10 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let mut designs = Vec::new();
     let mut ends = Vec::new();
     for folder in &p.designs {
-        let design = command_surface_part(root, folder)?.display().to_string();
-        let text = read_file(root, DESIGNS_SETTING, &design)?;
+        let part = command_surface_part(root, folder)?;
+        let design = part.written;
+        let text = std::fs::read_to_string(root.join(&part.path))
+            .map_err(|e| refused(DESIGNS_SETTING, &design, &e.to_string()))?;
         let given = catalogue::add_design(&mut real, &design, &text).map_err(Stop::Usage)?;
         ends.push(format!(
             "{design}: «{}»",
@@ -972,18 +987,38 @@ mod tests {
                 ("design/09-00-surface-de-commande.md/inside.md", "folder"),
             ],
         );
-        let part = || command_surface_part(&root, "design").ok();
-        assert_eq!(part(), None);
-        let one = root.join("design/09-01-9-surface-de-commande.md");
-        assert!(std::fs::write(&one, "table").is_ok());
+        const PART: &str = "09-01-9-surface-de-commande.md";
+        let part = |folder: &str| command_surface_part(&root, folder).ok();
+        assert_eq!(part("design"), None);
+        assert!(std::fs::write(root.join("design").join(PART), "table").is_ok());
         assert_eq!(
-            part(),
-            Some(Path::new("design").join("09-01-9-surface-de-commande.md"))
+            part("design"),
+            Some(SurfacePart {
+                path: Path::new("design").join(PART),
+                written: format!("design/{PART}"),
+            })
         );
-        let file = "design/09-01-9-surface-de-commande.md";
-        assert!(command_surface_part(&root, file).is_err());
+        // A folder given absolute: the part read under it, written after it with `/`.
+        let absolute = root.join("design").display().to_string();
+        assert_eq!(
+            part(&absolute),
+            Some(SurfacePart {
+                path: Path::new(&absolute).join(PART),
+                written: format!("{absolute}/{PART}"),
+            })
+        );
+        // A file named, the form the setting had before: refused, saying what it names now.
+        let file = format!("design/{PART}");
+        let refusal = match command_surface_part(&root, &file) {
+            Err(Stop::Usage(message)) => message,
+            other => format!("{other:?}"),
+        };
+        assert!(
+            refusal.contains("a file; the setting names the folder"),
+            "{refusal}"
+        );
         assert!(std::fs::write(root.join("design/09-02-surface-de-commande.md"), "x").is_ok());
-        assert_eq!(part(), None);
+        assert_eq!(part("design"), None);
     }
 
     #[test]
