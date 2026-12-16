@@ -25,7 +25,7 @@ use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts, SettingsBuilder, S
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, config, idle_service, image_graph, wakes, within,
+    ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, wakes, within,
 };
 
 /// What making a conductor of `settings` gives: its error, if it is refused.
@@ -543,9 +543,7 @@ fn pacing_markers_follow_their_setting() {
             let marks = Arc::new(Mutex::new(Vec::new()));
             rig.conductor
                 .set_pacing_markers(Some(Box::new(CountedMarkers(Arc::clone(&marks)))));
-            for step in 0..10 {
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, 0, 10);
             match marks.lock() {
                 Ok(marks) => marks.len(),
                 Err(_) => panic!("the markers are counted"),

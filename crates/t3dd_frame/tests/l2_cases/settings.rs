@@ -106,10 +106,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
         rig.ask_service(main);
         rig.settle(start);
         let report = rig.cycle(start);
-        assert!(matches!(
-            rig.conductor.tracks().get(main).map(|track| track.state),
-            Some(TrackState::Asleep { .. })
-        ));
+        assert!(matches!(rig.track_state(main), TrackState::Asleep { .. }));
         assert_eq!(script.lots.locked().len(), 1, "the lot asked");
         assert_eq!(report.deadline, Some(due), "the deadline of the service");
         // Nothing out: the loop would sleep to the deadline, woken by nothing.
@@ -146,10 +143,7 @@ fn service_due_wakes_the_conductor_once() {
         rig.run_until(TEST_WAIT_LIMIT, move || lots.lots.locked().len() >= 2);
         // The track fell asleep after its first lot, and the loop slept until the deadline:
         // one wake at it, which launched the second lot of service, at the deadline or after.
-        assert!(matches!(
-            rig.conductor.tracks().get(main).map(|track| track.state),
-            Some(TrackState::Asleep { .. })
-        ));
+        assert!(matches!(rig.track_state(main), TrackState::Asleep { .. }));
         let lots = script.lots.locked().clone();
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert!(lots[1] >= due);
@@ -199,10 +193,7 @@ fn paused_track_takes_its_settings() {
         assert_eq!(Some(applied[0].1), versions.first().copied());
         assert_eq!(paused_probe.empty_lots.locked().clone(), vec![(paused, 0)]);
         assert!(paused_probe.steps_of(paused).is_empty());
-        assert!(matches!(
-            rig.conductor.tracks().get(paused).map(|track| track.state),
-            Some(TrackState::Paused { .. })
-        ));
+        assert!(matches!(rig.track_state(paused), TrackState::Paused { .. }));
         assert!(
             rig.conductor
                 .track_lot(paused)
@@ -233,12 +224,7 @@ fn full_mailbox_holds_back_the_main_service() {
             script.write("trial.track.weight@held", value);
         }
         let start = rig.conductor.time();
-        let mut step = 0;
-        for _ in 0..10 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 1, 10);
         // Two versions fill the held track's mailbox, the third waits on the route: no lot of
         // service of the main track leaves while it waits, and it is counted.
         assert_eq!(
@@ -255,11 +241,7 @@ fn full_mailbox_holds_back_the_main_service() {
         assert!(held_probe.steps_of(held).is_empty());
         // The track plays again: it takes its mailbox, the route empties, the service goes on.
         holding.store(false, Ordering::Release);
-        for _ in 0..10 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 11, 10);
         assert!(script.lots.locked().len() >= 6);
         let applied: Vec<u64> = held_probe
             .applied
@@ -480,19 +462,14 @@ fn sleeping_track_is_woken_by_its_settings() {
         rig.settle(start);
         rig.settle(start.saturating_add(NanoDuration(STEP_120)));
         assert!(matches!(
-            rig.conductor
-                .tracks()
-                .get(sleeping)
-                .map(|track| track.state),
-            Some(TrackState::Asleep { .. })
+            rig.track_state(sleeping),
+            TrackState::Asleep { .. }
         ));
         let before = sleeping_probe.count_of(sleeping);
         // A version for it: it wakes, and its next lot applies the version.
         script.write("trial.track.weight@sleeping", 3);
         rig.ask_service(main);
-        for step in 2..5 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 2, 3);
         assert_eq!(rig.conductor.status().holds.woken_by_settings, 1);
         let applied = sleeping_probe.applied.locked().clone();
         assert_eq!(applied.len(), 1);
@@ -588,21 +565,15 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         for value in 1..=3 {
             script.write("trial.track.weight@held", value);
         }
-        let mut step = 0;
-        for _ in 0..6 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        let mut step = 6;
+        rig.play_steps_asking_service(main, start, 1, step);
         assert_eq!(script.lots.locked().len(), 3);
         // The main track asks for its service: neither the passage of the fixed steps nor the
         // one after the master's image lets it play, though images leave.
         rig.ask_service(main);
         let (played, made) = (main_probe.count_of(main), images.images_count());
-        for _ in 0..6 {
-            step += 1;
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, step + 1, 6);
+        step += 6;
         assert!(images.images_count() > made, "images left");
         assert_eq!(
             main_probe.count_of(main),
@@ -612,10 +583,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         // Let go, the held track empties its mailbox, the service passes, and the main track
         // plays again.
         holding.store(false, Ordering::Release);
-        for _ in 0..12 {
-            step += 1;
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, step + 1, 12);
         assert!(script.lots.locked().len() >= 4, "the service passed");
         assert!(
             main_probe.count_of(main) > played,
@@ -831,9 +799,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
             rig.settle(Nanos(now));
             assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
         }
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause(Nanos(now));
-        }
+        let _ = rig.sim_mut(track).pause(Nanos(now));
         // The master reads what is left for it: every slot then waits for the second stage.
         now += STEP_120;
         rig.settle(Nanos(now));

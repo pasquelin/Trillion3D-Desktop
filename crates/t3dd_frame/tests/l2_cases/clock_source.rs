@@ -13,7 +13,7 @@ use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 
 use crate::l2_common::source::{FILM, TestSource, cycle_until, external};
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, wait_for, within,
+    ImageProbe, Probe, Rig, TestStage, idle_service, image_graph, wait_for, within,
 };
 
 #[test]
@@ -51,12 +51,7 @@ fn external_clock_drives_steps() {
             && state.standing.kind == ClockSourceKind::Test
             && state.standing.cadence == FILM));
         assert_eq!(given.load(Ordering::Acquire), 48);
-        assert!(
-            rig.conductor
-                .tracks()
-                .get(track)
-                .is_some_and(|track| track.clock.dropped().events == 0)
-        );
+        assert_eq!(rig.track_clock(track).dropped().events, 0);
         beating.store(false, Ordering::Release);
     });
 }
@@ -83,18 +78,13 @@ fn clock_source_loss_falls_back_visibly() {
         {
             panic!("{error}");
         }
-        let mode = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map(|track| track.clock.mode())
-        };
+        let mode = |rig: &Rig| rig.track_clock(track).mode();
         cycle_until(&mut rig, |rig| {
             rig.conductor
                 .clock_source()
                 .is_some_and(|state| state.beats >= 10)
         });
-        assert_eq!(mode(&rig), Some(ClockMode::External));
+        assert_eq!(mode(&rig), ClockMode::External);
         // Silent for more than four periods of the source: lost, the track runs in real time.
         beating.store(false, Ordering::Release);
         cycle_until(&mut rig, |rig| {
@@ -102,7 +92,7 @@ fn clock_source_loss_falls_back_visibly() {
                 .clock_source()
                 .is_some_and(|state| state.standing.lost)
         });
-        assert_eq!(mode(&rig), Some(ClockMode::Realtime));
+        assert_eq!(mode(&rig), ClockMode::Realtime);
         assert!(
             rig.conductor
                 .clock_source()
@@ -124,7 +114,7 @@ fn clock_source_loss_falls_back_visibly() {
                 .clock_source()
                 .is_some_and(|state| state.tally.restorations == 1)
         });
-        assert_eq!(mode(&rig), Some(ClockMode::External));
+        assert_eq!(mode(&rig), ClockMode::External);
         let played = probe.steps_of(track);
         assert_eq!(
             played,
@@ -248,9 +238,7 @@ fn external_track_without_a_source_keeps_its_images() {
         let graph = image_graph(&rig.scheduler, &images);
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         // No source posed: the stage keeps its own schedule (amendment 9, point 18).
-        for step in 0..10 {
-            rig.settle(start.saturating_add(t3dd_base::NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 10);
         assert!(
             images.images_count() >= 9,
             "{} images",
@@ -299,13 +287,8 @@ fn track_added_during_a_loss_keeps_the_images() {
         // schedule (amendment 9, point 18).
         let service = idle_service(&rig.scheduler);
         let second = rig.add_track("l2.late", FILM, false, &probe, service);
-        let mode = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(second)
-                .map(|track| track.clock.mode())
-        };
-        assert_eq!(mode(&rig), Some(ClockMode::Realtime));
+        let mode = |rig: &Rig| rig.track_clock(second).mode();
+        assert_eq!(mode(&rig), ClockMode::Realtime);
         let made = images.images_count();
         cycle_until(&mut rig, |_| images.images_count() >= made + 5);
         // The source beats again: the late track follows it too.
@@ -315,7 +298,7 @@ fn track_added_during_a_loss_keeps_the_images() {
                 .clock_source()
                 .is_some_and(|state| state.tally.restorations == 1)
         });
-        assert_eq!(mode(&rig), Some(ClockMode::External));
+        assert_eq!(mode(&rig), ClockMode::External);
         beating.store(false, Ordering::Release);
     });
 }

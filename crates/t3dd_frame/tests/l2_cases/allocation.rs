@@ -51,17 +51,14 @@ fn conductor_passages_allocate_nothing() {
                 };
                 match cycle % 1_000 {
                     100 => {
-                        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-                            let _ = track.pause(Nanos(now));
-                            if matches!(track.state, TrackState::Paused { .. }) {
-                                paused += 1;
-                            }
+                        let track = rig.sim_mut(b);
+                        let _ = track.pause(Nanos(now));
+                        if matches!(track.state, TrackState::Paused { .. }) {
+                            paused += 1;
                         }
                     }
                     200 => {
-                        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-                            track.resume(Nanos(now));
-                        }
+                        rig.sim_mut(b).resume(Nanos(now));
                     }
                     _ => {}
                 }
@@ -69,12 +66,7 @@ fn conductor_passages_allocate_nothing() {
             }
         };
         play(&mut rig, 1_000);
-        let dropped = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(a)
-                .map_or(0, |track| track.clock.dropped().events)
-        };
+        let dropped = |rig: &Rig| rig.track_clock(a).dropped().events;
         let (dropped_before, made_before) = (dropped(&rig), images_made(&rig, stage));
         let allocations = allocations_of!(|| play(&mut rig, 10_000));
         assert_eq!(allocations, 0, "the conductor's passages allocate nothing");
@@ -353,10 +345,9 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
             rig.settle(Nanos(now));
             // Paused, the track publishes nothing: both stages read everything, and every slot
             // of the grown ring comes home, free.
-            if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-                let _ = track.pause(Nanos(now));
-                paused = matches!(track.state, TrackState::Paused { .. });
-            }
+            let sim = rig.sim_mut(track);
+            let _ = sim.pause(Nanos(now));
+            paused = matches!(sim.state, TrackState::Paused { .. });
             for _ in 0..12 {
                 now += STEP_120;
                 rig.settle(Nanos(now));
