@@ -1104,13 +1104,12 @@ impl crate::registry::Registry {
     /// its call, to apply at its step in each world (docs/design/commandes.md, amendment 37
     /// point 26 (a)): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
     /// of the track that received the call, which it then routes with the receipt
-    /// (`ChangeRoute::DatedForGroup`). All or nothing, but for the internal error of a push
-    /// that fails (below), which leaves the change in the tracks pushed before: the deposit
-    /// counts itself in flight in each track of the group, checks its table and takes a place
-    /// in it, in the generation of the table it reads open, those taken given back before the
-    /// return when one refuses, and nothing is deposited; then the change enters the queue of
-    /// each track, whose generation no opening changes while the deposit is in flight
-    /// (amendment 108 point 4).
+    /// (`ChangeRoute::DatedForGroup`). All or nothing: the deposit counts itself in flight in
+    /// each track of the group, checks its table and takes a place in it, in the generation of
+    /// the table it reads open, those taken given back before the return when one refuses, and
+    /// nothing is deposited; then the change enters the queue of each track, whose generation
+    /// no opening changes while the deposit is in flight, and whose place it holds (amendment
+    /// 108 point 4).
     ///
     /// `received_by` is the track whose boundary asks the hook, the one that received the call:
     /// `dated.answered_by` must name it, so that the call held there is the one the change ends,
@@ -1125,10 +1124,19 @@ impl crate::registry::Registry {
     /// for the deposit, whose change goes with the table it read), `at` before the step the
     /// track has still to open, the one the gate gives an action without a date
     /// (`command.invalid_state`), a track whose changes in flight take every place
-    /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
-    /// per track of the group: a few atomic operations and a push in a bounded queue, in loops
-    /// over the group; no allocation, no lock. A push that fails all the same, which the places
-    /// make impossible, is a visible `command.internal`, never a receipt.
+    /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. A
+    /// push that fails, or a place gone, is no refusal: the places make both impossible, and
+    /// the check is a guard against a count gone wrong, answered `command.internal`, never a
+    /// receipt.
+    ///
+    /// Cost, per track of the group, without contention: the lookup of its place in the table
+    /// of the tracks, twice (reads of its segment and its slot); on the count `answering`, a
+    /// `fetch_add` then, at the end, a `fetch_sub`, both `SeqCst`, with between them the read of
+    /// the flag `opening` (`SeqCst`, after the `fetch_add`: the order an opening shares), the
+    /// reads of the state and of `next_tick` (`Acquire`), the read of the word of the places
+    /// (`Relaxed`) and its exchange (`AcqRel`), the `fetch_add` of the count of the queue
+    /// (`Release`), and the push in the bounded queue (two reads, an exchange of its tail and a
+    /// store); no allocation, no lock, no recursion.
     pub fn date_player_change(
         &self,
         received_by: TrackId,
@@ -1208,12 +1216,13 @@ impl crate::registry::Registry {
         crate::boundary::test_pause(&crate::boundary::BEFORE_DATED_PUSH);
         // Each track left once its change is in.
         for (rank, &track) in group.iter().enumerate() {
-            if let Some(inbound) = self.track_place(track) {
-                if !inbound.dated_changes.push(dated) {
-                    return Err(crate::gate::internal());
-                }
-                inbound.leave_answering();
+            let Some(inbound) = self.track_place(track) else {
+                return Err(crate::gate::internal());
+            };
+            if !inbound.dated_changes.push(dated) {
+                return Err(crate::gate::internal());
             }
+            inbound.leave_answering();
             in_flight.pushed = rank + 1;
         }
         Ok(DepositedChange {

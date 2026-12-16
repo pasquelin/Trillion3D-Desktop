@@ -765,8 +765,9 @@ impl TrackCommands {
     /// an opening waits for it, and a table the place no longer holds takes nothing (amendment
     /// 108 point 4): every change in the queue is of this table's generation, and its table has
     /// a place for each. A change past them, which the places make impossible, is a count gone
-    /// wrong: seen by the tests, and its call held here answered `command.internal`, never left
-    /// waiting.
+    /// wrong, caught by a `debug_assert!`; were it to come all the same, this world would not
+    /// apply a change the other worlds of the group apply, and they would diverge: its place is
+    /// given back and its call held here answered `command.internal`, never left waiting.
     #[cfg(feature = "paired-tracks")]
     fn take_dated_changes(&mut self, registry: &Registry, inbound: &TrackInbound) {
         let queue = &inbound.dated_changes;

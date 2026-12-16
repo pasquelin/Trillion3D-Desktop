@@ -1112,13 +1112,11 @@ fn an_opening_waits_for_a_boundary_that_takes() -> Outcome {
                     .map(|_| ())
                     .map_err(|error| error.to_string())
             });
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !seen.load(Ordering::Acquire)
-                && !thread.is_finished()
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::yield_now();
-            }
+            let _came = t3dd_base::test_support::until_within(
+                t3dd_base::test_support::TEST_WAIT_LIMIT,
+                core::time::Duration::ZERO,
+                &mut || seen.load(Ordering::Acquire) || thread.is_finished(),
+            );
             if let Ok(mut opened) = opened.lock() {
                 *opened = Some(thread);
             }
