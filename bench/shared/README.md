@@ -251,7 +251,8 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
     `PairSettings`, `Rules`) : les réglages que le cadre emploie, gardés ; l'environnement des
     builds lu et écrit avec eux ; le fichier de résultat nommé d'après la variante ; les deux
     builds ; la mesure. Un banc n'y donne que ses noms, ses réglages lus, sa règle et ses
-    `Fields`. Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
+    `Fields` ; de sa règle de bruit, seulement ce qui lui est propre (`Rules::own_rule`), dont
+    le cadre fait le texte entier (`noise_rule(propre)`). Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
   - **les mots des issues 1 et 2 d'un banc qui ne cite aucun point de son design**
     (`Words::plain`, `src/pair/decide.rs`, essayés là). Servent : `gpu-plan`,
     `gpu-encodage-copies` (l'ordonnanceur cite son point 30 (e) et garde ses mots) ;
