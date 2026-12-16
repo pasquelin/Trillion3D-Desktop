@@ -1,0 +1,331 @@
+//! The conduct of a save (docs/design/scene.md §3.13, §4, §5): what the module keeps of the last
+//! save of each document, the beginning at the boundary of the edit track (nothing to do when the
+//! revision is the one saved), the snapshot under its budget, the job of the background that
+//! serializes and writes, and its end applied at the boundary.
+//!
+//! 1. `begin_save`, at the boundary: `Unchanged` when the document is at the revision of its last
+//!    save, no file touched; otherwise a `SaveRun`.
+//! 2. `SaveRun::copy_at_boundary`, under `scene.save.snapshot_budget_fraction` of the nominal step
+//!    of the track (`snapshot_budget`); `SaveRun::copy_at_node`, at the scene node of the next
+//!    service batches, under what remains of the budget of the batch.
+//! 3. `SaveRun::take_work`, once the snapshot is whole: the owned `SaveWork` goes to a job of the
+//!    service family, which `run`s it: serialization, the check of the file on the disk, one
+//!    `replace_files`.
+//! 4. `SavedState::record`, at the boundary, with what the job gave (`Saved`, the content of the
+//!    event `scene.saved`): the revision saved, the file and its hash; the document is clean when
+//!    no edit came in between.
+
+use t3dd_base::{IdSource, NanoDuration, ThreadStopwatch};
+use t3dd_collections::ContentHash;
+use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
+use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
+use t3dd_ecs::FrozenTypes;
+
+use crate::document::{Document, DocumentKey, SaveSnapshot};
+use crate::save::error::SaveError;
+use crate::save::files::{SaveFile, check_unchanged};
+use crate::save::serialize::{SaveLimits, SaveSerializer};
+use crate::settings::SceneSaveSettings;
+
+/// The share of the nominal step `nominal_step` the snapshot of a save takes at the boundary
+/// (`scene.save.snapshot_budget_fraction`), as a duration.
+pub fn snapshot_budget(settings: &SceneSaveSettings, nominal_step: NanoDuration) -> NanoDuration {
+    let fraction = settings.snapshot_budget_fraction.clamp(0.0, 1.0);
+    NanoDuration(t3dd_base::noise::whole_of(
+        t3dd_base::noise::real(nominal_step.0) * fraction,
+    ))
+}
+
+/// A file of a document as the module knows it: where, and the hash of what was read from it or
+/// written to it last.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct FileStamp {
+    /// Where.
+    pub path: StoragePath,
+    /// The hash of its content.
+    pub hash: ContentHash,
+}
+
+/// What the module keeps of the last opening or save of a document.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct SavedState {
+    /// The revision the file holds; `None` for a document never saved.
+    revision: Option<Revision>,
+    /// Its file, or where it is to go (`scene.create {path}`).
+    path: Option<StoragePath>,
+    /// The hash of the file as read or written last; `None` before the file exists.
+    hash: Option<ContentHash>,
+}
+
+impl SavedState {
+    /// A document opened from `file` at `revision`.
+    pub fn opened(file: FileStamp, revision: Revision) -> Self {
+        Self {
+            revision: Some(revision),
+            path: Some(file.path),
+            hash: Some(file.hash),
+        }
+    }
+
+    /// A document never saved, its file to be `path`, if known.
+    pub fn never_saved(path: Option<StoragePath>) -> Self {
+        Self {
+            revision: None,
+            path,
+            hash: None,
+        }
+    }
+
+    /// Whether `document` is at the revision its file holds.
+    pub fn is_clean(&self, document: &Document) -> bool {
+        self.revision == Some(document.revision())
+    }
+
+    /// The file of the document.
+    pub fn path(&self) -> Option<&StoragePath> {
+        self.path.as_ref()
+    }
+
+    /// The file of the document and its hash, when it has been read or written.
+    pub fn stamp(&self) -> Option<FileStamp> {
+        Some(FileStamp {
+            path: self.path.clone()?,
+            hash: self.hash?,
+        })
+    }
+
+    /// Applies the end of a save at the boundary: the revision saved, the file and its hash.
+    /// Whether `document` is now clean (no edit came in between). A save under another path
+    /// that leaves the session on the old file (`switch: false`) changes nothing here.
+    pub fn record(&mut self, saved: &Saved, document: &Document) -> bool {
+        if saved.followed {
+            self.revision = Some(saved.revision);
+            self.path = Some(saved.file.path.clone());
+            self.hash = Some(saved.file.hash);
+        }
+        self.is_clean(document)
+    }
+}
+
+/// How a save goes.
+#[derive(Debug, Default)]
+pub struct SaveOptions {
+    /// Writes over a file another tool changed since it was read, that version going to the
+    /// common store of copies.
+    pub overwrite: bool,
+    /// `scene.save_as`: the path of the copy, and whether the session follows it (`switch`).
+    pub save_as: Option<SaveAs>,
+}
+
+/// A save under another path (`scene.save_as`, docs/design/scene.md §3.13): a copy with an
+/// identity of its own and new identities for its objects; the file of origin is not touched.
+#[derive(Debug)]
+pub struct SaveAs {
+    /// Where the copy goes.
+    pub path: StoragePath,
+    /// The identity of the copy.
+    pub key: DocumentKey,
+    /// Where the identities of its objects are drawn from.
+    pub ids: IdSource,
+    /// Whether the session goes on with the copy (`true`, the default of the command) or with
+    /// the file of origin.
+    pub switch: bool,
+}
+
+/// How a save begins.
+pub enum SaveBegin {
+    /// The document is at the revision its file holds: nothing to write, no file touched.
+    Unchanged,
+    /// A snapshot to take.
+    Begun(Box<SaveRun>),
+}
+
+/// Begins the save of `document` at the boundary of its edit track: `Unchanged` when it is clean
+/// (and the save is not under another path); refused when it has no file to go to.
+pub fn begin_save(
+    document: &Document,
+    saved: &SavedState,
+    options: SaveOptions,
+    settings: &SceneSaveSettings,
+) -> Result<SaveBegin, SaveError> {
+    if options.save_as.is_none() && saved.is_clean(document) {
+        return Ok(SaveBegin::Unchanged);
+    }
+    let (path, known) = match &options.save_as {
+        Some(save_as) => (save_as.path.clone(), None),
+        None => (saved.path.clone().ok_or(SaveError::NoPath)?, saved.hash),
+    };
+    let key = match &options.save_as {
+        Some(save_as) => Some(save_as.key),
+        None => document.key(),
+    };
+    Ok(SaveBegin::Begun(Box::new(SaveRun {
+        snapshot: SaveSnapshot::begin(document, settings),
+        settings: settings.clone(),
+        work: Some(WorkPlan {
+            key,
+            path,
+            known,
+            options,
+        }),
+    })))
+}
+
+/// What the job will do with the snapshot.
+struct WorkPlan {
+    key: Option<DocumentKey>,
+    path: StoragePath,
+    known: Option<ContentHash>,
+    options: SaveOptions,
+}
+
+/// A save whose snapshot is being taken.
+pub struct SaveRun {
+    snapshot: SaveSnapshot,
+    settings: SceneSaveSettings,
+    work: Option<WorkPlan>,
+}
+
+impl SaveRun {
+    /// The snapshot, for the edits that run while it is taken: each calls
+    /// `SaveSnapshot::before_change` first (amendment 28 point 3).
+    pub fn snapshot_mut(&mut self) -> &mut SaveSnapshot {
+        &mut self.snapshot
+    }
+
+    /// Copies pages at the boundary of the edit track, under `scene.save.snapshot_budget_fraction`
+    /// of `nominal_step`. Whether the snapshot is whole.
+    pub fn copy_at_boundary(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        nominal_step: NanoDuration,
+    ) -> Result<bool, SaveError> {
+        let budget = snapshot_budget(&self.settings, nominal_step);
+        self.copy_at_node(document, types, budget)
+    }
+
+    /// Copies pages under `budget`: at the scene node of a service batch, what remains of the
+    /// budget of the batch. At least one page. Whether the snapshot is whole.
+    pub fn copy_at_node(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        budget: NanoDuration,
+    ) -> Result<bool, SaveError> {
+        let stopwatch = ThreadStopwatch::start();
+        Ok(self
+            .snapshot
+            .copy_pages(document, types, &mut || stopwatch.elapsed() >= budget)?)
+    }
+
+    /// The work of the background, once the snapshot is whole; `None` before, or once taken.
+    pub fn take_work(&mut self) -> Option<SaveWork> {
+        let revision = self.snapshot.revision();
+        let copy = self.snapshot.finish()?;
+        let plan = self.work.take()?;
+        Some(SaveWork {
+            copy,
+            revision,
+            plan,
+            serializer: SaveSerializer::new(),
+        })
+    }
+}
+
+/// The files a save job reads and writes: the context of its command or of its job.
+pub trait SaveStorage {
+    /// The files, to read before writing.
+    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError>;
+    /// Writes `files` in one batch, the previous versions kept (`commandes.md` §3.4.1).
+    fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
+}
+
+impl SaveStorage for PersistCtx<'_> {
+    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        PersistCtx::files(self)
+    }
+
+    fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        PersistCtx::replace_files(self, files)
+    }
+}
+
+impl SaveStorage for JobCtx<'_> {
+    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        Ok(JobCtx::files(self))
+    }
+
+    fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        JobCtx::replace_files(self, files)
+    }
+}
+
+/// The work of a save off the frame: owned, in a job of the service family.
+pub struct SaveWork {
+    copy: Document,
+    revision: Revision,
+    plan: WorkPlan,
+    serializer: SaveSerializer,
+}
+
+impl SaveWork {
+    /// Serializes the snapshot, checks the file on the disk, writes it by one `replace_files`;
+    /// what `scene.saved` says. Nothing is written on a refusal.
+    pub fn run(
+        &mut self,
+        limits: SaveLimits,
+        storage: &mut dyn SaveStorage,
+    ) -> Result<Saved, SaveError> {
+        let followed = match self.plan.options.save_as.as_mut() {
+            Some(save_as) => {
+                self.copy.renew_identities(save_as.key, &mut save_as.ids);
+                save_as.switch
+            }
+            None => true,
+        };
+        let (text, _) = self.serializer.serialize(&self.copy, limits)?;
+        let file = SaveFile {
+            path: &self.plan.path,
+            known: self.plan.known,
+            bytes: text.as_bytes(),
+        };
+        check_unchanged(&mut storage.files()?, &[file], self.plan.options.overwrite)?;
+        let written = storage.replace_files(&[FileWrite {
+            path: &self.plan.path,
+            bytes: text.as_bytes(),
+        }])?;
+        Ok(Saved {
+            document: self.plan.key,
+            revision: self.revision,
+            bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            file: FileStamp {
+                path: self.plan.path.clone(),
+                hash: written
+                    .files
+                    .first()
+                    .map_or_else(|| ContentHash::of(text.as_bytes()), |file| file.hash),
+            },
+            written,
+            followed,
+        })
+    }
+}
+
+/// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Saved {
+    /// The identity of the document written (that of the copy for a save under another path).
+    pub document: Option<DocumentKey>,
+    /// The revision saved.
+    pub revision: Revision,
+    /// The bytes written.
+    pub bytes: u64,
+    /// The file written and its hash.
+    pub file: FileStamp,
+    /// What the write did: the copies kept, the interrupted writes resumed on the way.
+    pub written: WrittenFiles,
+    /// Whether the session follows the file written (always, but a save under another path with
+    /// `switch: false`).
+    pub followed: bool,
+}

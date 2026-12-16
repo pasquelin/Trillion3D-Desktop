@@ -16,9 +16,14 @@
 
 mod error;
 mod files;
+mod run;
 mod serialize;
 
 pub use crate::document::SaveSnapshot;
 pub use error::{SaveError, codes};
 pub use files::{ReadSceneFile, SaveFile, check_unchanged, play_snapshot_path, read_scene_file};
+pub use run::{
+    FileStamp, SaveAs, SaveBegin, SaveOptions, SaveRun, SaveStorage, SaveWork, Saved, SavedState,
+    begin_save, snapshot_budget,
+};
 pub use serialize::{SaveLimits, SaveSerializer};

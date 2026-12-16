@@ -17,13 +17,18 @@
 //! - **Compact by construction**: the copy holds only what the live objects use (amendment 12
 //!   point 2), with no text shared between objects.
 
+use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
+use t3dd_collections::FastMap;
 use t3dd_command::Revision;
 use t3dd_ecs::FrozenTypes;
 
 use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
-use crate::document::store::{Document, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag, slice};
-use crate::document::syntax_copy::{copy_object, copy_table};
+use crate::document::store::{
+    Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag, id_text, slice,
+};
+use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
+use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::settings::SceneSaveSettings;
 
@@ -150,14 +155,23 @@ impl SaveSnapshot {
 /// Copies the header of `from`, as the writer writes it: its schema, its format, its tables, its
 /// tables after the objects and the comments that end it.
 fn copy_head(from: &Document, to: &mut Document) {
-    let head = &from.head;
-    let out = &mut to.head;
+    copy_head_tree(&from.head, None, &mut to.head);
+}
+
+/// Copies the header tree `head` into `out`, emptied first; its identity written `id` when given.
+fn copy_head_tree(head: &SourceTree, id: Option<&str>, out: &mut SourceTree) {
+    out.clear();
     out.set_schema(head.schema());
     if let Some(format) = head.format() {
         out.set_format(format);
     }
     for table in head.head_tables() {
-        copy_table(head, table, out);
+        match id {
+            Some(id) if head.entry(table, "id").is_some() => {
+                copy_table_replacing(head, table, ("id", Replacement::Text(id)), out);
+            }
+            _ => copy_table(head, table, out),
+        }
     }
     out.begin_trailer();
     for table in head.trailer_tables() {
@@ -168,6 +182,50 @@ fn copy_head(from: &Document, to: &mut Document) {
         out.store_comment(comment);
     }
     out.tail = (first, to_u32(out.comments.len()));
+}
+
+impl Document {
+    /// Makes this document a copy of its own (`scene.save_as`, docs/design/scene.md §3.13): the
+    /// identity `key` in its header, a new identity drawn from `ids` for each of its objects,
+    /// and every reference to one of its objects — a parent, a value, a block kept after an
+    /// object — given the new identity; a reference outside the document stays as it is. Meant
+    /// for the owned copy a save writes: the index of who refers to whom is not kept.
+    pub fn renew_identities(&mut self, key: DocumentKey, ids: &mut IdSource) {
+        let mut renewed: FastMap<StableId, StableId> = FastMap::default();
+        for record in self
+            .records
+            .iter_mut()
+            .filter(|record| record.has(flag::LIVE))
+        {
+            let new = ids.next();
+            renewed.insert(record.id, new);
+            record.id = new;
+        }
+        let map = |id: StableId| renewed.get(&id).copied().unwrap_or(id);
+        self.index.clear();
+        for (at, record) in self.records.iter().enumerate() {
+            if record.has(flag::LIVE) {
+                self.index.entry(record.id).or_insert(to_u32(at));
+            }
+        }
+        self.references.numbers.clear();
+        for (number, id) in self.references.ids.iter_mut().enumerate() {
+            *id = map(*id);
+            self.references.numbers.insert(*id, to_u32(number));
+        }
+        for aux in &mut self.aux {
+            aux.written_parent = aux.written_parent.map(map);
+        }
+        for loose in &mut self.loose {
+            loose.after = loose.after.map(map);
+        }
+        self.referrers.clear();
+        let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
+        let id = id_text(key.0, &mut text);
+        let mut head = SourceTree::new();
+        copy_head_tree(&self.head, Some(id), &mut head);
+        self.head = head;
+    }
 }
 
 /// Copies the record `at` of `from` to the end of the records of `to`, at the same place: a free

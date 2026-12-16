@@ -44,8 +44,13 @@ pub enum SaveError {
     /// tool changed it. The save writes nothing; `overwrite` passes over it, the other version
     /// going to the common store of copies.
     FileChanged(StoragePath),
+    /// `command.invalid_arguments`: a document that has no file yet and is saved without a
+    /// path; `scene.save_as` gives one.
+    NoPath,
     /// The writer refused a value, with its own code (`scene.value_unwritable`).
     Write(SceneError),
+    /// The snapshot refused a value of the document, with its own code.
+    Snapshot(crate::document::DocumentError),
     /// The storage refused, with the code of the mechanism of the files (`command.io_failed`,
     /// `persist.*`).
     Storage(CommandError),
@@ -54,6 +59,12 @@ pub enum SaveError {
 impl From<SceneError> for SaveError {
     fn from(error: SceneError) -> Self {
         Self::Write(error)
+    }
+}
+
+impl From<crate::document::DocumentError> for SaveError {
+    fn from(error: crate::document::DocumentError) -> Self {
+        Self::Snapshot(error)
     }
 }
 
@@ -69,7 +80,9 @@ impl SaveError {
         match self {
             Self::HeavyInline { .. } => codes::HEAVY_INLINE_REFUSED,
             Self::FileChanged(_) => t3dd_command::codes::CONFLICT,
+            Self::NoPath => t3dd_command::codes::INVALID_ARGUMENTS,
             Self::Write(error) => error.code(),
+            Self::Snapshot(error) => error.code(),
             Self::Storage(error) => error.code(),
         }
     }
@@ -101,7 +114,12 @@ impl fmt::Display for SaveError {
                     path.to_text()
                 )
             }
+            Self::NoPath => {
+                t3dd_base::write_code_head(f, self.code())?;
+                f.write_str("the document has no file yet: save it under a path (scene.save_as)")
+            }
             Self::Write(error) => write!(f, "{error}"),
+            Self::Snapshot(error) => write!(f, "{error}"),
             Self::Storage(error) => write!(f, "{error}"),
         }
     }

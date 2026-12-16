@@ -16,20 +16,21 @@ use std::fmt::Write as _;
 
 use documents::open_document;
 use t3dd_base::test_support::{Outcome, allocations_of};
-use t3dd_base::{HasErrorCode, RawHandle, StableId};
+use t3dd_base::{HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId};
 use t3dd_collections::ContentHash;
-use t3dd_command::PersistSync;
 use t3dd_command::persist::{
     FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError, StoragePath, StorageRoot,
-    replace_files,
+    WrittenFiles, replace_files,
 };
+use t3dd_command::{CommandError, PersistSync};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
-use t3dd_scene::document::{Document, Replaced};
+use t3dd_scene::document::{Document, DocumentKey, Replaced};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::save::{
-    SaveError, SaveFile, SaveLimits, SaveSerializer, SaveSnapshot, check_unchanged, codes,
-    play_snapshot_path, read_scene_file,
+    FileStamp, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits, SaveOptions, SaveSerializer,
+    SaveSnapshot, SaveStorage, Saved, SavedState, begin_save, check_unchanged, codes,
+    play_snapshot_path, read_scene_file, snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
 use written::written;
@@ -412,4 +413,251 @@ fn the_codes_of_the_saving_are_listed() {
         SaveError::Write(t3dd_scene::format::SceneError::FileTooLarge).code(),
         t3dd_scene::format::SceneError::FileTooLarge.code()
     );
+}
+
+/// The files of a save in a storage in memory, written as a command writes them.
+struct InMemory<'s> {
+    storage: &'s MemoryStorage,
+}
+
+impl SaveStorage for InMemory<'_> {
+    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+        Ok(StorageCalls::immediate(self.storage))
+    }
+
+    fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        replace_files(
+            &mut StorageCalls::immediate(self.storage),
+            files,
+            &persist(),
+        )
+    }
+}
+
+/// Writes `bytes` at `path` in `storage`, as another tool would.
+fn put(storage: &MemoryStorage, path: &StoragePath, bytes: &[u8]) -> Outcome {
+    storage
+        .write(path, bytes)
+        .map_err(StorageError::into_command)?;
+    Ok(())
+}
+
+/// The bytes at `path` in `storage`.
+fn bytes_at(storage: &MemoryStorage, path: &StoragePath) -> Outcome<Vec<u8>> {
+    Ok(storage.read(path).map_err(StorageError::into_command)?)
+}
+
+/// A document opened from `path` in `storage`, and what the module keeps of its file.
+fn opened(
+    storage: &MemoryStorage,
+    path: &StoragePath,
+    types: &FrozenTypes,
+) -> Outcome<(Document, SavedState)> {
+    let read = read_scene_file(&mut StorageCalls::immediate(storage), path)?;
+    let document = open(core::str::from_utf8(&read.bytes)?, types)?;
+    let state = SavedState::opened(
+        FileStamp {
+            path: path.clone(),
+            hash: read.hash,
+        },
+        document.revision(),
+    );
+    Ok((document, state))
+}
+
+/// The nominal step of a track at 120 steps per second.
+const STEP_AT_120: NanoDuration = NanoDuration(8_333_333);
+
+/// Takes the whole snapshot at the boundary, then runs the job: what `scene.saved` says.
+fn save_all(
+    document: &Document,
+    state: &SavedState,
+    options: SaveOptions,
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Outcome<Option<Saved>> {
+    let settings = SceneSaveSettings::default();
+    let mut run = match begin_save(document, state, options, &settings)? {
+        SaveBegin::Unchanged => return Ok(None),
+        SaveBegin::Begun(run) => run,
+    };
+    while !run.copy_at_boundary(document, types, STEP_AT_120)? {}
+    let mut work = run.take_work().ok_or("the work of a whole snapshot")?;
+    Ok(Some(work.run(limits(), &mut InMemory { storage })?))
+}
+
+/// The budget of the snapshot at the boundary is `scene.save.snapshot_budget_fraction` of the
+/// nominal step: 0.25 ms at 120 steps per second, by default; a budget spent copies one page.
+#[test]
+fn snapshot_budget_is_its_share_of_the_step() -> Outcome {
+    let settings = SceneSaveSettings::default();
+    let budget = snapshot_budget(&settings, STEP_AT_120);
+    assert!((249_999..=250_000).contains(&budget.0), "{budget:?}");
+    let half = SceneSaveSettings {
+        snapshot_budget_fraction: 0.5,
+        ..SceneSaveSettings::default()
+    };
+    assert_eq!(snapshot_budget(&half, NanoDuration(1_000)).0, 500);
+    // A step of no time: one page per boundary.
+    let types = types()?;
+    let mut document = open(&crates(150), &types)?;
+    document.advance_revision();
+    let state = SavedState::never_saved(Some(project_path("scenes/a.scene.toml")?));
+    let SaveBegin::Begun(mut run) =
+        begin_save(&document, &state, SaveOptions::default(), &paged(64))?
+    else {
+        return Err("a document never saved is saved".into());
+    };
+    let mut boundaries = 1;
+    while !run.copy_at_boundary(&document, &types, NanoDuration(0))? {
+        boundaries += 1;
+    }
+    assert_eq!(boundaries, 3);
+    Ok(())
+}
+
+/// A clean document saves nothing: no snapshot, no file touched, no copy kept.
+#[test]
+fn save_unchanged_writes_nothing() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (document, state) = opened(&storage, &path, &types)?;
+    let before = storage.snapshot();
+    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?;
+    assert_eq!(saved, None);
+    assert_eq!(storage.snapshot(), before);
+    Ok(())
+}
+
+/// A save writes the revision of the moment it began, keeps the previous version, and leaves the
+/// document clean; a second save then writes nothing. An edit during the save leaves it dirty.
+#[test]
+fn save_records_its_revision_and_cleans_the_document() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let first = document.slots().next().ok_or("an object")?;
+    let changed = Crate {
+        label: "changed".to_owned(),
+        ..Crate::default()
+    };
+    document.set_component(first, &types, &changed, &mut Replaced::default())?;
+    let revision = document.advance_revision();
+    assert!(!state.is_clean(&document));
+    let saved =
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    assert_eq!(saved.revision, revision);
+    assert_eq!(saved.document, document.key());
+    assert_eq!(saved.file.path, path);
+    assert!(saved.written.files.iter().all(|file| file.backup.is_some()));
+    let on_disk = bytes_at(&storage, &path)?;
+    assert_eq!(on_disk, written(&document)?.as_bytes());
+    assert_eq!(saved.bytes, u64::try_from(on_disk.len())?);
+    assert!(state.record(&saved, &document));
+    assert_eq!(
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        None
+    );
+    // An edit lands between the snapshot and the end of the save.
+    document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
+    document.advance_revision();
+    let saved =
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    document.advance_revision();
+    assert!(!state.record(&saved, &document));
+    Ok(())
+}
+
+/// A file another tool changed refuses the save, nothing written; `overwrite` writes it, the
+/// other version kept.
+#[test]
+fn save_refuses_a_file_changed_on_disk() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, state) = opened(&storage, &path, &types)?;
+    document.advance_revision();
+    put(&storage, &path, b"another tool")?;
+    let refused = save_all(&document, &state, SaveOptions::default(), &storage, &types).err();
+    assert!(refused.is_some_and(|error| error.to_string().contains("command.conflict")));
+    assert_eq!(bytes_at(&storage, &path)?, b"another tool");
+    let overwrite = SaveOptions {
+        overwrite: true,
+        ..SaveOptions::default()
+    };
+    let saved = save_all(&document, &state, overwrite, &storage, &types)?.ok_or("a save")?;
+    assert!(saved.written.files.iter().all(|file| file.backup.is_some()));
+    Ok(())
+}
+
+/// A document without a file is refused without a path.
+#[test]
+fn save_without_a_file_is_refused() -> Outcome {
+    let types = types()?;
+    let mut document = open(&crates(1), &types)?;
+    document.advance_revision();
+    let refused = begin_save(
+        &document,
+        &SavedState::never_saved(None),
+        SaveOptions::default(),
+        &SceneSaveSettings::default(),
+    )
+    .err();
+    assert_eq!(refused, Some(SaveError::NoPath));
+    Ok(())
+}
+
+/// A save under another path writes a copy with an identity of its own and new identities for
+/// its objects, its references to its own objects following them; the file of origin is not
+/// touched; `switch: false` leaves the session on the file of origin.
+#[test]
+fn save_as_leaves_original_untouched() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    let text = crates(3);
+    put(&storage, &path, text.as_bytes())?;
+    let (document, mut state) = opened(&storage, &path, &types)?;
+    let other = project_path("scenes/copy.scene.toml")?;
+    let mut ids = IdSource::new(SessionSeed(7), 1)?;
+    let key = DocumentKey(ids.next());
+    for switch in [false, true] {
+        let options = SaveOptions {
+            overwrite: true,
+            save_as: Some(SaveAs {
+                path: other.clone(),
+                key,
+                ids: ids.split(16),
+                switch,
+            }),
+        };
+        let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+        assert_eq!(saved.document, Some(key));
+        state.record(&saved, &document);
+        assert_eq!(state.path(), Some(if switch { &other } else { &path }));
+    }
+    assert_eq!(bytes_at(&storage, &path)?, text.as_bytes());
+    let copy_text = String::from_utf8(bytes_at(&storage, &other)?)?;
+    let copy = open(&copy_text, &types)?;
+    assert_eq!(copy.key(), Some(key));
+    let old_ids: Vec<StableId> = document
+        .slots()
+        .filter_map(|slot| document.id(slot))
+        .collect();
+    let new_ids: Vec<StableId> = copy.slots().filter_map(|slot| copy.id(slot)).collect();
+    assert_eq!(new_ids.len(), old_ids.len());
+    assert!(new_ids.iter().all(|id| !old_ids.contains(id)));
+    // Every crate pointed at the first object: in the copy, at the first object of the copy.
+    let first = new_ids.first().ok_or("an object")?.to_string();
+    assert_eq!(
+        copy_text.matches(&format!("target = \"{first}\"")).count(),
+        3
+    );
+    assert!(!copy_text.contains("1f2c4a1b7e3d5f60-"));
+    Ok(())
 }
