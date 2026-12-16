@@ -29,9 +29,6 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::process::ExitCode;
 
-/// The folder the editor is built into, relative to the root.
-const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
-
 /// The result of a measure.
 const OUTPUT: &str = bench_runner::result_file!("P3b");
 
@@ -262,7 +259,7 @@ impl Bench for LocalChange {
     }
 
     fn build(&mut self, context: &Context) -> Result<(), Stop> {
-        self.editor = Some(build_editor(context, BUILD_FOLDER)?);
+        self.editor = Some(build_editor(context)?);
         Ok(())
     }
 

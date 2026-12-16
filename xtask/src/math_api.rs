@@ -950,7 +950,7 @@ mod tests {
     /// The maths crate of the workspace passes.
     #[test]
     fn the_maths_crate_names_no_library_in_its_public_signatures() -> Result<()> {
-        let source = math_source(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."));
+        let source = math_source(bench_runner::test_support::repository_root());
         assert!(
             source.ends_with("crates/t3dd_math/src"),
             "{}",

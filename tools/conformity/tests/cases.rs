@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::Scratch;
+use bench_runner::test_support::TestFolder;
 use conformity_check::vocabulary_patterns::pattern;
 use conformity_check::{Section, Settings, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
@@ -102,7 +102,7 @@ fn verdict_fault(case: &Case, root: &Path) -> Option<String> {
 fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
     let cases = makeable(cases()?);
     assert!(cases.len() > 100, "{} cases", cases.len());
-    let scratch = Scratch::new("cases")?;
+    let scratch = TestFolder::new("cases");
     // As many threads as the machine has cores, read where it runs (one when the system does
     // not say), each taking the next case until none is left: the load shares itself, whatever
     // each case costs. The number of a case names its folder.
@@ -119,7 +119,7 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
                         let Some(case) = cases.get(number) else {
                             break;
                         };
-                        let root = scratch.0.join(number.to_string());
+                        let root = scratch.join(number.to_string());
                         if let Some(fault) = tool_fault(case, &root) {
                             found.push((number, fault));
                         }
@@ -184,7 +184,7 @@ fn findings_of(
     section: Section,
     severity: Severity,
 ) -> Result<Vec<(&'static str, String, u32)>, String> {
-    let scratch = Scratch::new(label)?;
+    let scratch = TestFolder::new(label);
     let case = Case {
         file: "cases.rs".to_owned(),
         name: label.to_owned(),
@@ -199,7 +199,7 @@ fn findings_of(
             })
             .collect(),
     };
-    let root = scratch.0.join("case");
+    let root = scratch.join("case");
     make(&case, &root)?;
     let report = check(&root, &[section]).map_err(|error| error.to_string())?;
     Ok(report
@@ -318,7 +318,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
 /// among them, which gather what each batch gave (eighth review of LT4, T2).
 #[test]
 fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
-    let scratch = Scratch::new("threads")?;
+    let scratch = TestFolder::new("threads");
     let mut actions = vec![
         Action::Crate {
             name: "t3dd_a".to_owned(),
@@ -356,7 +356,7 @@ fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
         report: None,
         actions,
     };
-    let root = scratch.0.join("case");
+    let root = scratch.join("case");
     make(&case, &root)?;
     let threads = |threads: usize| Settings {
         threads,
