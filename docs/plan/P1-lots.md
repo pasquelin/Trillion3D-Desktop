@@ -113,7 +113,7 @@ Le texte de ce document est rangé en parties (texte intact, rien de retiré) ; 
 | [01-01-p16-1-5-frame-md-14.md](P1-lots/01-01-p16-1-5-frame-md-14.md) | 7 | 1.5 frame.md (§14) |
 | [01-01-p17-lignes-de-tableau-id.md](P1-lots/01-01-p17-lignes-de-tableau-id.md) | 10 | lignes de tableau : Id … frame-L3b (frame.md amendement 12, 2026-11-27) |
 | [01-01-p18-lignes-de-tableau-frame-l4.md](P1-lots/01-01-p18-lignes-de-tableau-frame-l4.md) | 13 | lignes de tableau : frame-L4 … frame-jeton-arret |
-| [01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md](P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md) | 15 | lignes de tableau : frame-L6b (frame.md amendement 14 points 121 à 139 ; frame.m … frame-regel (créé par le conducteur le 2026-12-09, demandes  |
+| [01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md](P1-lots/01-01-p19-lignes-de-tableau-frame-l6b-frame-md.md) | 16 | lignes de tableau : frame-L6b (frame.md amendement 14 points 121 à 139 ; frame.m … frame-regel (créé par le conducteur le 2026-12-09, demandes  |
 | [01-01-p20-1-6-reglages-md-14.md](P1-lots/01-01-p20-1-6-reglages-md-14.md) | 54 | 1.6 reglages.md (§14) … 1.7 scene.md (§14) |
 | [01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md](P1-lots/01-01-p21-1-8-bancs-preparatoires-ajoutes-ou-e.md) | 51 | 1.8 Bancs préparatoires ajoutés ou étendus par les seconde et troisième passes |
 | [01-01-p22-1-9-levee-des-valeurs-en-dur-dec-236.md](P1-lots/01-01-p22-1-9-levee-des-valeurs-en-dur-dec-236.md) | 34 | 1.9 Levée des valeurs en dur (DEC-236, 2026-11-26) |
