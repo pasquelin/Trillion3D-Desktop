@@ -46,14 +46,15 @@ pub fn edit_in_track(
     label: &'static str,
 ) -> Result<EditDone, CommandError> {
     let gesture = ctx.gesture(document);
-    // A copy draws its identities from the source of the call: as many as its plan counts,
-    // handed out before the document is reached (the two are not borrowed together).
+    // A copy, or identities given again, draw from the source of the call: as many as the
+    // plan counts, handed out before the document is reached (the two are not borrowed
+    // together).
     let count = match edit {
-        Edit::CopyObjects { .. } => {
+        Edit::CopyObjects { .. } | Edit::SetIdentity { .. } => {
             with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
                 let mut changes = ChangeSet::new();
                 edited(documents, document)?.plan(edit, &mut changes)?;
-                Ok(changes.objects())
+                Ok(changes.drawn())
             })?
             .map_err(EditError::to_command)?
         }

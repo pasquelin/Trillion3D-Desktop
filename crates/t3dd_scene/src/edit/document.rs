@@ -4,6 +4,7 @@
 //! scene on it.
 
 use core::any::Any;
+use core::cell::RefCell;
 use std::sync::Arc;
 
 use t3dd_base::{FieldPath, IdSource, StableId};
@@ -14,12 +15,13 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
 
 use crate::document::{
-    Document, DocumentError, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced,
+    Document, DocumentError, DocumentKey, HeadReplaced, KeysReplaced, LooseReplaced, ObjectSlot,
+    OrderKeys, Removed, Replaced, RevertDiff,
 };
-use crate::edit::changes::{ChangeSet, Edit, NewObject, WorldValue};
+use crate::edit::changes::{ChangeSet, Edit, IdentityScope, NewObject, WorldValue};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
-use crate::edit::plan::{found, plan, writable};
+use crate::edit::plan::{found, plan, revert_changes, writable};
 use crate::edit::projection::{Mark, Projection};
 use crate::edit::step::{
     Before, GestureGoesOn, KeysRedo, OneOrMore, Place, SceneStep, set_instance,
@@ -38,6 +40,10 @@ enum After {
     Subtree(Box<Removed>),
     /// Copies added, taken away by the undo: the last first.
     Subtrees(Vec<Removed>),
+    /// The header.
+    Head(Box<HeadReplaced>),
+    /// The blocks outside any object and the comments that end the file.
+    Loose(Box<LooseReplaced>),
 }
 
 /// One entry of the redo stack: the step it belongs to, and what it holds.
@@ -90,6 +96,12 @@ struct Work {
     slots: Vec<ObjectSlot>,
     /// The keys an override redone takes away: the step keeps those of the edit.
     keys: KeysReplaced,
+    /// The header a redo, or identities given again, replace: the step keeps its own.
+    head: HeadReplaced,
+    /// The blocks outside any object a redo replaces.
+    loose: LooseReplaced,
+    /// The comparison of the document with its file.
+    diff: RevertDiff,
 }
 
 /// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
@@ -159,7 +171,15 @@ impl EditedDocument {
         ids: &mut IdSource,
         changes: &mut ChangeSet,
     ) -> Result<Applied, EditError> {
-        plan(&self.document, &self.types, edit, changes)?;
+        match *edit {
+            // The comparison with the file is the plan: made once.
+            Edit::RevertTo { file } => {
+                let file = file.try_borrow().map_err(|_| EditError::StepLost)?;
+                self.document.revert_diff(&file, &mut self.work.diff)?;
+                revert_changes(&self.document, &file, &self.work.diff, changes);
+            }
+            _ => plan(&self.document, &self.types, edit, changes)?,
+        }
         if self.unchanged(edit)? {
             return Ok(Applied::Unchanged);
         }
@@ -182,6 +202,7 @@ impl EditedDocument {
         self.document.advance_revision();
         let parts = match *edit {
             Edit::ImportFromWorld { values } => self.import(values, ids)?,
+            Edit::RevertTo { file } => self.revert_to(file, ids)?,
             _ => match self.change(edit, true, ids)? {
                 Some(before) => OneOrMore::One([before]),
                 None => return Ok(Applied::Unchanged),
@@ -526,8 +547,61 @@ impl EditedDocument {
                     redo: Box::new(redo),
                 }))
             }
-            // Several changes: made by `import`, never one.
-            Edit::ImportFromWorld { .. } => Ok(None),
+            // Several changes: made by `import` and `revert_to`, never one.
+            Edit::ImportFromWorld { .. } | Edit::RevertTo { .. } => Ok(None),
+            Edit::SetInclude {
+                document,
+                hint,
+                present,
+            } => {
+                let mut head = Box::<HeadReplaced>::default();
+                let changed = self
+                    .document
+                    .set_include(document, hint, present, &mut head)?;
+                Ok(changed.then_some(Before::Head(head)))
+            }
+            Edit::SetSetting { name, value } => {
+                let mut head = Box::<HeadReplaced>::default();
+                let changed = self.document.set_scene_setting(name, value, &mut head)?;
+                Ok(changed.then_some(Before::Head(head)))
+            }
+            Edit::SetIdentity {
+                scope: IdentityScope::Document,
+            } => {
+                // Drawn in the order the plan counts them: the document's, then the objects'.
+                let document = self.document.key().map(|_| DocumentKey(ids.next()));
+                let mut pairs = Vec::new();
+                self.document.fresh_identities(ids, &mut pairs);
+                let mut head = Box::<HeadReplaced>::default();
+                if let Err(error) =
+                    self.document
+                        .reidentify(&pairs, document, &mut self.work.keys, &mut head)
+                {
+                    // All or nothing: the identities given come back (the header is named
+                    // last, never before a refusal).
+                    let back = swapped(&pairs);
+                    self.document
+                        .reidentify(&back, None, &mut self.work.keys, &mut head)?;
+                    return Err(error.into());
+                }
+                Ok(Some(Before::Identities {
+                    pairs: pairs.into_boxed_slice(),
+                    document,
+                    head: document.map(|_| head),
+                }))
+            }
+            Edit::SetIdentity {
+                scope: IdentityScope::Occurrence { object, occurrence },
+            } => {
+                let new = ids.next();
+                self.document
+                    .reidentify_occurrence(object, occurrence, new)?;
+                Ok(Some(Before::Occurrence {
+                    id: object,
+                    occurrence,
+                    new,
+                }))
+            }
             Edit::DestroyObject { object } => {
                 let slot = writable(&self.document, object)?;
                 let mut removed = self.work.removed.pop().unwrap_or_default();
@@ -570,6 +644,70 @@ impl EditedDocument {
             }
         }
         Ok(OneOrMore::More(parts))
+    }
+
+    /// Comes back to the content of `file`, compared already (`work.diff`): the objects that go
+    /// first, then those the file brings, parents first, then its header and its blocks
+    /// outside any object; the changes of one step, the state of before of each. All or
+    /// nothing: a refusal gives back what the others changed (the file is spent).
+    fn revert_to(
+        &mut self,
+        file: &RefCell<Document>,
+        ids: &mut IdSource,
+    ) -> Result<OneOrMore<Before>, EditError> {
+        let mut file = file.try_borrow_mut().map_err(|_| EditError::StepLost)?;
+        let diff = core::mem::take(&mut self.work.diff);
+        let mut parts = Vec::with_capacity(diff.going().len() + diff.changed().len() + 2);
+        let done = self.revert_parts(&mut file, &diff, &mut parts, ids);
+        self.work.diff = diff;
+        if let Err(error) = done {
+            for before in parts.iter().rev() {
+                self.undo_change(before)?;
+            }
+            return Err(error);
+        }
+        Ok(OneOrMore::More(parts))
+    }
+
+    /// The changes of `revert_to`, each into `parts` once made.
+    fn revert_parts(
+        &mut self,
+        file: &mut Document,
+        diff: &RevertDiff,
+        parts: &mut Vec<Before>,
+        ids: &mut IdSource,
+    ) -> Result<(), EditError> {
+        for &object in diff.going() {
+            // Gone already with an ancestor that went before it.
+            if self.document.find(object).is_none() {
+                continue;
+            }
+            let destroy = Edit::DestroyObject { object };
+            if let Some(before) = self.change(&destroy, true, ids)? {
+                parts.push(before);
+            }
+        }
+        for &object in diff.changed() {
+            let mut removed = self.work.removed.pop().unwrap_or_default();
+            let brought = self
+                .document
+                .take_subtree_of(file, object, &self.types, &mut removed);
+            removed.clear();
+            self.work.removed.push(removed);
+            brought?;
+            parts.push(Before::Brought { object });
+        }
+        if diff.head() {
+            let mut head = Box::<HeadReplaced>::default();
+            self.document.take_head_of(file, &mut head);
+            parts.push(Before::Head(head));
+        }
+        if diff.loose() {
+            let mut loose = Box::<LooseReplaced>::default();
+            self.document.take_loose_of(file, &mut loose);
+            parts.push(Before::Loose(loose));
+        }
+        Ok(())
     }
 
     /// The things a change of a component took away, moved out of the buffer when there are
@@ -818,6 +956,16 @@ impl EditedDocument {
                 }
                 return;
             }
+            Before::Brought { object } | Before::Occurrence { new: object, .. } => {
+                if undone {
+                    Mark::Removed(*object)
+                } else {
+                    Mark::Created(*object)
+                }
+            }
+            Before::Head(_) | Before::Identities { .. } => Mark::Document,
+            // Blocks kept outside any object: nothing of the world.
+            Before::Loose(_) => return,
         };
         self.mark(mark);
     }
@@ -979,6 +1127,41 @@ impl EditedDocument {
                 self.document.restore_keys(slot, keys)?;
                 Ok(None)
             }
+            Before::Head(head) => {
+                let mut after = Box::<HeadReplaced>::default();
+                self.document.restore_head(head, &mut after);
+                Ok(Some(After::Head(after)))
+            }
+            Before::Loose(loose) => {
+                let mut after = Box::<LooseReplaced>::default();
+                self.document.restore_loose(loose, &mut after);
+                Ok(Some(After::Loose(after)))
+            }
+            Before::Identities { pairs, head, .. } => {
+                let back = swapped(pairs);
+                self.document
+                    .reidentify(&back, None, &mut self.work.keys, &mut self.work.head)?;
+                if let Some(head) = head {
+                    self.document.restore_head(head, &mut self.work.head);
+                }
+                Ok(None)
+            }
+            Before::Occurrence { id, new, .. } => {
+                self.document.restore_occurrence(*new, *id)?;
+                Ok(None)
+            }
+            Before::Brought { object } => {
+                let slot = writable(&self.document, *object)?;
+                let mut removed = self.work.removed.pop().unwrap_or_default();
+                if let Err(error) = self
+                    .document
+                    .remove_subtree(slot, &self.types, &mut removed)
+                {
+                    self.work.removed.push(removed);
+                    return Err(error.into());
+                }
+                Ok(Some(After::Subtree(Box::new(removed))))
+            }
         }
     }
 
@@ -1054,6 +1237,52 @@ impl EditedDocument {
                 let slot = writable(&self.document, *object)?;
                 redo.apply(&mut self.document, slot, &mut self.work.keys)?;
             }
+            Before::Head(_) => {
+                let After::Head(after) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                self.document.restore_head(&after, &mut self.work.head);
+            }
+            Before::Loose(_) => {
+                let After::Loose(after) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                self.document.restore_loose(&after, &mut self.work.loose);
+            }
+            Before::Identities {
+                pairs, document, ..
+            } => {
+                self.document.reidentify(
+                    pairs,
+                    *document,
+                    &mut self.work.keys,
+                    &mut self.work.head,
+                )?;
+            }
+            Before::Occurrence {
+                id,
+                occurrence,
+                new,
+            } => {
+                self.document
+                    .reidentify_occurrence(*id, *occurrence, *new)?;
+            }
+            Before::Brought { .. } => {
+                let After::Subtree(removed) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let after = removed
+                    .after()
+                    .map(|after| found(&self.document, after))
+                    .transpose();
+                let restored = after.and_then(|after| {
+                    Ok(self
+                        .document
+                        .restore_subtree(&removed, after, &self.types)?)
+                });
+                self.work.removed.push(*removed);
+                restored?;
+            }
             Before::Removed { removed } => {
                 let id = removed.ids().next().ok_or(EditError::StepLost)?;
                 let slot = writable(&self.document, id)?;
@@ -1097,6 +1326,11 @@ impl EditedDocument {
         }
         Ok(())
     }
+}
+
+/// The pairs of identities `pairs` (from, to) the other way: what gives them back.
+fn swapped(pairs: &[(StableId, StableId)]) -> Vec<(StableId, StableId)> {
+    pairs.iter().map(|&(from, to)| (to, from)).collect()
 }
 
 /// Writes `value` into `place`: by `set_from` for a scalar or a value of the type that carries

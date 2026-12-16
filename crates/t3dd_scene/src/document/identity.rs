@@ -1,0 +1,235 @@
+//! Identities given again (docs/design/scene.md §3.8; scene amendment 29 point 26): to the
+//! document and all its objects (a file copied by hand), or to one occurrence of an identity
+//! the document holds twice. Each has its inverse, for the undo.
+//!
+//! A value names an object through a handle numbered in one table of the document (its
+//! identity at that number): every value follows a change of identity by one rewrite of that
+//! table, never a walk of the values. The other places that hold an identity follow it too:
+//! the records and their index, the parent a file writes, the keys held by syntax and the
+//! targets of tracks, the index of who refers to whom, the header.
+
+use t3dd_base::{IdSource, StableId};
+use t3dd_collections::FastMap;
+
+use crate::document::composition::KeysReplaced;
+use crate::document::error::DocumentError;
+use crate::document::head_edit::HeadReplaced;
+use crate::document::store::{Document, DocumentKey, NONE, flag};
+use crate::format::syntax::value::to_u32;
+
+impl Document {
+    /// Gives each object whose identity `pairs` maps (from, to) its new identity, and the
+    /// document the identity `document` when given; every reference inside the document
+    /// follows, those to objects outside stay. The pairs swapped give everything back.
+    /// Refused before any change when an identity given is already an object's that keeps
+    /// it. The keys of composition and the header written go through `keys` and `head`.
+    pub fn reidentify(
+        &mut self,
+        pairs: &[(StableId, StableId)],
+        document: Option<DocumentKey>,
+        keys: &mut KeysReplaced,
+        head: &mut HeadReplaced,
+    ) -> Result<(), DocumentError> {
+        let map: FastMap<StableId, StableId> = pairs.iter().copied().collect();
+        if let Some(&(_, taken)) = pairs
+            .iter()
+            .find(|(_, to)| self.index.contains_key(to) && !map.contains_key(to))
+        {
+            return Err(DocumentError::IdTaken(taken));
+        }
+        let renamed = |id: StableId| map.get(&id).copied().unwrap_or(id);
+        for at in 0..self.records.len() {
+            let Some(record) = self.records.get_mut(at) else {
+                continue;
+            };
+            if record.has(flag::LIVE) && map.contains_key(&record.id) {
+                record.id = renamed(record.id);
+                self.touch(to_u32(at));
+            }
+        }
+        let index: Vec<(StableId, u32)> = self.index.drain().collect();
+        self.index
+            .extend(index.into_iter().map(|(id, at)| (renamed(id), at)));
+        // Every value, by its table of handles.
+        for id in &mut self.references.ids {
+            *id = renamed(*id);
+        }
+        let numbers: Vec<(StableId, u32)> = self.references.numbers.drain().collect();
+        self.references.numbers.extend(
+            numbers
+                .into_iter()
+                .map(|(id, number)| (renamed(id), number)),
+        );
+        self.referrers.rename(&map);
+        for aux in &mut self.aux {
+            aux.written_parent = aux.written_parent.map(renamed);
+        }
+        for block in &mut self.loose {
+            block.after = block.after.map(renamed);
+        }
+        for node in &mut self.syntax.objects {
+            node.id = renamed(node.id);
+            node.parent = node.parent.map(renamed);
+        }
+        let nodes: Vec<(StableId, u32)> = self.syntax.index.drain().collect();
+        self.syntax
+            .index
+            .extend(nodes.into_iter().map(|(id, node)| (renamed(id), node)));
+        // The targets of the tracks of the objects that can change.
+        for at in 0..to_u32(self.records.len()) {
+            let tracked = self.records.get(at as usize).is_some_and(|record| {
+                !record.has(flag::DUPLICATE)
+                    && self.aux_of(record).is_some_and(|aux| aux.syntax != NONE)
+            });
+            if let (true, Some(slot)) = (tracked, self.slot_at(at)) {
+                self.retarget_tracks(
+                    slot,
+                    &mut |target| {
+                        StableId::parse(target)
+                            .ok()
+                            .and_then(|id| map.get(&id).copied())
+                    },
+                    keys,
+                )?;
+            }
+        }
+        if let Some(document) = document {
+            self.set_document_id(document, head);
+        }
+        Ok(())
+    }
+
+    /// The identities of the objects of the document, in its order, each once, paired with an
+    /// identity drawn from `ids` (into `pairs`, emptied first): what `reidentify` takes to give
+    /// the whole document new identities.
+    pub fn fresh_identities(&self, ids: &mut IdSource, pairs: &mut Vec<(StableId, StableId)>) {
+        pairs.clear();
+        pairs.reserve(self.distinct_identities());
+        for (at, record) in self.records.iter().enumerate() {
+            if record.has(flag::LIVE) && self.index.get(&record.id) == Some(&to_u32(at)) {
+                pairs.push((record.id, ids.next()));
+            }
+        }
+    }
+
+    /// How many identities the objects of the document hold: an identity held twice counts
+    /// once.
+    pub fn distinct_identities(&self) -> usize {
+        self.index.len()
+    }
+
+    /// How many objects of the document have the identity `id`: more than one when a file
+    /// holds it twice.
+    pub fn occurrences(&self, id: StableId) -> u32 {
+        let count = self
+            .records
+            .iter()
+            .filter(|record| record.has(flag::LIVE) && record.id == id)
+            .count();
+        t3dd_base::saturated_u32(count)
+    }
+
+    /// Gives the `occurrence`-th object of identity `id` (from 1, in the order of the
+    /// document), one of several, the identity `new`: it and the last other one are no longer
+    /// read only; the references keep naming the first. Refused when `new` is an object's, or
+    /// when there is no such occurrence of an identity held twice.
+    pub fn reidentify_occurrence(
+        &mut self,
+        id: StableId,
+        occurrence: u32,
+        new: StableId,
+    ) -> Result<(), DocumentError> {
+        if self.index.contains_key(&new) {
+            return Err(DocumentError::IdTaken(new));
+        }
+        if self.occurrences(id) < 2 {
+            return Err(DocumentError::Stale);
+        }
+        let at = self
+            .occurrence_at(id, occurrence)
+            .ok_or(DocumentError::Stale)?;
+        self.rename_record(at, new);
+        // The others of `id`: the first is the one the index names, and one left alone is
+        // read only no more.
+        let others = self.occurrences(id);
+        if let Some(first) = self.index_first(id)
+            && others == 1
+            && let Some(record) = self.records.get_mut(first as usize)
+        {
+            record.flags &= !flag::DUPLICATE;
+        }
+        Ok(())
+    }
+
+    /// Gives the object of identity `new` back the identity `id` it had, an occurrence of an
+    /// identity held twice: the inverse of `reidentify_occurrence`.
+    pub fn restore_occurrence(&mut self, new: StableId, id: StableId) -> Result<(), DocumentError> {
+        let at = *self.index.get(&new).ok_or(DocumentError::Stale)?;
+        self.index.remove(&new);
+        self.rename_record(at, id);
+        if let Some(node) = self.syntax_node_of(at)
+            && self.syntax.index.get(&new) == Some(&node)
+        {
+            self.syntax.index.remove(&new);
+        }
+        // Every object of `id` read only again; the first is the one the index names.
+        for record in &mut self.records {
+            if record.has(flag::LIVE) && record.id == id {
+                record.flags |= flag::DUPLICATE;
+            }
+        }
+        self.index_first(id);
+        Ok(())
+    }
+
+    /// Makes the first object of identity `id` the one its indexes name: the records, and the
+    /// keys held by syntax. Its record.
+    fn index_first(&mut self, id: StableId) -> Option<u32> {
+        let first = self.occurrence_at(id, 1)?;
+        self.index.insert(id, first);
+        match self.syntax_node_of(first) {
+            Some(node) => {
+                self.syntax.index.insert(id, node);
+            }
+            None => {
+                self.syntax.index.remove(&id);
+            }
+        }
+        Some(first)
+    }
+
+    /// The record of the `occurrence`-th object of identity `id`, from 1.
+    fn occurrence_at(&self, id: StableId, occurrence: u32) -> Option<u32> {
+        let rank = usize::try_from(occurrence.checked_sub(1)?).ok()?;
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| record.has(flag::LIVE) && record.id == id)
+            .nth(rank)
+            .map(|(at, _)| to_u32(at))
+    }
+
+    /// Names the record at `at` `id`, one object: not read only, in the index, its keys held
+    /// by syntax with it.
+    fn rename_record(&mut self, at: u32, id: StableId) {
+        if let Some(record) = self.records.get_mut(at as usize) {
+            record.id = id;
+            record.flags &= !flag::DUPLICATE;
+        }
+        self.index.insert(id, at);
+        if let Some(node) = self.syntax_node_of(at) {
+            if let Some(object) = self.syntax.objects.get_mut(node as usize) {
+                object.id = id;
+            }
+            self.syntax.index.insert(id, node);
+        }
+        self.touch(at);
+    }
+
+    /// The object of the keys the record at `at` holds by syntax.
+    fn syntax_node_of(&self, at: u32) -> Option<u32> {
+        let record = self.records.get(at as usize)?;
+        let node = self.aux_of(record)?.syntax;
+        (node != NONE).then_some(node)
+    }
+}

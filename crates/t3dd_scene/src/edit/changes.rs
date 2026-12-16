@@ -6,7 +6,9 @@ use t3dd_command::ChangeKey;
 use t3dd_ecs::ComponentKey;
 use t3dd_reflect::Reflect;
 
-use crate::document::{InstanceLink, OverrideAddress, OverrideEdit};
+use core::cell::RefCell;
+
+use crate::document::{Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit};
 
 /// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
@@ -139,6 +141,57 @@ pub enum Edit<'a> {
         /// Which.
         selector: OverrideAddress<'a>,
     },
+    /// Includes the document `document`, its file last at `hint`, when `present`, after the
+    /// inclusions there are; takes its inclusion away otherwise (`scene.include.add`,
+    /// `scene.include.remove`).
+    SetInclude {
+        /// The document included.
+        document: DocumentKey,
+        /// The path of its file, a hint.
+        hint: Option<&'a str>,
+        /// Whether it is included.
+        present: bool,
+    },
+    /// Gives the scene setting `name` the value `value` in the table of the scene
+    /// (`[settings.values]`); `None` takes it away (`scene.setting.set`,
+    /// `scene.setting.clear`). The value is canonical TOML, as the document writes it.
+    SetSetting {
+        /// The name of the setting.
+        name: &'a str,
+        /// Its value.
+        value: Option<&'a str>,
+    },
+    /// Gives new identities, drawn from the source of the call (the same on replay, §3.8;
+    /// `scene.identity.set`).
+    SetIdentity {
+        /// To what.
+        scope: IdentityScope,
+    },
+    /// Comes back to the content of `file`, the document as its file holds it, read with the
+    /// types of the world (`scene.changes.clear`; amendment 20 points 5 and 6 (a)): each
+    /// record that differs, header included, is replaced whole by the one of the file. The
+    /// objects brought move out of `file`, which is spent.
+    RevertTo {
+        /// The document read from its file.
+        file: &'a RefCell<Document>,
+    },
+}
+
+/// What new identities are given to (`Edit::SetIdentity`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum IdentityScope {
+    /// The document and every object of it, a file copied by hand: every reference inside
+    /// the document follows, those to other documents stay.
+    Document,
+    /// The `occurrence`-th object (from 1, in the order of the document) of the identity
+    /// `object`, which the document holds more than once: it, and the other one when only one
+    /// is left, can change again; the references keep naming the first.
+    Occurrence {
+        /// The identity held more than once.
+        object: StableId,
+        /// Which of its objects.
+        occurrence: u32,
+    },
 }
 
 /// An object an edit adds: its identity, its name, its components.
@@ -187,10 +240,15 @@ pub enum ChangeKind {
     OverrideRemoved,
     /// What an instance is an instance of, or its variant, changed.
     InstanceSet,
+    /// The header of the document written: an inclusion, a scene setting, the blocks outside
+    /// any object.
+    HeadSet,
+    /// Identities given again: as many as its `objects`, drawn from the source of the call.
+    IdentitySet,
 }
 
 /// The count of kinds of change, the length of `ChangeCounts`.
-const KINDS: usize = 11;
+const KINDS: usize = 13;
 
 impl ChangeKind {
     /// Its rank among the kinds.
@@ -207,6 +265,8 @@ impl ChangeKind {
             Self::OverrideSet => 8,
             Self::OverrideRemoved => 9,
             Self::InstanceSet => 10,
+            Self::HeadSet => 11,
+            Self::IdentitySet => 12,
         }
     }
 }
@@ -221,7 +281,8 @@ pub struct Change {
     /// The type of the component, for a change of a component or of a field.
     pub component: Option<ComponentKey>,
     /// The objects it adds or removes, the object itself included: the count of descendants
-    /// of the object plus one, read without walking them (§3.14).
+    /// of the object plus one, read without walking them (§3.14); for identities given
+    /// again, the identities drawn.
     pub objects: u32,
 }
 
@@ -268,6 +329,21 @@ impl ChangeSet {
                 matches!(
                     change.kind,
                     ChangeKind::ObjectCreated | ChangeKind::ObjectRemoved
+                )
+            })
+            .map(|change| u64::from(change.objects))
+            .sum()
+    }
+
+    /// The identities the edit draws from the source of its call: those of its copies, and
+    /// those given again.
+    pub(crate) fn drawn(&self) -> u64 {
+        self.changes
+            .iter()
+            .filter(|change| {
+                matches!(
+                    change.kind,
+                    ChangeKind::ObjectCreated | ChangeKind::IdentitySet
                 )
             })
             .map(|change| u64::from(change.objects))

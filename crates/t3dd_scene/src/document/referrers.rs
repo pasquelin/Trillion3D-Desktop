@@ -78,6 +78,19 @@ impl Default for Referrers {
 }
 
 impl Referrers {
+    /// Names `to` each identity named `from` in `renamed` (from, to): the values that named
+    /// the one now name the other (`Document::reidentify`).
+    pub(crate) fn rename(&mut self, renamed: &FastMap<StableId, StableId>) {
+        let cases: Vec<(StableId, u32)> = self.cases_by_id.drain().collect();
+        for (id, case) in cases {
+            let to = renamed.get(&id).copied().unwrap_or(id);
+            if let Some(named) = self.cases.get_mut(case as usize) {
+                named.target = to;
+            }
+            self.cases_by_id.insert(to, case);
+        }
+    }
+
     /// Forgets every reference, keeping the capacity.
     pub(crate) fn clear(&mut self) {
         self.cases_by_id.clear();

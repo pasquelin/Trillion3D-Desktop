@@ -6,8 +6,8 @@ use t3dd_base::StableId;
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 use t3dd_reflect::resolve;
 
-use crate::document::{Document, DocumentError, ObjectSlot};
-use crate::edit::changes::{Change, ChangeKind, ChangeSet, Edit, change_key};
+use crate::document::{Document, DocumentError, ObjectSlot, RevertDiff};
+use crate::edit::changes::{Change, ChangeKind, ChangeSet, Edit, IdentityScope, change_key};
 use crate::edit::error::EditError;
 use crate::format::KeptReason;
 
@@ -203,8 +203,106 @@ pub fn plan(
                 under.saturating_add(1),
             ));
         }
+        Edit::SetInclude {
+            document: included, ..
+        } => {
+            if document.key() == Some(included) {
+                return Err(EditError::IncludesItself(included.0));
+            }
+            changes.push(head_change(document, INCLUSIONS));
+        }
+        Edit::SetSetting { name, .. } => changes.push(head_change(document, name)),
+        Edit::SetIdentity {
+            scope: IdentityScope::Document,
+        } => {
+            // The document's own, when its header names it, then one per identity.
+            let drawn = document.distinct_identities() + usize::from(document.key().is_some());
+            changes.push(Change {
+                kind: ChangeKind::IdentitySet,
+                key: change_key(document_id(document), None, None),
+                component: None,
+                objects: t3dd_base::saturated_u32(drawn),
+            });
+        }
+        Edit::SetIdentity {
+            scope: IdentityScope::Occurrence { object, occurrence },
+        } => {
+            let held = document.occurrences(object);
+            if held < 2 || occurrence == 0 || occurrence > held {
+                return Err(EditError::NoSuchOccurrence(object, occurrence));
+            }
+            changes.push(object_change(ChangeKind::IdentitySet, object, 1));
+        }
+        Edit::RevertTo { file } => {
+            // A borrow refused is a fault of the caller, said, never a panic.
+            let file = file.try_borrow().map_err(|_| EditError::StepLost)?;
+            let mut diff = RevertDiff::default();
+            document.revert_diff(&file, &mut diff)?;
+            revert_changes(document, &file, &diff, changes);
+        }
     }
     Ok(())
+}
+
+/// The part of a header the change key of an edit of the inclusions names.
+const INCLUSIONS: &str = "include";
+/// The part of a header the change key of the blocks outside any object names.
+const LOOSE_BLOCKS: &str = "loose";
+/// The part of a header the change key of the header taken whole names.
+const WHOLE_HEAD: &str = "head";
+
+/// Fills `changes` with what coming back to `file` changes, from their comparison `diff`:
+/// the objects that go, those the file brings, its header and its blocks outside any object.
+pub(crate) fn revert_changes(
+    document: &Document,
+    file: &Document,
+    diff: &RevertDiff,
+    changes: &mut ChangeSet,
+) {
+    changes.clear();
+    for &object in diff.going() {
+        let under = document
+            .find(object)
+            .and_then(|slot| document.descendants(slot))
+            .unwrap_or(0);
+        changes.push(object_change(
+            ChangeKind::ObjectRemoved,
+            object,
+            under.saturating_add(1),
+        ));
+    }
+    for &object in diff.changed() {
+        let under = file
+            .find(object)
+            .and_then(|slot| file.descendants(slot))
+            .unwrap_or(0);
+        changes.push(object_change(
+            ChangeKind::ObjectCreated,
+            object,
+            under.saturating_add(1),
+        ));
+    }
+    if diff.head() {
+        changes.push(head_change(document, WHOLE_HEAD));
+    }
+    if diff.loose() {
+        changes.push(head_change(document, LOOSE_BLOCKS));
+    }
+}
+
+/// A change of the header of `document`, of its part `part`.
+fn head_change(document: &Document, part: &str) -> Change {
+    Change {
+        kind: ChangeKind::HeadSet,
+        key: change_key(document_id(document), Some(part), None),
+        component: None,
+        objects: 0,
+    }
+}
+
+/// The identity of `document`; the nil one when its header does not name it.
+fn document_id(document: &Document) -> StableId {
+    document.key().map_or(StableId::from_bits(0), |key| key.0)
 }
 
 /// A change of a whole object.

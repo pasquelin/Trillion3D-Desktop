@@ -34,6 +34,9 @@ pub(crate) enum Mark {
     Removed(StableId),
     /// The overrides of an instance: its composition is resolved again.
     Composition(StableId),
+    /// The header of the document, or the identities of its objects: the document is taken
+    /// again whole.
+    Document,
 }
 
 /// What the world does for one object.
@@ -58,6 +61,9 @@ enum What {
     /// The composition of an instance, resolved again by the scene node of the track: a
     /// resolution is no work of a boundary.
     Composition,
+    /// The document, taken again whole by the scene node of the track: its inclusions, its
+    /// settings, the identities of its objects.
+    Document,
 }
 
 /// One change for the world.
@@ -131,6 +137,11 @@ impl Projection {
                 Mark::Created(object) => (object, What::Created),
                 Mark::Removed(object) => (object, What::Removed),
                 Mark::Composition(object) => (object, What::Composition),
+                Mark::Document => (
+                    self.document
+                        .map_or(StableId::from_bits(0), |document| document.0),
+                    What::Document,
+                ),
             };
             self.ops.push(Op {
                 object,
@@ -227,7 +238,7 @@ impl Projection {
         let parent_key = world.types().key_of::<ParentLink>();
         for op in &self.ops {
             let Some(entity) = op.entity else {
-                if matches!(op.what, What::Created) {
+                if matches!(op.what, What::Created | What::Document) {
                     projected.waiting = projected.waiting.saturating_add(1);
                 }
                 continue;
@@ -265,7 +276,7 @@ impl Projection {
                         world.remove_now(entity, component)?;
                     }
                 }
-                What::Name | What::Composition => {
+                What::Name | What::Composition | What::Document => {
                     projected.waiting = projected.waiting.saturating_add(1);
                     continue;
                 }

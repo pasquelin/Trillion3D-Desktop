@@ -16,6 +16,8 @@ mod written;
 
 #[path = "edit/track.rs"]
 mod track;
+#[path = "edit/whole.rs"]
+mod whole;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;

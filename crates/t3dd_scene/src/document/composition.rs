@@ -11,6 +11,7 @@ use t3dd_ecs::{ComponentKey, EcsError, ReferenceJudgments};
 
 use crate::document::compact::WithTexts;
 use crate::document::error::DocumentError;
+use crate::document::head_edit::tree_bytes;
 use crate::document::store::{
     Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
 };
@@ -90,11 +91,6 @@ pub enum OverrideAddress<'a> {
     },
 }
 
-/// The bytes of the buffer of `items`, at its capacity.
-fn held<T>(items: &Vec<T>) -> usize {
-    items.capacity() * size_of::<T>()
-}
-
 /// The keys of composition of an object a writing took away, whole: given back by
 /// `Document::restore_keys`. The step of an undo owns it.
 #[derive(Debug, Default)]
@@ -112,13 +108,7 @@ impl KeysReplaced {
     /// tables, its objects and its index, at their capacity (what an undo step keeping it
     /// counts against the bounds of the history).
     pub fn bytes(&self) -> usize {
-        let tree = &self.syntax;
-        tree.text.capacity()
-            + held(&tree.entries)
-            + held(&tree.comments)
-            + held(&tree.tables)
-            + held(&tree.objects)
-            + tree.index.capacity() * (size_of::<StableId>() + size_of::<u32>())
+        tree_bytes(&self.syntax)
     }
 
     /// Empties it, keeping the capacity of its buffers.

@@ -76,6 +76,11 @@ pub enum EditError {
     NotAnInstance(StableId),
     /// `scene.composition_cycle`: the object would be an instance of its own document.
     CompositionCycle(StableId),
+    /// `scene.composition_cycle`: the document would include itself.
+    IncludesItself(StableId),
+    /// `scene.object_not_found`: the document holds no such occurrence of an identity held
+    /// more than once.
+    NoSuchOccurrence(StableId, u32),
     /// A refusal of the document, with its own code.
     Document(DocumentError),
 }
@@ -101,7 +106,7 @@ impl From<ReflectError> for EditError {
 impl HasErrorCode for EditError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::ObjectNotFound(_) => codes::OBJECT_NOT_FOUND,
+            Self::ObjectNotFound(_) | Self::NoSuchOccurrence(..) => codes::OBJECT_NOT_FOUND,
             Self::ComponentNotFound(_) => codes::COMPONENT_NOT_FOUND,
             Self::ComponentReadOnly(..) => codes::COMPONENT_READ_ONLY,
             Self::ValueRefused(_) => codes::VALUE_REFUSED,
@@ -109,7 +114,9 @@ impl HasErrorCode for EditError {
             Self::IdentitiesUsedUp => codes::IDENTITIES_USED_UP,
             Self::WrongTrack => crate::project::codes::WRONG_TRACK,
             Self::NotAnInstance(_) => crate::compose::codes::NOT_AN_INSTANCE,
-            Self::CompositionCycle(_) => crate::compose::codes::COMPOSITION_CYCLE,
+            Self::CompositionCycle(_) | Self::IncludesItself(_) => {
+                crate::compose::codes::COMPOSITION_CYCLE
+            }
             Self::Document(error) => error.code(),
         }
     }
@@ -151,6 +158,15 @@ impl EditError {
                 "the object {id} would be an instance of its own document", id = id;
                 hint_command = "scene.instance.get"
             ),
+            Self::IncludesItself(id) => t3dd_base::message!(
+                "the document {id} would include itself", id = id;
+                hint_command = "scene.include.list"
+            ),
+            Self::NoSuchOccurrence(id, occurrence) => t3dd_base::message!(
+                "the document holds no occurrence {occurrence} of the identity {id} held more than once",
+                id = id, occurrence = occurrence;
+                hint_command = "scene.object.list"
+            ),
             Self::Document(_) => t3dd_base::message!("the document refused the change"),
         };
         CommandError::new(code, message)
@@ -183,6 +199,11 @@ impl fmt::Display for EditError {
                     "the object {id} would be an instance of its own document"
                 )
             }
+            Self::IncludesItself(id) => write!(f, "the document {id} would include itself"),
+            Self::NoSuchOccurrence(id, occurrence) => write!(
+                f,
+                "the document holds no occurrence {occurrence} of the identity {id} held more than once"
+            ),
             Self::Document(error) => write!(f, "{error}"),
         }
     }

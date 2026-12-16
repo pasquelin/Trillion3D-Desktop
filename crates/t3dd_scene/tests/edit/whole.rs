@@ -1,0 +1,301 @@
+//! The edits of the document as a whole (scene amendment 29 point 26): its header (an
+//! inclusion, a scene setting), new identities for the whole document or for one occurrence
+//! of an identity held twice, and the coming back to the content of its file. Each is one
+//! step: its undo gives the bytes of before back, its redo those of after.
+
+use core::cell::RefCell;
+
+use t3dd_base::test_support::Outcome;
+use t3dd_base::{HasErrorCode, StableId};
+use t3dd_command::StepGroup;
+use t3dd_scene::document::{DocumentKey, codes as document_codes};
+use t3dd_scene::edit::{ChangeKind, Edit, IdentityScope, codes};
+use t3dd_scene::migrate::MigrationRegistry;
+
+use super::documents::open_document;
+use super::{Bench, CRATE, CRATE_2, FLOOR, LAMP, Placement, ROOM, move_to, types};
+
+/// Applies `edit`, then checks that its undo gives `before` back and its redo the bytes it
+/// made; those bytes.
+fn undone_and_redone(bench: &mut Bench, edit: &Edit<'_>) -> Outcome<String> {
+    let before = bench.text()?;
+    assert!(bench.call(edit, StepGroup::Call)?, "one step");
+    let after = bench.text()?;
+    assert_ne!(after, before);
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "undo gives the bytes of before back");
+    bench.redo()?;
+    assert_eq!(bench.text()?, after, "redo gives the bytes of after back");
+    Ok(after)
+}
+
+#[test]
+fn header_edits_undo_and_redo() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let terrain = DocumentKey(StableId::from_parts(0x77aa_00bb_11cc_22dd, 3));
+    let include = Edit::SetInclude {
+        document: terrain,
+        hint: Some("scenes/terrain.scene.toml"),
+        present: true,
+    };
+    let written = undone_and_redone(&mut bench, &include)?;
+    assert!(written.contains(
+        "[[include]]\ndocument = \"77aa00bb11cc22dd-0000000000000003\"\npath = \"scenes/terrain.scene.toml\"\n"
+    ));
+    assert!(
+        !bench.call(&include, StepGroup::Call)?,
+        "already included: no step"
+    );
+    let removal = Edit::SetInclude {
+        document: terrain,
+        hint: None,
+        present: false,
+    };
+    let written = undone_and_redone(&mut bench, &removal)?;
+    assert!(!written.contains("[[include]]"));
+
+    // A setting added, replaced, then taken away with its table.
+    let rate = "frame.sim.rate_hz";
+    let added = undone_and_redone(
+        &mut bench,
+        &Edit::SetSetting {
+            name: rate,
+            value: Some("60"),
+        },
+    )?;
+    assert!(added.contains("[settings.values]\n\"frame.sim.rate_hz\" = 60\n"));
+    let replaced = undone_and_redone(
+        &mut bench,
+        &Edit::SetSetting {
+            name: rate,
+            value: Some("120"),
+        },
+    )?;
+    assert!(replaced.contains("\"frame.sim.rate_hz\" = 120\n"));
+    assert_eq!(bench.edited()?.document().scene_setting(rate), Some("120"));
+    let cleared = undone_and_redone(
+        &mut bench,
+        &Edit::SetSetting {
+            name: rate,
+            value: None,
+        },
+    )?;
+    assert!(!cleared.contains("settings"));
+
+    // A document that would include itself.
+    let key = bench
+        .edited()?
+        .document()
+        .key()
+        .ok_or("the room is named")?;
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    let refused = edited.apply(
+        &Edit::SetInclude {
+            document: key,
+            hint: None,
+            present: true,
+        },
+        "scene.test",
+        None,
+        ids,
+        changes,
+    );
+    let Err(error) = refused else {
+        return Err("a document does not include itself".into());
+    };
+    assert_eq!(error.code(), t3dd_scene::compose::codes::COMPOSITION_CYCLE);
+    Ok(())
+}
+
+#[test]
+fn new_identities_for_the_whole_document_undo_and_redo() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let edit = Edit::SetIdentity {
+        scope: IdentityScope::Document,
+    };
+    let (edited, _, changes) = bench.edited_with_ids()?;
+    edited.plan(&edit, changes)?;
+    assert_eq!(changes.count(ChangeKind::IdentitySet), 1);
+    assert_eq!(
+        changes.changes().first().map(|change| change.objects),
+        Some(5),
+        "four objects and the document"
+    );
+    let key = bench.edited()?.document().key();
+    let written = undone_and_redone(&mut bench, &edit)?;
+    let document = bench.edited()?.document();
+    assert_ne!(document.key(), key, "the document is named again");
+    for old in [FLOOR, CRATE, CRATE_2, LAMP] {
+        assert!(document.find(old).is_none(), "{old} named again");
+        assert!(!written.contains(&old.to_string()));
+    }
+    assert_eq!(document.len(), 4);
+    // The parent of each crate follows the floor.
+    let floor = document
+        .children(None)
+        .find(|&slot| document.name(slot) == Some("Floor"))
+        .ok_or("the floor")?;
+    assert_eq!(document.children(Some(floor)).count(), 2);
+    Ok(())
+}
+
+/// A document holding an identity twice, as a text copied by hand leaves it.
+const TWINS: &str = r#"format = "t3dd.scene.v1"
+id = "1f2e000000000000-0000000000000001"
+
+[[object]]
+id = "1f2e000000000000-0000000000000010"
+name = "Twin"
+order = "a0"
+
+[[object]]
+id = "1f2e000000000000-0000000000000010"
+name = "Twin copy"
+order = "a1"
+
+[[object]]
+id = "1f2e000000000000-0000000000000020"
+name = "Alone"
+order = "a2"
+"#;
+
+const TWIN: StableId = StableId::from_parts(0x1f2e_0000_0000_0000, 0x10);
+
+#[test]
+fn an_occurrence_of_an_identity_held_twice_undoes_and_redoes() -> Outcome {
+    let types = std::sync::Arc::new(types()?);
+    let (document, _) = open_document(TWINS, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(
+        document,
+        types,
+        t3dd_command::HistoryBounds {
+            max_steps: 1_000,
+            max_bytes: 64 << 20,
+        },
+    )?;
+    assert_eq!(bench.edited()?.document().occurrences(TWIN), 2);
+    let rename = Edit::Rename {
+        object: TWIN,
+        name: Some("Renamed"),
+    };
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    let Err(error) = edited.apply(&rename, "scene.test", None, ids, changes) else {
+        return Err("an identity held twice is read only".into());
+    };
+    assert_eq!(error.code(), document_codes::READ_ONLY);
+
+    // No third occurrence.
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    let third = Edit::SetIdentity {
+        scope: IdentityScope::Occurrence {
+            object: TWIN,
+            occurrence: 3,
+        },
+    };
+    let Err(error) = edited.apply(&third, "scene.test", None, ids, changes) else {
+        return Err("no third occurrence".into());
+    };
+    assert_eq!(error.code(), codes::OBJECT_NOT_FOUND);
+
+    let second = Edit::SetIdentity {
+        scope: IdentityScope::Occurrence {
+            object: TWIN,
+            occurrence: 2,
+        },
+    };
+    undone_and_redone(&mut bench, &second)?;
+    let document = bench.edited()?.document();
+    assert_eq!(document.occurrences(TWIN), 1);
+    assert_eq!(document.len(), 3);
+    let first = document.find(TWIN).ok_or("the first twin")?;
+    assert_eq!(
+        document.name(first),
+        Some("Twin"),
+        "the first keeps the identity"
+    );
+    assert!(
+        bench.call(&rename, StepGroup::Call)?,
+        "both can change again"
+    );
+    bench.undo()?;
+    bench.undo()?;
+    assert_eq!(bench.edited()?.document().occurrences(TWIN), 2);
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    assert!(
+        edited
+            .apply(&rename, "scene.test", None, ids, changes)
+            .is_err(),
+        "read only again once undone"
+    );
+    Ok(())
+}
+
+#[test]
+fn coming_back_to_the_file_undoes_and_redoes() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let saved = bench.text()?;
+    let key = bench
+        .types
+        .key_of::<Placement>()
+        .ok_or("a type of the tests")?;
+    let position = [1.0, 2.0, 3.0];
+    let made = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x40);
+    let new = [t3dd_scene::edit::NewObject {
+        id: made,
+        name: Some("Made"),
+        components: &[],
+    }];
+    let edits = [
+        move_to(CRATE, &position, key)?,
+        Edit::Rename {
+            object: CRATE_2,
+            name: Some("Renamed"),
+        },
+        Edit::Move {
+            object: CRATE_2,
+            parent: None,
+            after: Some(FLOOR),
+        },
+        Edit::DestroyObject { object: FLOOR },
+        Edit::CreateObjects {
+            parent: None,
+            after: None,
+            objects: &new,
+        },
+        Edit::SetSetting {
+            name: "frame.sim.rate_hz",
+            value: Some("60"),
+        },
+    ];
+    for edit in &edits {
+        assert!(bench.call(edit, StepGroup::Call)?);
+    }
+    let edited = bench.text()?;
+    let file = RefCell::new(open_document(ROOM, &bench.types, &MigrationRegistry::new())?.0);
+    let revert = Edit::RevertTo { file: &file };
+    let (document, _, changes) = bench.edited_with_ids()?;
+    document.plan(&revert, changes)?;
+    assert_eq!(changes.count(ChangeKind::HeadSet), 1, "the setting");
+    assert!(
+        changes.count(ChangeKind::ObjectRemoved) >= 1,
+        "what was made goes"
+    );
+    assert!(
+        changes.count(ChangeKind::ObjectCreated) >= 1,
+        "the floor comes back"
+    );
+    assert!(bench.call(&revert, StepGroup::Call)?, "one step");
+    assert_eq!(
+        bench.text()?,
+        saved,
+        "the document writes what its file holds"
+    );
+    bench.undo()?;
+    assert_eq!(bench.text()?, edited, "undo gives the edits back");
+    bench.redo()?;
+    assert_eq!(bench.text()?, saved, "redo comes back to the file again");
+    // Nothing differs any more: no step.
+    let again = RefCell::new(open_document(ROOM, &bench.types, &MigrationRegistry::new())?.0);
+    assert!(!bench.call(&Edit::RevertTo { file: &again }, StepGroup::Call)?);
+    Ok(())
+}

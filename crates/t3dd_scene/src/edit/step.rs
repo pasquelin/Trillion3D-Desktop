@@ -15,8 +15,8 @@ use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, 
 use t3dd_ecs::ComponentKey;
 
 use crate::document::{
-    Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, ObjectSlot, OrderKeys,
-    OverrideAddress, OverrideEdit, Removed, Replaced,
+    Document, DocumentError, DocumentKey, HeadReplaced, InstanceLink, KeysReplaced, LooseReplaced,
+    ObjectSlot, OrderKeys, OverrideAddress, OverrideEdit, Removed, Replaced,
 };
 use crate::edit::changes::Edit;
 use crate::edit::document::EditedDocument;
@@ -78,6 +78,25 @@ pub(crate) enum Before {
         keys: Box<KeysReplaced>,
         redo: Box<KeysRedo>,
     },
+    /// The header of the document as it was, whole.
+    Head(Box<HeadReplaced>),
+    /// The blocks outside any object and the comments that end the file, as they were.
+    Loose(Box<LooseReplaced>),
+    /// Identities given again (from, to), and the identity of the document given; its header
+    /// as it was when it was named again.
+    Identities {
+        pairs: Box<[(StableId, StableId)]>,
+        document: Option<DocumentKey>,
+        head: Option<Box<HeadReplaced>>,
+    },
+    /// The `occurrence`-th object of the identity `id`, held more than once, named `new`.
+    Occurrence {
+        id: StableId,
+        occurrence: u32,
+        new: StableId,
+    },
+    /// An object brought from the file of the document, with what lies under it.
+    Brought { object: StableId },
 }
 
 /// A change of the keys of composition of an instance, kept for its redo: the texts of the
@@ -337,6 +356,15 @@ impl Before {
             Self::Keys { keys, redo, .. } => {
                 size_of::<KeysReplaced>() + keys.bytes() + size_of::<KeysRedo>() + redo.bytes()
             }
+            Self::Head(head) => size_of::<HeadReplaced>() + head.bytes(),
+            Self::Loose(loose) => size_of::<LooseReplaced>() + loose.bytes(),
+            Self::Identities { pairs, head, .. } => {
+                size_of_val::<[(StableId, StableId)]>(pairs)
+                    + head
+                        .as_ref()
+                        .map_or(0, |head| size_of::<HeadReplaced>() + head.bytes())
+            }
+            Self::Occurrence { .. } | Self::Brought { .. } => 0,
         }
     }
 }
