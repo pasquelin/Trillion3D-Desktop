@@ -4,6 +4,9 @@
 //! `main`. `Client::start()` only returns a handle to it: calling it on every event costs
 //! nothing and cannot fail.
 
+use std::collections::HashMap;
+use std::ffi::CString;
+use std::sync::Mutex;
 use std::thread;
 use std::time::Duration;
 
@@ -148,10 +151,10 @@ impl GpuTimeline {
     }
 
     #[inline]
-    pub fn begin_named_zone(&mut self, name: &str) -> Option<TimestampSlot> {
+    pub fn begin_named_zone(&mut self, name: &'static str) -> Option<TimestampSlot> {
+        let location = named_site(name)?;
         let slot = self.ring.begin_zone()?;
-        // A site made for this zone from its name alone: no function, file nor line.
-        self.context.begin_span_alloc(name, "", "", 0, slot);
+        self.context.begin_span(location, slot);
         Some(TimestampSlot(slot))
     }
 
@@ -173,6 +176,41 @@ impl GpuTimeline {
     pub fn resynchronize(&mut self, gpu_ticks: i64) {
         self.context.sync_gpu_time(gpu_ticks);
     }
+}
+
+/// The sites of the zones named at run time, by the address and the length of their name: made
+/// once per name and per run, never given back (the client keeps a site for the whole run), so
+/// that a zone of a name seen before allocates nothing.
+static NAMED_SITES: Mutex<Option<HashMap<(usize, usize), &'static SpanLocation>>> =
+    Mutex::new(None);
+
+/// Fixed (format): the function the profiler shows for a zone named at run time, with the three
+/// characters the client cuts from a type name.
+const NAMED_SITE_FUNCTION: &str = "gpu timing::S";
+
+/// Fixed (format): the file the profiler shows for a zone named at run time.
+const NAMED_SITE_FILE: &[u8] = b"gpu timing\0";
+
+/// The site of the zones of `name`: made at its first zone, then found. `None` for a name the
+/// client cannot carry (a zero byte inside), or the table poisoned by a panic.
+fn named_site(name: &'static str) -> Option<&'static SpanLocation> {
+    let mut sites = NAMED_SITES.lock().ok()?;
+    let sites = sites.get_or_insert_with(HashMap::new);
+    let key = (name.as_ptr() as usize, name.len());
+    if let Some(site) = sites.get(&key) {
+        return Some(site);
+    }
+    // Kept for the whole run: the client reads the text at each zone of the name.
+    let text: &'static core::ffi::CStr = Box::leak(CString::new(name).ok()?.into_boxed_c_str());
+    let site: &'static SpanLocation =
+        Box::leak(Box::new(tracy_client::internal::make_span_location(
+            NAMED_SITE_FUNCTION,
+            text.as_ptr().cast(),
+            NAMED_SITE_FILE.as_ptr(),
+            0,
+        )));
+    sites.insert(key, site);
+    Some(site)
 }
 
 /// The label the profiler shows next to the name of a timeline.
