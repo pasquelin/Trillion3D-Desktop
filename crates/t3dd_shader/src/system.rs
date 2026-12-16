@@ -19,9 +19,7 @@ use t3dd_gpu::{
     PipelineKind, PipelineReads, PipelineState, SealedArtifact, StageEntry, TargetShape,
     VerifiedPackage,
 };
-use t3dd_shader_package::format::{
-    ArchivedPipelineSortRecord, ArchivedReach, ArchivedStage, PackageApi,
-};
+use t3dd_shader_package::format::{ArchivedPipelineSortRecord, ArchivedReach, PackageApi, Stage};
 use t3dd_shader_package::{PackageBytes, read_package};
 
 use crate::error::ShaderError;
@@ -83,29 +81,12 @@ pub struct ShaderConfig {
     pub distinct_slots: u32,
 }
 
-/// The span of one artifact in the bytes of its package.
-#[derive(Clone, Debug)]
-struct ArtifactSpan {
-    bytes: Range<usize>,
-}
-
 /// One stage of a variant: its artifact, its stage and its entry point.
 #[derive(Clone, Copy, Debug)]
 struct StageRef {
     artifact: u32,
-    stage: ArchivedStageCopy,
+    stage: Stage,
     entry: NameId,
-}
-
-/// The stage of an artifact, copied out of the package.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ArchivedStageCopy {
-    Vertex,
-    Task,
-    Mesh,
-    Fragment,
-    Compute,
-    Tile,
 }
 
 /// The sort of the pipelines of a recipe.
@@ -168,7 +149,8 @@ struct LoadedPackage {
     bytes: Option<PackageBytes>,
     held_bytes: u64,
     verified: VerifiedPackage,
-    artifacts: Vec<ArtifactSpan>,
+    /// The span of each artifact in its bytes.
+    artifacts: Vec<Range<usize>>,
     recipes: Vec<RecipeId>,
     inventory: Vec<InventoryLine>,
 }
@@ -192,6 +174,17 @@ pub enum MadeState {
     Ready,
     /// Its creation failed.
     Failed,
+}
+
+impl MadeState {
+    /// Its word, as the commands say it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Ready => "ready",
+            Self::Failed => "failed",
+        }
+    }
 }
 
 /// A pipeline the system made.
@@ -346,6 +339,15 @@ fn handle(index: usize, generation: u32) -> Option<t3dd_base::RawHandle> {
     ))
 }
 
+/// The first free slot of `slots`, a new one pushed (with its generation 0) when none is free.
+fn free_slot<T>(slots: &mut Vec<Option<T>>, generations: &mut Vec<u32>) -> usize {
+    slots.iter().position(Option::is_none).unwrap_or_else(|| {
+        slots.push(None);
+        generations.push(0);
+        slots.len() - 1
+    })
+}
+
 /// The key of a creation waiting in the queue of the gate.
 fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
     t3dd_base::word_of_halves(
@@ -488,15 +490,7 @@ impl ShaderSystem {
         let verified = device
             .verify_package(table, &prepared.signature)
             .map_err(|_| refused("seal"))?;
-        let package_index = self
-            .packages
-            .iter()
-            .position(Option::is_none)
-            .unwrap_or(self.packages.len());
-        if package_index == self.packages.len() {
-            self.packages.push(None);
-            self.package_generations.push(0);
-        }
+        let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(
             handle(package_index, generation).ok_or(refused("count of packages"))?,
@@ -516,15 +510,7 @@ impl ShaderSystem {
         let mut ids = Vec::with_capacity(decls.len());
         for mut decl in decls {
             decl.package = package;
-            let index = self
-                .recipes
-                .iter()
-                .position(Option::is_none)
-                .unwrap_or(self.recipes.len());
-            if index == self.recipes.len() {
-                self.recipes.push(None);
-                self.recipe_generations.push(0);
-            }
+            let index = free_slot(&mut self.recipes, &mut self.recipe_generations);
             self.recipe_generations[index] += 1;
             decl.id = RecipeId::from_raw(
                 handle(index, self.recipe_generations[index]).ok_or(refused("count of recipes"))?,
@@ -666,6 +652,11 @@ impl ShaderSystem {
             .map(|decl| decl.id)
     }
 
+    /// The name of a live recipe.
+    pub(crate) fn recipe_name(&self, recipe: RecipeId) -> Option<&str> {
+        self.recipe(recipe).map(|decl| decl.name.as_str())
+    }
+
     /// The loaded packages.
     pub fn packages(&self) -> Vec<PackageLine> {
         self.packages
@@ -773,7 +764,7 @@ impl ShaderSystem {
                         .filter_map(|stage| {
                             loaded.artifacts.get(usize::try_from(stage.artifact).ok()?)
                         })
-                        .map(|span| u64::try_from(span.bytes.len()).unwrap_or(u64::MAX))
+                        .map(|span| u64::try_from(span.len()).unwrap_or(u64::MAX))
                         .sum()
                 });
                 items.push(PrepareItem {
@@ -870,16 +861,30 @@ impl ShaderSystem {
                 None => Err(ShaderError::NotPrepared),
             };
         }
-        let key = queue_key(recipe, variant);
-        let queued = self.queued.remove(&key);
-        if queued {
-            // Escalated: it leaves the queue and is created now, its place in the gate kept.
-            let _ = self.queue.escalate(key);
-            let _ = self.queue.take_next();
-        }
+        let queued = self.take_queued(recipe, variant);
         let gate = GateEntry::of(queued, need == Need::ForLoad);
         let rank = self.create(device, recipe, variant, need, gate)?;
         Ok(self.own(rank, owner, quality))
+    }
+
+    /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
+    /// escalated, it is created now, its place in the gate kept. Whether it waited.
+    fn take_queued(&mut self, recipe: RecipeId, variant: usize) -> bool {
+        let key = queue_key(recipe, variant);
+        let queued = self.queued.remove(&key);
+        if queued {
+            let _ = self.queue.escalate(key);
+            let _ = self.queue.take_next();
+        }
+        queued
+    }
+
+    /// The neutral matter of `slot` (its family and pass), if a loaded package declares one.
+    fn neutral_in(&self, slot: &(String, String)) -> Option<&RecipeDecl> {
+        self.recipes
+            .iter()
+            .flatten()
+            .find(|other| other.neutral && other.slot.as_ref() == Some(slot))
     }
 
     /// Adds `owner` to the pipeline of `rank`.
@@ -909,18 +914,12 @@ impl ShaderSystem {
         let in_gate = gate != GateEntry::Outside;
         let decl = self.recipe(recipe).ok_or(ShaderError::UnknownRecipe)?;
         let branching_variant = decl.branching;
-        let slot = decl.slot.clone();
-        let neutral_recipe = if decl.neutral {
-            None
-        } else {
-            slot.and_then(|slot| {
-                self.recipes
-                    .iter()
-                    .flatten()
-                    .find(|other| other.neutral && other.slot.as_ref() == Some(&slot))
-                    .map(|other| (other.id, other.branching))
-            })
-        };
+        let neutral_recipe = decl
+            .slot
+            .as_ref()
+            .filter(|_| !decl.neutral)
+            .and_then(|slot| self.neutral_in(slot))
+            .map(|other| (other.id, other.branching));
         let branching = if variant == branching_variant {
             None
         } else {
@@ -973,12 +972,7 @@ impl ShaderSystem {
         if let Some(rank) = self.by_key.get(&(recipe, variant)).copied() {
             return Ok(self.made[rank].pipeline);
         }
-        let key = queue_key(recipe, variant);
-        let queued = self.queued.remove(&key);
-        if queued {
-            let _ = self.queue.escalate(key);
-            let _ = self.queue.take_next();
-        }
+        let queued = self.take_queued(recipe, variant);
         let rank = self.create(
             device,
             recipe,
@@ -1017,7 +1011,7 @@ impl ShaderSystem {
                 .get(usize::try_from(stage.artifact).ok()?)?;
             Some(StageEntry {
                 artifact: SealedArtifact {
-                    bytes: bytes.as_slice().get(span.bytes.clone())?,
+                    bytes: bytes.as_slice().get(span.clone())?,
                     package: &loaded.verified,
                     index: stage.artifact,
                 },
@@ -1186,11 +1180,7 @@ impl ShaderSystem {
                 .get(&(decl.id, decl.branching))
                 .map(|rank| candidate(&self.made[*rank]));
             let neutral = decl.slot.as_ref().and_then(|slot| {
-                let other = self
-                    .recipes
-                    .iter()
-                    .flatten()
-                    .find(|other| other.neutral && other.slot.as_ref() == Some(slot))?;
+                let other = self.neutral_in(slot)?;
                 self.by_key
                     .get(&(other.id, other.branching))
                     .map(|rank| candidate(&self.made[*rank]))
@@ -1235,7 +1225,8 @@ pub struct PreparedPackage {
     api: PackageApi,
     compiler: String,
     held_bytes: u64,
-    artifacts: Vec<ArtifactSpan>,
+    /// The span of each artifact in its bytes.
+    artifacts: Vec<Range<usize>>,
     decls: Vec<RecipeDecl>,
     inventory: Vec<(usize, u64, bool, u64, u64)>,
 }
@@ -1284,12 +1275,11 @@ pub fn prepare_package(
         let start = inside.as_ptr().addr() - base;
         start..start + inside.len()
     };
-    let mut artifacts = Vec::with_capacity(view.artifacts().len());
-    for artifact in view.artifacts() {
-        artifacts.push(ArtifactSpan {
-            bytes: span_of(artifact.bytes.as_slice()),
-        });
-    }
+    let artifacts: Vec<Range<usize>> = view
+        .artifacts()
+        .iter()
+        .map(|artifact| span_of(artifact.bytes.as_slice()))
+        .collect();
     let mut decls = Vec::with_capacity(view.recipes().len());
     for record in view.recipes() {
         let interface = record
@@ -1318,14 +1308,7 @@ pub fn prepare_package(
             for stage in variant.stages.iter() {
                 stages.push(StageRef {
                     artifact: stage.artifact.to_native(),
-                    stage: match stage.stage {
-                        ArchivedStage::Vertex => ArchivedStageCopy::Vertex,
-                        ArchivedStage::Task => ArchivedStageCopy::Task,
-                        ArchivedStage::Mesh => ArchivedStageCopy::Mesh,
-                        ArchivedStage::Fragment => ArchivedStageCopy::Fragment,
-                        ArchivedStage::Compute => ArchivedStageCopy::Compute,
-                        ArchivedStage::Tile => ArchivedStageCopy::Tile,
-                    },
+                    stage: stage.stage.to_native(),
                     entry: t3dd_collections::intern(stage.entry.as_str())
                         .map_err(|_| refused("name of an entry"))?,
                 });
@@ -1420,12 +1403,12 @@ fn stages_of(sort: Sort, stages: &[StageRef]) -> Option<[Option<StageRef>; 3]> {
     let mut placed = [None; 3];
     for stage in stages {
         let place = match (sort, stage.stage) {
-            (Sort::Render, ArchivedStageCopy::Vertex)
-            | (Sort::Mesh, ArchivedStageCopy::Task)
-            | (Sort::Compute(_), ArchivedStageCopy::Compute)
-            | (Sort::Tile, ArchivedStageCopy::Tile) => 0,
-            (Sort::Mesh, ArchivedStageCopy::Mesh) => 1,
-            (Sort::Render | Sort::Mesh, ArchivedStageCopy::Fragment) => 2,
+            (Sort::Render, Stage::Vertex)
+            | (Sort::Mesh, Stage::Task)
+            | (Sort::Compute(_), Stage::Compute)
+            | (Sort::Tile, Stage::Tile) => 0,
+            (Sort::Mesh, Stage::Mesh) => 1,
+            (Sort::Render | Sort::Mesh, Stage::Fragment) => 2,
             _ => return None,
         };
         if placed[place].replace(*stage).is_some() {

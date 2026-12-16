@@ -23,21 +23,6 @@ pub struct OwnerKey(pub u64);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
 pub struct AxisValues(pub u64);
 
-impl AxisValues {
-    /// The value of the axis of `first_bit` and `bits` in this word.
-    pub const fn value_of(self, first_bit: u32, bits: u32) -> u64 {
-        if bits == 0 || first_bit >= u64::BITS {
-            return 0;
-        }
-        let shifted = self.0 >> first_bit;
-        if bits >= u64::BITS {
-            shifted
-        } else {
-            shifted & ((1_u64 << bits) - 1)
-        }
-    }
-}
-
 /// The kind of an axis of variation (§3.5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AxisKind {
@@ -56,16 +41,6 @@ impl AxisKind {
             Self::Program => "program",
             Self::Constant => "constant",
             Self::Branch => "branch",
-        }
-    }
-
-    /// The kind the module prepares an axis under: a `constant` axis is prepared as a `program`
-    /// one, one variant per value, until its constants by API are written (§14, lot
-    /// `shader-constantes`); the package keeps the kind it declared.
-    pub const fn prepared(self) -> Self {
-        match self {
-            Self::Constant => Self::Program,
-            other => other,
         }
     }
 }
@@ -133,27 +108,4 @@ pub struct Resolved {
     pub pipeline: PipelineId,
     /// How good it is.
     pub quality: PipelineQuality,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn values_are_read_by_their_bit_ranges() {
-        let values = AxisValues(0b1011_0110);
-        assert_eq!(values.value_of(0, 1), 0);
-        assert_eq!(values.value_of(1, 2), 0b11);
-        assert_eq!(values.value_of(4, 4), 0b1011);
-        assert_eq!(values.value_of(0, 64), 0b1011_0110);
-        assert_eq!(values.value_of(64, 1), 0);
-        assert_eq!(values.value_of(3, 0), 0);
-    }
-
-    #[test]
-    fn a_constant_axis_is_prepared_as_a_program_one() {
-        assert_eq!(AxisKind::Constant.prepared(), AxisKind::Program);
-        assert_eq!(AxisKind::Branch.prepared(), AxisKind::Branch);
-        assert_eq!(AxisKind::Program.prepared(), AxisKind::Program);
-    }
 }

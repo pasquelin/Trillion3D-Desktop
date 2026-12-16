@@ -70,12 +70,7 @@ fn recipe_of(state: &crate::module::ShaderState, text: &str) -> Result<RecipeId,
         .recipe_named(text)
         .or_else(|| {
             let id = RecipeId::from_raw(raw_of(text)?);
-            state
-                .system
-                .recipes()
-                .iter()
-                .any(|line| line.id == id)
-                .then_some(id)
+            state.system.recipe_name(id).is_some().then_some(id)
         })
         .ok_or_else(unknown_recipe)
 }
@@ -104,7 +99,6 @@ mod set {
         UNKNOWN_RECIPE,
     };
     use crate::module::ShaderState;
-    use crate::system::MadeState;
 
     /// The arguments of `shader.pipeline.list`.
     #[t3dd_command::command_args]
@@ -292,13 +286,13 @@ mod set {
 
     /// The entry of `line` of `state`.
     fn entry_of(state: &ShaderState, line: &crate::system::PipelineLine) -> PipelineEntry {
-        let recipes = state.system.recipes();
         PipelineEntry {
             pipeline: id_text(line.pipeline.raw()),
-            recipe: recipes
-                .iter()
-                .find(|recipe| recipe.id == line.recipe)
-                .map_or_else(String::new, |recipe| recipe.name.clone()),
+            recipe: state
+                .system
+                .recipe_name(line.recipe)
+                .unwrap_or_default()
+                .to_owned(),
             values: line.values.0,
             quality: line.quality.as_str().to_owned(),
             need: line.need.as_str().to_owned(),
@@ -364,12 +358,7 @@ mod set {
                 })?;
             Ok(PipelineDetail {
                 entry: entry_of(state, line),
-                state: match line.state {
-                    MadeState::Pending => "pending",
-                    MadeState::Ready => "ready",
-                    MadeState::Failed => "failed",
-                }
-                .to_owned(),
+                state: line.state.as_str().to_owned(),
             })
         })?
     }
@@ -736,6 +725,14 @@ mod set {
         pub(crate) cases: u32,
     }
 
+    /// The name of the recipe of a captured case, or its identifier once its package is gone.
+    fn case_recipe(state: &ShaderState, recipe: crate::recipe::RecipeId) -> String {
+        state
+            .system
+            .recipe_name(recipe)
+            .map_or_else(|| id_text(recipe.raw()), str::to_owned)
+    }
+
     /// The path `text` names.
     fn export_path(text: &str) -> Result<StoragePath, CommandError> {
         StoragePath::parse(text)
@@ -806,19 +803,12 @@ mod set {
     ) -> Result<Prepared, CommandError> {
         export_path(&args.path)?;
         let capture = ctx.with_module_state::<ShaderState, _>(|state| {
-            let recipes = state.system.recipes();
             capture_text(
                 state
                     .system
                     .known_cases()
                     .cases()
-                    .map(|(recipe, values, uses)| {
-                        let name = recipes
-                            .iter()
-                            .find(|line| line.id == recipe)
-                            .map_or_else(|| id_text(recipe.raw()), |line| line.name.clone());
-                        (name, values.0, uses)
-                    }),
+                    .map(|(recipe, values, uses)| (case_recipe(state, recipe), values.0, uses)),
             )
         })?;
         Ok(Prepared::Job(Box::new(capture)))
@@ -929,7 +919,6 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<FallbackList, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
-            let recipes = state.system.recipes();
             let level = state.system.config().fallback.as_str();
             FallbackList {
                 cases: state
@@ -937,10 +926,7 @@ mod set {
                     .known_cases()
                     .cases()
                     .map(|(recipe, values, uses)| FallbackEntry {
-                        recipe: recipes
-                            .iter()
-                            .find(|line| line.id == recipe)
-                            .map_or_else(|| id_text(recipe.raw()), |line| line.name.clone()),
+                        recipe: case_recipe(state, recipe),
                         values: values.0,
                         level: level.to_owned(),
                         uses,

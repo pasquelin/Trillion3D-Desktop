@@ -116,6 +116,20 @@ pub enum Stage {
     Tile,
 }
 
+impl ArchivedStage {
+    /// The value it archives.
+    pub const fn to_native(&self) -> Stage {
+        match self {
+            Self::Vertex => Stage::Vertex,
+            Self::Task => Stage::Task,
+            Self::Mesh => Stage::Mesh,
+            Self::Fragment => Stage::Fragment,
+            Self::Compute => Stage::Compute,
+            Self::Tile => Stage::Tile,
+        }
+    }
+}
+
 /// The bytes of one artifact for the API of its package: one or several entry points (a library
 /// of Metal holds several).
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]

@@ -54,9 +54,9 @@ impl PackageBytes {
         Ok(Self { bytes })
     }
 
-    /// The bytes of `slice`, copied into an aligned buffer: a package given from memory (a
-    /// download, the tooling).
-    pub fn copy_of(slice: &[u8]) -> Self {
+    /// The bytes of `slice`, copied into an aligned buffer.
+    #[cfg(test)]
+    pub(crate) fn copy_of(slice: &[u8]) -> Self {
         let mut bytes = AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(slice.len());
         bytes.extend_from_slice(slice);
         Self { bytes }
@@ -65,16 +65,6 @@ impl PackageBytes {
     /// Its bytes.
     pub fn as_slice(&self) -> &[u8] {
         self.bytes.as_slice()
-    }
-
-    /// Its length in bytes.
-    pub fn len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    /// Whether it holds no byte.
-    pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
     }
 
     /// The bytes as the writer made them, already aligned.

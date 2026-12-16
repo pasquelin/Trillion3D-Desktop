@@ -169,10 +169,7 @@ fn stages_follow_the_sort() {
         stage,
         entry: name,
     };
-    let render = [
-        stage(0, ArchivedStageCopy::Fragment),
-        stage(1, ArchivedStageCopy::Vertex),
-    ];
+    let render = [stage(0, Stage::Fragment), stage(1, Stage::Vertex)];
     let Some(placed) = stages_of(Sort::Render, &render) else {
         panic!("a render variant");
     };
@@ -182,10 +179,7 @@ fn stages_follow_the_sort() {
     assert!(
         stages_of(
             Sort::Render,
-            &[
-                stage(0, ArchivedStageCopy::Vertex),
-                stage(1, ArchivedStageCopy::Vertex)
-            ]
+            &[stage(0, Stage::Vertex), stage(1, Stage::Vertex)]
         )
         .is_none()
     );
