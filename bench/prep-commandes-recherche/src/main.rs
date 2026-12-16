@@ -353,16 +353,21 @@ fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
 fn command_surface_part(root: &Path, folder: &str) -> Result<PathBuf, Stop> {
     let read = |e: std::io::Error| refused(DESIGNS_SETTING, folder, &e.to_string());
     let found = root.join(folder);
-    if found.is_file() {
-        return Err(refused(
-            DESIGNS_SETTING,
-            folder,
-            "a file; the setting names the folder of the parts of a design (docs/design/<x>), \
-             in which the bench reads the part of its command table",
-        ));
-    }
+    // A file is looked for only when the folder cannot be read: no extra look on the way.
+    let entries = std::fs::read_dir(&found).map_err(|e| {
+        if found.is_file() {
+            refused(
+                DESIGNS_SETTING,
+                folder,
+                "a file; the setting names the folder of the parts of a design \
+                 (docs/design/<x>), in which the bench reads the part of its command table",
+            )
+        } else {
+            read(e)
+        }
+    })?;
     let mut parts = Vec::new();
-    for entry in std::fs::read_dir(found).map_err(read)? {
+    for entry in entries {
         let entry = entry.map_err(read)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         // Only the files of the folder, never a hidden one (an editor's lock, `.#…`).
