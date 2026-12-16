@@ -1538,10 +1538,11 @@ struct ReadyJob {
     task: JobTask,
 }
 
-/// The job of a call gone on as a job at a boundary, at node 2 or at node S2, readied and not
-/// spawned: it is spawned once its `pending` is sent (`Registry::send_then_launch`).
+/// The job of a call gone on as a job at a boundary, at node 1, node 2 or node S2, visible
+/// (`running` for `job.status` and `job.wait`) and not spawned: it is spawned once its `pending`
+/// is sent (`Registry::send_then_launch`).
 #[must_use = "a job readied is spawned after its pending is sent"]
-pub(crate) struct ContinuedJob(ReadyJob);
+pub(crate) struct ContinuedJob(JobTask);
 
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
 /// once its `pending`, when one goes, is in the outbound queue (`Registry::launch_prepared`);
@@ -2676,10 +2677,12 @@ impl Registry {
         self.start_job(envelope, decl);
     }
 
-    /// Readies the job of a call whose handler reached files at a boundary, at node 2 or at
-    /// node S2, without starting it: `envelope` becomes its `pending`, which goes out first
-    /// (`send_then_launch`), so that the end of the job, sent by its thread, can never pass it.
-    /// `None`: the job did not ready, and the envelope says why.
+    /// Readies the job of a call whose handler reached files at a boundary, at node 1, node 2
+    /// or node S2, and makes it visible at once (`running`), as `ready_prepared` does, before
+    /// its number goes out in its `pending`: a `job.wait` or `job.status` that reads that
+    /// number finds it. It is not spawned yet: `envelope` becomes its `pending`, which goes out
+    /// first (`send_then_launch`), so that the end of the job, sent by its thread, can never
+    /// pass it. `None`: the job did not ready, and the envelope says why.
     pub(crate) fn ready_continued(
         &self,
         envelope: &mut Envelope,
@@ -2687,30 +2690,44 @@ impl Registry {
     ) -> Option<ContinuedJob> {
         self.fresh_for_job(envelope, decl);
         let args_json = self.checkpoint_args(envelope, decl);
-        match self.reserve_job(envelope.track) {
-            Ok(place) => self
-                .ready_job(envelope, decl, place, args_json)
-                .map(ContinuedJob),
+        let place = match self.reserve_job(envelope.track) {
+            Ok(place) => place,
             Err(error) => {
                 envelope.fail(error);
-                None
+                return None;
             }
+        };
+        let ReadyJob { place, task } = self.ready_job(envelope, decl, place, args_json)?;
+        if self.jobs.start_reserved(place).is_none() {
+            take_back(envelope, task.envelope);
+            envelope.fail(crate::gate::internal());
+            return None;
         }
+        Some(ContinuedJob(task))
     }
 
-    /// Sends the `pending` of a call gone on as a job, then starts its job: the `pending` by
+    /// Sends the `pending` of a call gone on as a job, then spawns its job: the `pending` by
     /// `send_out`, which keeps the order through the overflow of the outbound queue, never left
     /// in a table that waits for room; the end of the job goes by the same way, after it.
-    /// Refused by the runner, its place goes back free and the job's own envelope, failed, is
-    /// its end. Off the frame's usual path: only a call that reached files comes here.
+    /// Refused by the runner, the job, known since its `pending`, is closed as any job the
+    /// runner refuses (`close_refused`): it ends failed, or cancelled when the engine stops,
+    /// its end recorded and sent; off the frame, by the service, the table of refusals holding
+    /// a place per job. Off the frame's usual path: only a call that reached files comes here.
     pub(crate) fn send_then_launch(&self, pending: Box<Envelope>, job: ContinuedJob) {
         self.send_out(pending);
-        if let Err(refused) = self.launch_ready(job.0) {
-            let SpawnRefused { task, error } = *refused;
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::AFTER_PENDING_SENT);
+        let ContinuedJob(task) = job;
+        let Some(slot) = self.jobs.slot(task.control.id) else {
+            // Its place was taken and started (`ready_continued`): never missing.
             let mut end = task.envelope;
             end.job = None;
-            end.fail(error);
+            end.fail(crate::gate::internal());
             self.send_out(end);
+            return;
+        };
+        if self.spawn_or_refuse(slot, task) {
+            self.wake_service_now();
         }
     }
 
@@ -4052,23 +4069,31 @@ impl Registry {
     /// the job goes to the table of refusals: the service ends it off the frame
     /// (`service_storage`), since a wake may come from a boundary.
     fn spawn_or_fail(&self, slot: &JobSlot, task: JobTask) {
+        if self.spawn_or_refuse(slot, task) {
+            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Gives a job known as running to the runner. Refused, the job goes to the table of
+    /// refusals, which the service ends off the frame (`close_refused`); whether it went there.
+    fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
         let Some(runner) = self.runner.get() else {
             let mut task = task;
             task.envelope.fail(Registry::no_runner());
             self.close_off_runner(slot, task, JobState::Failed);
-            return;
+            return false;
         };
         let Err(refused) = runner.spawn(task) else {
-            return;
+            return false;
         };
-        self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
         if let Err(refused) = self.refused.push(refused) {
             // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
         }
+        true
     }
 
     /// Ends a job the runner refused. A job whose last step had begun ends as it began

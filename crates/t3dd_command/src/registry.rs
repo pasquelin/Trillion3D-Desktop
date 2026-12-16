@@ -319,6 +319,12 @@ pub(crate) struct TrackInbound {
     /// Written by the boundary of the track alone, when it changes (`boundary_ended`); lowered
     /// at the closing and at the opening of the track.
     pub(crate) table_full: AtomicBool,
+    /// Reads node 2 finished wait for room in the table of reads of the track: raised by node 2
+    /// as it leaves one there, before it asks for room (`reads_ended`); lowered by the boundary
+    /// that takes them, and at the closing and at the opening of the track. Read by an end put
+    /// out off the boundary that lowers the bit of room the track shares (`room_came_for`), to
+    /// ask the lot those reads would have had, and none for a table of reads empty.
+    pub(crate) reads_wait_room: AtomicBool,
     /// The jobs whose end found the queue of the track full, asleep until its boundary has
     /// read the queue and made room: filled by their workers, emptied by the end of that
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
@@ -2572,6 +2578,7 @@ impl Registry {
                 wake_asked: AtomicBool::new(false),
                 room_bit: bit_place(usize::from(track.to_raw())),
                 table_full: AtomicBool::new(false),
+                reads_wait_room: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
                 sleepers_arrived: BoundedQueue::new(self.jobs.places()),
@@ -2829,7 +2836,7 @@ impl Registry {
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
     /// gathers (a track never opened).
-    fn wake_service_now(&self) {
+    pub(crate) fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
         }
@@ -2890,6 +2897,7 @@ impl Registry {
             word.lower_if_up(bit, Ordering::Relaxed);
         }
         inbound.table_full.store(false, Ordering::Relaxed);
+        inbound.reads_wait_room.store(false, Ordering::Relaxed);
     }
 
     /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
@@ -3006,6 +3014,11 @@ impl Registry {
         }
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => {
+                // Raised before the bit of room, which an end put out off the boundary may
+                // lower (`room_came_for`): that end then sees it.
+                if answers_wait {
+                    inbound.reads_wait_room.store(true, Ordering::Relaxed);
+                }
                 // Past the return above, no read left means answers wait.
                 let goes_on = reads_left || self.want_room_for(inbound);
                 if goes_on {
@@ -3030,8 +3043,12 @@ impl Registry {
     ///
     /// The bit is the track's, shared by all that waits for room there: lowered here, the wake a
     /// take would have brought to the others is asked now, when its table was left full, its
-    /// queue holds calls, or `reads_out` (reads of its node 2 not all put out). No wake is lost.
-    pub(crate) fn room_came_for(&self, track: TrackId, reads_out: bool) -> bool {
+    /// queue holds calls, or reads its node 2 finished wait for room
+    /// (`TrackInbound::reads_wait_room`). As a take does (`outbound_room_made`), the mark of the
+    /// track is raised first, then its wake called when it has one: on the thread that holds a
+    /// track with its own wake, the mark alone, which its boundary finds. No wake is lost, and
+    /// no lot is asked for nothing.
+    pub(crate) fn room_came_for(&self, track: TrackId) -> bool {
         let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
             return false;
         };
@@ -3040,14 +3057,21 @@ impl Registry {
             return false;
         }
         let came = self.want_room_for(inbound);
-        if came
-            && (reads_out
-                || inbound.table_full.load(Ordering::Relaxed)
-                || !inbound.inbound.is_empty())
-        {
-            self.wake_service_for(inbound);
+        if !came {
+            return false;
         }
-        came
+        // The bit lowered may be the one node 2 raised past its flag: seen from here.
+        core::sync::atomic::fence(Ordering::Acquire);
+        let others_wait = inbound.reads_wait_room.load(Ordering::Relaxed)
+            || inbound.table_full.load(Ordering::Relaxed)
+            || !inbound.inbound.is_empty();
+        if others_wait
+            && raise_mark(&inbound.wake_asked)
+            && let Some(waker) = self.waker_of(inbound)
+        {
+            waker.wake();
+        }
+        true
     }
 
     /// A pass of node S2 begins: the ends of global jobs its workers left for want of room

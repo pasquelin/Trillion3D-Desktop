@@ -194,6 +194,37 @@ static GI_JOBS: CommandSet = CommandSet {
 
 // --- The host of these tests -----------------------------------------------------------------
 
+/// A runner that holds the jobs for the test, or refuses them while `refuses` is up: as the
+/// scheduler does when the engine stops (`unavailable`, while `stops` is up), or when its table
+/// is full (`busy`).
+#[derive(Default)]
+struct RefusingJobs {
+    inner: Arc<crate::test_support::HeldJobs>,
+    refuses: core::sync::atomic::AtomicBool,
+    stops: core::sync::atomic::AtomicBool,
+}
+
+impl BackgroundRunner for RefusingJobs {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        if !self.refuses.load(core::sync::atomic::Ordering::Relaxed) {
+            return self.inner.spawn(job);
+        }
+        let code = if self.stops.load(core::sync::atomic::Ordering::Relaxed) {
+            codes::UNAVAILABLE
+        } else {
+            codes::BUSY
+        };
+        Err(Box::new(crate::jobs::SpawnRefused {
+            task: job,
+            error: CommandError::new(code, t3dd_base::message!("the scheduler refuses")),
+        }))
+    }
+
+    fn refused_for_stop(&self, error: &CommandError) -> bool {
+        error.code() == codes::UNAVAILABLE
+    }
+}
+
 /// A session on the main track, its global commands applied by node S2 on `lent`, the record of
 /// the global commands kept across the lots, its jobs held for the test.
 struct Session {
@@ -218,13 +249,36 @@ impl Session {
 
     /// A session of these settings and of the module `demo` and `sets`.
     fn of(values: &CommandSettingsValues, sets: &[&'static CommandSet]) -> Outcome<Self> {
-        let registry = registry_with(values, host(true), |builder| {
+        let registry = Self::registry_of(values, sets)?;
+        let jobs = held_jobs(&registry);
+        Self::on(registry, jobs)
+    }
+
+    /// A session of these settings whose runner refuses the jobs once asked
+    /// (`RefusingJobs::refuses`), and that runner.
+    fn refusing(values: &CommandSettingsValues) -> Outcome<(Self, Arc<RefusingJobs>)> {
+        let registry = Self::registry_of(values, &[&GI_JOBS])?;
+        let runner = Arc::new(RefusingJobs::default());
+        registry.set_runner(Box::new(Arc::clone(&runner)));
+        let session = Self::on(registry, Arc::clone(&runner.inner))?;
+        Ok((session, runner))
+    }
+
+    /// The registry of these settings and of the module `demo` and `sets`.
+    fn registry_of(
+        values: &CommandSettingsValues,
+        sets: &[&'static CommandSet],
+    ) -> Outcome<Registry> {
+        Ok(registry_with(values, host(true), |builder| {
             for set in sets {
                 builder.add_set(set)?;
             }
             Ok(())
-        })?;
-        let jobs = held_jobs(&registry);
+        })?)
+    }
+
+    /// A session on `registry`, its jobs held by `jobs`.
+    fn on(registry: Registry, jobs: Arc<crate::test_support::HeldJobs>) -> Outcome<Self> {
         let main = Track::open(&registry, TrackId::MAIN)?;
         let lent = TestWorld::lent(&main.limits);
         let record = registry.open_global_record();
@@ -2089,5 +2143,107 @@ fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
         .collect();
     assert_eq!(statuses.len(), 2, "{statuses:?}");
     assert_eq!(statuses.first(), Some(&Status::Pending), "{statuses:?}");
+    Ok(())
+}
+
+/// An end of a job applied at a boundary while the overflow of the outbound queue holds the
+/// `pending` of its call, room made in the queue meanwhile: the end goes behind the overflow,
+/// never into the queue ahead of it. The client receives `[Pending, Done]`.
+#[test]
+fn an_end_applied_at_a_boundary_goes_behind_the_overflow() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let mut session = Session::with(&values)?;
+    let pending = session.start(
+        &mut interface(),
+        CallRequest::json("gi.generate", &value(4)),
+    )?;
+    let invocation = pending.invocation;
+    // The queue full, the `pending` sent past it, into the overflow.
+    for _ in 0..values.outbound_capacity {
+        session.registry.send_out(crate::tests::filler());
+    }
+    session.registry.send_out(pending);
+    // The endpoint takes one: room in the queue, the overflow still holding the `pending`.
+    let mut received = vec![session.registry.take_outbound().ok_or("an answer")?];
+    // The job ends; its end is applied at the boundary of its track.
+    session.jobs.finish(&session.registry);
+    session.step();
+    received.extend(KeptAnswers::default().take_all(&session.registry));
+    let statuses: Vec<_> = received
+        .iter()
+        .filter(|envelope| envelope.invocation == invocation)
+        .map(|envelope| envelope.status)
+        .collect();
+    assert_eq!(statuses, [Status::Pending, Status::Done]);
+    Ok(())
+}
+
+/// The job of a call gone on as a job at a boundary is known, running, once its `pending` is
+/// out, before it is spawned: a `job.status` or `job.wait` that reads the number of the `pending`
+/// finds it.
+#[test]
+fn a_job_is_known_once_its_pending_is_out() -> Outcome {
+    let registry = Arc::new(Session::registry_of(&settings(), &[&GI_JOBS])?);
+    let _jobs = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let invocation = super::global_service::queued(
+        registry.call(&mut interface(), CallRequest::json("gi.import", "{}")),
+    )?;
+    let seen = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
+    let (endpoint, into) = (Arc::clone(&registry), std::rc::Rc::clone(&seen));
+    crate::boundary::AFTER_PENDING_SENT.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            for envelope in core::iter::from_fn(|| endpoint.take_outbound()) {
+                if envelope.invocation == invocation {
+                    let known = envelope.job.and_then(|job| endpoint.job_info(job));
+                    into.borrow_mut().push(known.map(|info| info.state));
+                }
+            }
+        }));
+    });
+    main.step(&registry);
+    crate::boundary::AFTER_PENDING_SENT.with(|pause| *pause.borrow_mut() = None);
+    assert_eq!(*seen.borrow(), [Some(crate::jobs::JobState::Running)]);
+    Ok(())
+}
+
+/// The job of a call gone on as a job at a boundary that the runner refuses once its `pending`
+/// is out: the job named by that `pending` stays known, ended failed, or cancelled when the
+/// engine stops, and its end, naming it, follows its `pending`.
+#[test]
+fn a_job_refused_after_its_pending_stays_known() -> Outcome {
+    for (stops, state) in [
+        (false, crate::jobs::JobState::Failed),
+        (true, crate::jobs::JobState::Cancelled),
+    ] {
+        let (mut session, runner) = Session::refusing(&settings())?;
+        runner
+            .refuses
+            .store(true, core::sync::atomic::Ordering::Relaxed);
+        runner
+            .stops
+            .store(stops, core::sync::atomic::Ordering::Relaxed);
+        let invocation = super::global_service::queued(
+            session
+                .registry
+                .call(&mut interface(), CallRequest::json("gi.import", "{}")),
+        )?;
+        session.step();
+        session.rest_lot();
+        let answers: Vec<_> = KeptAnswers::default()
+            .take_all(&session.registry)
+            .into_iter()
+            .filter(|envelope| envelope.invocation == invocation)
+            .collect();
+        let statuses: Vec<_> = answers.iter().map(|envelope| envelope.status).collect();
+        assert_eq!(statuses, [Status::Pending, Status::Failed], "{answers:?}");
+        let job = answers[0].job.ok_or("the pending names its job")?;
+        assert_eq!(answers[1].job, Some(job), "{answers:?}");
+        assert_eq!(
+            session.registry.job_info(job).map(|info| info.state),
+            Some(state)
+        );
+    }
     Ok(())
 }

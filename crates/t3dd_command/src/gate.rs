@@ -1418,19 +1418,34 @@ impl Registry {
         let Err(envelope) = self.send_local(envelope) else {
             return;
         };
-        let queued = if self.overflowed.load(Ordering::Acquire) > 0 {
-            Err(envelope)
-        } else {
-            self.outbound.push(envelope)
-        };
-        if let Err(envelope) = queued {
+        if let Err(envelope) = self.push_out(envelope) {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
-            if let Ok(mut overflow) = self.overflow.lock() {
-                overflow.push_back(envelope);
-                self.overflowed.fetch_add(1, Ordering::AcqRel);
-            }
+            self.push_overflow(envelope);
         }
         self.wake();
+    }
+
+    /// Puts an answer that is not a local source's in the outbound queue, the way every path
+    /// does, so that none passes another: while the overflow holds anything, behind it, under
+    /// its lock (`Ok`); otherwise in the queue, lock-free, given back when it is full. A
+    /// boundary and node S2 keep what comes back in their table, which waits for room. The
+    /// lock is taken only while the overflow holds an answer: a slow endpoint left some while a
+    /// queue full sent an answer off the frame, a rare path, which the frame then follows to
+    /// keep the order. The endpoint is not woken here.
+    pub(crate) fn push_out(&self, envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
+        if self.overflowed.load(Ordering::Acquire) > 0 {
+            self.push_overflow(envelope);
+            return Ok(());
+        }
+        self.outbound.push(envelope)
+    }
+
+    /// Puts an answer at the end of the overflow, read after the queue, never lost.
+    fn push_overflow(&self, envelope: Box<Envelope>) {
+        if let Ok(mut overflow) = self.overflow.lock() {
+            overflow.push_back(envelope);
+            self.overflowed.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     /// Sends `envelope` to the queue of its local source, when it is the answer of one: the

@@ -1065,7 +1065,7 @@ impl TrackCommands {
         };
         let mut woke = flush_waiting(registry, &mut self.waiting) > 0;
         if self.waiting.is_empty() {
-            match registry.outbound.push(envelope) {
+            match registry.push_out(envelope) {
                 Ok(()) => woke = true,
                 Err(envelope) => self.waiting.push_back(envelope),
             }
@@ -1074,7 +1074,7 @@ impl TrackCommands {
         }
         #[cfg(test)]
         test_pause(&BEFORE_ASKING_ROOM);
-        while !self.waiting.is_empty() && registry.room_came_for(self.track, self.reads_out) {
+        while !self.waiting.is_empty() && registry.room_came_for(self.track) {
             woke |= flush_waiting(registry, &mut self.waiting) > 0;
         }
         if woke {
@@ -1088,8 +1088,10 @@ impl TrackCommands {
     fn out(&mut self, registry: &Registry, mut envelope: Box<Envelope>, woke: &mut bool) {
         self.release_place(&mut envelope);
         // A call gone on as a job: its `pending` is sent before its job starts, never left in
-        // the table that waits for room, so that the end of the job never passes it.
+        // the table that waits for room, so that the end of the job never passes it; behind the
+        // answers of the track that waited there, sent first.
         if let Some(job) = self.job_to_launch.take() {
+            send_all_out(registry, &mut self.waiting);
             registry.send_then_launch(envelope, job);
             return;
         }
@@ -1691,8 +1693,8 @@ pub(crate) enum Deposit {
 }
 
 /// Puts an envelope out: the queue of its local source (`Registry::send_local`); any other, the
-/// outbound queue, or the waiting table of the track when it is full. Nothing is lost, nothing
-/// waits.
+/// outbound queue (`Registry::push_out`, behind its overflow while that holds any), or the
+/// waiting table of the track when it is full. Nothing is lost, nothing waits.
 fn put_out(
     registry: &Registry,
     waiting: &mut VecDeque<Box<Envelope>>,
@@ -1702,9 +1704,18 @@ fn put_out(
     let Err(envelope) = registry.send_local(envelope) else {
         return;
     };
-    match registry.outbound.push(envelope) {
+    match registry.push_out(envelope) {
         Ok(()) => *woke = true,
         Err(envelope) => waiting.push_back(envelope),
+    }
+}
+
+/// Sends every envelope left waiting, in their order, by `Registry::send_out`: into the outbound
+/// queue, or past it into its overflow, never kept. Before the `pending` of a call gone on as a
+/// job, which goes out by that way and must not pass them: a call that reached files only.
+fn send_all_out(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) {
+    while let Some(envelope) = waiting.pop_front() {
+        registry.send_out(envelope);
     }
 }
 
@@ -1718,12 +1729,13 @@ fn prepared_answer_invalid() -> CommandError {
     )
 }
 
-/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room.
-/// How many it gave: the endpoint was woken when one was.
+/// Gives the envelopes left waiting to the outbound queue, in their order, while it has room,
+/// behind its overflow while that holds any (`Registry::push_out`). How many it gave: the
+/// endpoint is to be woken when one was.
 fn flush_waiting(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) -> u32 {
     let mut given = 0_u32;
     while let Some(envelope) = waiting.pop_front() {
-        if let Err(envelope) = registry.outbound.push(envelope) {
+        if let Err(envelope) = registry.push_out(envelope) {
             waiting.push_front(envelope);
             break;
         }
@@ -1821,6 +1833,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                     break;
                 };
                 commands.out(registry, envelope, &mut woke);
+            }
+            // None waits any more: node 2 does not run while this node holds the world.
+            if inbound.reads_wait_room.load(Ordering::Relaxed) {
+                inbound.reads_wait_room.store(false, Ordering::Relaxed);
             }
             reads.pending.len()
         })
@@ -3049,8 +3065,12 @@ pub fn play_boundary_reads(
             };
             let job = play_read(registry, &mut envelope, world);
             report.played += 1;
-            // A read gone on as a job: its `pending` sent, then its job started.
+            // A read gone on as a job: its `pending` sent behind the reads finished before it
+            // that waited for room, then its job started.
             if let Some(job) = job {
+                while let Some(finished) = reads.finished.pop() {
+                    registry.send_out(finished);
+                }
                 registry.send_then_launch(envelope, job);
                 continue;
             }
@@ -3058,7 +3078,7 @@ pub fn play_boundary_reads(
                 continue;
             };
             common = true;
-            if let Err(envelope) = registry.outbound.push(envelope)
+            if let Err(envelope) = registry.push_out(envelope)
                 && let Err(envelope) = reads.finished.push(envelope)
             {
                 drop(envelope);
@@ -4113,7 +4133,7 @@ impl<'w> ServicePass<'w> {
             }
             Err(pending) => pending,
         };
-        match self.registry.outbound.push(pending) {
+        match self.registry.push_out(pending) {
             Ok(()) => {
                 self.woke = true;
                 self.report.passed_on = self.report.passed_on.saturating_add(1);
@@ -4399,6 +4419,7 @@ impl<'w> ServicePass<'w> {
             // Its `pending` sent, then its job started: the end of the job never passes it.
             if let Some(job) = registry.ready_continued(&mut envelope, decl) {
                 self.applied(&mut envelope);
+                send_all_out(registry, self.waiting);
                 registry.send_then_launch(envelope, job);
                 return;
             }
@@ -4574,6 +4595,9 @@ thread_local! {
     /// A pause of the tests, on the thread that gives the end of a call held, between its first
     /// put out of what waits and its ask for room (`TrackCommands::put_out_behind_waiting`).
     pub(crate) static BEFORE_ASKING_ROOM: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that sends the `pending` of a call gone on as a job at
+    /// a boundary, between that send and the spawn of its job (`Registry::send_then_launch`).
+    pub(crate) static AFTER_PENDING_SENT: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
     pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };

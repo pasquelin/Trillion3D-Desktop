@@ -933,3 +933,28 @@ fn room_come_for_an_end_keeps_the_wake_of_its_track() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn room_come_for_an_end_raises_the_mark_on_the_thread_of_its_track() -> Outcome {
+    let (registry, _, mut held, _, receipt) = full_after_hold()?;
+    // This thread holds the track, of its own wake: no wake is called here, its mark alone
+    // tells its boundary.
+    let own = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_track_waker(
+        TrackId::MAIN,
+        Box::new(CountingWaker(std::sync::Arc::clone(&own)))
+    ));
+    queued(&registry, &mut held.source, "holder.cell.set")?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    registry.calls_about_to_be_read(inbound);
+    give_with_room_made_meanwhile(&registry, &mut held, receipt)?;
+    assert_eq!(held.track.commands.waiting(), 0);
+    assert!(
+        inbound
+            .wake_asked
+            .load(core::sync::atomic::Ordering::SeqCst),
+        "the call left in the queue lost its lot"
+    );
+    assert_eq!(own.load(core::sync::atomic::Ordering::SeqCst), 0);
+    Ok(())
+}
