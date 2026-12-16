@@ -9,7 +9,7 @@ use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, Path};
 use t3dd_macro_support::quoted_word;
 
-use crate::names::{both, flag, flag_at, refuse_generics, refuse_twice, text_of};
+use crate::names::{both, engine_check, flag, flag_at, refuse_generics, refuse_twice, text_of};
 use crate::same_bits;
 
 /// Fixed (format): the name of the attribute the derivation reads, which an author writes.
@@ -398,14 +398,16 @@ fn relation_decl(relation: &RelationAttrs, ty: &syn::Ident) -> TokenStream {
 /// The checks of a type `predicted`, at the type: `Copy`, said in the words of the world, and
 /// never a type of the interface (`ecs.ui_type_predicted`).
 fn predicted_checks(ty: &syn::Ident, span: Span) -> TokenStream {
+    let ui = engine_check(
+        span,
+        &quote_spanned!(span=> !::t3dd_ecs::__support::declared_by_ui::<#ty>()),
+        "a type of the interface (its stable name in the module of the interface, `UI_MODULE`) is \
+         never `predicted` (`ecs.ui_type_predicted`): the interface lives out of the photo of the \
+         world",
+    );
     quote_spanned! {span=>
         const _: () = ::t3dd_ecs::__support::require_predicted::<#ty>();
-        const _: () = ::core::assert!(
-            !::t3dd_ecs::__support::declared_by_ui::<#ty>(),
-            "a type of the interface (its stable name in the module of the interface, `UI_MODULE`) is \
-             never `predicted` \
-             (`ecs.ui_type_predicted`): the interface lives out of the photo of the world"
-        );
+        #ui
     }
 }
 

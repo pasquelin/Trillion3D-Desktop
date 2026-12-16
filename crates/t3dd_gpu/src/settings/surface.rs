@@ -88,8 +88,7 @@ pub(crate) fn surface_max_of(windows: u64) -> u32 {
 /// declaring it, as a fact; absent, `WINDOWS_UNTIL_DECLARED`.
 pub(crate) fn surface_max_rule(view: &FactView<'_>) -> u32 {
     let windows = view
-        .setting(WINDOW_MAX)
-        .and_then(SettingValue::as_unsigned)
+        .setting_unsigned(WINDOW_MAX)
         .or_else(|| view.unsigned(WINDOW_MAX))
         .unwrap_or(u64::from(WINDOWS_UNTIL_DECLARED));
     surface_max_of(windows)

@@ -136,3 +136,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [105.md](105.md) | 14 | Amendement 105, « La fermeture des fournisseurs par le programme qui s'arrête, quel que soit le dernier détenteur du registre » — validé par l'agent qui conduit le 2026-12-15 (DEC-233), après trois tours de relecture complète, ses corrections relues par le conducteur, et une lecture de conformité sans autre écart (2026-12-15 ; … |
 | [106.md](106.md) | 12 | Amendement 106, « La borne d'un réglage de chemin, le refus d'un jeton sans octets aléatoires et les listes de systèmes du lien écrits une fois » … |
 | [107.md](107.md) | 19 | Amendement 107, « Le nom d'une commande écrit une fois, dans sa déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [110.md](110.md) | 14 | Amendement 110, « L'essai des noms d'un ensemble et le réveil par le registre, écrits une fois » — à valider par le mainteneur. (2026-12-16 ; lot doublons-62) |

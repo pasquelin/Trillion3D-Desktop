@@ -43,6 +43,7 @@ mod emitter;
 pub mod facts;
 pub mod fingerprint;
 pub mod host;
+mod kit;
 pub mod loading;
 pub mod main_thread;
 pub mod offer;

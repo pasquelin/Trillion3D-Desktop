@@ -1,6 +1,7 @@
 //! The commands of the domain `render_graph` of the lot `graphe-L1` (`docs/design/render-graph.md`
 //! §9): the reads of the outputs, their forms, their passes, their resources, their memory, their
-//! counts and their times; the switches of the optional passes; the table of policy; the trim of
+//! counts and their times — the compilation in the background of each output among them
+//! (amendment 3 point 8) —; the switches of the optional passes; the table of policy; the trim of
 //! the memory. Each reads the state of the module in the world, off the image.
 
 use t3dd_base::{HasErrorCode as _, NameKey};
@@ -286,6 +287,24 @@ mod set {
         pub compiled: u64,
         /// Compilations refused since the output opened.
         pub refused: u64,
+        /// Compilations posted in the background since the output opened.
+        pub compilations_posted: u64,
+        /// Compilations cancelled since the output opened, by the module or by
+        /// `module.background.cancel`.
+        pub compilations_cancelled: u64,
+        /// Compilations interrupted since the output opened: a panic, or the scheduler that
+        /// stopped.
+        pub compilations_interrupted: u64,
+        /// Demands of a compilation whose post was refused since the output opened, once each.
+        pub compilations_refused_to_post: u64,
+        /// Compilations finished since the output opened whose graph was dropped: the shape had
+        /// gone back to the graph in place meanwhile.
+        pub compilations_stale: u64,
+        /// Compilations finished since the output opened whose graph was dropped because no
+        /// board of the outputs was there at their end: they are posted again.
+        pub compilations_let_go: u64,
+        /// How long its last compilation took, in microseconds; 0 before one.
+        pub last_compile_us: u64,
     }
 
     /// The counts of an output, its facts `facts` and its image `image`.
@@ -296,11 +315,18 @@ mod set {
         let read = |counter: &core::sync::atomic::AtomicU64| {
             counter.load(core::sync::atomic::Ordering::Relaxed)
         };
-        let mut entry = ImageCountsEntry {
-            compiled: facts.map_or(0, |facts| facts.compiled),
-            refused: facts.map_or(0, |facts| facts.refused),
+        let mut entry = facts.map_or_else(ImageCountsEntry::default, |facts| ImageCountsEntry {
+            compiled: facts.compiled,
+            refused: facts.refused,
+            compilations_posted: facts.compilations_posted,
+            compilations_cancelled: facts.compilations_cancelled,
+            compilations_interrupted: facts.compilations_interrupted,
+            compilations_refused_to_post: facts.compilations_refused_to_post,
+            compilations_stale: facts.compilations_stale,
+            compilations_let_go: facts.compilations_let_go,
+            last_compile_us: facts.last_compile_ns / t3dd_base::NS_PER_US,
             ..ImageCountsEntry::default()
-        };
+        });
         if let Some(image) = image {
             let counts = &image.counts;
             entry.images = read(&counts.images);
@@ -315,6 +341,69 @@ mod set {
             entry.imports_lost = read(&counts.imports_lost);
         }
         entry
+    }
+
+    /// The compilation of an output in the background, as `render_graph.status` says it.
+    #[t3dd_command::command_result]
+    #[reflect(name = "render_graph.compilation_status", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct CompilationStatus {
+        /// `idle`, `in_flight`, or `waiting`: a demand without a work in flight, refused or
+        /// waiting for its retry.
+        pub state: String,
+        /// `interactive` or `normal`; empty at rest.
+        pub priority: String,
+        /// Since its post, or since its demand began to wait, in milliseconds.
+        pub age_ms: u64,
+        /// The case of the ticket of the work in flight, as `module.background.list` shows it
+        /// and `module.background.cancel` takes it.
+        pub ticket_case: u32,
+        /// The number of post of that ticket.
+        pub ticket_sequence: u32,
+        /// Whether the module asked the work in flight to be cancelled while it rested.
+        pub cancel_asked: bool,
+        /// Whether a newer demand waits for the end of the work in flight.
+        pub waiting: bool,
+        /// The priority of that demand; empty when none waits.
+        pub waiting_priority: String,
+        /// When a post refused for the reserve of the jobs is tried again, in milliseconds; 0
+        /// otherwise.
+        pub retry_in_ms: u64,
+        /// The code of the last refusal of a post, while it stands; empty otherwise.
+        pub refused_code: String,
+    }
+
+    /// The compilation of `facts`, as the status says it.
+    fn compilation_of(facts: Option<crate::graphs::CompilationFacts>) -> CompilationStatus {
+        use crate::graphs::CompilationState;
+        let Some(facts) = facts else {
+            return CompilationStatus::default();
+        };
+        let priority = |priority: Option<t3dd_command::JobPriority>| {
+            priority.map_or_else(String::new, |priority| priority.as_str().to_owned())
+        };
+        let millis = |nanos: u64| nanos / t3dd_base::NS_PER_MS;
+        CompilationStatus {
+            state: match facts.state {
+                CompilationState::Idle => "idle",
+                CompilationState::InFlight => "in_flight",
+                CompilationState::Waiting => "waiting",
+            }
+            .to_owned(),
+            priority: priority(facts.priority),
+            age_ms: millis(facts.age_ns),
+            ticket_case: facts.ticket.map_or(0, t3dd_module::BackgroundTicket::case),
+            ticket_sequence: facts
+                .ticket
+                .map_or(0, t3dd_module::BackgroundTicket::sequence),
+            cancel_asked: facts.cancel_asked,
+            waiting: facts.waiting.is_some(),
+            waiting_priority: priority(facts.waiting),
+            retry_in_ms: millis(facts.retry_in_ns),
+            refused_code: facts
+                .refused
+                .map_or_else(String::new, |code| code.as_str().to_owned()),
+        }
     }
 
     /// An output, as the state of the module says it.
@@ -343,6 +432,8 @@ mod set {
         pub failed_message: String,
         /// The counts of its images.
         pub counts: ImageCountsEntry,
+        /// Its compilation in the background.
+        pub compilation: CompilationStatus,
     }
 
     /// The state of the module.
@@ -367,8 +458,9 @@ mod set {
 
     /// The state of the module: its devices, its outputs, what is blocked.
     ///
-    /// Per device its arena; per output its shape key, extent, capacity, refusal and counts;
-    /// the passes without a stamp of their own at the last image; the paths blocked.
+    /// Per device its arena; per output its shape key, extent, capacity, refusal, counts and
+    /// compilation in the background — its state, priority, age and ticket —; the passes without
+    /// a stamp of their own at the last image; the paths blocked.
     #[command(name = "render_graph.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn render_graph_status(
         _args: &NoArgs,
@@ -399,13 +491,10 @@ mod set {
                         "the measures of the table of policy of a graphics card",
                         "not made yet: every graphics card takes the lines it takes unmeasured",
                     ),
-                    blocked(
-                        "the compilation of a graph in the background",
-                        "not yet: a graph compiles at the point of service of the module, which waits for it; images never do",
-                    ),
                 ],
                 ..StatusResult::default()
             };
+            let now = state.clock.now().0;
             for (id, name) in state.graphs.outputs() {
                 let image = state.graphs.image(id);
                 let facts = state.graphs.output_facts(id);
@@ -429,6 +518,7 @@ mod set {
                         .map_or_else(String::new, |resource| resource.as_str().to_owned()),
                     failed_message: failure.map_or_else(String::new, |error| error.to_string()),
                     counts,
+                    compilation: compilation_of(state.graphs.compilation(id, now)),
                 });
             }
             result

@@ -58,7 +58,7 @@ use t3dd_tasks::ExclusiveOutcome;
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, STEP_120, TestStage, graph_of, within};
 use t3dd_frame::commands::{FrameChannelListCommand, FrameConsumerListCommand};
-use trial::{add_track_in, core, idle};
+use trial::{add_track_in, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -247,7 +247,7 @@ fn scene_under(
 
 /// The systems of the scene.
 fn systems() -> [StepSystem; 1] {
-    [core(&HOP)]
+    [StepSystem::core(&HOP)]
 }
 
 /// A rig whose one track plays `world`, paused or not: the rig, the track, and the instant the
@@ -288,7 +288,7 @@ fn rig_with_channel(
         &mut rig,
         "consumers.track",
         StepTemplate::ordinary().with_channels(board.clone()),
-        &[core(&HOP), core(&WRITE_ROWS)],
+        &[StepSystem::core(&HOP), StepSystem::core(&WRITE_ROWS)],
         false,
         service,
         world,

@@ -122,21 +122,6 @@ pub(crate) const RESERVOIR_BYTES_LOWEST: u64 = 64 << 10;
 /// nothing more.
 pub(crate) const RESERVOIR_BYTES_HIGHEST: u64 = 1 << 48;
 
-/// The value of the unsigned setting `name` the view reads.
-fn setting_unsigned(view: &FactView<'_>, name: &str) -> Option<u64> {
-    view.setting(name).and_then(SettingValue::as_unsigned)
-}
-
-/// The unsigned setting `name` the view reads, when it fits.
-fn setting_u32(view: &FactView<'_>, name: &str) -> Option<u32> {
-    setting_unsigned(view, name).and_then(|value| u32::try_from(value).ok())
-}
-
-/// The unsigned setting `name` the view reads, else `default`.
-pub(crate) fn setting_or(view: &FactView<'_>, name: &str, default: u32) -> u32 {
-    setting_u32(view, name).unwrap_or(default)
-}
-
 /// `count` brought within `range`.
 pub(crate) fn count_within(count: u64, range: RangeInclusive<u32>) -> u32 {
     u32::try_from(count)
@@ -158,8 +143,7 @@ fn worst_image_bytes(commands: u32) -> u64 {
 /// of cores in use, its second level (`l2_bytes ÷ cores_per_l2`), else its first level of data,
 /// else the page of the memory; `None` with nothing read.
 fn cache_ceiling(view: &FactView<'_>) -> Option<u64> {
-    let permille = setting_or(
-        view,
+    let permille = view.setting_u32_or(
         GpuTapeSettings::CHUNK_L2_PERMILLE_NAME,
         GpuTapeSettings::CHUNK_L2_PERMILLE_DEFAULT,
     );
@@ -208,13 +192,11 @@ pub(crate) fn chunk_bytes_of(ceiling: Option<u64>, commands: u32, tapes: u32) ->
 pub(crate) fn chunk_bytes_rule(view: &FactView<'_>) -> u32 {
     chunk_bytes_of(
         cache_ceiling(view),
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
             GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
         ),
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuTapeSettings::TAPES_PER_IMAGE_NAME,
             GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
         ),
@@ -284,18 +266,15 @@ pub(crate) fn reservoir_max_of(
 /// The worst image the view reads.
 fn worst_of(view: &FactView<'_>) -> WorstImage {
     WorstImage {
-        commands: setting_or(
-            view,
+        commands: view.setting_u32_or(
             GpuTapeSettings::COMMANDS_PER_IMAGE_NAME,
             GpuTapeSettings::COMMANDS_PER_IMAGE_DEFAULT,
         ),
-        tapes: setting_or(
-            view,
+        tapes: view.setting_u32_or(
             GpuTapeSettings::TAPES_PER_IMAGE_NAME,
             GpuTapeSettings::TAPES_PER_IMAGE_DEFAULT,
         ),
-        images: setting_or(
-            view,
+        images: view.setting_u32_or(
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
@@ -307,22 +286,19 @@ fn reservoir_max_rule(view: &FactView<'_>) -> u64 {
     let rule_bytes = reservoir_rule_bytes(
         worst_of(view),
         chunk_bytes_rule(view),
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuKeptSettings::MAX_TAPES_NAME,
             GpuKeptSettings::MAX_TAPES_DEFAULT,
         ),
     );
     reservoir_max_of(
         view.unsigned(MEMORY_ALLOWED_BYTES),
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_NAME,
             GpuTapeSettings::RESERVOIR_MEMORY_PERMILLE_DEFAULT,
         ),
         rule_bytes,
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuTapeSettings::MAX_GROWTH_FACTOR_NAME,
             GpuTapeSettings::MAX_GROWTH_FACTOR_DEFAULT,
         ),
@@ -338,15 +314,16 @@ fn reservoir_max_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// the one set, else the one of its own rule; brought under `gpu.tape.reservoir_max_bytes`,
 /// the one set, else the one of its rule.
 fn chunks_setting_rule(view: &FactView<'_>) -> SettingValue {
-    let chunk_bytes = setting_u32(view, GpuTapeSettings::CHUNK_BYTES_NAME)
+    let chunk_bytes = view
+        .setting_u32(GpuTapeSettings::CHUNK_BYTES_NAME)
         .unwrap_or_else(|| chunk_bytes_rule(view));
-    let max_bytes = setting_unsigned(view, GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME)
+    let max_bytes = view
+        .setting_unsigned(GpuTapeSettings::RESERVOIR_MAX_BYTES_NAME)
         .unwrap_or_else(|| reservoir_max_rule(view));
     let chunks = chunks_rule(
         worst_of(view),
         chunk_bytes,
-        setting_or(
-            view,
+        view.setting_u32_or(
             GpuKeptSettings::MAX_TAPES_NAME,
             GpuKeptSettings::MAX_TAPES_DEFAULT,
         ),
@@ -606,8 +583,7 @@ fn kept_service_budget_rule(view: &FactView<'_>) -> SettingValue {
         Some(SettingValue::Rate(rate)) => rate.instant_ns(1),
         _ => u128::from(STEP_US_UNTIL_RATE) * u128::from(NS_PER_US),
     };
-    let fraction = setting_or(
-        view,
+    let fraction = view.setting_u32_or(
         FrameServiceSettings::BUDGET_FRACTION_NAME,
         FrameServiceSettings::default().budget_fraction,
     );
@@ -718,8 +694,8 @@ pub(crate) fn image_case_bound_of(max_per_queue: u32, family: FamilyReserves) ->
 /// frame, within its own bounds.
 fn pool_image_cases_rule(view: &FactView<'_>) -> u32 {
     let participants = participants_of(
-        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
-        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
+        view.setting_u32(TaskSettings::FRAME_WORKERS_NAME),
+        view.setting_u32(TaskSettings::SERVICE_WORKERS_NAME),
     );
     count_within(participants, IMAGE_CASES_LOWEST..=IMAGE_CASES_HIGHEST)
 }
@@ -732,8 +708,8 @@ fn pool_image_cases_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// `gpu.pools.spare` on the settings the view reads.
 fn pool_spare_rule(view: &FactView<'_>) -> u32 {
     pool_spare_of(
-        setting_u32(view, TaskSettings::FRAME_WORKERS_NAME),
-        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
+        view.setting_u32(TaskSettings::FRAME_WORKERS_NAME),
+        view.setting_u32(TaskSettings::SERVICE_WORKERS_NAME),
     )
 }
 
@@ -741,9 +717,8 @@ fn pool_spare_rule(view: &FactView<'_>) -> u32 {
 /// declared default.
 fn pool_background_rule(view: &FactView<'_>) -> u32 {
     pool_background_of(
-        setting_u32(view, TaskSettings::SERVICE_WORKERS_NAME),
-        setting_or(
-            view,
+        view.setting_u32(TaskSettings::SERVICE_WORKERS_NAME),
+        view.setting_u32_or(
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
             GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
         ),
@@ -755,25 +730,25 @@ fn pool_background_rule(view: &FactView<'_>) -> u32 {
 /// same view, or its default for the growth; an absent `gpu.surface.max`, its own rule.
 fn pool_max_per_queue_rule(view: &FactView<'_>) -> u32 {
     pool_max_per_queue_of(
-        setting_or(
-            view,
+        view.setting_u32_or(
             TaskSettings::MAX_PARTICIPANTS_NAME,
             *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
         ),
         FamilyReserves {
-            spare: setting_u32(view, GpuPoolSettings::SPARE_NAME)
+            spare: view
+                .setting_u32(GpuPoolSettings::SPARE_NAME)
                 .unwrap_or_else(|| pool_spare_rule(view)),
-            background: setting_u32(view, GpuPoolSettings::BACKGROUND_NAME)
+            background: view
+                .setting_u32(GpuPoolSettings::BACKGROUND_NAME)
                 .unwrap_or_else(|| pool_background_rule(view)),
-            growth: setting_or(
-                view,
+            growth: view.setting_u32_or(
                 GpuPoolSettings::MAX_GROWTH_FACTOR_NAME,
                 GpuPoolSettings::MAX_GROWTH_FACTOR_DEFAULT,
             ),
-            surfaces: setting_u32(view, GpuSurfaceSettings::MAX_NAME)
+            surfaces: view
+                .setting_u32(GpuSurfaceSettings::MAX_NAME)
                 .unwrap_or_else(|| surface_max_rule(view)),
-            images: setting_or(
-                view,
+            images: view.setting_u32_or(
                 GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_NAME,
                 GpuFlightSettings::IMAGES_IN_FLIGHT_CAPACITY_DEFAULT,
             ),

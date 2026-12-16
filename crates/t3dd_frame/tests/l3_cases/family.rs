@@ -23,9 +23,7 @@ use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::test_support::declare_test_family;
 use t3dd_settings::{SettingSetValue, SettingValue};
 
-use super::trial::{
-    Mark, TestSettings, add_track_in, core, play, trial_world, trial_world_with_l1d,
-};
+use super::trial::{Mark, TestSettings, add_track_in, play, trial_world, trial_world_with_l1d};
 use crate::l2_common::settings::{TrialTrack, as_u32};
 use crate::l2_common::{Rig, STEP_120, within};
 
@@ -170,7 +168,7 @@ fn steps_of<T>(rig: &mut Rig, track: TrackId, read: impl Fn(&FamilySteps) -> T) 
 fn family_cadence_spreads_by_phase() {
     within(|| {
         let declared = family("trial_spread", FamilyCadence::OneIn(count(4)), None);
-        let (mut rig, track) = track(&[core(&SPREAD)], declared);
+        let (mut rig, track) = track(&[StepSystem::core(&SPREAD)], declared);
         add_marks(&mut rig, track, 400);
         let start = rig.conductor.time();
         play(&mut rig, start, 0..8);
@@ -198,7 +196,10 @@ fn family_cadence_spreads_by_phase() {
 fn family_substeps_run_n_times() {
     within(|| {
         let declared = family("trial_passes", FamilyCadence::SubSteps(count(3)), None);
-        let (mut rig, track) = track(&[core(&PASSES_A), core(&PASSES_B)], declared);
+        let (mut rig, track) = track(
+            &[StepSystem::core(&PASSES_A), StepSystem::core(&PASSES_B)],
+            declared,
+        );
         let start = rig.conductor.time();
         play(&mut rig, start, 0..2);
         let seen: Vec<(&str, u64, u32)> = seen("passes.")
@@ -238,7 +239,7 @@ fn family_substeps_follow_their_setting() {
             FamilyCadence::SubSteps(count(3)),
             Some(passes),
         );
-        let (mut rig, track) = track(&[core(&SETTING_A)], declared);
+        let (mut rig, track) = track(&[StepSystem::core(&SETTING_A)], declared);
         let mut settings = TestSettings::new(&[("trial", TrialTrack::DECL)]);
         settings.born(&mut rig, track, "family");
         settings.write(
@@ -279,7 +280,10 @@ fn family_substeps_follow_their_setting() {
 fn family_quota_shared_among_its_nodes() {
     within(|| {
         let declared = family("trial_solve", FamilyCadence::SubSteps(count(3)), None);
-        let (mut rig, track) = track(&[core(&SOLVE_A), core(&SOLVE_B)], declared);
+        let (mut rig, track) = track(
+            &[StepSystem::core(&SOLVE_A), StepSystem::core(&SOLVE_B)],
+            declared,
+        );
         let start = rig.conductor.time();
         for step in 0..12 {
             play(&mut rig, start, step..step + 1);
@@ -313,7 +317,7 @@ fn family_quota_shared_among_its_nodes() {
 fn quota_weight_changes_at_the_next_boundary() {
     within(|| {
         let declared = family("trial_weight", FamilyCadence::EveryStep, None);
-        let (mut rig, track) = track(&[core(&WEIGHED)], declared);
+        let (mut rig, track) = track(&[StepSystem::core(&WEIGHED)], declared);
         let mut settings = TestSettings::new(&[("frame", FrameFamilySettings::DECL)]);
         settings.born(&mut rig, track, "weight");
         let start = rig.conductor.time();
@@ -393,8 +397,10 @@ fn family_duplicate_refused() {
     }
     // A system of a family no module declared is refused when the step is assembled.
     let world = trial_world();
-    let refused = StepTemplate::ordinary()
-        .assemble(&t3dd_frame::step::StepTarget::of(&world), &[core(&SPREAD)]);
+    let refused = StepTemplate::ordinary().assemble(
+        &t3dd_frame::step::StepTarget::of(&world),
+        &[StepSystem::core(&SPREAD)],
+    );
     assert!(matches!(refused, Err(error) if error.code == codes::FAMILY_UNKNOWN));
 }
 
@@ -445,7 +451,7 @@ fn family_share_served_once_whatever_the_cut() {
             CUT_CURSOR.store(0, Ordering::Release);
             let (mut rig, track) = track_in(
                 workers,
-                &[core(&CUT)],
+                &[StepSystem::core(&CUT)],
                 family("trial_cut", FamilyCadence::EveryStep, None),
                 trial_world_with_l1d(l1d),
             );
@@ -505,7 +511,12 @@ fn a_member_left_out_leaves_no_empty_place() {
         let mut world = trial_world();
         assert!(world.set_authority_check(AuthorityCheck::Remote).is_ok());
         let declared = family("trial_left", FamilyCadence::SubSteps(count(2)), None);
-        let (mut rig, track) = track_in(2, &[core(&LEFT_OUT), core(&LEFT_IN)], declared, world);
+        let (mut rig, track) = track_in(
+            2,
+            &[StepSystem::core(&LEFT_OUT), StepSystem::core(&LEFT_IN)],
+            declared,
+            world,
+        );
         let start = rig.conductor.time();
         for step in 0..3 {
             play(&mut rig, start, step..step + 1);
@@ -551,7 +562,10 @@ fn family_never_slows_the_step() {
         let (members, passes) = (2, 3);
         let nodes = members * passes;
         let declared = family("trial_never", FamilyCadence::SubSteps(count(passes)), None);
-        let (mut rig, track) = track(&[core(&NEVER_A), core(&NEVER_B)], declared);
+        let (mut rig, track) = track(
+            &[StepSystem::core(&NEVER_A), StepSystem::core(&NEVER_B)],
+            declared,
+        );
         let start = rig.conductor.time();
         // The budget of the family in nanoseconds, counted here: its share by default (per mille,
         // the engine's constant) of the nominal step.

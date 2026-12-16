@@ -427,6 +427,23 @@ impl ModuleOpener {
             .cancel_background(self.place, ticket, self.life.instance, Some(&self.opener))
     }
 
+    /// Cancels the work of the background of `ticket`, posted by the life of this handle, only
+    /// while it is at rest: no step of it ran nor runs (`docs/design/core.md` amendment 100 point
+    /// 1). True: the work never steps, and its end comes back `Cancelled` with what it was given.
+    /// False once a step began — it runs, or it ran and waits for its next one: the work goes to
+    /// its end, and `cancel_background` is the way to stop it —, for any end, and for a ticket of
+    /// another life. The first step and this cancel dispute one gate of the case by a
+    /// compare-and-exchange each: one of the two wins, never both. Out of a step; the lock of its
+    /// case held for one comparison.
+    pub fn cancel_background_idle(&self, ticket: BackgroundTicket) -> bool {
+        self.board.cancel_background_idle(
+            self.place,
+            ticket,
+            self.life.instance,
+            Some(&self.opener),
+        )
+    }
+
     /// Takes the hold of the window of loading for the life of the handle
     /// (`docs/design/core.md` amendment 90 point 2 (b)): every window closes only once it says it
     /// done. One per life: a second is refused while the first is kept. Out of a step.
