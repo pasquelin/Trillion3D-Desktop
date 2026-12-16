@@ -965,10 +965,16 @@ impl EngineHostLink {
         self.source.as_mut()?.next_answer(&self.commands)
     }
 
-    /// Whether the main track of the host is open and plays the calls that reach it: two atomic
-    /// reads.
+    /// Whether the main track of the host is open and held by the window, its own wake set: two
+    /// atomic reads.
     pub(crate) fn main_track_open(&self) -> bool {
         self.commands.track_ready(t3dd_base::TrackId::MAIN)
+    }
+
+    /// The delay a call refused `busy` on the main track waits before it is asked again, as the
+    /// track advises it: one atomic read.
+    pub(crate) fn busy_retry(&self) -> Duration {
+        Duration::from_millis(self.commands.retry_after_ms(t3dd_base::TrackId::MAIN))
     }
 
     /// What wakes the loop of the window when the host answers or calls come to its track.

@@ -616,6 +616,12 @@ pub(crate) struct EngineSettings {
     /// Whether the main track of the host was open when the answers being read were taken: a
     /// refusal read while it was not came from the track.
     main_open: bool,
+    /// When a page refused `busy` (the queue of the main track full, a burst of calls from a
+    /// terminal or an agent) is asked again: once the delay the track advises has passed, at the
+    /// look the loop of the window wakes for ([`Self::page_due`]); never before.
+    page_again_at: Option<std::time::Instant>,
+    /// The delay the main track advised when the answers being read were taken.
+    busy_retry: std::time::Duration,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
     /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
     /// in the session, which threads read).
@@ -745,6 +751,8 @@ impl EngineSettings {
             asked: Vec::new(),
             page_refused: false,
             main_open: false,
+            page_again_at: None,
+            busy_retry: std::time::Duration::ZERO,
             absent: Some(absent),
             version: 0,
             reread: Vec::new(),
@@ -1898,6 +1906,7 @@ impl EngineSettings {
     /// allocates nothing once its command has its envelope kept (docs/design/editeur.md, step 1b).
     fn flush(&mut self, link: &mut EngineHostLink) {
         self.main_open = link.main_track_open();
+        self.busy_retry = link.busy_retry();
         while let Some((name, carried, asked, dry)) = self.outbox.pop_front() {
             // A write of the trial: the version the line holds as it goes, which its answer,
             // without a version of its own, stands for.
@@ -1931,11 +1940,17 @@ impl EngineSettings {
         }
     }
 
+    /// When the loop of the window wakes to ask again a page refused `busy`; none when none waits.
+    pub(crate) fn page_due(&self) -> Option<std::time::Instant> {
+        self.page_again_at
+    }
+
     /// Asks the page of `setting.list` after `cursor`, of the size `setting.list_page_size` says.
     fn ask_page(&mut self, cursor: Option<&str>) {
         // The list read again from the first: a page refused before is asked by it, not twice.
         if cursor.is_none() {
             self.page_refused = false;
+            self.page_again_at = None;
         }
         let args = match cursor {
             Some(cursor) => serde_json::json!({"cursor": cursor}).to_string(),
@@ -1952,7 +1967,11 @@ impl EngineSettings {
         let before = (self.version, self.seen);
         link.lower();
         self.take_schema(link);
-        if self.page_refused && link.main_track_open() {
+        if (self.page_refused && link.main_track_open())
+            || self
+                .page_again_at
+                .is_some_and(|at| std::time::Instant::now() >= at)
+        {
             self.ask_page(None);
         }
         self.flush(link);
@@ -1982,6 +2001,7 @@ impl EngineSettings {
     /// hold is seen before the keeping is judged. Allocates nothing for a scalar answered.
     fn take_answers(&mut self, link: &mut EngineHostLink) {
         self.main_open = link.main_track_open();
+        self.busy_retry = link.busy_retry();
         while let Some(envelope) = link.next_answer() {
             let at = self.asked_at(envelope.invocation);
             // A job started: the call waits for the answer of its end.
@@ -2182,8 +2202,13 @@ impl EngineSettings {
                     // closed before it played it; the values of the host are read again once it
                     // is open. A refusal of `setting.list` itself, the track open, is not asked
                     // again.
-                    if !self.main_open
-                        && envelope.error_code().is_some_and(|code| {
+                    let code = envelope.error_code();
+                    if code == Some(t3dd_command::codes::BUSY) {
+                        // The queue full for a moment: asked again once the delay the track
+                        // advises has passed, the loop of the window woken then.
+                        self.page_again_at = Some(std::time::Instant::now() + self.busy_retry);
+                    } else if !self.main_open
+                        && code.is_some_and(|code| {
                             code == t3dd_command::codes::NOT_FOUND
                                 || code == t3dd_command::codes::UNAVAILABLE
                         })
@@ -4458,31 +4483,38 @@ mod tests {
     #[test]
     fn a_page_refused_by_the_list_itself_is_not_asked_again() {
         let mut turn = host_turn();
-        let (mut settings, mut link) = turn.settings();
-        let refused = {
-            let ticket = link.call("event.read", r#"{"topics":["no.such.topic"]}"#);
-            let envelope = match ticket {
-                CallTicket::Ready(envelope) => Some(envelope),
-                CallTicket::Queued(_) => {
-                    let mut answered = None;
-                    crate::test_kit::until(|| {
-                        answered = link.next_answer();
-                        answered.is_some()
-                    });
-                    answered
-                }
-            };
-            match envelope {
-                Some(envelope) => envelope,
-                None => panic!("event.read answers"),
-            }
+        let folder = turn.alone();
+        let (mut link, served, opener, _wake) = host_of_the_editor(&folder, &[]);
+        let mut settings = EngineSettings::of_host(served.follows);
+        // Its schema read and its first page asked while the window holds no track: refused by
+        // the track, and not asked again while the track is not open, look after look.
+        assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
+        assert!(!link.main_track_open(), "the track is not open");
+        assert!(settings.page_refused, "the page refused by the track");
+        let lists = |link: &EngineHostLink| {
+            link.sent()
+                .iter()
+                .filter(|(name, _)| name == "setting.list")
+                .count()
         };
+        let asked = lists(&link);
+        for _ in 0..3 {
+            settings.serve(&mut link);
+        }
+        assert_eq!(
+            lists(&link),
+            asked,
+            "no page asked while the track is not open"
+        );
+        assert!(settings.page_refused, "still asked once the track opens");
+        let refused = answered(&mut link, "event.read", r#"{"topics":["no.such.topic"]}"#);
         assert_eq!(
             refused.error_code(),
             Some(t3dd_command::codes::NOT_FOUND),
             "a refusal of the code a track gives too"
         );
         // The track open: the command refused it, not the track.
+        settings.page_refused = false;
         settings.main_open = true;
         settings.answer(Asked::Page, &refused);
         assert!(
@@ -4500,6 +4532,63 @@ mod tests {
         settings.ask_page(None);
         assert!(!settings.page_refused, "the list asked once");
         link.give_back(refused);
+        link.stop();
+        drop(opener);
+    }
+
+    /// A page refused `busy`, the queue of the main track full (a burst of calls from a terminal
+    /// or an agent), is asked again once the delay the track advises has passed, never before, and
+    /// the values of the host reach the window. Fault caught: a page refused `busy` forgotten, the
+    /// window of settings left on old values.
+    #[test]
+    fn a_page_refused_busy_is_asked_again_after_its_delay() {
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let given = host_words(&[(
+            StopSettings::USER_FILES_BUDGET_MS_NAME,
+            String::from("7321"),
+        )]);
+        let (mut link, served, opener, wake) = host_of_the_editor(&folder, &given);
+        let (mut held, limits, budget) = track_taken(opener, &wake);
+        let mut settings = EngineSettings::of_host(served.follows);
+        // A burst, the track not played meanwhile: until a call is refused `busy`.
+        let mut full = false;
+        for _ in 0..u16::MAX {
+            if let CallTicket::Ready(envelope) =
+                link.call("setting.get", r#"{"names":["setting.list_page_size"]}"#)
+            {
+                full = envelope.error_code() == Some(t3dd_command::codes::BUSY);
+                link.give_back(envelope);
+                if full {
+                    break;
+                }
+            }
+        }
+        assert!(full, "the burst fills the queue");
+        // Its schema read and its first page asked while the queue is full: refused `busy`.
+        assert!(settings.serve_until(&mut link, |settings| settings.len() > 0));
+        let Some(due) = settings.page_due() else {
+            panic!("the page refused busy is asked again later");
+        };
+        assert_eq!(settings.stop_budget(), None, "no value yet");
+        let mut tick = 0_u64;
+        let shown = crate::test_kit::until(|| {
+            held.play_alone(limits, budget, tick);
+            tick += 1;
+            settings.serve(&mut link);
+            settings.stop_budget() == Some(7_321)
+        });
+        assert!(
+            shown,
+            "the value of the host shown once the page is asked again"
+        );
+        assert!(
+            std::time::Instant::now() >= due,
+            "never asked before its delay"
+        );
+        assert_eq!(settings.page_due(), None, "nothing waits any more");
+        drop(held);
+        link.stop();
     }
 
     /// The values of the host reach the window even when its first page was asked before the

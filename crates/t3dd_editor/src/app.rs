@@ -6745,6 +6745,29 @@ impl Running {
         }
     }
 
+    /// A page of the settings refused `busy` asked again once its delay has passed at `now`, and
+    /// what came read then (no event of the host wakes the loop for it): nothing before.
+    fn ask_settings_when_due(&mut self, now: Instant) {
+        if self
+            .session
+            .settings
+            .page_due()
+            .is_some_and(|due| due <= now)
+        {
+            self.read_host();
+        }
+    }
+
+    /// Reads what came from the host ([`host_woken`]); when something moved, the language the host
+    /// holds now, written from the window, a terminal or a program, followed at once, whether a
+    /// command was applied or not, and an image asked.
+    fn read_host(&mut self) {
+        if host_woken(self, Self::serve_settings, Self::follow_link) {
+            self.follow_language();
+            self.woken = true;
+        }
+    }
+
     /// Follows whether the entry point of the host serves: the status bar painted again when it
     /// opens or is cut; nothing otherwise. Without a host, it never serves.
     fn follow_link(&mut self) {
@@ -12138,15 +12161,7 @@ impl ApplicationHandler<Wake> for App {
             Wake::SceneFile => running.woken = true,
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
-            Wake::EngineHost => {
-                if host_woken(running, Running::serve_settings, Running::follow_link) {
-                    // The language the host holds now, written from the window, a terminal or a
-                    // program: the window follows it at once, whether a command was applied or
-                    // not.
-                    running.follow_language();
-                    running.woken = true;
-                }
-            }
+            Wake::EngineHost => running.read_host(),
         }
     }
 
@@ -12473,6 +12488,12 @@ impl ApplicationHandler<Wake> for App {
         let wake = self.self_test_turn(event_loop, now);
         #[cfg(not(feature = "self-test"))]
         let wake = None;
+        // A page of the settings refused `busy` is asked again once its delay has passed; the loop
+        // wakes for it.
+        let settings_due = self.running.as_mut().and_then(|running| {
+            running.ask_settings_when_due(now);
+            running.session.settings.page_due()
+        });
         // The bars shown by a scroll hide when due; the loop wakes for it.
         let bars = self.running.as_mut().and_then(|running| {
             running.hide_bars(now);
@@ -12503,7 +12524,7 @@ impl ApplicationHandler<Wake> for App {
                 running.system_buttons.exit_due(),
             )
         });
-        let wake = [wake, bars, submenu, settle, exit]
+        let wake = [wake, settings_due, bars, submenu, settle, exit]
             .into_iter()
             .flatten()
             .min();
