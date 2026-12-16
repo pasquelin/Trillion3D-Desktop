@@ -1539,9 +1539,10 @@ struct ReadyJob {
 }
 
 /// The job of a call gone on as a job at a boundary, at node 1, node 2 or node S2, visible
-/// (`running` for `job.status` and `job.wait`) and not spawned: it is spawned once its `pending`
-/// is sent (`Registry::send_then_launch`).
-#[must_use = "a job readied is spawned after its pending is sent"]
+/// (`running` for `job.status` and `job.wait`) and not spawned: carried by its `pending`
+/// (`Envelope::launch`), it is spawned once that `pending` enters a queue out
+/// (`Registry::launch_continued`).
+#[must_use = "a job readied is spawned after its pending is out"]
 pub(crate) struct ContinuedJob(JobTask);
 
 /// The job of a prepared command readied at node S2, visible and not spawned: it is spawned
@@ -2680,9 +2681,10 @@ impl Registry {
     /// Readies the job of a call whose handler reached files at a boundary, at node 1, node 2
     /// or node S2, and makes it visible at once (`running`), as `ready_prepared` does, before
     /// its number goes out in its `pending`: a `job.wait` or `job.status` that reads that
-    /// number finds it. It is not spawned yet: `envelope` becomes its `pending`, which goes out
-    /// first (`send_then_launch`), so that the end of the job, sent by its thread, can never
-    /// pass it. `None`: the job did not ready, and the envelope says why.
+    /// number finds it. It is not spawned yet: `envelope` becomes its `pending`, which carries
+    /// it (`Envelope::launch`) and goes out first, by the way of any answer of its node, lock-free
+    /// (`launch_continued`), so that the end of the job, sent by its thread, can never pass it.
+    /// `None`: the job did not ready, and the envelope says why.
     pub(crate) fn ready_continued(
         &self,
         envelope: &mut Envelope,
@@ -2706,16 +2708,13 @@ impl Registry {
         Some(ContinuedJob(task))
     }
 
-    /// Sends the `pending` of a call gone on as a job, then spawns its job: the `pending` by
-    /// `send_out`, which keeps the order through the overflow of the outbound queue, never left
-    /// in a table that waits for room; the end of the job goes by the same way, after it.
-    /// Refused by the runner, the job, known since its `pending`, is closed as any job the
-    /// runner refuses (`close_refused`): it ends failed, or cancelled when the engine stops,
-    /// its end recorded and sent; off the frame, by the pass of node S2 the table of refusals
-    /// asks for (`spawn_or_refuse`), that table holding a place per job. Off the frame's usual
-    /// path: only a call that reached files comes here.
-    pub(crate) fn send_then_launch(&self, pending: Box<Envelope>, job: ContinuedJob) {
-        self.send_out(pending);
+    /// Spawns the job of a call gone on as a job at a boundary, once its `pending` entered a
+    /// queue out: the end of the job, sent by its thread, then comes after it. Refused by the
+    /// runner, the job, known since its `pending`, is closed as any job the runner refuses
+    /// (`close_refused`): it ends failed, or cancelled when the engine stops, its end recorded
+    /// and sent; off the frame, by the pass of node S2 the table of refusals asks for
+    /// (`spawn_or_refuse`), that table holding a place per job. No lock, nothing allocated.
+    pub(crate) fn launch_continued(&self, job: ContinuedJob) {
         #[cfg(test)]
         crate::boundary::test_pause(&crate::boundary::AFTER_PENDING_SENT);
         let ContinuedJob(task) = job;
@@ -4076,7 +4075,8 @@ impl Registry {
     /// Gives a job known as running to the runner. Refused, the job goes to the table of
     /// refusals, which the pass of node S2 ends off the frame (`close_refused`), asked for by the
     /// mark of the global work (`wake_service`; `global_work` sees the table): whether it went
-    /// there. Closed on the spot instead (no runner; that table full, which never is): `false`.
+    /// there. Closed on the spot instead (no runner; that table full, which never is, counted in
+    /// `lost_jobs`): `false`.
     fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
@@ -4090,7 +4090,8 @@ impl Registry {
             return false;
         };
         if let Err(refused) = self.refused.push(refused) {
-            // The table holds a place per job: never full; ended at once if it were.
+            // The table holds a place per job: never full; ended at once if it were, counted.
+            self.counters.lost_jobs.fetch_add(1, Ordering::Relaxed);
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
             return false;

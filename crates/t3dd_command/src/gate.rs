@@ -1173,7 +1173,7 @@ impl Registry {
                 t3dd_reflect::copy_value(copy.as_mut(), args).ok()?;
                 Some(copy)
             });
-            self.plan_now(&mut probe, decl, None);
+            self.plan_now(&mut probe, decl, None, None);
             probe
                 .result_as::<crate::decl::Plan>()
                 .map(|plan| plan.summary.clone())
@@ -1413,13 +1413,14 @@ impl Registry {
     /// queue, or past it, its overflow, read after it, never lost; the endpoint is woken. Off the
     /// frame: the overflow is under a lock. While the overflow holds anything, an answer goes
     /// behind it, never into the queue ahead of it: the endpoint reads them in the order they
-    /// were sent (one atomic read). A boundary, node 2 and node S2 put out through `send_local`
-    /// then `push_out`, their own table keeping what finds no room; the one frame path that
-    /// comes here is the rare `pending` of a call gone on as a job (`send_then_launch`).
+    /// were sent (one atomic read). A boundary, node 2 and node S2 never come here: they put out
+    /// through `send_local` then `push_out`, lock-free, their own table keeping what finds no
+    /// room. The job a `pending` carries (`Envelope::launch`) is spawned once it is out.
     pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
-        let Err(envelope) = self.send_local(envelope) else {
+        let Err(mut envelope) = self.send_local(envelope) else {
             return;
         };
+        let launch = envelope.launch.take();
         let queued = if self.overflowed.load(Ordering::Acquire) > 0 {
             Err(envelope)
         } else {
@@ -1429,6 +1430,9 @@ impl Registry {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             self.push_overflow(envelope);
         }
+        if let Some(job) = launch {
+            self.launch_continued(*job);
+        }
         self.wake();
     }
 
@@ -1437,13 +1441,26 @@ impl Registry {
     /// full, so that none passes what went there. A boundary, node 2 and node S2 keep what comes
     /// back in their table, which waits for room (`has_out_room`): the back-pressure stays
     /// bounded (`command.outbound_capacity`, then the full table of a track and `busy` at
-    /// admission), and the frame never takes the lock of the overflow. The endpoint is not
-    /// woken here.
-    pub(crate) fn push_out(&self, envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
+    /// admission), and the frame never takes the lock of the overflow. The job a `pending` carries
+    /// (`Envelope::launch`) is spawned once that `pending` is in the queue; given back, the
+    /// `pending` keeps it. The endpoint is not woken here.
+    pub(crate) fn push_out(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
         if self.overflowed.load(Ordering::Acquire) > 0 {
             return Err(envelope);
         }
-        self.outbound.push(envelope)
+        let launch = envelope.launch.take();
+        match self.outbound.push(envelope) {
+            Ok(()) => {
+                if let Some(job) = launch {
+                    self.launch_continued(*job);
+                }
+                Ok(())
+            }
+            Err(mut envelope) => {
+                envelope.launch = launch;
+                Err(envelope)
+            }
+        }
     }
 
     /// Whether an answer of a frame finds room out (`push_out`): the outbound queue not full,
@@ -1478,7 +1495,29 @@ impl Registry {
     /// place, counted (`LocalPlace::unplaced`); the overflow full, it is let go and counted, the
     /// end of a job kept for `job.status` all the same. The source is woken through its mark:
     /// one wake at most between two of its reads, none on the thread that reads it.
+    /// The job a `pending` carries (`Envelope::launch`) is spawned once that `pending` is in the
+    /// queue of its source, or let go with its generation; given back, the `pending` keeps it.
     pub(crate) fn send_local(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
+        if envelope.invocation.source.local_place().is_none() {
+            return Err(envelope);
+        }
+        let launch = envelope.launch.take();
+        match self.send_to_its_source(envelope) {
+            Ok(()) => {
+                if let Some(job) = launch {
+                    self.launch_continued(*job);
+                }
+                Ok(())
+            }
+            Err(mut envelope) => {
+                envelope.launch = launch;
+                Err(envelope)
+            }
+        }
+    }
+
+    /// `send_local`, for an answer of a local source, its job aside.
+    fn send_to_its_source(&self, mut envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
         let Some(place) = envelope.invocation.source.local_place() else {
             return Err(envelope);
         };
@@ -1796,7 +1835,7 @@ impl Registry {
         let plan_at_once = decl.phase == Phase::Immediate
             || (decl.phase == Phase::Background && decl.scope == Scope::Track);
         if envelope.dry_run && plan_at_once {
-            self.plan_now(&mut envelope, decl, None);
+            self.plan_now(&mut envelope, decl, None, None);
             return CallTicket::Ready(envelope);
         }
         // A prepared command does not start its job here: node S2 prepares it first, in the
@@ -2027,12 +2066,14 @@ impl Registry {
         crate::settings::BoundaryBudget::of_new_track(self.host.steps_per_second).retry_after_ms()
     }
 
-    /// Runs the plan of a dry run, now.
+    /// Runs the plan of a dry run, now, on `world` when it reads one, its plan lent
+    /// `owner_state` when the holder of a boundary lends it (`ObserveCtx::owner_state`).
     pub(crate) fn plan_now(
         &self,
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
         world: Option<&dyn crate::context::WorldRead>,
+        owner_state: Option<&mut (dyn core::any::Any + Send)>,
     ) {
         let Some(args) = envelope.args.take() else {
             envelope.fail(internal());
@@ -2043,6 +2084,7 @@ impl Registry {
             args.as_ref(),
             (envelope.track, envelope.invocation, envelope.grants),
             world,
+            owner_state,
         );
         envelope.warnings = warnings;
         match outcome {
@@ -2055,13 +2097,15 @@ impl Registry {
     }
 
     /// The plan of a dry run of `decl` with `args`, for the call `(track, invocation)` of a
-    /// caller of `grants`, on `world` when it reads one; and the warnings it said.
+    /// caller of `grants`, on `world` when it reads one, lent `owner_state` at the boundary of
+    /// a track whose holder lends it; and the warnings it said.
     pub(crate) fn plan_of(
         &self,
         decl: &'static CommandDecl,
         args: &dyn Reflect,
         (track, invocation, grants): (TrackId, InvocationId, crate::endpoint::Grants),
         world: Option<&dyn crate::context::WorldRead>,
+        owner_state: Option<&mut (dyn core::any::Any + Send)>,
     ) -> (Result<Plan, CommandError>, Warnings) {
         let mut warnings = Warnings::default();
         let outcome = {
@@ -2081,7 +2125,7 @@ impl Registry {
                     prepared: None,
                     grants,
                     ending: crate::context::EndingSlot::Closed,
-                    owner_state: None,
+                    owner_state,
                     hold: None,
                 },
                 world,

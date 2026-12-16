@@ -16,8 +16,17 @@ use crate::ids::InvocationId;
 /// every place a test opens.
 const RECEIPTS: usize = 3;
 
-/// Fixed (test): the places of answers held the loop asks for each of its tracks.
+/// Fixed (test): the places of answers held the loop asks for each of its tracks. Its one
+/// source will be the loop's, in `t3dd_frame`, once `frame-L6b` opens its tracks holding answers
+/// (amendment 111 point 10); until then this number stands for it here and as
+/// `LOOP_HELD_PLACES` in the tests of `t3dd_mcp` (`tests/gate_host.rs`).
 const LOOP_PLACES: usize = 2;
+
+/// Fixed (test): the summary of the plan of `holder.cell.set` when the cell is lent to it.
+const PLANNED_WITH_THE_CELL: &str = "the cell lent would be marked";
+
+/// Fixed (test): the summary of the plan of `holder.cell.set` without a cell.
+const PLANNED_WITHOUT_A_CELL: &str = "no cell lent to mark";
 
 /// Fixed (test): what the handler of `holder.answer.wait` writes in its result before it holds
 /// it, kept with the call held.
@@ -70,6 +79,33 @@ fn holder_mark(
     Ok(Applied::Done)
 }
 
+/// The plan of `holder.cell.set`: whether the cell is lent to it.
+fn holder_plan(_raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    let lent = ctx
+        .owner_state()
+        .is_some_and(|state| state.is::<ControlCell>());
+    Ok(Plan {
+        summary: if lent {
+            PLANNED_WITH_THE_CELL
+        } else {
+            PLANNED_WITHOUT_A_CELL
+        }
+        .to_owned(),
+        ..Plan::default()
+    })
+}
+
+/// Reaches its files first, then marks the cell lent: at a boundary, it goes on as a job.
+fn holder_load(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    ctx.site.files()?;
+    cell_of(ctx)?.marks += 1;
+    Ok(Applied::Done)
+}
+
 /// Says whether a cell is lent to the reader.
 fn holder_seen(
     _raw: &dyn Reflect,
@@ -118,7 +154,28 @@ static HOLDER_MARK: CommandDecl = CommandDecl::new(
     Entry::Control(holder_mark),
 )
 .examples(ONE)
+.plan(holder_plan);
+
+static HOLDER_LOAD: CommandDecl = CommandDecl::new(
+    "holder.file.load",
+    "Reach its files, then mark the cell lent to the call.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(holder_load),
+)
+.examples(ONE)
 .plan(plan);
+
+static HOLDER_MARK_SHARED: CommandDecl = CommandDecl::new(
+    "holder.shared.set",
+    "Mark the cell lent to the call, from what every track shares.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(holder_mark),
+)
+.examples(ONE)
+.plan(plan)
+.global();
 
 static HOLDER_SEEN: CommandDecl = CommandDecl::new(
     "holder.cell.get",
@@ -229,6 +286,8 @@ static HOLDER_SET: CommandSet = CommandSet {
     module: Some(ModuleName("holder")),
     commands: &[
         &HOLDER_MARK,
+        &HOLDER_LOAD,
+        &HOLDER_MARK_SHARED,
         &HOLDER_SEEN,
         &HOLDER_HOLD,
         &HOLDER_HOLD_NOW,
@@ -395,8 +454,29 @@ fn owner_state_reaches_the_handler() -> Outcome {
 }
 
 #[test]
+fn a_dry_run_reads_the_owner_state() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, 0)?;
+    // Judged at the boundary that lends the cell: its plan reads it, and nothing is marked.
+    let call = match registry.call(
+        &mut held.source,
+        CallRequest::json("holder.cell.set", "{}").dry_run(),
+    ) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
+    };
+    held.step(&registry);
+    let answer = held.final_answer(&registry, call)?;
+    let plan = answer.result_as::<Plan>().ok_or("a plan")?;
+    assert_eq!(plan.summary, PLANNED_WITH_THE_CELL, "{answer:?}");
+    assert_eq!(held.cell.marks, 0);
+    Ok(())
+}
+
+#[test]
 fn owner_state_absent_off_the_boundary() -> Outcome {
     let registry = holder_registry()?;
+    let jobs = held_jobs(&registry);
     let mut held = Held::open(&registry, LOOP_PLACES)?;
     // At the gate: nothing lent.
     let read = answered_now(&registry, &mut held.source, "holder.cell.get")?;
@@ -413,6 +493,51 @@ fn owner_state_absent_off_the_boundary() -> Outcome {
         Some(codes::UNAVAILABLE),
         "{refused:?}"
     );
+    // In a job: a call that reaches its files at the boundary that lends the cell goes on as a
+    // job, its handler run again there, without the cell.
+    let call = queued(&registry, &mut held.source, "holder.file.load")?;
+    held.step(&registry);
+    jobs.finish(&registry);
+    let answer = held.final_answer(&registry, call)?;
+    assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
+    // At node S2: a global call, handed on by the boundary that lends the cell.
+    let call = queued(&registry, &mut held.source, "holder.shared.set")?;
+    held.step(&registry);
+    let mut lent = TestWorld::lent(&held.track.limits);
+    let mut waiting = VecDeque::new();
+    crate::boundary::apply_global_writes(
+        &registry,
+        crate::boundary::GlobalInput {
+            lent: &mut lent,
+            steps: &mut held.track.history,
+            tick: TickIndex(held.track.tick),
+            waiting: &mut waiting,
+            ids: &mut held.track.commands.ids,
+            record: None,
+            budget: None,
+        },
+    );
+    let answer = held.final_answer(&registry, call)?;
+    assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
+    // In a batch, at the boundary that lends the cell: its steps find none.
+    let call = match registry.call(
+        &mut held.source,
+        CallRequest::json(
+            crate::batch::RUN_BATCH,
+            r#"{"return":[0],"steps":[{"name":"holder.cell.set","args":{}}]}"#,
+        ),
+    ) {
+        CallTicket::Queued(invocation) => invocation,
+        CallTicket::Ready(envelope) => return Err(format!("answered at once: {envelope:?}").into()),
+    };
+    held.step(&registry);
+    let answer = held.final_answer(&registry, call)?;
+    let batch = answer
+        .result_as::<crate::batch::BatchResult>()
+        .ok_or("the result of the batch")?;
+    let step = batch.steps.first().ok_or("its step")?;
+    assert_eq!(step.error, codes::UNAVAILABLE.as_str(), "{answer:?}");
+    assert_eq!(held.cell.marks, 0, "no cell reached off the boundary");
     Ok(())
 }
 

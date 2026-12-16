@@ -343,9 +343,6 @@ pub struct TrackCommands {
     /// the holder of the boundary gives it (`TrackCommands::answer_held`): as many places as the
     /// opener asked, reserved at the opening, whatever the options of the crate.
     held_answers: HeldAnswers,
-    /// The job of the call node 1 just applied, gone on as a job, readied and not started: it
-    /// starts once that call's `pending` is sent (`TrackCommands::out`). `None` between calls.
-    job_to_launch: Option<crate::jobs::ContinuedJob>,
 }
 
 /// The receipt of a call whose handler held its answer (`CallSite::hold_answer`;
@@ -1090,26 +1087,6 @@ impl TrackCommands {
         put_out(registry, &mut self.waiting, envelope, woke);
     }
 
-    /// Puts out the `pending` of a call node 1 just applied, whether it went on as a job
-    /// (`job_to_launch`), or puts it out as any envelope (`out`). Gone on as a job, its `pending`
-    /// is sent before its job starts, never left in the table that waits for room, so that the
-    /// end of the job never passes it; behind the answers of the track that waited there, sent
-    /// first. How many of those went out.
-    fn out_applied(
-        &mut self,
-        registry: &Registry,
-        envelope: Box<Envelope>,
-        woke: &mut bool,
-    ) -> u32 {
-        let Some(job) = self.job_to_launch.take() else {
-            self.out(registry, envelope, woke);
-            return 0;
-        };
-        let sent = send_all_out(registry, &mut self.waiting);
-        registry.send_then_launch(envelope, job);
-        sent
-    }
-
     /// Gives back the place of answer held the handler of the call of `envelope` took and did not
     /// hand over (`CallSite::hold_answer`), when the call ends otherwise: one test of an
     /// `Option` for a call that took none, constant time for one that did.
@@ -1448,7 +1425,6 @@ impl Registry {
                 held: Vec::with_capacity(dated_places),
             },
             held_answers: HeldAnswers::new(held_places),
-            job_to_launch: None,
         })
     }
 
@@ -1705,8 +1681,9 @@ pub(crate) enum Deposit {
 }
 
 /// Puts an envelope out: the queue of its local source (`Registry::send_local`); any other, the
-/// outbound queue (`Registry::push_out`, lock-free), or the waiting table of the track when it is
-/// full or its overflow holds any, so that it never passes them. Nothing is lost.
+/// outbound queue (`Registry::push_out`, lock-free) when nothing of the track waits, or the
+/// waiting table of the track, behind what waits there, when something does, the queue is full
+/// or its overflow holds any, so that it never passes them. Nothing is lost.
 fn put_out(
     registry: &Registry,
     waiting: &mut VecDeque<Box<Envelope>>,
@@ -1716,23 +1693,14 @@ fn put_out(
     let Err(envelope) = registry.send_local(envelope) else {
         return;
     };
+    if !waiting.is_empty() {
+        waiting.push_back(envelope);
+        return;
+    }
     match registry.push_out(envelope) {
         Ok(()) => *woke = true,
         Err(envelope) => waiting.push_back(envelope),
     }
-}
-
-/// Sends every envelope left waiting, in their order, by `Registry::send_out`: into the outbound
-/// queue, or past it into its overflow, never kept. Before the `pending` of a call gone on as a
-/// job, which goes out by that way and must not pass them: a call that reached files only, the
-/// one path of a frame that may take the lock of the overflow. How many it sent.
-fn send_all_out(registry: &Registry, waiting: &mut VecDeque<Box<Envelope>>) -> u32 {
-    let mut sent = 0_u32;
-    while let Some(envelope) = waiting.pop_front() {
-        registry.send_out(envelope);
-        sent = sent.saturating_add(1);
-    }
-    sent
 }
 
 /// A preparation answered `pending` alone: its call would have no answer.
@@ -2068,10 +2036,22 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             }
             continue;
         }
+        // A dry run is judged here, where the holder of the boundary lends its state: its plan
+        // reads it (`ObserveCtx::owner_state`), as a call does; never at node 2, which has none.
+        if envelope.dry_run {
+            registry.plan_now(
+                &mut envelope,
+                decl,
+                Some(&*world),
+                owner_state.as_deref_mut(),
+            );
+            commands.out(registry, envelope, &mut woke);
+            continue;
+        }
         let node1_read = envelope
             .command
             .is_some_and(|id| registry.node1_reads.contains(&Some(id)));
-        if !node1_read && (envelope.dry_run || decl.effect() == Effect::Observe) {
+        if !node1_read && decl.effect() == Effect::Observe {
             // Left in the slot when the table is full, or when the world has none.
             let mut slot = Some(envelope);
             crate::context::with_resource::<BoundaryReads, _>(&*world, |reads| {
@@ -2165,8 +2145,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         }
         report.applied += 1;
         record_call(registry, commands, &envelope, tick);
-        let sent = commands.out_applied(registry, envelope, &mut woke);
-        report.passed_on = report.passed_on.saturating_add(sent);
+        commands.out(registry, envelope, &mut woke);
     }
     // The calls before the stop are handled, the global ones in the global queue; or those
     // left in the queue are held for want of room that persists: node S2 runs the stop after
@@ -2856,7 +2835,8 @@ fn apply_one(
     }
     if is_files_in_job(&outcome) {
         commands.release_place(envelope);
-        commands.job_to_launch = registry.ready_continued(envelope, decl);
+        // Its job, known, goes with its `pending`, spawned once that is out (`Envelope::launch`).
+        envelope.launch = registry.ready_continued(envelope, decl).map(Box::new);
         return Ran::Over;
     }
     envelope.result = Some(result);
@@ -3078,25 +3058,19 @@ pub fn play_boundary_reads(
             let Some(mut envelope) = reads.pending.pop() else {
                 break;
             };
-            let job = play_read(registry, &mut envelope, world);
+            play_read(registry, &mut envelope, world);
             report.played += 1;
-            // A read gone on as a job: its `pending` sent behind the reads finished before it
-            // that waited for room, then its job started.
-            if let Some(job) = job {
-                if !reads.finished.is_empty() {
-                    while let Some(finished) = reads.finished.pop() {
-                        registry.send_out(finished);
-                    }
-                    registry.reads_no_longer_wait(reads.track);
-                }
-                registry.send_then_launch(envelope, job);
-                continue;
-            }
             let Err(envelope) = registry.send_local(envelope) else {
                 continue;
             };
             common = true;
-            if let Err(envelope) = registry.push_out(envelope)
+            // Behind the reads finished that wait, never ahead of them.
+            let out = if reads.finished.is_empty() {
+                registry.push_out(envelope)
+            } else {
+                Err(envelope)
+            };
+            if let Err(envelope) = out
                 && let Err(envelope) = reads.finished.push(envelope)
             {
                 drop(envelope);
@@ -3115,24 +3089,16 @@ pub fn play_boundary_reads(
     report
 }
 
-/// Plays one read: the job of a read gone on as a job, readied, to start once its `pending`
-/// is sent.
-fn play_read(
-    registry: &Registry,
-    envelope: &mut Envelope,
-    world: &dyn WorldRead,
-) -> Option<crate::jobs::ContinuedJob> {
+/// Plays one read. A read gone on as a job carries its job, known, spawned once its `pending`
+/// is out (`Envelope::launch`).
+fn play_read(registry: &Registry, envelope: &mut Envelope, world: &dyn WorldRead) {
     let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
         envelope.fail(crate::gate::internal());
-        return None;
+        return;
     };
-    if envelope.dry_run {
-        registry.plan_now(envelope, decl, Some(world));
-        return None;
-    }
     let (Some(args), Some(mut result)) = (envelope.args.take(), envelope.result.take()) else {
         envelope.fail(crate::gate::internal());
-        return None;
+        return;
     };
     let mut warnings = Warnings::default();
     let outcome = match decl.entry {
@@ -3166,11 +3132,11 @@ fn play_read(
     envelope.warnings = warnings;
     envelope.args = Some(args);
     if is_files_in_job(&outcome) {
-        return registry.ready_continued(envelope, decl);
+        envelope.launch = registry.ready_continued(envelope, decl).map(Box::new);
+        return;
     }
     envelope.result = Some(result);
     finish(envelope, outcome);
-    None
 }
 
 impl Registry {
@@ -4212,6 +4178,7 @@ impl<'w> ServicePass<'w> {
                 args.as_ref(),
                 (TrackId::MAIN, envelope.invocation, envelope.grants),
                 Some(&*self.lent),
+                None,
             );
             for code in warnings.codes() {
                 envelope.warnings.push(*code);
@@ -4367,7 +4334,7 @@ impl<'w> ServicePass<'w> {
     fn run(&mut self, mut envelope: Box<Envelope>, decl: &'static CommandDecl) {
         let registry = self.registry;
         if envelope.dry_run {
-            registry.plan_now(&mut envelope, decl, Some(&*self.lent));
+            registry.plan_now(&mut envelope, decl, Some(&*self.lent), None);
             self.out(envelope);
             return;
         }
@@ -4434,14 +4401,9 @@ impl<'w> ServicePass<'w> {
         envelope.warnings = warnings;
         envelope.args = Some(args);
         if is_files_in_job(&outcome) {
-            // Its `pending` sent, then its job started: the end of the job never passes it.
-            if let Some(job) = registry.ready_continued(&mut envelope, decl) {
-                self.applied(&mut envelope);
-                let sent = send_all_out(registry, self.waiting);
-                self.report.passed_on = self.report.passed_on.saturating_add(sent);
-                registry.send_then_launch(envelope, job);
-                return;
-            }
+            // Its job, known, goes with its `pending`, spawned once that is out
+            // (`Envelope::launch`): the end of the job never passes it.
+            envelope.launch = registry.ready_continued(&mut envelope, decl).map(Box::new);
         } else {
             envelope.result = Some(result);
             finish(&mut envelope, outcome);
@@ -4615,7 +4577,8 @@ thread_local! {
     /// put out of what waits and its ask for room (`TrackCommands::put_out_behind_waiting`).
     pub(crate) static BEFORE_ASKING_ROOM: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that sends the `pending` of a call gone on as a job at
-    /// a boundary, between that send and the spawn of its job (`Registry::send_then_launch`).
+    /// a boundary, between its entry in a queue out and the spawn of its job
+    /// (`Registry::launch_continued`).
     pub(crate) static AFTER_PENDING_SENT: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).

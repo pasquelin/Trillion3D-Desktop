@@ -2111,9 +2111,10 @@ fn a_provider_line_is_refused_without_the_federation() -> Outcome {
     Ok(())
 }
 
-/// A call gone on as a job at a boundary, the outbound queue full, its job finished at once:
-/// its `pending` is sent before the job starts, never left in the table of the track that waits
-/// for room, so the end of the job, sent by its thread, comes after it, and no lot is needed.
+/// A call gone on as a job at a boundary, the outbound queue full: its job, known (`running`),
+/// waits with its `pending` in the table of the track, not spawned, and no step takes the lock of
+/// the overflow; once the `pending` is out, the job is spawned, so its end, sent by its thread,
+/// comes after it: `[Pending, end]`.
 #[test]
 fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
     let mut values = settings();
@@ -2128,14 +2129,26 @@ fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
             .registry
             .call(&mut source, CallRequest::json("gi.import", "{}")),
     )?;
+    let locks = crate::probe::counted(crate::probe::Probe::OverflowLock);
     session.step();
-    assert_eq!(session.main.commands.waiting(), 0, "its pending was sent");
-    session.jobs.finish(&session.registry);
-    // What the client receives, in its order: then what a step after sends of what waited.
+    assert_eq!(
+        session.main.commands.waiting(),
+        1,
+        "its pending waits for room"
+    );
+    assert_eq!(session.jobs.run_once(&session.registry), 0, "its job waits");
+    // What the client receives, in its order: the steps after send what waited, its job then
+    // spawned and finished at once.
     let mut kept = KeptAnswers::default();
     let mut received = kept.take_all(&session.registry);
     session.step();
+    session.jobs.finish(&session.registry);
     received.extend(kept.take_all(&session.registry));
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::OverflowLock),
+        locks,
+        "a step took the lock of the overflow"
+    );
     let statuses: Vec<_> = received
         .iter()
         .filter(|envelope| envelope.invocation == invocation)
@@ -2254,7 +2267,7 @@ fn a_job_refused_after_its_pending_stays_known() -> Outcome {
         runner
             .stops
             .store(stops, core::sync::atomic::Ordering::Relaxed);
-        let _wakes = super::count_service_wakes(&session.registry);
+        let wakes = super::count_service_wakes(&session.registry);
         let invocation = super::global_service::queued(
             session
                 .registry
@@ -2263,7 +2276,16 @@ fn a_job_refused_after_its_pending_stays_known() -> Outcome {
         // Its boundary sends its `pending`, then the runner refuses its job: the conductor
         // learns of the work of node S2 by its mark alone, and runs the pass that closes it.
         let played = TickIndex(session.main.tick);
+        let before = super::global_service::wakes_of(&wakes);
+        assert!(
+            !session.registry.global_wake_taken(),
+            "no pass asked before"
+        );
         session.main.step(&session.registry);
+        assert!(
+            super::global_service::wakes_of(&wakes) > before,
+            "the refusal woke no service"
+        );
         assert!(
             session.registry.global_wake_taken(),
             "the refusal asks for no pass of node S2"
