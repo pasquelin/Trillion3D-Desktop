@@ -3,10 +3,15 @@
 //! bounds in its attributes. Their readers take them from these sets, never a number of their
 //! own: `save::SaveLimits` (the most values of an array written inline), `SaveSnapshot` (the
 //! objects of a page of a snapshot, the share of the step a snapshot takes at the boundary).
-//! `scene.file.*` (the count of shards and its check of a power of two) and `scene.save_game.*`
-//! are declared with their reader, by the step of the lot that writes it.
+//! `scene.file.*`: the count of shards a document laid out in shards takes when none is given
+//! (`SceneFileSettings::shard_count`), and the size past which a written file is said too large
+//! for a text tool (`SaveLimits`, `Saved::oversized`). `scene.save_game.*` is declared with its
+//! reader, by the step of the lot that writes it.
 
 use t3dd_reflect::Reflect;
+
+use crate::format::syntax::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
+use crate::format::{SceneError, Unwritable};
 use t3dd_settings::{SettingSetDecl, Settings};
 
 /// The settings of the domain `scene.save`: the snapshot a save takes of a document.
@@ -48,6 +53,39 @@ pub struct SceneInlineArraySettings {
     pub max_values: u32,
 }
 
+/// The settings of the domain `scene.file`: the files of a document.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "scene.file_settings", version = 1, default)]
+#[settings(domain = "scene.file", group = none)]
+pub struct SceneFileSettings {
+    /// The count of shards of a document laid out in shards when none is given: a power of two,
+    /// within the bounds of the format.
+    #[reflect(range(SHARD_COUNT_MIN..=SHARD_COUNT_MAX), unit = "count(shards)")]
+    #[setting(default = 256, machine = none,
+              origin = "measure: bench/resultats/P1/prep-scene-formats.json; 602.6 MB for 10^6 objects, about 2.4 MB a shard at 256 (computed), under scene.file.shard_warn_bytes",
+              sources = "project", writer = author)]
+    pub default_shard_count: u32,
+
+    /// The size past which a file a save writes is said too large for a text editor and for
+    /// git: a warning, the file still written.
+    #[reflect(range(65_536..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 8_388_608, machine = none,
+              origin = "reasoning: past it, a file reads and compares badly in a text editor and in git; a matter of tools, not of machine",
+              sources = "project", writer = author)]
+    pub shard_warn_bytes: u64,
+}
+
+impl SceneFileSettings {
+    /// The count of shards of a document laid out in shards: `requested`, else
+    /// `default_shard_count`; refused when it is not a power of two within the bounds of the
+    /// format (`scene.value_unwritable`).
+    pub fn shard_count(&self, requested: Option<u32>) -> Result<u32, SceneError> {
+        Some(requested.unwrap_or(self.default_shard_count))
+            .filter(|&count| is_shard_count(count))
+            .ok_or(SceneError::ValueUnwritable(Unwritable::ShardCount))
+    }
+}
+
 /// Every setting of the saving: one set per domain. The module (lot scene-L7) inscribes `SETS`
 /// and passes the values the registry resolved.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -56,12 +94,17 @@ pub struct SceneSaveSettingSets {
     pub save: SceneSaveSettings,
     /// `scene.inline_array.*`.
     pub inline_array: SceneInlineArraySettings,
+    /// `scene.file.*`.
+    pub file: SceneFileSettings,
 }
 
 impl SceneSaveSettingSets {
     /// The declarations of the sets, in the order of the fields.
-    pub const SETS: &'static [&'static SettingSetDecl] =
-        &[SceneSaveSettings::DECL, SceneInlineArraySettings::DECL];
+    pub const SETS: &'static [&'static SettingSetDecl] = &[
+        SceneSaveSettings::DECL,
+        SceneInlineArraySettings::DECL,
+        SceneFileSettings::DECL,
+    ];
 }
 
 #[cfg(test)]
@@ -93,11 +136,35 @@ mod tests {
             Some(SettingValue::Float(defaults.save.snapshot_budget_fraction))
         );
         assert_eq!(
+            value(&registry, SceneFileSettings::DEFAULT_SHARD_COUNT_NAME),
+            Some(SettingValue::Unsigned(u64::from(
+                defaults.file.default_shard_count
+            )))
+        );
+        assert_eq!(
+            value(&registry, SceneFileSettings::SHARD_WARN_BYTES_NAME),
+            Some(SettingValue::Unsigned(defaults.file.shard_warn_bytes))
+        );
+        assert_eq!(
             value(&registry, SceneInlineArraySettings::MAX_VALUES_NAME),
             Some(SettingValue::Unsigned(u64::from(
                 defaults.inline_array.max_values
             )))
         );
         Ok(())
+    }
+
+    /// The count of shards given, else the default; a count the format refuses is refused.
+    #[test]
+    fn a_count_of_shards_is_a_power_of_two_of_the_format() {
+        let file = SceneFileSettings::default();
+        assert_eq!(file.shard_count(None), Ok(256));
+        assert_eq!(file.shard_count(Some(16)), Ok(16));
+        for refused in [0, 1, 3, 100, 131_072] {
+            assert_eq!(
+                file.shard_count(Some(refused)),
+                Err(SceneError::ValueUnwritable(Unwritable::ShardCount))
+            );
+        }
     }
 }

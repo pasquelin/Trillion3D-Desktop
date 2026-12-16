@@ -11,10 +11,11 @@
 
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::Revision;
-use t3dd_command::persist::StoragePath;
+use t3dd_command::persist::{StorageCalls, StoragePath};
 
 use crate::document::Document;
-use crate::format::syntax::shard_of;
+use crate::format::syntax::{is_shard_count, shard_of};
+use crate::save::error::SaveError;
 
 /// Fixed (format): the folder of the shards, in the folder of the document.
 const OBJECTS_FOLDER: &str = "objects";
@@ -34,9 +35,12 @@ const BITS_PER_HEX_DIGIT: u32 = 4;
 pub fn shard_count_of(document: &Document) -> Option<u32> {
     let head = document.head();
     let keys = head.head_tables().first()?;
-    let entry = head.entry(keys, "shards")?;
+    let entry = head.entry(keys, SHARDS_KEY)?;
     head.value(entry).parse().ok()
 }
+
+/// Fixed (format): the key of the header that names the count of shards.
+const SHARDS_KEY: &str = "shards";
 
 /// The file of the shard `shard` of `count`, beside the header file `header`.
 pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Option<StoragePath> {
@@ -57,6 +61,84 @@ pub struct ShardStamp {
     pub members: ContentHash,
     /// The hash of its file as read or written last; `None` before the file exists.
     pub file: Option<ContentHash>,
+}
+
+impl ShardStamp {
+    /// The stamps of the shards of `document` read from `files` (the hash of each shard file,
+    /// `None` for a shard without a file), into `out` (emptied first); none for a document of
+    /// one file.
+    pub fn of_files(document: &Document, files: &[Option<ContentHash>], out: &mut Vec<Self>) {
+        out.clear();
+        let Some(count) = shard_count_of(document) else {
+            return;
+        };
+        let mut members = Vec::new();
+        shard_members(document, count, &mut members);
+        out.extend(
+            members
+                .into_iter()
+                .enumerate()
+                .map(|(shard, members)| Self {
+                    members,
+                    file: files.get(shard).copied().flatten(),
+                }),
+        );
+    }
+}
+
+/// The count of shards a header file names, from its key `shards`, read before its first table
+/// without reading the document; `None` for a document of one file. The reading of the
+/// document checks the key again.
+pub fn shard_count_in(header: &[u8]) -> Option<u32> {
+    for line in header.split(|&byte| byte == b'\n') {
+        let line = core::str::from_utf8(line).ok()?.trim();
+        if line.starts_with('[') {
+            return None;
+        }
+        if let Some(value) = line
+            .strip_prefix(SHARDS_KEY)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('='))
+        {
+            return value
+                .split('#')
+                .next()?
+                .trim()
+                .parse()
+                .ok()
+                .filter(|&count| is_shard_count(count));
+        }
+    }
+    None
+}
+
+/// The text of a document in `count` shards, as one file: its header `header`, then the objects
+/// of each shard file beside it, in the order of the shards; the hash of each shard file read
+/// goes to `files` (`None` for a shard without a file).
+pub fn read_in_shards(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    header: &[u8],
+    count: u32,
+    files: &mut Vec<Option<ContentHash>>,
+) -> Result<Vec<u8>, SaveError> {
+    files.clear();
+    let mut text = header.to_vec();
+    for shard in 0..count {
+        let at = shard_path(path, shard, count).ok_or(SaveError::NoPath)?;
+        match storage.read(&at) {
+            Ok(bytes) => {
+                files.push(Some(ContentHash::of(&bytes)));
+                if !text.ends_with(b"\n") && !text.is_empty() {
+                    text.push(b'\n');
+                }
+                text.extend_from_slice(&bytes);
+            }
+            Err(error) if error.not_found => files.push(None),
+            Err(error) => return Err(error.into_command().into()),
+        }
+    }
+    Ok(text)
 }
 
 /// The hash of the identities of the objects of each of the `count` shards of `document`, into

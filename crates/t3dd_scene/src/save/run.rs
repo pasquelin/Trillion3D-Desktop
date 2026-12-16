@@ -21,9 +21,11 @@ use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
 use t3dd_ecs::FrozenTypes;
 
-use crate::document::{Document, DocumentKey, SaveSnapshot};
+use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot};
+use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{SaveFile, check_unchanged};
+use crate::save::hints::refresh_path_hints;
 use crate::save::serialize::{SaveLimits, SaveSerializer};
 use crate::save::shards::{ShardStamp, dirty_shards, shard_count_of, shard_members, shard_path};
 use crate::settings::SceneSaveSettings;
@@ -79,22 +81,13 @@ impl SavedState {
         files: &[Option<ContentHash>],
         document: &Document,
     ) -> Self {
-        let mut members = Vec::new();
-        if let Some(count) = shard_count_of(document) {
-            shard_members(document, count, &mut members);
-        }
+        let mut shards = Vec::new();
+        ShardStamp::of_files(document, files, &mut shards);
         Self {
             revision: Some(document.revision()),
             path: Some(header.path),
             hash: Some(header.hash),
-            shards: members
-                .into_iter()
-                .enumerate()
-                .map(|(shard, members)| ShardStamp {
-                    members,
-                    file: files.get(shard).copied().flatten(),
-                })
-                .collect(),
+            shards,
         }
     }
 
@@ -106,6 +99,30 @@ impl SavedState {
             hash: None,
             shards: Vec::new(),
         }
+    }
+
+    /// Starts again from what a reload read: the revision the file holds (`None` when the
+    /// document differs from it), the file, its shards.
+    pub(crate) fn restart(
+        &mut self,
+        revision: Option<Revision>,
+        file: FileStamp,
+        shards: Vec<ShardStamp>,
+    ) {
+        self.revision = revision;
+        self.path = Some(file.path);
+        self.hash = Some(file.hash);
+        self.shards = shards;
+    }
+
+    /// The hash of the file as read or written last.
+    pub fn hash(&self) -> Option<ContentHash> {
+        self.hash
+    }
+
+    /// For a document in shards, the hash of each shard file as read or written last.
+    pub(crate) fn shard_files(&self) -> Vec<Option<ContentHash>> {
+        self.shards.iter().map(|stamp| stamp.file).collect()
     }
 
     /// Whether `document` is at the revision its file holds.
@@ -300,6 +317,13 @@ pub struct SaveWork {
 }
 
 impl SaveWork {
+    /// Brings up to date, in the copy this save writes, the path hints of its links that no
+    /// longer name the file `index` finds (`refresh_path_hints`): run in the job, before `run`.
+    /// The count of links brought up to date.
+    pub fn refresh_path_hints(&mut self, index: &DocumentIndex) -> Result<u32, SaveError> {
+        Ok(refresh_path_hints(&mut self.copy, index)?)
+    }
+
     /// Serializes the snapshot, checks the file on the disk, writes it by one `replace_files`;
     /// what `scene.saved` says. Nothing is written on a refusal.
     pub fn run(
@@ -307,16 +331,28 @@ impl SaveWork {
         limits: SaveLimits,
         storage: &mut dyn SaveStorage,
     ) -> Result<Saved, SaveError> {
-        let followed = match self.plan.options.save_as.as_mut() {
+        let (followed, renewed) = match self.plan.options.save_as.as_mut() {
             Some(save_as) => {
-                self.copy.renew_identities(save_as.key, &mut save_as.ids);
-                save_as.switch
+                let renewed = self.copy.renew_identities(save_as.key, &mut save_as.ids);
+                (save_as.switch, save_as.switch.then_some(renewed))
             }
-            None => true,
+            None => (true, None),
         };
-        if let Some(count) = shard_count_of(&self.copy) {
-            return self.run_in_shards(limits, storage, count, followed);
-        }
+        let mut saved = match shard_count_of(&self.copy) {
+            Some(count) => self.run_in_shards(limits, storage, count, followed)?,
+            None => self.run_in_one_file(limits, storage, followed)?,
+        };
+        saved.renewed = renewed;
+        Ok(saved)
+    }
+
+    /// The save of a document in one file.
+    fn run_in_one_file(
+        &mut self,
+        limits: SaveLimits,
+        storage: &mut dyn SaveStorage,
+        followed: bool,
+    ) -> Result<Saved, SaveError> {
         let (text, _) = self.serializer.serialize(&self.copy, limits)?;
         let file = SaveFile {
             path: &self.plan.path,
@@ -324,6 +360,12 @@ impl SaveWork {
             bytes: text.as_bytes(),
         };
         check_unchanged(&mut storage.files()?, &[file], self.plan.options.overwrite)?;
+        let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
+        let oversized = if size > limits.warn_bytes {
+            vec![(self.plan.path.clone(), size)]
+        } else {
+            Vec::new()
+        };
         let written = storage.replace_files(&[FileWrite {
             path: &self.plan.path,
             bytes: text.as_bytes(),
@@ -331,7 +373,7 @@ impl SaveWork {
         Ok(Saved {
             document: self.plan.key,
             revision: self.revision,
-            bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+            bytes: size,
             file: FileStamp {
                 path: self.plan.path.clone(),
                 hash: ContentHash::of(text.as_bytes()),
@@ -339,6 +381,8 @@ impl SaveWork {
             shards: Vec::new(),
             written,
             followed,
+            renewed: None,
+            oversized,
         })
     }
 
@@ -407,6 +451,13 @@ impl SaveWork {
             storage.replace_files(&writes)?
         };
         let bytes = files.iter().map(|file| file.bytes.len()).sum::<usize>();
+        let oversized = files
+            .iter()
+            .filter_map(|file| {
+                let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
+                (size > limits.warn_bytes).then(|| (file.path.clone(), size))
+            })
+            .collect();
         let new_stamps = members
             .iter()
             .enumerate()
@@ -432,6 +483,8 @@ impl SaveWork {
             shards: new_stamps,
             written,
             followed,
+            renewed: None,
+            oversized,
         })
     }
 }
@@ -454,4 +507,11 @@ pub struct Saved {
     /// Whether the session follows the file written (always, but a save under another path with
     /// `switch: false`).
     pub followed: bool,
+    /// A save under another path the session follows (`switch: true`): the identities the copy
+    /// gave, which the open document takes at the boundary (`Document::take_renewed`), before
+    /// `SavedState::record`.
+    pub renewed: Option<Renewed>,
+    /// The files written larger than `scene.file.shard_warn_bytes`, and their size: a warning,
+    /// the files written all the same (a document to lay out in shards, or in more shards).
+    pub oversized: Vec<(StoragePath, u64)>,
 }

@@ -30,4 +30,6 @@ pub use read::{
 pub use scan::{TypesUsed, scan_types};
 pub use tree::{Entry, LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
 pub(crate) use write::SHARD_COUNT_REASON;
+#[cfg(feature = "engine")]
+pub(crate) use write::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
 pub use write::{TreeWriter, shard_of, write_source_tree};

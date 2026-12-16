@@ -1,0 +1,181 @@
+//! Reading a document again from the disk (`scene.reload {document, backup?}`,
+//! docs/design/scene.md §3.13): refused while the document has unsaved changes; without `backup`,
+//! nothing done when its files still hold what was read or written last; otherwise the files
+//! are read again by a job, like an opening, and the document read takes the place of the open
+//! one at the boundary, its revision following.
+//!
+//! 1. `begin_reload`, at the boundary: the refusal, or the owned `ReloadWork`.
+//! 2. `ReloadWork::run`, in a job: `Reloaded::Unchanged`, or the document read.
+//! 3. At the boundary: `ReloadedDocument::apply`.
+
+use t3dd_collections::ContentHash;
+use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
+
+use crate::document::{Document, DocumentRead};
+use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
+use crate::save::error::SaveError;
+use crate::save::files::read_scene_file;
+use crate::save::run::{FileStamp, SaveStorage, SavedState};
+use crate::save::shards::{ShardStamp, read_in_shards, shard_count_in};
+
+/// How a reload goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ReloadOptions {
+    /// The rank of a kept copy of the document, 1 the most recent: the copy is put in the open
+    /// document, which a save then writes; `None` reads its file.
+    pub backup: Option<u32>,
+}
+
+/// The owned work of a reload, given to a job.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ReloadWork {
+    path: StoragePath,
+    known: Option<ContentHash>,
+    /// For a document in shards, the hash of each shard file as read or written last.
+    shards: Vec<Option<ContentHash>>,
+    backup: Option<u32>,
+}
+
+/// What a reload read.
+pub enum Reloaded {
+    /// The file still holds what was read or written last: nothing to do, history included.
+    Unchanged,
+    /// The document read, to put in the place of the open one at the boundary.
+    Read(Box<ReloadedDocument>),
+}
+
+/// A document read again, and what its reading met.
+pub struct ReloadedDocument {
+    /// The document read.
+    pub document: Document,
+    /// What its reading met.
+    pub report: ReadReport,
+    /// Its file on the disk now, and the hash of what it holds.
+    pub file: FileStamp,
+    /// For a document in shards, each shard file read.
+    pub shards: Vec<Option<ContentHash>>,
+    /// Read from a kept copy: the document differs from its file until it is saved.
+    pub from_backup: bool,
+}
+
+/// Begins a reload of `document` at the boundary: refused while it has unsaved changes
+/// (`scene.unsaved_changes`) or when it has no file.
+pub fn begin_reload(
+    document: &Document,
+    saved: &SavedState,
+    options: ReloadOptions,
+) -> Result<ReloadWork, SaveError> {
+    if !saved.is_clean(document) {
+        return Err(SaveError::UnsavedChanges);
+    }
+    let path = saved.path().cloned().ok_or(SaveError::NoPath)?;
+    Ok(ReloadWork {
+        path,
+        known: saved.hash(),
+        shards: saved.shard_files(),
+        backup: options.backup,
+    })
+}
+
+impl ReloadWork {
+    /// Reads the document again, in a job, with `context`.
+    pub fn run(
+        &self,
+        storage: &mut dyn SaveStorage,
+        context: &DocumentRead<'_>,
+    ) -> Result<Reloaded, SaveError> {
+        let mut files = storage.files()?;
+        let current = read_scene_file(&mut files, &self.path)?;
+        let (bytes, shards, from_backup) = match self.backup {
+            None => {
+                let unchanged = Some(current.hash) == self.known;
+                let mut shards = Vec::new();
+                let text = match shard_count_in(&current.bytes) {
+                    Some(count) => {
+                        let text = read_in_shards(
+                            &mut files,
+                            &self.path,
+                            &current.bytes,
+                            count,
+                            &mut shards,
+                        )?;
+                        if unchanged && shards == self.shards {
+                            return Ok(Reloaded::Unchanged);
+                        }
+                        text
+                    }
+                    None if unchanged => return Ok(Reloaded::Unchanged),
+                    None => current.bytes,
+                };
+                (text, shards, false)
+            }
+            Some(rank) => {
+                if shard_count_in(&current.bytes).is_some() {
+                    return Err(SaveError::UnknownCopy {
+                        rank,
+                        in_shards: true,
+                    });
+                }
+                (kept_copy(&mut files, &self.path, rank)?, Vec::new(), true)
+            }
+        };
+        let text = core::str::from_utf8(&bytes).map_err(|_| {
+            SaveError::Write(SceneError::ParseFailed(
+                SourceSpot::default(),
+                ParseProblem::Syntax,
+            ))
+        })?;
+        let mut document = Document::new();
+        let mut report = ReadReport::new();
+        document.read(text, context, &mut RecordReader::new(), &mut report)?;
+        Ok(Reloaded::Read(Box::new(ReloadedDocument {
+            document,
+            report,
+            file: FileStamp {
+                path: self.path.clone(),
+                hash: current.hash,
+            },
+            shards,
+            from_backup,
+        })))
+    }
+}
+
+/// The bytes of the kept copy of rank `rank` of `path`, 1 the most recent.
+fn kept_copy(
+    files: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    rank: u32,
+) -> Result<Vec<u8>, SaveError> {
+    let copies = copies_of(files, path)?;
+    let copy = usize::try_from(rank)
+        .ok()
+        .filter(|&rank| rank >= 1)
+        .and_then(|rank| copies.len().checked_sub(rank))
+        .and_then(|at| copies.get(at))
+        .ok_or(SaveError::UnknownCopy {
+            rank,
+            in_shards: false,
+        })?;
+    Ok(files.read(copy).map_err(StorageError::into_command)?)
+}
+
+impl ReloadedDocument {
+    /// Applies the end of a reload at the boundary: the document read takes the place of
+    /// `document` (`Document::replace_with`, its revision following), and `saved` starts again
+    /// from it — clean when read from its file; from a kept copy, it differs from its file until
+    /// it is saved, and every shard is to be written. What the reading met.
+    pub fn apply(self, document: &mut Document, saved: &mut SavedState) -> ReadReport {
+        document.replace_with(self.document);
+        let mut stamps = Vec::new();
+        if !self.from_backup {
+            ShardStamp::of_files(document, &self.shards, &mut stamps);
+        }
+        saved.restart(
+            (!self.from_backup).then(|| document.revision()),
+            self.file,
+            stamps,
+        );
+        self.report
+    }
+}

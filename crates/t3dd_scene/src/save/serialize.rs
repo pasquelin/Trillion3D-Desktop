@@ -16,6 +16,8 @@ use crate::settings::SceneSaveSettingSets;
 pub struct SaveLimits {
     /// `scene.inline_array.max_values`.
     pub inline_max_values: u32,
+    /// `scene.file.shard_warn_bytes`.
+    pub warn_bytes: u64,
 }
 
 impl SaveLimits {
@@ -23,6 +25,7 @@ impl SaveLimits {
     pub fn from_settings(settings: &SceneSaveSettingSets) -> Self {
         Self {
             inline_max_values: settings.inline_array.max_values,
+            warn_bytes: settings.file.shard_warn_bytes,
         }
     }
 }

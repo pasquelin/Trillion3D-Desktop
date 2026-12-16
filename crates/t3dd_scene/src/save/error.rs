@@ -21,8 +21,14 @@ pub mod codes {
         pub HEAVY_INLINE_REFUSED = "scene.heavy_inline_refused"
     );
 
+    t3dd_base::error_code!(
+        /// A document with unsaved changes asked to be read again or closed: refused, nothing
+        /// lost; `scene.changes.clear` drops the changes, `scene.save` keeps them.
+        pub UNSAVED_CHANGES = "scene.unsaved_changes"
+    );
+
     /// Every code of the saving.
-    pub static ALL: &[&ErrorCode] = &[&HEAVY_INLINE_REFUSED];
+    pub static ALL: &[&ErrorCode] = &[&HEAVY_INLINE_REFUSED, &UNSAVED_CHANGES];
 }
 
 /// What a save refuses.
@@ -47,6 +53,16 @@ pub enum SaveError {
     /// `command.invalid_arguments`: a document that has no file yet and is saved without a
     /// path; `scene.save_as` gives one.
     NoPath,
+    /// `scene.unsaved_changes`: a reload of a document that has unsaved changes.
+    UnsavedChanges,
+    /// `backup.unknown_copy`: no kept copy of that rank for the file; for a document in shards,
+    /// the copies are taken by groups, which the common store of copies does not name yet.
+    UnknownCopy {
+        /// The rank asked, 1 the most recent.
+        rank: u32,
+        /// A document in shards.
+        in_shards: bool,
+    },
     /// The writer refused a value, with its own code (`scene.value_unwritable`).
     Write(SceneError),
     /// The snapshot refused a value of the document, with its own code.
@@ -81,6 +97,8 @@ impl SaveError {
             Self::HeavyInline { .. } => codes::HEAVY_INLINE_REFUSED,
             Self::FileChanged(_) => t3dd_command::codes::CONFLICT,
             Self::NoPath => t3dd_command::codes::INVALID_ARGUMENTS,
+            Self::UnsavedChanges => codes::UNSAVED_CHANGES,
+            Self::UnknownCopy { .. } => t3dd_command::codes::UNKNOWN_COPY,
             Self::Write(error) => error.code(),
             Self::Snapshot(error) => error.code(),
             Self::Storage(error) => error.code(),
@@ -117,6 +135,27 @@ impl fmt::Display for SaveError {
             Self::NoPath => {
                 t3dd_base::write_code_head(f, self.code())?;
                 f.write_str("the document has no file yet: save it under a path (scene.save_as)")
+            }
+            Self::UnsavedChanges => {
+                t3dd_base::write_code_head(f, self.code())?;
+                f.write_str(
+                    "the document has unsaved changes: save them (scene.save) or drop them \
+                     (scene.changes.clear) first",
+                )
+            }
+            Self::UnknownCopy { rank, in_shards } => {
+                t3dd_base::write_code_head(f, self.code())?;
+                if *in_shards {
+                    f.write_str(
+                        "the copies of a document in shards are taken by groups of its shards, \
+                         which the store of copies does not name yet",
+                    )
+                } else {
+                    write!(
+                        f,
+                        "no kept copy of rank {rank} for the file of the document; see backup.list"
+                    )
+                }
             }
             Self::Write(error) => write!(f, "{error}"),
             Self::Snapshot(error) => write!(f, "{error}"),

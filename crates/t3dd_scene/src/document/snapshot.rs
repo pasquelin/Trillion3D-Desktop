@@ -185,23 +185,34 @@ fn copy_head_tree(head: &SourceTree, id: Option<&str>, out: &mut SourceTree) {
 }
 
 impl Document {
-    /// Makes this document a copy of its own (`scene.save_as`, docs/design/scene.md §3.13): the
-    /// identity `key` in its header, a new identity drawn from `ids` for each of its objects,
-    /// and every reference to one of its objects — a parent, a value, a block kept after an
-    /// object — given the new identity; a reference outside the document stays as it is. Meant
-    /// for the owned copy a save writes: the index of who refers to whom is not kept.
-    pub fn renew_identities(&mut self, key: DocumentKey, ids: &mut IdSource) {
-        let mut renewed: FastMap<StableId, StableId> = FastMap::default();
+    /// Gives the document the identity `key` and each of its objects a new identity drawn from
+    /// `ids`, the references to its objects following: what a save under another path writes.
+    /// The identities given, for the open document to take them when the session follows the
+    /// copy (`take_renewed`).
+    pub fn renew_identities(&mut self, key: DocumentKey, ids: &mut IdSource) -> Renewed {
+        let mut renewed = Renewed {
+            key,
+            ids: FastMap::default(),
+        };
+        for record in self.records.iter().filter(|record| record.has(flag::LIVE)) {
+            renewed.ids.insert(record.id, ids.next());
+        }
+        self.take_renewed(&renewed);
+        renewed
+    }
+
+    /// Takes the identities a save under another path gave (`renew_identities`): the identity
+    /// of the document, and that of each object the copy held; an object made since keeps its
+    /// own. The references to its objects follow; those to other documents stay.
+    pub fn take_renewed(&mut self, renewed: &Renewed) {
+        let map = |id: StableId| renewed.ids.get(&id).copied().unwrap_or(id);
         for record in self
             .records
             .iter_mut()
             .filter(|record| record.has(flag::LIVE))
         {
-            let new = ids.next();
-            renewed.insert(record.id, new);
-            record.id = new;
+            record.id = map(record.id);
         }
-        let map = |id: StableId| renewed.get(&id).copied().unwrap_or(id);
         self.index.clear();
         for (at, record) in self.records.iter().enumerate() {
             if record.has(flag::LIVE) {
@@ -219,12 +230,22 @@ impl Document {
         for loose in &mut self.loose {
             loose.after = loose.after.map(map);
         }
-        self.referrers.clear();
+        self.refer_all();
         let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-        let id = id_text(key.0, &mut text);
+        let id = id_text(renewed.key.0, &mut text);
         let mut head = SourceTree::new();
         copy_head_tree(&self.head, Some(id), &mut head);
         self.head = head;
+    }
+
+    /// Puts `read` (a document read again from its file, or from a kept copy) in the place of
+    /// this one, at the boundary: its revision follows this one's, so that what was said of
+    /// the revisions before stays true. The new revision.
+    pub fn replace_with(&mut self, read: Document) -> Revision {
+        let revision = self.revision;
+        *self = read;
+        self.revision = revision;
+        self.advance_revision()
     }
 
     /// Keeps, in this owned copy, only the objects of the shards `keep` marks, of `count`: the
@@ -241,6 +262,22 @@ impl Document {
                 record.flags &= !flag::LIVE;
             }
         }
+    }
+}
+
+/// The identities a save under another path gave: that of the document, and the new identity of
+/// each of its objects, by the old.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Renewed {
+    /// The identity of the copy.
+    pub key: DocumentKey,
+    ids: FastMap<StableId, StableId>,
+}
+
+impl Renewed {
+    /// The new identity of the object `id`, when the copy held it.
+    pub fn of(&self, id: StableId) -> Option<StableId> {
+        self.ids.get(&id).copied()
     }
 }
 

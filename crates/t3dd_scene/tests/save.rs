@@ -14,9 +14,11 @@ mod written;
 
 use std::fmt::Write as _;
 
-use documents::open_document;
+use documents::{open_document, read_context};
 use t3dd_base::test_support::{Outcome, allocations_of};
-use t3dd_base::{HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId};
+use t3dd_base::{
+    ErrorCode, HasErrorCode, IdSource, NanoDuration, RawHandle, SessionSeed, StableId,
+};
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{
     FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError, StoragePath, StorageRoot,
@@ -27,11 +29,13 @@ use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
 use t3dd_scene::document::{Document, DocumentKey, DocumentWriter, Replaced};
 use t3dd_scene::format::syntax::{SourceTree, TreeWriter, shard_of};
+use t3dd_scene::index::DocumentIndex;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::save::{
-    FileStamp, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits, SaveOptions, SaveSerializer,
-    SaveSnapshot, SaveStorage, Saved, SavedState, begin_save, check_unchanged, codes,
-    play_snapshot_path, read_scene_file, shard_count_of, shard_path, snapshot_budget,
+    FileStamp, ReloadOptions, Reloaded, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits,
+    SaveOptions, SaveSerializer, SaveSnapshot, SaveStorage, Saved, SavedState, begin_reload,
+    begin_save, check_unchanged, codes, play_snapshot_path, read_in_shards, read_scene_file,
+    shard_count_in, shard_count_of, shard_path, snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
 use written::written;
@@ -218,6 +222,7 @@ fn heavy_inline_refused_at_save() -> Outcome {
     let most = 16;
     let bounded = SaveLimits {
         inline_max_values: most,
+        ..limits()
     };
     let mut document = open(&crates(1), &types)?;
     let slot = document.slots().next().ok_or("an object")?;
@@ -747,10 +752,325 @@ fn a_long_list_read_from_text_is_a_component() -> Outcome {
                 &document,
                 SaveLimits {
                     inline_max_values: most,
+                    ..limits()
                 },
             )
             .map(|_| ());
         assert_eq!(saved.is_err(), count > most, "{count} texts");
     }
+    Ok(())
+}
+
+/// Runs a reload of `document` to its end, in the job then at the boundary: whether it read
+/// something.
+fn reload_all(
+    document: &mut Document,
+    state: &mut SavedState,
+    options: ReloadOptions,
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Result<bool, ErrorCode> {
+    reload_to_end(document, state, options, storage, types).map_err(|error| error.code())
+}
+
+/// The steps of `reload_all`, with the whole refusal.
+fn reload_to_end(
+    document: &mut Document,
+    state: &mut SavedState,
+    options: ReloadOptions,
+    storage: &MemoryStorage,
+    types: &FrozenTypes,
+) -> Result<bool, Box<SaveError>> {
+    let work = begin_reload(document, state, options).map_err(Box::new)?;
+    let migrations = MigrationRegistry::new();
+    let context = read_context(types, &migrations);
+    match work
+        .run(&mut InMemory { storage }, &context)
+        .map_err(Box::new)?
+    {
+        Reloaded::Unchanged => Ok(false),
+        Reloaded::Read(read) => {
+            read.apply(document, state);
+            Ok(true)
+        }
+    }
+}
+
+/// A document with unsaved changes is not read again: nothing lost.
+#[test]
+fn reload_refuses_unsaved_changes() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    document.advance_revision();
+    let refused = reload_all(
+        &mut document,
+        &mut state,
+        ReloadOptions::default(),
+        &storage,
+        &types,
+    )
+    .err();
+    assert_eq!(refused, Some(codes::UNSAVED_CHANGES));
+    Ok(())
+}
+
+/// A file that still holds what was read gives `unchanged`, the document untouched; a file
+/// another tool rewrote is read again, the document clean at a later revision.
+#[test]
+fn reload_reads_a_file_changed_on_disk() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let before = document.revision();
+    let options = ReloadOptions::default();
+    assert_eq!(
+        reload_all(&mut document, &mut state, options, &storage, &types),
+        Ok(false)
+    );
+    assert_eq!(document.revision(), before);
+    put(&storage, &path, crates(5).as_bytes())?;
+    assert_eq!(
+        reload_all(&mut document, &mut state, options, &storage, &types),
+        Ok(true)
+    );
+    assert!(document.revision() > before);
+    assert_eq!(document.slots().count(), 5);
+    assert!(state.is_clean(&document));
+    assert_eq!(written(&document)?, crates(5));
+    assert_eq!(
+        reload_all(&mut document, &mut state, options, &storage, &types),
+        Ok(false)
+    );
+    Ok(())
+}
+
+/// `backup: 1` puts the version before the last save in the open document, which differs from
+/// its file until a save writes it; a rank without a copy is `backup.unknown_copy`.
+#[test]
+fn reload_backup_gives_back_a_kept_copy() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let first = document.slots().next().ok_or("an object")?;
+    document.advance_revision();
+    let changed = Crate {
+        label: "changed".to_owned(),
+        ..Crate::default()
+    };
+    document.set_component(first, &types, &changed, &mut Replaced::default())?;
+    let saved =
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
+    assert!(state.record(&saved, &document));
+    let after_save = written(&document)?;
+    let unknown = reload_all(
+        &mut document,
+        &mut state,
+        ReloadOptions { backup: Some(9) },
+        &storage,
+        &types,
+    )
+    .err();
+    assert_eq!(unknown, Some(t3dd_command::codes::UNKNOWN_COPY));
+    let backup = ReloadOptions { backup: Some(1) };
+    assert_eq!(
+        reload_all(&mut document, &mut state, backup, &storage, &types),
+        Ok(true)
+    );
+    assert_eq!(written(&document)?, crates(3));
+    assert!(!state.is_clean(&document));
+    assert_eq!(bytes_at(&storage, &path)?, after_save.as_bytes());
+    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
+        .ok_or("the copy saved")?;
+    assert!(state.record(&saved, &document));
+    assert_eq!(bytes_at(&storage, &path)?, crates(3).as_bytes());
+    Ok(())
+}
+
+/// With `switch: true`, the open document takes the identities of the copy at the boundary: it
+/// writes the bytes of the file written, and is clean on it; an object made during the save
+/// keeps its own identity.
+#[test]
+fn save_as_switch_follows_in_the_open_document() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(3).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let other = project_path("scenes/copy.scene.toml")?;
+    let mut ids = IdSource::new(SessionSeed(9), 1)?;
+    let key = DocumentKey(ids.next());
+    let options = SaveOptions {
+        overwrite: false,
+        save_as: Some(SaveAs {
+            path: other.clone(),
+            key,
+            ids: ids.split(16),
+            switch: true,
+        }),
+    };
+    let saved = save_all(&document, &state, options, &storage, &types)?.ok_or("a save")?;
+    let renewed = saved.renewed.as_ref().ok_or("the identities given")?;
+    let old = document
+        .slots()
+        .find_map(|slot| document.id(slot))
+        .ok_or("an id")?;
+    document.take_renewed(renewed);
+    assert!(state.record(&saved, &document));
+    assert_eq!(state.path(), Some(&other));
+    assert_eq!(document.key(), Some(key));
+    assert_eq!(document.find(old), None);
+    assert!(
+        renewed
+            .of(old)
+            .is_some_and(|new| document.find(new).is_some())
+    );
+    assert_eq!(written(&document)?.as_bytes(), bytes_at(&storage, &other)?);
+    assert_eq!(bytes_at(&storage, &path)?, crates(3).as_bytes());
+    Ok(())
+}
+
+/// A document in shards written by a save reads back from its folder: the same document, the
+/// same shards; a shard another tool rewrote is read again.
+#[test]
+fn a_document_in_shards_reads_back() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let shards = 4;
+    let mut document = open(&crates_in_shards(40, shards), &types)?;
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
+        .ok_or("a first save")?;
+    assert!(state.record(&saved, &document));
+    let header_bytes = bytes_at(&storage, &header)?;
+    assert_eq!(shard_count_in(&header_bytes), Some(shards));
+    let mut files = Vec::new();
+    let text = read_in_shards(
+        &mut StorageCalls::immediate(&storage),
+        &header,
+        &header_bytes,
+        shards,
+        &mut files,
+    )?;
+    let read = open(core::str::from_utf8(&text)?, &types)?;
+    assert_eq!(written(&read)?, written(&document)?);
+    assert_eq!(
+        files.iter().filter(|file| file.is_some()).count(),
+        shards as usize
+    );
+    // Another tool rewrites the first shard: the document is read again, its shards with it.
+    let first = shard_path(&header, 0, shards).ok_or("a shard path")?;
+    let mut changed = bytes_at(&storage, &first)?;
+    changed.extend_from_slice(b"# a note\n");
+    put(&storage, &first, &changed)?;
+    let options = ReloadOptions::default();
+    assert_eq!(
+        reload_all(&mut document, &mut state, options, &storage, &types),
+        Ok(true)
+    );
+    assert!(state.is_clean(&document));
+    assert_eq!(document.slots().count(), 40);
+    Ok(())
+}
+
+/// A scene whose one object is an instance of the document `0bb0…-1`, its path hint `hint`.
+fn linked(hint: &str) -> String {
+    format!(
+        "format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000002\"\n\n\
+         [[object]]\n\
+         id = \"1f2c4a1b7e3d5f60-0000000000000001\"\n\
+         instance_of = {{ document = \"0bb0bb0bb0bb0bb0-0000000000000001\", path = \"{hint}\" }}\n"
+    )
+}
+
+/// B moved: A, linked to B by its old path, writes the path the index finds at its next save
+/// that writes it; a clean A still writes nothing.
+#[test]
+fn stale_path_hints_refreshed_on_save() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/a.scene.toml")?;
+    let text = linked("scenes/b.scene.toml");
+    put(&storage, &path, text.as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    assert_eq!(written(&document)?, text);
+    let mut index = DocumentIndex::new();
+    index.add(
+        "scenes/moved/b.scene.toml",
+        DocumentKey(StableId::parse("0bb0bb0bb0bb0bb0-0000000000000001")?),
+    );
+    // Clean: nothing to save, the stale hint waits for a save that writes the document.
+    assert_eq!(
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        None
+    );
+    // An edit of A: the save writes the new path.
+    let object = document.slots().next().ok_or("the object")?;
+    document.advance_revision();
+    document.set_component(object, &types, &Crate::default(), &mut Replaced::default())?;
+    let settings = SceneSaveSettings::default();
+    let SaveBegin::Begun(mut run) =
+        begin_save(&document, &state, SaveOptions::default(), &settings)?
+    else {
+        return Err("a changed document is saved".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let mut work = run.take_work().ok_or("the work")?;
+    assert_eq!(work.refresh_path_hints(&index)?, 1);
+    let saved = work.run(limits(), &mut InMemory { storage: &storage })?;
+    assert!(state.record(&saved, &document));
+    let on_disk = String::from_utf8(bytes_at(&storage, &path)?)?;
+    assert!(
+        on_disk.contains("path = \"scenes/moved/b.scene.toml\""),
+        "{on_disk}"
+    );
+    assert!(!on_disk.contains("path = \"scenes/b.scene.toml\""));
+    Ok(())
+}
+
+/// A file written past `scene.file.shard_warn_bytes` is said, and written all the same.
+#[test]
+fn a_file_past_the_warning_size_is_said() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    let mut document = open(&crates(3), &types)?;
+    document.advance_revision();
+    let state = SavedState::never_saved(Some(path.clone()));
+    let SaveBegin::Begun(mut run) = begin_save(
+        &document,
+        &state,
+        SaveOptions::default(),
+        &SceneSaveSettings::default(),
+    )?
+    else {
+        return Err("a document never saved is saved".into());
+    };
+    while !run.copy_at_boundary(&document, &types, STEP_AT_120)? {}
+    let mut work = run.take_work().ok_or("the work")?;
+    let small = SaveLimits {
+        warn_bytes: 64,
+        ..limits()
+    };
+    let saved = work.run(small, &mut InMemory { storage: &storage })?;
+    let size = u64::try_from(bytes_at(&storage, &path)?.len())?;
+    assert_eq!(saved.oversized, vec![(path, size)]);
+    let quiet = save_all(
+        &document,
+        &SavedState::never_saved(Some(project_path("scenes/b.scene.toml")?)),
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save")?;
+    assert!(quiet.oversized.is_empty());
     Ok(())
 }
