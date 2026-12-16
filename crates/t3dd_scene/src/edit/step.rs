@@ -14,7 +14,11 @@ use t3dd_base::{FieldPath, StableId};
 use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, UndoProgress};
 use t3dd_ecs::ComponentKey;
 
-use crate::document::{OrderKeys, Removed, Replaced};
+use crate::document::{
+    Document, DocumentError, KeysReplaced, ObjectSlot, OrderKeys, OverrideAddress, OverrideEdit,
+    Removed, Replaced,
+};
+use crate::edit::changes::Edit;
 use crate::edit::document::EditedDocument;
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
@@ -67,6 +71,148 @@ pub(crate) enum Before {
         place: Place,
         renewed: OrderKeys,
     },
+    /// The overrides of an instance: its keys as they were, whole, and the change, for the
+    /// redo.
+    Overrides {
+        object: StableId,
+        keys: Box<KeysReplaced>,
+        redo: Box<OverrideRedo>,
+    },
+}
+
+/// An override change, kept for its redo: the texts of the edit, owned.
+pub(crate) enum OverrideRedo {
+    Set {
+        target: Box<str>,
+        component: Option<Box<str>>,
+        field: Option<Box<str>>,
+        change: OwnedOverride,
+    },
+    /// `None`: every override of the instance.
+    Remove {
+        target: Option<Box<str>>,
+        component: Option<Box<str>>,
+        field: Option<Box<str>>,
+    },
+}
+
+/// What an override set changes, owned.
+pub(crate) enum OwnedOverride {
+    Value(Box<str>),
+    Add(Box<str>),
+    Remove,
+}
+
+impl OverrideRedo {
+    /// Keeps `edit`, an override edit, for its redo; `None` for any other edit.
+    pub(crate) fn of(edit: &Edit<'_>) -> Option<Self> {
+        let text = |text: Option<&str>| text.map(Box::from);
+        match *edit {
+            Edit::SetOverride {
+                target,
+                component,
+                field,
+                change,
+                ..
+            } => Some(Self::Set {
+                target: Box::from(target),
+                component: text(component),
+                field: text(field),
+                change: match change {
+                    OverrideEdit::Value(value) => OwnedOverride::Value(Box::from(value)),
+                    OverrideEdit::Add(table) => OwnedOverride::Add(Box::from(table)),
+                    OverrideEdit::Remove => OwnedOverride::Remove,
+                },
+            }),
+            Edit::RemoveOverride { selector, .. } => Some(match selector {
+                OverrideAddress::All => Self::Remove {
+                    target: None,
+                    component: None,
+                    field: None,
+                },
+                OverrideAddress::Matching {
+                    target,
+                    component,
+                    field,
+                } => Self::Remove {
+                    target: Some(Box::from(target)),
+                    component: text(component),
+                    field: text(field),
+                },
+            }),
+            _ => None,
+        }
+    }
+
+    /// Makes the change again on `slot` of `document`, its keys of before into `keys`.
+    pub(crate) fn apply(
+        &self,
+        document: &mut Document,
+        slot: ObjectSlot,
+        keys: &mut KeysReplaced,
+    ) -> Result<(), DocumentError> {
+        match self {
+            Self::Set {
+                target,
+                component,
+                field,
+                change,
+            } => {
+                let change = match change {
+                    OwnedOverride::Value(value) => OverrideEdit::Value(value),
+                    OwnedOverride::Add(table) => OverrideEdit::Add(table),
+                    OwnedOverride::Remove => OverrideEdit::Remove,
+                };
+                document.set_override(
+                    slot,
+                    target,
+                    component.as_deref(),
+                    field.as_deref(),
+                    change,
+                    keys,
+                )
+            }
+            Self::Remove {
+                target,
+                component,
+                field,
+            } => {
+                let selector = match target {
+                    None => OverrideAddress::All,
+                    Some(target) => OverrideAddress::Matching {
+                        target,
+                        component: component.as_deref(),
+                        field: field.as_deref(),
+                    },
+                };
+                document.remove_override(slot, selector, keys)
+            }
+        }
+    }
+
+    /// The texts it holds.
+    fn bytes(&self) -> usize {
+        let text = |text: &Option<Box<str>>| text.as_ref().map_or(0, |text| text.len());
+        match self {
+            Self::Set {
+                target,
+                component,
+                field,
+                change,
+            } => {
+                let change = match change {
+                    OwnedOverride::Value(text) | OwnedOverride::Add(text) => text.len(),
+                    OwnedOverride::Remove => 0,
+                };
+                target.len() + text(component) + text(field) + change
+            }
+            Self::Remove {
+                target,
+                component,
+                field,
+            } => text(target) + text(component) + text(field),
+        }
+    }
 }
 
 /// Where an object lies: its parent and the sibling it comes after, by identity.
@@ -122,6 +268,11 @@ impl Before {
             Self::Copied { tops, .. } => tops.len() * size_of::<StableId>(),
             Self::Removed { removed } => {
                 size_of::<Removed>() + removed.len() * size_of::<StableId>()
+            }
+            // The keys taken are not counted yet: the document does not say their size
+            // (amendment 29 point 21).
+            Self::Overrides { redo, .. } => {
+                size_of::<KeysReplaced>() + size_of::<OverrideRedo>() + redo.bytes()
             }
         }
     }

@@ -32,6 +32,8 @@ pub(crate) enum Mark {
     Created(StableId),
     /// An object taken away, with what lies under it.
     Removed(StableId),
+    /// The overrides of an instance: its composition is resolved again.
+    Composition(StableId),
 }
 
 /// What the world does for one object.
@@ -53,6 +55,9 @@ enum What {
     Created,
     /// Taken away, with what lies under it: by the scene node of the track, by slices.
     Removed,
+    /// The composition of an instance, resolved again by the scene node of the track: a
+    /// resolution is no work of a boundary.
+    Composition,
 }
 
 /// One change for the world.
@@ -125,6 +130,7 @@ impl Projection {
                 }
                 Mark::Created(object) => (object, What::Created),
                 Mark::Removed(object) => (object, What::Removed),
+                Mark::Composition(object) => (object, What::Composition),
             };
             self.ops.push(Op {
                 object,
@@ -259,7 +265,7 @@ impl Projection {
                         world.remove_now(entity, component)?;
                     }
                 }
-                What::Name => {
+                What::Name | What::Composition => {
                     projected.waiting = projected.waiting.saturating_add(1);
                     continue;
                 }

@@ -161,6 +161,14 @@ pub fn plan(
                 }
             }
         }
+        Edit::SetOverride { object, .. } => {
+            instance(document, object)?;
+            changes.push(object_change(ChangeKind::OverrideSet, object, 0));
+        }
+        Edit::RemoveOverride { object, .. } => {
+            instance(document, object)?;
+            changes.push(object_change(ChangeKind::OverrideRemoved, object, 0));
+        }
         Edit::DestroyObject { object } => {
             let slot = writable(document, object)?;
             let under = document.descendants(slot).unwrap_or(0);
@@ -196,6 +204,15 @@ pub(crate) fn writable(document: &Document, object: StableId) -> Result<ObjectSl
     let slot = found(document, object)?;
     if document.is_read_only(slot) {
         return Err(DocumentError::ReadOnly.into());
+    }
+    Ok(slot)
+}
+
+/// The slot of `object`, an instance that can change: the only objects that take overrides.
+fn instance(document: &Document, object: StableId) -> Result<ObjectSlot, EditError> {
+    let slot = writable(document, object)?;
+    if document.instance_of(slot).is_none() {
+        return Err(EditError::NotAnInstance(object));
     }
     Ok(slot)
 }

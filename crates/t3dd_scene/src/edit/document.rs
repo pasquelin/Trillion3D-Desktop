@@ -13,13 +13,13 @@ use t3dd_command::{
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
 
-use crate::document::{Document, ObjectSlot, OrderKeys, Removed, Replaced};
+use crate::document::{Document, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced};
 use crate::edit::changes::{ChangeSet, Edit};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, writable};
 use crate::edit::projection::{Mark, Projection};
-use crate::edit::step::{Before, GestureGoesOn, OneOrMore, Place, SceneStep};
+use crate::edit::step::{Before, GestureGoesOn, OneOrMore, OverrideRedo, Place, SceneStep};
 use crate::settings::SceneEditSettings;
 
 /// What the redo of one change needs: the state of the document when its step was undone.
@@ -84,6 +84,8 @@ struct Work {
     removed: Vec<Removed>,
     /// The slots of the sources of a copy.
     slots: Vec<ObjectSlot>,
+    /// The keys an override redone takes away: the step keeps those of the edit.
+    keys: KeysReplaced,
 }
 
 /// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
@@ -399,6 +401,37 @@ impl EditedDocument {
                     renewed: tops.1,
                 }))
             }
+            Edit::SetOverride {
+                object,
+                target,
+                component,
+                field,
+                change,
+            } => {
+                let slot = writable(&self.document, object)?;
+                let mut keys = Box::<KeysReplaced>::default();
+                self.document
+                    .set_override(slot, target, component, field, change, &mut keys)?;
+                Ok(OverrideRedo::of(edit).map(|redo| Before::Overrides {
+                    object,
+                    keys,
+                    redo: Box::new(redo),
+                }))
+            }
+            Edit::RemoveOverride { object, selector } => {
+                let slot = writable(&self.document, object)?;
+                let mut keys = Box::<KeysReplaced>::default();
+                self.document.remove_override(slot, selector, &mut keys)?;
+                if keys.removed() == 0 {
+                    // Nothing named: nothing changed, no step.
+                    return Ok(None);
+                }
+                Ok(OverrideRedo::of(edit).map(|redo| Before::Overrides {
+                    object,
+                    keys,
+                    redo: Box::new(redo),
+                }))
+            }
             Edit::DestroyObject { object } => {
                 let slot = writable(&self.document, object)?;
                 let mut removed = self.work.removed.pop().unwrap_or_default();
@@ -624,6 +657,7 @@ impl EditedDocument {
             },
             Before::Name { object, .. } => Mark::Name(*object),
             Before::Place { object, .. } => Mark::Parent(*object),
+            Before::Overrides { object, .. } => Mark::Composition(*object),
             Before::Created { object, .. } if undone => Mark::Removed(*object),
             Before::Created { object, .. } => Mark::Created(*object),
             Before::Removed { removed } => {
@@ -810,6 +844,11 @@ impl EditedDocument {
                 self.document.restore_subtree(removed, after, &self.types)?;
                 Ok(None)
             }
+            Before::Overrides { object, keys, .. } => {
+                let slot = writable(&self.document, *object)?;
+                self.document.restore_keys(slot, keys)?;
+                Ok(None)
+            }
         }
     }
 
@@ -880,6 +919,10 @@ impl EditedDocument {
                     self.document
                         .restore_subtree(&removed, after, &self.types)?;
                 }
+            }
+            Before::Overrides { object, redo, .. } => {
+                let slot = writable(&self.document, *object)?;
+                redo.apply(&mut self.document, slot, &mut self.work.keys)?;
             }
             Before::Removed { removed } => {
                 let id = removed.ids().next().ok_or(EditError::StepLost)?;

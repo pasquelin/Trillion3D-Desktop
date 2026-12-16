@@ -72,6 +72,8 @@ pub enum EditError {
     /// `scene.wrong_track`: the document is not edited in the world of this track (closed, or
     /// open in another track).
     WrongTrack,
+    /// `scene.not_an_instance`: an override edit names an object that is no instance.
+    NotAnInstance(StableId),
     /// A refusal of the document, with its own code.
     Document(DocumentError),
 }
@@ -104,6 +106,7 @@ impl HasErrorCode for EditError {
             Self::StepLost => codes::STEP_LOST,
             Self::IdentitiesUsedUp => codes::IDENTITIES_USED_UP,
             Self::WrongTrack => crate::project::codes::WRONG_TRACK,
+            Self::NotAnInstance(_) => crate::compose::codes::NOT_AN_INSTANCE,
             Self::Document(error) => error.code(),
         }
     }
@@ -137,6 +140,10 @@ impl EditError {
                 "the document is not edited in this track: send the command to its edit track";
                 hint_command = "scene.list"
             ),
+            Self::NotAnInstance(id) => t3dd_base::message!(
+                "the object {id} is no instance: it takes no override", id = id;
+                hint_command = "scene.object.get"
+            ),
             Self::Document(_) => t3dd_base::message!("the document refused the change"),
         };
         CommandError::new(code, message)
@@ -162,6 +169,7 @@ impl fmt::Display for EditError {
                 f.write_str("the source of identities of the call has not that many left")
             }
             Self::WrongTrack => f.write_str("the document is not edited in this track"),
+            Self::NotAnInstance(id) => write!(f, "the object {id} is no instance"),
             Self::Document(error) => write!(f, "{error}"),
         }
     }

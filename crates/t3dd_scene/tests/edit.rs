@@ -28,7 +28,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
-use t3dd_scene::document::{Document, codes as document_codes};
+use t3dd_scene::document::{Document, OverrideAddress, OverrideEdit, codes as document_codes};
 use t3dd_scene::edit::{Applied, ChangeKind, ChangeSet, Edit, EditedDocument, codes};
 use t3dd_scene::settings::SceneEditSettings;
 
@@ -821,6 +821,96 @@ fn any_sequence_of_edits_undone_gives_the_document_back() -> Outcome {
             bench.redo()?;
             assert_eq!(&bench.text()?, text, "seed {seed}: redo of step {at}");
         }
+    }
+    Ok(())
+}
+
+/// A hall with an instance of furniture, its lamp moved under its shelf, and an object that is
+/// no instance.
+const HALL: &str = r#"format = "t3dd.scene.v1"
+id = "1f2d000000000000-0000000000000001"
+
+[[object]]
+id = "1f2d000000000000-0000000000000010"
+name = "Furniture"
+order = "a0"
+instance_of = { document = "5a5a000000000000-0000000000000001" }
+
+[[object.override]]
+target = "5a5a000000000000-0000000000000011"
+parent = "5a5a000000000000-0000000000000012"
+
+[[object]]
+id = "1f2d000000000000-0000000000000020"
+name = "Plain"
+order = "a1"
+"#;
+
+const FURNITURE: StableId = StableId::from_parts(0x1f2d_0000_0000_0000, 0x10);
+const PLAIN: StableId = StableId::from_parts(0x1f2d_0000_0000_0000, 0x20);
+
+#[test]
+fn override_edits_undo_and_redo() -> Outcome {
+    let types = Arc::new(types()?);
+    let (document, _) = open_document(HALL, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(
+        document,
+        types,
+        HistoryBounds {
+            max_steps: 1_000,
+            max_bytes: 64 << 20,
+        },
+    )?;
+    let set = Edit::SetOverride {
+        object: FURNITURE,
+        target: "5a5a000000000000-0000000000000010",
+        component: Some("test.crate@2"),
+        field: Some("mass"),
+        change: OverrideEdit::Value("4.0"),
+    };
+    let remove = Edit::RemoveOverride {
+        object: FURNITURE,
+        selector: OverrideAddress::Matching {
+            target: "5a5a000000000000-0000000000000011",
+            component: None,
+            field: None,
+        },
+    };
+    let mut texts = vec![bench.text()?];
+    for edit in [&set, &remove] {
+        assert!(bench.call(edit, StepGroup::Call)?);
+        texts.push(bench.text()?);
+    }
+    assert!(texts[1].contains("value = 4.0"), "{}", texts[1]);
+    assert!(!texts[2].contains("parent = \"5a5a"), "{}", texts[2]);
+    // Nothing named: no step.
+    assert!(!bench.call(&remove, StepGroup::Call)?);
+    // An object that is no instance takes no override.
+    let refused = Edit::SetOverride {
+        object: PLAIN,
+        target: "5a5a000000000000-0000000000000010",
+        component: Some("test.crate@2"),
+        field: Some("mass"),
+        change: OverrideEdit::Value("4.0"),
+    };
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    let answer = edited
+        .apply(&refused, "scene.test", None, ids, changes)
+        .map(drop);
+    assert_eq!(
+        answer.map_err(|error| error.code()),
+        Err(t3dd_scene::compose::codes::NOT_AN_INSTANCE)
+    );
+    let mut plan = ChangeSet::new();
+    bench.edited()?.plan(&set, &mut plan)?;
+    assert_eq!(plan.count(ChangeKind::OverrideSet), 1);
+    for at in (0..2).rev() {
+        bench.undo()?;
+        assert_eq!(bench.text()?, texts[at], "undo of edit {at}");
+    }
+    for (at, text) in texts.iter().enumerate().skip(1) {
+        bench.redo()?;
+        assert_eq!(&bench.text()?, text, "redo of edit {}", at - 1);
     }
     Ok(())
 }

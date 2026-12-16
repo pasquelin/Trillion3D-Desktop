@@ -6,6 +6,8 @@ use t3dd_command::ChangeKey;
 use t3dd_ecs::ComponentKey;
 use t3dd_reflect::Reflect;
 
+use crate::document::{OverrideAddress, OverrideEdit};
+
 /// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
 /// before it builds the edit. The values are borrowed from the caller: building an edit
@@ -85,6 +87,29 @@ pub enum Edit<'a> {
         /// The object.
         object: StableId,
     },
+    /// Gives the instance `object` the override of `target`, `component` and `field` that
+    /// `change` says, in place of the one of the same three it had (`scene.override.set`). The
+    /// texts are canonical TOML, as the document writes them.
+    SetOverride {
+        /// The instance.
+        object: StableId,
+        /// The chain of the target, from the instance.
+        target: &'a str,
+        /// The component, as written (`<type>@<version>`).
+        component: Option<&'a str>,
+        /// The field.
+        field: Option<&'a str>,
+        /// What it changes.
+        change: OverrideEdit<'a>,
+    },
+    /// Takes away the overrides of the instance `object` that `selector` names
+    /// (`scene.override.remove`).
+    RemoveOverride {
+        /// The instance.
+        object: StableId,
+        /// Which.
+        selector: OverrideAddress<'a>,
+    },
 }
 
 /// What a change does.
@@ -106,10 +131,14 @@ pub enum ChangeKind {
     ObjectCreated,
     /// An object removed, with the objects under it.
     ObjectRemoved,
+    /// An override of an instance set.
+    OverrideSet,
+    /// Overrides of an instance taken away.
+    OverrideRemoved,
 }
 
 /// The count of kinds of change, the length of `ChangeCounts`.
-const KINDS: usize = 8;
+const KINDS: usize = 10;
 
 impl ChangeKind {
     /// Its rank among the kinds.
@@ -123,6 +152,8 @@ impl ChangeKind {
             Self::ObjectMoved => 5,
             Self::ObjectCreated => 6,
             Self::ObjectRemoved => 7,
+            Self::OverrideSet => 8,
+            Self::OverrideRemoved => 9,
         }
     }
 }
