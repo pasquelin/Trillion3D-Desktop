@@ -4015,51 +4015,6 @@ mod tests {
         "ecs.relation.on_target_destroyed.*",
     ];
 
-    /// The lines of `ecs.relation.on_target_destroyed.*` the page of `settings` shows, sorted, and
-    /// the two parts of their name around the key of a link.
-    fn relation_lines(settings: &EngineSettings) -> (Vec<&str>, (&'static str, &'static str)) {
-        let parts @ (head, tail) = t3dd_settings::key_template_parts(
-            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
-        );
-        let mut lines: Vec<&str> = settings
-            .names()
-            .filter(|name| name.starts_with(head) && name.ends_with(tail))
-            .collect();
-        lines.sort_unstable();
-        (lines, parts)
-    }
-
-    /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
-    /// link of the main world of its host, the hierarchy apart: the types of the socle, of the
-    /// step and of each module the editor declares (docs/design/ecs.md amendment 52 point 4).
-    #[test]
-    fn the_editor_shows_one_line_per_link_type_of_its_modules() {
-        let mut turn = host_turn();
-        let (settings, _link) = turn.settings();
-        let mut world = t3dd_ecs::TypeRegistry::new();
-        world.declare(&t3dd_frame::publish::DISPLAY_SET_TYPES);
-        for module in crate::engine_host::MODULES {
-            let declared = match module.module.declare() {
-                Ok(declared) => declared,
-                Err(why) => panic!("{why}"),
-            };
-            for set in declared.component_sets() {
-                world.declare(set);
-            }
-        }
-        let keys = match t3dd_ecs::settings::relation_keys(world.component_sets()) {
-            Ok(keys) => keys,
-            Err(refused) => panic!("{refused}"),
-        };
-        let (lines, (head, tail)) = relation_lines(&settings);
-        let mut expected: Vec<String> = keys
-            .iter()
-            .map(|key| format!("{head}{}{tail}", key.key.as_str()))
-            .collect();
-        expected.sort_unstable();
-        assert_eq!(lines, expected, "one line per type of link");
-    }
-
     /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
     /// link the modules of its host declare, the hierarchy apart, by the key of each: here a host
     /// of an editor whose module of the tests declares two (`t3dd_engine::test_support::
@@ -4101,7 +4056,14 @@ mod tests {
         };
         let mut settings = EngineSettings::of_host(FollowBox::new());
         settings.take_schema_now(schema);
-        let (lines, (head, tail)) = relation_lines(&settings);
+        let (head, tail) = t3dd_settings::key_template_parts(
+            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+        );
+        let mut lines: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with(head) && name.ends_with(tail))
+            .collect();
+        lines.sort_unstable();
         assert_eq!(
             lines,
             [

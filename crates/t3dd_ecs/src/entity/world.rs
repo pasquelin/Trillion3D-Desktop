@@ -227,12 +227,18 @@ pub(crate) struct WorldCells {
     /// What `world.status` counts and says, written where it changes, read on the world and on
     /// a share alike (docs/design/ecs.md amendment 52 point 2).
     pub(crate) tally: WorldTally,
-    /// The bytes the lists of the applications of the deferred changes keep between two,
-    /// written by their readers only, when a plan ended since they were last counted (the
-    /// status of the world, a share of the storage made, a command that reads the world), by
-    /// a trim and by new keys, only when they changed: what `resident_bytes` reads of them, on
-    /// the world and on a share alike. An application never counts them.
+    /// The bytes the lists of the applications of the deferred changes keep between two, the
+    /// lists of the steps of the stores apart: counted once at the end of an application, in a
+    /// step or out of one, of a change made at once and of a plan stopped, only when their room
+    /// moved (`ApplyState::held_moved`), and at a trim and at new keys; written only when they
+    /// changed. What `resident_bytes` reads of them, on the world and on a share alike; a
+    /// reader never counts them (docs/design/ecs.md amendment 79 point 5).
     pub(crate) apply_held: AtomicU64,
+    /// The bytes of the lists of the steps of the stores the applications keep
+    /// (`ApplyState::ops`), a running sum moved where they change room: where a step is pushed
+    /// (`Planner::op`) and where a plan exchanges them with the cells of the stores
+    /// (`Planner::finish`); set by a trim and by new keys. Never a walk at an application.
+    pub(crate) apply_steps_bytes: AtomicU64,
 }
 
 /// Fixed (format): the words of the first identity refused, in `WorldTally`: the entity, its
@@ -459,7 +465,7 @@ impl Forgotten<'_> {
     fn component(self, key: ComponentKey) -> bool {
         match self {
             Self::ByMap(map) => map.component(key).is_none(),
-            Self::ByNames { old, new } => new.type_by_name(old.name_of(key)).is_err(),
+            Self::ByNames { old, new } => old.forgets(key, new),
         }
     }
 
@@ -683,6 +689,7 @@ impl WorldCells {
             .saturating_add(self.deferred.held())
             .saturating_add(self.events.held())
             .saturating_add(self.apply_held.load(Ordering::Relaxed))
+            .saturating_add(self.apply_steps_bytes.load(Ordering::Relaxed))
     }
 
     /// The shares of the storage alive: those of the nodes of a graph and those of upkeep,
@@ -1108,6 +1115,7 @@ impl World {
             trim_requested: AtomicBool::new(false),
             tally: WorldTally::new(rules.chunk_rule_read_the_cache()),
             apply_held: AtomicU64::new(0),
+            apply_steps_bytes: AtomicU64::new(0),
         };
         let mut world = Self {
             cells: Arc::new(cells),
@@ -1240,13 +1248,18 @@ impl World {
     /// record (a change of group alone). Nothing when none moved, or while the observers are
     /// called: what they move is given with the application they follow.
     pub(crate) fn notify_moves(&mut self) {
-        if self.apply.moved.is_empty() || self.observers.is_empty() {
-            return;
+        if !self.apply.moved.is_empty() && !self.observers.is_empty() {
+            let mut observers = mem::take(&mut self.observers);
+            self.give_moves(&mut observers);
+            observers.append(&mut self.observers);
+            self.observers = observers;
         }
-        let mut observers = mem::take(&mut self.observers);
-        self.give_moves(&mut observers);
-        observers.append(&mut self.observers);
-        self.observers = observers;
+        // The room the change took (the entities moved, the lists of a destruction): counted
+        // once, only when it moved, so that `world.status` reads the bytes of a change made at
+        // once right, on a track paused as at a boundary.
+        if self.apply.held_moved() {
+            self.note_apply_held();
+        }
     }
 
     /// The entities that changed place, given to each observer of `observers` that asks, then
@@ -2285,7 +2298,12 @@ impl World {
         }
         if buffers {
             given_back = given_back.saturating_add(self.trim_buffers()?);
-            // The room the applications keep between two.
+            // The room the applications keep between two, the lists of the steps of the stores
+            // with it, unless a plan waits for its end.
+            if !self.apply.planned {
+                let steps = self.cells.apply_steps_bytes.swap(0, Ordering::Relaxed);
+                given_back = given_back.saturating_add(steps);
+            }
             given_back = given_back.saturating_add(self.apply.trim());
             given_back = given_back.saturating_add(self.cells.deferred.trim());
             given_back = given_back.saturating_add(self.cells.events.trim());
@@ -2357,13 +2375,11 @@ impl World {
         Ok(given_back)
     }
 
-    /// The bytes the world holds.
     /// Counts the bytes the lists of the applications keep, read by `resident_bytes`, written
     /// only when they changed: at the end of an application whose lists changed their room
     /// (`ApplyState::held_moved`), at a trim and at new keys. A reader never counts them.
     pub(crate) fn note_apply_held(&mut self) {
         let apply = &mut self.apply;
-        apply.held_stale = false;
         apply.room_counted = apply.room();
         #[cfg(test)]
         {
@@ -4019,19 +4035,18 @@ impl core::fmt::Debug for PreparedRekey {
 }
 
 /// What a world is at for its new keys: the world itself, its version, its freeze, its
-/// archetypes and its rules, those in force and those given (`World::apply_rules`, which keeps
-/// the version): the size of a chunk and of a page, the retention of the events, every rule the
-/// tables of the new keys are made with. The changes made at once at a boundary keep the
-/// version, never the archetypes they make; what they write of a type the new keys forget is
+/// archetypes and the rules the tables of the new keys are made with, in force and given
+/// (`World::apply_rules`, which keeps the version). The changes made at once at a boundary keep
+/// the version, never the archetypes they make; what they write of a type the new keys forget is
 /// judged again at the application.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct RekeyPoint {
     world: WorldId,
     version: u64,
     types: u64,
     archetypes: usize,
-    rules: EcsRules,
-    given: EcsRules,
+    rules: TableRules,
+    given: TableRules,
 }
 
 impl RekeyPoint {
@@ -4042,9 +4057,43 @@ impl RekeyPoint {
             version: world.version,
             types: world.cells.types.stamp(),
             archetypes: world.cells.archetypes()?.len(),
-            rules: world.rules,
-            given: world.given,
+            rules: TableRules::of(&world.rules),
+            given: TableRules::of(&world.given),
         })
+    }
+}
+
+/// The rules the tables of new keys are made with, and only those, a real by its bits (as
+/// `RulesApplied::between` compares them): the size of a chunk and what its rule reads (its
+/// fraction of the first-level cache, the cache read or taken when unread, its rows), the page
+/// of the machine (the pages of the keyed stores and of the links) and the retention of the
+/// events (their rings). The cadence, the room of the log or the budgets of a batch never
+/// refuse new keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct TableRules {
+    chunk_target_bytes: Option<u32>,
+    chunk_l1_fraction: u64,
+    chunk_min_rows: u32,
+    chunk_max_rows: u32,
+    chunk_unread_l1d_bytes: u32,
+    l1d_bytes: Option<u32>,
+    page_bytes: u32,
+    events_retention_steps: u32,
+}
+
+impl TableRules {
+    /// Those of `rules`.
+    fn of(rules: &EcsRules) -> Self {
+        Self {
+            chunk_target_bytes: rules.chunk_target_bytes,
+            chunk_l1_fraction: rules.chunk_l1_fraction.to_bits(),
+            chunk_min_rows: rules.chunk_min_rows,
+            chunk_max_rows: rules.chunk_max_rows,
+            chunk_unread_l1d_bytes: rules.chunk_unread_l1d_bytes,
+            l1d_bytes: rules.facts.l1d_bytes,
+            page_bytes: rules.facts.page_bytes,
+            events_retention_steps: rules.events_retention_steps,
+        }
     }
 }
 
@@ -4224,7 +4273,7 @@ impl World {
     /// nothing that can fail. Refused, the world as it was, with `ecs.rekey_refused`:
     /// `PreparedForAnotherWorld` for new keys prepared on another world; `ChangedSincePrepared`
     /// when the world changed since the preparation (its version, its types, its archetypes or
-    /// its rules, in force or given: the tables of the new keys were made under them);
+    /// the rules the tables of the new keys were made under, in force or given: `TableRules`);
     /// `TypeGone` when it holds now a keyed value, a link, a resource or an event of a type the
     /// new keys forget (written at once at the boundary, which keeps the version); and the
     /// refusals of `rekey` while a step is open, a graph bound, a share alive or a deferred
@@ -4299,6 +4348,10 @@ impl World {
         if let Some(room) = apply_room {
             self.apply.rekey(&map, room);
         }
+        // The lists of steps exchanged whole at their new keys: their sum walked once.
+        self.cells
+            .apply_steps_bytes
+            .store(self.apply.steps_held(), Ordering::Relaxed);
         self.note_apply_held();
         for registered in &mut self.observers {
             registered.observer.rekeyed(&map);

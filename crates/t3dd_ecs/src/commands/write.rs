@@ -515,4 +515,54 @@ mod tests {
         assert_eq!(*world.resource::<Tank>()?, Tank(4), "the resource kept");
         Ok(())
     }
+
+    /// The module of the tests, its two types.
+    static BOTH: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[Health::DECL, Gauge::DECL],
+    };
+
+    /// `test.health`, claiming `test.gauge` as a former name.
+    static CLAIMING_DESC: TypeDesc = TypeDesc {
+        aliases: &["test.gauge"],
+        ..*<Health as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of `test.health` that claims the name of the gauge.
+    static CLAIMING_DECL: ComponentDecl = Health::DECL.described_as(&CLAIMING_DESC);
+
+    /// The module of the tests, its gauge gone, its health claiming its name.
+    static CLAIMING: ComponentSet = ComponentSet {
+        module: "test",
+        components: &[&CLAIMING_DECL],
+    };
+
+    /// A new type that takes the former name of another type of the world, while it keeps its
+    /// own: the reload gives it to the type of its own name, and the other is forgotten. The dry
+    /// run judges the same way, the gauge held refused by both. Fault caught: a dry run that
+    /// found the gauge by the former name, saying « types kept » (or comparing it with the
+    /// health) where the reload refuses it.
+    #[test]
+    fn a_former_name_taken_by_a_type_kept_forgets_the_other() -> Outcome {
+        let mut before = TypeRegistry::new();
+        before.declare(&BOTH);
+        let mut world = crate::test_support::test_world(before)?;
+        world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 1 })]))?;
+        let mut after = TypeRegistry::new();
+        after.declare(&CLAIMING);
+        let claiming = after.freeze()?;
+        let gone = crate::entity::world::ReloadOutlook::Refused {
+            ty: Some("test.gauge"),
+            reason: crate::RekeyRefusal::TypeGone,
+        };
+        assert_eq!(world.cells.reload_outlook(&claiming)?, gone);
+        assert_eq!(
+            world.rekey(&claiming),
+            Err(crate::EcsError::RekeyRefused {
+                ty: Some("test.gauge"),
+                reason: crate::RekeyRefusal::TypeGone,
+            })
+        );
+        Ok(())
+    }
 }

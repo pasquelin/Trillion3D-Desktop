@@ -10,7 +10,7 @@ use t3dd_reflect::TypeDesc;
 
 use crate::registry::KeyTable;
 use crate::registry::error::{EcsError, RekeyRefusal};
-use crate::registry::frozen::{check_identity, match_by_name, same_shape};
+use crate::registry::frozen::{check_identity, match_by_name, matched_by_name, same_shape};
 
 /// What a frozen table reads of a declaration.
 pub(crate) trait Declared: 'static {
@@ -109,16 +109,38 @@ impl<D: Declared> FrozenTable<D> {
         self.by_type.get(&id).copied()
     }
 
-    /// The stable name of the declaration of rank `rank` when `new` forgets its type: when no
-    /// declaration of `new` has it as its stable name or a former name, as `ranks_in` finds it.
-    /// What the dry run of a reload reads: one walk of `new`, nothing allocated.
+    /// The stable name of the declaration of rank `rank` when `new` forgets its type, as
+    /// `ranks_in` judges it (`matched_by_name`): what the dry run of a reload reads, the names
+    /// of `new` walked, nothing allocated.
     pub(crate) fn forgotten_in(&self, rank: usize, new: &Self) -> Option<&'static str> {
         let name = self.decl(rank)?.desc().stable_name;
-        let found = new.entries.iter().any(|(decl, _)| {
-            let desc = decl.desc();
-            desc.stable_name == name || desc.aliases.contains(&name)
-        });
-        (!found).then_some(name)
+        let named = |table: &Self, at: usize| {
+            table
+                .entries
+                .get(at)
+                .map(|(decl, _)| decl.desc().stable_name)
+        };
+        let matched = matched_by_name(
+            rank,
+            (self.entries.len(), |at| named(self, at)),
+            |at| named(new, at),
+            |name| new.find_by_name(name),
+        );
+        matched.is_none().then_some(name)
+    }
+
+    /// The rank of the declaration of `name`, its stable name, else the first in order that has
+    /// it as a former name: the table of the names `ranks_in` makes, read by a walk.
+    fn find_by_name(&self, name: &str) -> Option<usize> {
+        let desc = |(decl, _): &(&'static D, &'static str)| decl.desc();
+        self.entries
+            .iter()
+            .position(|entry| desc(entry).stable_name == name)
+            .or_else(|| {
+                self.entries
+                    .iter()
+                    .position(|entry| desc(entry).aliases.contains(&name))
+            })
     }
 
     /// The rank in `new` of each declaration of `self`, by its rank, and the rank in `self` of

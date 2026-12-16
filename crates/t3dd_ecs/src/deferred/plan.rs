@@ -304,14 +304,11 @@ pub(crate) struct ApplyState {
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
     pub(crate) last: ApplyReport,
-    /// Whether the list of the steps of a store changed its room since the bytes were last
-    /// counted (`held`): set where a step is pushed into a full list (`Planner::op`, the one
-    /// place these lists grow) and where a list of another room is swapped in at the end of a
-    /// plan; cleared where they are counted again (`World::note_apply_held`).
-    pub(crate) held_stale: bool,
-    /// The room of the other lists (`room`) when the bytes were last counted: an application
-    /// that ends with another counts again, one that reallocated nothing does not walk its
-    /// lists (docs/design/ecs.md amendment 79 point 5).
+    /// The room of its lists (`room`) when their bytes were last counted: an application that
+    /// ends with another counts again, one that reallocated nothing counts nothing. The lists
+    /// of the steps of the stores are apart: their bytes are a running sum
+    /// (`WorldCells::apply_steps_bytes`), moved where they change (docs/design/ecs.md
+    /// amendment 79 point 5).
     pub(crate) room_counted: usize,
     /// The counts of the bytes, for the tests of their cost.
     #[cfg(test)]
@@ -399,8 +396,8 @@ impl ApplyState {
     }
 
     /// The room of the lists it keeps between two applications, the steps of each store apart
-    /// (followed by `held_stale`): their capacities summed, a read per list, never a walk of
-    /// the types. Moves when one of them reserves or reallocates.
+    /// (`WorldCells::apply_steps_bytes`): their capacities summed, a read per list, never a
+    /// walk of the types. Moves when one of them reserves or reallocates.
     pub(crate) fn room(&self) -> usize {
         [
             self.ops.capacity(),
@@ -429,16 +426,28 @@ impl ApplyState {
         .fold(0_usize, |sum, &room| sum.wrapping_add(room))
     }
 
-    /// Whether the bytes of its lists are to be counted again: a list of steps grew, or the
-    /// room of the others moved since the last count.
+    /// Whether the bytes of its lists are to be counted again: their room moved since the last
+    /// count.
     pub(crate) fn held_moved(&self) -> bool {
-        self.held_stale || self.room() != self.room_counted
+        self.room() != self.room_counted
     }
 
-    /// The bytes it holds: every list it keeps between two applications.
+    /// The bytes of the lists of the steps of the stores, walked: what the running sum
+    /// (`WorldCells::apply_steps_bytes`) is set to where the lists are exchanged whole (new
+    /// keys), never at an application.
+    pub(crate) fn steps_held(&self) -> u64 {
+        self.ops
+            .iter()
+            .map(crate::held::held_by)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The bytes it holds: every list it keeps between two applications, the steps of each
+    /// store apart (`WorldCells::apply_steps_bytes`). A read per list, never a walk of the
+    /// types.
     pub(crate) fn held(&self) -> u64 {
         use crate::held::room_of as bytes;
-        let ops: usize = self.ops.iter().map(bytes).sum::<usize>() + bytes(&self.ops);
+        let ops = bytes(&self.ops);
         let lists = [
             bytes(&self.touched),
             bytes(&self.records),
@@ -740,6 +749,10 @@ impl World {
             // The writers the plan did not reach, or the whole of it stopped before any: what
             // they recorded waits for the next point.
             self.cells.deferred.waiting.store(true, Ordering::Release);
+            // The room its lists took before it stopped, counted as at the end of a plan.
+            if self.apply.held_moved() {
+                self.note_apply_held();
+            }
         }
         planned
     }
@@ -922,6 +935,23 @@ impl World {
 }
 
 impl WorldCells {
+    /// Moves the running sum of the bytes of the lists of the steps of the stores
+    /// (`apply_steps_bytes`) by a list whose room went from `before` steps to `after`: nothing
+    /// when it did not move. By the plan alone, in its exclusive node.
+    fn steps_resized(&self, before: usize, after: usize) {
+        if before == after {
+            return;
+        }
+        let bytes = |steps: usize| crate::held::bytes_of(steps, size_of::<StoreOp>());
+        let held = &self.apply_steps_bytes;
+        let now = held.load(Ordering::Relaxed);
+        held.store(
+            now.saturating_add(bytes(after))
+                .saturating_sub(bytes(before)),
+            Ordering::Relaxed,
+        );
+    }
+
     /// The node of the store of `key`: replays the steps the last plan left it, then empties
     /// them, their room kept. Nothing to do costs one borrow.
     pub(crate) fn replay_store(&self, key: ComponentKey) -> Result<(), EcsError> {
@@ -1498,11 +1528,10 @@ impl Planner<'_> {
             .ops
             .get_mut(key.index())
             .ok_or(EcsError::UnknownType)?;
-        if ops.len() == ops.capacity() {
-            // The list reallocates: its bytes are to be counted again.
-            self.st.held_stale = true;
-        }
+        let before = ops.capacity();
         ops.push(op);
+        // The one place these lists grow: their running sum follows.
+        self.cells.steps_resized(before, ops.capacity());
         if self.st.touched_set.insert(key.index()) {
             self.st.touched.push(key);
         }
@@ -3116,12 +3145,12 @@ impl Planner<'_> {
                 .ok_or(EcsError::UnknownType)?;
             let mut ops = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             if let Some(mine) = self.st.ops.get_mut(key.index()) {
-                if ops.capacity() != mine.capacity() {
-                    // The list kept now has another room.
-                    self.st.held_stale = true;
-                }
+                let before = mine.capacity();
                 core::mem::swap(&mut *ops, mine);
                 mine.clear();
+                // The list kept now may have another room: the running sum follows, nothing
+                // counted again.
+                cells.steps_resized(before, mine.capacity());
             }
         }
         self.st.touched_set.clear();
@@ -3731,47 +3760,57 @@ mod tests {
     }
 
     /// An application counts the bytes of its lists only when one changed its room, once, at
-    /// its end, out of a step as in one: `world.status` then reads them right without counting.
-    /// Fault caught: every application walking all its lists, or an application out of a step
-    /// leaving the status behind (docs/design/ecs.md amendment 79 point 5).
+    /// its end, out of a step as in one, and the lists of the steps of the stores, exchanged at
+    /// each plan, follow by their running sum: after a burst, small applications count nothing
+    /// more and `world.status` stays right. Faults caught: every application walking all its
+    /// lists; the two lists of steps of a store of different rooms after a burst counted again
+    /// at every plan; an application out of a step leaving the status behind (docs/design/ecs.md
+    /// amendment 79 point 5).
     #[test]
     fn an_application_counts_its_lists_only_when_they_grew() -> Result<(), EcsError> {
+        const BURST: usize = 100;
+        const SMALL: usize = 3;
         let (mut world, writers) = plan_world(1)?;
+        let writer = *writers.first().ok_or(EcsError::NoSuchRow)?;
         let count = |world: &World| world.apply.held_counts;
-        let before = world.cells.apply_held.load(Ordering::Relaxed);
-        for &writer in &writers {
-            create_one(&mut world, writer)?;
-        }
+        // The bytes the world says against those its lists hold, walked.
+        let right = |world: &World| {
+            assert_eq!(
+                world.cells.apply_held.load(Ordering::Relaxed),
+                world.apply.held()
+            );
+            assert_eq!(
+                world.cells.apply_steps_bytes.load(Ordering::Relaxed),
+                world.apply.steps_held()
+            );
+        };
+        let created = |world: &mut World, n: usize| -> Result<(), EcsError> {
+            world.begin_writes(writer, 1)?;
+            world.write_deferred(writer, 0, 0, &mut |deferred| {
+                for _ in 0..n {
+                    deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(1.0))]));
+                }
+            })?;
+            world.write_queued_now().map(|_| ())
+        };
         let counts = count(&world);
-        world.write_queued_now()?;
+        created(&mut world, BURST)?;
         // The lists grew: counted once, at the end of the application, out of a step.
-        assert!(world.apply.held() > before);
         assert_eq!(count(&world), counts + 1);
-        assert_eq!(
-            world.cells.apply_held.load(Ordering::Relaxed),
-            world.apply.held()
-        );
-        assert!(!world.apply.held_moved());
-        // The status reads them as they are, without counting.
+        right(&world);
         world.status()?;
-        assert_eq!(count(&world), counts + 1);
-        // The same application again, on lists that have the room: nothing walked.
-        for _ in 0..3 {
-            for &writer in &writers {
-                create_one(&mut world, writer)?;
-            }
-            world.write_queued_now()?;
+        assert_eq!(count(&world), counts + 1, "the status counts nothing");
+        // Small applications after the burst: the two lists of steps of the store, of different
+        // rooms, exchanged at each plan.
+        for _ in 0..2 {
+            created(&mut world, SMALL)?;
         }
         let warm = count(&world);
-        for &writer in &writers {
-            create_one(&mut world, writer)?;
+        for _ in 0..6 {
+            created(&mut world, SMALL)?;
+            assert_eq!(count(&world), warm, "no list reallocated: no count");
+            right(&world);
         }
-        world.write_queued_now()?;
-        assert_eq!(count(&world), warm, "no list reallocated: no count");
-        assert_eq!(
-            world.cells.apply_held.load(Ordering::Relaxed),
-            world.apply.held()
-        );
         Ok(())
     }
 
@@ -4058,12 +4097,14 @@ mod tests {
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
         state.given = BitSet::with_capacity(8 * N);
-        // Every list it keeps is counted, each at least `N` entries of its own size.
+        // Every list it keeps is counted, each at least `N` entries of its own size, the lists
+        // of the steps apart (their running sum).
+        let steps = u64::try_from(N * size_of::<StoreOp>()).unwrap_or(u64::MAX);
+        assert!(state.steps_held() >= steps);
         let handle = size_of::<EntityHandle>();
         let key = size_of::<ComponentKey>();
         let least = N
-            * (size_of::<StoreOp>()
-                + key
+            * (key
                 + size_of::<StructureRecord>()
                 + 2 * handle
                 + size_of::<(ComponentKey, OnTargetDestroyed)>()

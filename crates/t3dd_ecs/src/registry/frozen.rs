@@ -611,8 +611,9 @@ impl FrozenTypes {
     /// point 10 (c)). A type `new` forgets is judged by the world, which knows whether it holds
     /// it (`TypeGone`); a former name claimed by two types is judged by the reload itself.
     pub(crate) fn rekey_refusal(&self, new: &FrozenTypes) -> Option<(&'static str, RekeyRefusal)> {
-        self.entries.iter().find_map(|old| {
-            let found = new.found(old)?;
+        (0..self.entries.len()).find_map(|at| {
+            let old = self.entries.get(at)?;
+            let found = new.entries.get(self.matched_in(at, new)?)?;
             match same_component(old, found) {
                 Err(EcsError::RekeyRefused { reason, .. }) => {
                     Some((old.decl.desc.stable_name, reason))
@@ -624,19 +625,30 @@ impl FrozenTypes {
 
     /// The types of `self` that `new` holds, found as `rekey_refusal` finds them.
     pub(crate) fn kept_in(&self, new: &FrozenTypes) -> u32 {
-        let kept = self
-            .entries
-            .iter()
-            .filter(|old| new.found(old).is_some())
+        let kept = (0..self.entries.len())
+            .filter(|&at| self.matched_in(at, new).is_some())
             .count();
         t3dd_base::saturated_u32(kept)
     }
 
-    /// The entry of `self` that holds the type `old` of another freeze, by its stable name or
-    /// a former name here.
-    fn found(&self, old: &TypeEntry) -> Option<&TypeEntry> {
-        let key = self.names.get(old.decl.desc.stable_name)?;
-        self.entries.get(key.index())
+    /// Whether `new` forgets the type of `key`, as the reload judges it (`match_by_name`),
+    /// read without its tables: what the dry run of a reload reads.
+    pub(crate) fn forgets(&self, key: ComponentKey, new: &FrozenTypes) -> bool {
+        self.matched_in(key.index(), new).is_none()
+    }
+
+    /// The rank in `new` of the type of rank `at` of `self`, found as `key_map_to` finds it
+    /// (`matched_by_name`), nothing allocated.
+    fn matched_in(&self, at: usize, new: &FrozenTypes) -> Option<usize> {
+        let name = |entries: &[TypeEntry], at: usize| {
+            entries.get(at).map(|entry| entry.decl.desc.stable_name)
+        };
+        matched_by_name(
+            at,
+            (self.entries.len(), |at| name(&self.entries, at)),
+            |at| name(&new.entries, at),
+            |name| new.names.get(name).map(|key| key.index()),
+        )
     }
 
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,
@@ -765,6 +777,35 @@ pub(crate) fn match_by_name(
         }
     }
     Ok(KeyTable { to, from })
+}
+
+/// The rank of the new type `match_by_name` gives the old type of rank `old_at`, read without
+/// the tables it makes, so that a dry run judges as the reload: `old` the count of the old types
+/// and the stable name of each by rank, `new_name` the stable name of a new type by rank, `find`
+/// the rank of a new type by its stable name or a former name. Found by its own stable name;
+/// else by a former name of a new type, unless that type is taken, by the old type of its own
+/// stable name (the first pass) or by an old type of a lower rank found by a former name too
+/// (the second pass, in the order of the ranks). Linear in the old types for a type found by a
+/// former name, one search otherwise; nothing allocated.
+pub(crate) fn matched_by_name<'n>(
+    old_at: usize,
+    (old_len, old_name): (usize, impl Fn(usize) -> Option<&'n str>),
+    new_name: impl Fn(usize) -> Option<&'n str>,
+    find: impl Fn(&str) -> Option<usize>,
+) -> Option<usize> {
+    let name = old_name(old_at)?;
+    let new_at = find(name)?;
+    let own = new_name(new_at)?;
+    if own == name {
+        return Some(new_at);
+    }
+    let taken_first = (0..old_len).any(|at| old_name(at) == Some(own));
+    let taken_before = (0..old_at).any(|at| {
+        old_name(at).is_some_and(|earlier| {
+            find(earlier) == Some(new_at) && new_name(new_at) != Some(earlier)
+        })
+    });
+    (!taken_first && !taken_before).then_some(new_at)
 }
 
 /// Refuses a module whose name is not one segment (`t3dd_base::MODULE_NAME_RULE`): the check

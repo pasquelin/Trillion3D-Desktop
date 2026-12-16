@@ -596,9 +596,11 @@ fn apply_judges_again_what_the_boundary_wrote() -> Outcome {
 }
 
 /// Rules given between the two phases, which keep the version, refuse the new keys prepared
-/// under the rules before (`ChangedSincePrepared`): a size of chunk, a size of page, a retention
-/// of the events, kept until a new world as it is. Faults caught: the tables of the new keys
-/// made under a size of page, of chunk or a retention the world no longer has.
+/// under the rules before (`ChangedSincePrepared`) when the tables of the new keys are made with
+/// them: a size of chunk, a size of page, a retention of the events, kept until a new world as it
+/// is. A rule the tables do not read (the room of the log, the cadence) refuses nothing. Faults
+/// caught: the tables of the new keys made under a size of page, of chunk or a retention the
+/// world no longer has; a reload refused for a change of the cadence.
 #[test]
 fn apply_refuses_new_keys_prepared_under_other_rules() -> Outcome {
     let mut reloaded = declared();
@@ -626,6 +628,15 @@ fn apply_refuses_new_keys_prepared_under_other_rules() -> Outcome {
         );
         assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
     }
+    let mut logged = base;
+    logged.log_max_bytes = base.log_max_bytes.saturating_mul(2);
+    logged.facts.step_nanos = base.facts.step_nanos.saturating_mul(2);
+    let mut bench = Bench::new()?;
+    let stamp = bench.world.types().stamp();
+    let prepared = bench.world.prepare_rekey(&frozen)?;
+    bench.world.apply_rules(&logged)?;
+    bench.world.apply_rekey(prepared)?;
+    assert_ne!(bench.world.types().stamp(), stamp, "the new keys taken");
     Ok(())
 }
 
