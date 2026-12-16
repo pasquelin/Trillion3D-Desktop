@@ -2,8 +2,8 @@
 //! shut and of a node whose queries keep the entities predicted, called one by one without a
 //! scheduler, so that their allocations are read exactly; the deadline a shut gate keeps.
 
-use t3dd_base::{SimInstant, TickIndex, tick_start};
 use t3dd_base::test_support::allocations_of;
+use t3dd_base::{SimInstant, TickIndex, tick_start};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 

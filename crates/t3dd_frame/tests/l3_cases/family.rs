@@ -642,7 +642,7 @@ fn a_family_keeps_its_track_awake_while_a_gate_shut_without_reopening_holds_a_de
             FamilyCadence::SubSteps(count(2)),
             Some(passes),
         );
-        let (mut rig, track) = track(&[core(&SHUT_PASS_ASKER)], declared);
+        let (mut rig, track) = track(&[StepSystem::core(&SHUT_PASS_ASKER)], declared);
         let mut settings = TestSettings::new(&[("trial", TrialTrack::DECL)]);
         settings.born(&mut rig, track, "shut_pass");
         settings.write(
@@ -703,7 +703,7 @@ fn a_deadline_its_family_shuts_waits_for_the_step_it_reopens_at() {
     within(|| {
         let rate = Rate::whole(REOPEN_RATE_HZ);
         let declared = family("trial_reopen", FamilyCadence::Rate(rate), None);
-        let (mut rig, track) = track(&[core(&REOPEN_ASKER)], declared);
+        let (mut rig, track) = track(&[StepSystem::core(&REOPEN_ASKER)], declared);
         let start = rig.conductor.time();
         // After each step: the step, and the deadline the end of the step reads.
         let mut read = Vec::new();

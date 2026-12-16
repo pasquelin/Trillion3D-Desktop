@@ -52,7 +52,7 @@ use l2_common::source::{TestSource, cycle_until, external};
 use l2_common::{
     Probe, Rig, STEP_120, graph_of, idle_service, main_graph, spec, wait_for, within, world_of,
 };
-use trial::{TestSettings, add_track_in, core, idle};
+use trial::{TestSettings, add_track_in, idle};
 
 /// A level the systems of the tests raise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -319,12 +319,20 @@ fn clock_reader_keeps_awake() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let reads_the_clock = add_track(&mut rig, "l5.clock", &[core(&CLOCK_READER)]);
-        let reads_a_level = add_track(&mut rig, "l5.level", &[core(&LEVEL_READER)]);
-        let kept = add_track(&mut rig, "l5.kept", &[core(&LEVEL_READER), core(&KEEPER)]);
+        let reads_the_clock = add_track(&mut rig, "l5.clock", &[StepSystem::core(&CLOCK_READER)]);
+        let reads_a_level = add_track(&mut rig, "l5.level", &[StepSystem::core(&LEVEL_READER)]);
+        let kept = add_track(
+            &mut rig,
+            "l5.kept",
+            &[StepSystem::core(&LEVEL_READER), StepSystem::core(&KEEPER)],
+        );
         // Named for the status: the systems that run at each step, those that read the clock
         // or are declared `always`, not one that runs on a change.
-        let systems = [core(&CLOCK_READER), core(&LEVEL_READER), core(&KEEPER)];
+        let systems = [
+            StepSystem::core(&CLOCK_READER),
+            StepSystem::core(&LEVEL_READER),
+            StepSystem::core(&KEEPER),
+        ];
         let world = idle_world();
         match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &systems) {
             Ok(graph) => assert_eq!(
@@ -357,12 +365,19 @@ fn sleep_waits_for_the_last_write() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let raising = [core(&ECHO_LEVEL), core(&RAISE_LEVEL)];
+        let raising = [
+            StepSystem::core(&ECHO_LEVEL),
+            StepSystem::core(&RAISE_LEVEL),
+        ];
         let sleeps = add_track(&mut rig, "l5.sleeps", &raising);
         let kept = add_track(
             &mut rig,
             "l5.played",
-            &[core(&ECHO_LEVEL), core(&RAISE_LEVEL), core(&KEEPER)],
+            &[
+                StepSystem::core(&ECHO_LEVEL),
+                StepSystem::core(&RAISE_LEVEL),
+                StepSystem::core(&KEEPER),
+            ],
         );
         play_steps(&mut rig, start, 0, PLAYED_STEPS);
         // The track kept awake played every step; the other slept once its steps wrote nothing.
@@ -381,7 +396,7 @@ fn sleep_off_keeps_awake() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.sleep_off", &[core(&LEVEL_READER)]);
+        let track = add_track(&mut rig, "l5.sleep_off", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "sleep_off");
         settings.write(
@@ -405,7 +420,10 @@ fn verify_says_a_skipped_step_that_wrote() {
         let track = add_track(
             &mut rig,
             "l5.verify",
-            &[core(&ECHO_LEVEL), core(&RAISE_LEVEL)],
+            &[
+                StepSystem::core(&ECHO_LEVEL),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
         );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "verify");
@@ -482,7 +500,11 @@ fn an_entry_dated_at_the_next_step_keeps_awake() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.dated_next", &[core(&LEVEL_READER)]);
+        let track = add_track(
+            &mut rig,
+            "l5.dated_next",
+            &[StepSystem::core(&LEVEL_READER)],
+        );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "dated_next");
         // Its first step writes nothing, but an entry waits for the step after it: the track
@@ -568,7 +590,7 @@ fn an_early_wake_plays_the_last_step_due() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.early", &[core(&LEVEL_READER)]);
+        let track = add_track(&mut rig, "l5.early", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "early");
         play_steps(&mut rig, start, 0, 1);
@@ -599,7 +621,11 @@ fn an_early_wake_plays_the_last_step_due() {
 fn a_mode_change_wakes_the_track_first() {
     within(|| {
         let mut rig = Rig::new(2, &external());
-        let track = add_track(&mut rig, "l5.mode_change", &[core(&LEVEL_READER)]);
+        let track = add_track(
+            &mut rig,
+            "l5.mode_change",
+            &[StepSystem::core(&LEVEL_READER)],
+        );
         let first = Arc::new(AtomicBool::new(true));
         drive_by(&mut rig, &first);
         let since = asleep_once_lost(&mut rig, track, &first);
@@ -639,11 +665,11 @@ fn a_pause_wakes_the_track_first() {
 /// the same step and the same instants.
 fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let asleep = add_track(&mut rig, "l5.pause", &[core(&LEVEL_READER)]);
+    let asleep = add_track(&mut rig, "l5.pause", &[StepSystem::core(&LEVEL_READER)]);
     let awake = add_track(
         &mut rig,
         "l5.pause_awake",
-        &[core(&LEVEL_READER), core(&KEEPER)],
+        &[StepSystem::core(&LEVEL_READER), StepSystem::core(&KEEPER)],
     );
     let clock = clock_of(&rig, awake);
     assert_eq!(
@@ -753,7 +779,7 @@ fn a_sleep_without_deadline_keeps_game_time() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.game_time", &[core(&LEVEL_READER)]);
+        let track = add_track(&mut rig, "l5.game_time", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "game_time");
         play_steps(&mut rig, start, 0, 1);
@@ -797,7 +823,7 @@ fn a_very_long_sleep_is_skipped_at_once() {
         // In real time, woken by its mailbox halfway through its sleep of 2⁴⁰ steps.
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5.long", &[core(&LEVEL_READER)]);
+        let track = add_track(&mut rig, "l5.long", &[StepSystem::core(&LEVEL_READER)]);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "long");
         play_steps(&mut rig, start, 0, 1);

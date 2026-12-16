@@ -54,7 +54,7 @@ use l2_common::source::lockstep;
 use l2_common::{
     ImageProbe, Rig, STEP_120, TestStage, image_graph, spec, wait_for, within, world_of,
 };
-use trial::{TestSettings, add_track_in, bound_step, core, idle};
+use trial::{TestSettings, add_track_in, bound_step, idle};
 
 /// The record of the systems called back: the step of the last call, and the calls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -370,7 +370,12 @@ fn play_through(rig: &mut Rig, clock: &TrackClock, last: u64) {
 fn wake_at_wakes_on_tick() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let track = add_track(&mut rig, "l5b.at", &[core(&CALLED_AT_A_STEP)], 0);
+        let track = add_track(
+            &mut rig,
+            "l5b.at",
+            &[StepSystem::core(&CALLED_AT_A_STEP)],
+            0,
+        );
         let clock = clock_of(&rig, track);
         rig.settle(clock.due_at(TickIndex(0)));
         // Its first step asked for a call back and wrote nothing: asleep until that step.
@@ -409,7 +414,7 @@ fn equal_wake_at_order_is_fixed() {
                 let track = add_track(
                     &mut rig,
                     "l5b.both",
-                    &[core(&ASKER_ONE), core(&ASKER_TWO)],
+                    &[StepSystem::core(&ASKER_ONE), StepSystem::core(&ASKER_TWO)],
                     late,
                 );
                 let clock = clock_of(&rig, track);
@@ -439,7 +444,12 @@ fn wake_after_duration_is_cadence_independent() {
         .map(|(hz, expected)| {
             within(move || {
                 let mut rig = Rig::new(2, &FrameSettings::default());
-                let track = add_track(&mut rig, "l5b.after", &[core(&CALLED_AFTER_A_TIME)], 0);
+                let track = add_track(
+                    &mut rig,
+                    "l5b.after",
+                    &[StepSystem::core(&CALLED_AFTER_A_TIME)],
+                    0,
+                );
                 let start = rig.conductor.time();
                 let _ = rig.sim_mut(track).clock.reload_rate(Rate::whole(hz), start);
                 let clock = clock_of(&rig, track);
@@ -469,9 +479,14 @@ fn skipped_ticks_change_nothing() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let sleeps = add_track(&mut rig, "l5b.pulse_sleeps", &[core(&PULSE)], 0);
-        let verified = add_track(&mut rig, "l5b.pulse_verified", &[core(&PULSE)], 0);
-        let awake = add_track(&mut rig, "l5b.pulse_awake", &[core(&PULSE)], 0);
+        let sleeps = add_track(&mut rig, "l5b.pulse_sleeps", &[StepSystem::core(&PULSE)], 0);
+        let verified = add_track(
+            &mut rig,
+            "l5b.pulse_verified",
+            &[StepSystem::core(&PULSE)],
+            0,
+        );
+        let awake = add_track(&mut rig, "l5b.pulse_awake", &[StepSystem::core(&PULSE)], 0);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, sleeps, "pulse_sleeps");
         settings.born(&mut rig, verified, "pulse_verified");
@@ -510,7 +525,7 @@ fn verify_names_the_system_that_wrote() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5b.named", &[core(&MIRROR)], 0);
+        let track = add_track(&mut rig, "l5b.named", &[StepSystem::core(&MIRROR)], 0);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "named");
         let name = FrameIdleSettings::VERIFY_NAME;
@@ -536,7 +551,12 @@ fn verify_names_the_system_that_wrote() {
 fn a_resume_ends_the_skip_verify_watches() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        let track = add_track(&mut rig, "l5b.resumed", &[core(&RESUMED_MIRROR)], 0);
+        let track = add_track(
+            &mut rig,
+            "l5b.resumed",
+            &[StepSystem::core(&RESUMED_MIRROR)],
+            0,
+        );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "resumed");
         let name = FrameIdleSettings::VERIFY_NAME;
@@ -571,7 +591,12 @@ fn deadline_sleep_allocates_nothing() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5b.pulse_counted", &[core(&PULSE)], 0);
+        let track = add_track(
+            &mut rig,
+            "l5b.pulse_counted",
+            &[StepSystem::core(&PULSE)],
+            0,
+        );
         play_steps(&mut rig, start, 0, 2 * PULSE_PERIOD);
         let before = resource_of::<Called>(&mut rig, track).runs;
         let counted = allocation_counter::measure(|| {
@@ -618,11 +643,16 @@ fn home(rig: &mut Rig, now: Nanos, tracks: [TrackId; 2]) {
 fn lockstep_skips_the_turns_slept() {
     within(|| {
         let mut rig = Rig::new(2, &lockstep(SUBSTEPS));
-        let sleeps = add_track(&mut rig, "l5b.turns_sleep", &[core(&QUIET_READER)], 0);
+        let sleeps = add_track(
+            &mut rig,
+            "l5b.turns_sleep",
+            &[StepSystem::core(&QUIET_READER)],
+            0,
+        );
         let awake = add_track(
             &mut rig,
             "l5b.turns_awake",
-            &[core(&QUIET_READER), core(&COUNTER)],
+            &[StepSystem::core(&QUIET_READER), StepSystem::core(&COUNTER)],
             0,
         );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
@@ -673,11 +703,16 @@ fn external_follows_the_beats_asleep() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let sleeps = add_track(&mut rig, "l5b.beats_sleep", &[core(&QUIET_READER)], 0);
+        let sleeps = add_track(
+            &mut rig,
+            "l5b.beats_sleep",
+            &[StepSystem::core(&QUIET_READER)],
+            0,
+        );
         let awake = add_track(
             &mut rig,
             "l5b.beats_awake",
-            &[core(&QUIET_READER), core(&COUNTER)],
+            &[StepSystem::core(&QUIET_READER), StepSystem::core(&COUNTER)],
             0,
         );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
@@ -718,11 +753,16 @@ fn a_variable_step_sleeps_to_the_next_image() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let sleeps = add_track(&mut rig, "l5b.variable_sleep", &[core(&QUIET_READER)], 0);
+        let sleeps = add_track(
+            &mut rig,
+            "l5b.variable_sleep",
+            &[StepSystem::core(&QUIET_READER)],
+            0,
+        );
         let awake = add_track(
             &mut rig,
             "l5b.variable_awake",
-            &[core(&QUIET_READER), core(&COUNTER)],
+            &[StepSystem::core(&QUIET_READER), StepSystem::core(&COUNTER)],
             0,
         );
         for track in [sleeps, awake] {
@@ -791,7 +831,12 @@ fn a_lone_track_asleep_until_a_deadline_is_woken_by_the_images() {
                 };
                 let mut rig = Rig::new(2, &settings);
                 let start = rig.conductor.time();
-                let track = add_track(&mut rig, "l5b.alone", &[core(&CALLED_AT_A_STEP)], 0);
+                let track = add_track(
+                    &mut rig,
+                    "l5b.alone",
+                    &[StepSystem::core(&CALLED_AT_A_STEP)],
+                    0,
+                );
                 if variable {
                     rig.sim_mut(track)
                         .clock
@@ -857,7 +902,12 @@ fn a_deadline_at_a_variable_step_gets_its_images() {
                 } else {
                     &CALLED_AT_A_STEP
                 };
-                let track = add_track(&mut rig, "l5b.variable_deadline", &[core(system)], 0);
+                let track = add_track(
+                    &mut rig,
+                    "l5b.variable_deadline",
+                    &[StepSystem::core(system)],
+                    0,
+                );
                 let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
                 settings.born(&mut rig, track, "variable_deadline");
                 if !sleep {
@@ -910,11 +960,16 @@ fn a_wake_between_two_images_waits_for_the_next() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let sleeps = add_track(&mut rig, "l5b.half_sleep", &[core(&QUIET_READER)], 0);
+        let sleeps = add_track(
+            &mut rig,
+            "l5b.half_sleep",
+            &[StepSystem::core(&QUIET_READER)],
+            0,
+        );
         let awake = add_track(
             &mut rig,
             "l5b.half_awake",
-            &[core(&QUIET_READER), core(&COUNTER)],
+            &[StepSystem::core(&QUIET_READER), StepSystem::core(&COUNTER)],
             0,
         );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
@@ -962,10 +1017,15 @@ fn verify_at_a_variable_step_says_nothing_false() {
         let watched = add_track(
             &mut rig,
             "l5b.variable_verify",
-            &[core(&VARIABLE_MIRROR)],
+            &[StepSystem::core(&VARIABLE_MIRROR)],
             0,
         );
-        let awake = add_track(&mut rig, "l5b.variable_pace", &[core(&COUNTER)], 0);
+        let awake = add_track(
+            &mut rig,
+            "l5b.variable_pace",
+            &[StepSystem::core(&COUNTER)],
+            0,
+        );
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, watched, "variable_verify");
         let name = FrameIdleSettings::VERIFY_NAME;
@@ -1027,7 +1087,7 @@ fn an_instant_under_a_source_at_a_variable_step_comes_at_its_step() {
         let track = add_track(
             &mut rig,
             "l5b.source_instant",
-            &[core(&CALLED_AFTER_A_TIME)],
+            &[StepSystem::core(&CALLED_AFTER_A_TIME)],
             0,
         );
         let clock = &mut rig.sim_mut(track).clock;
@@ -1100,7 +1160,7 @@ fn a_burst_keeps_the_images_its_track_asked() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
         let mut world = sleep_world(0);
-        let systems = [core(&CALLED_AT_A_STEP)];
+        let systems = [StepSystem::core(&CALLED_AT_A_STEP)];
         // Every graph of the template prepares the one table of the steps of its world
         // (`STEP_GRAPH`): the burst first, so that the table read at the end of a step is that
         // of the ordinary step, whose system asks to be called back.
@@ -1172,7 +1232,7 @@ fn a_failed_lot_keeps_the_images_its_wake_asked() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let start = rig.conductor.time();
-        let track = add_track(&mut rig, "l5b.fails", &[core(&FAILS_ONCE)], 0);
+        let track = add_track(&mut rig, "l5b.fails", &[StepSystem::core(&FAILS_ONCE)], 0);
         let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
         settings.born(&mut rig, track, "fails");
         rig.sim_mut(track)
