@@ -5,17 +5,19 @@
 use t3dd_base::StableId;
 use t3dd_collections::{FastHash, FastSet};
 use t3dd_ecs::{ComponentKey, FrozenTypes};
-use t3dd_reflect::resolve;
+use t3dd_reflect::{ReflectError, resolve};
 
 use crate::document::{Document, DocumentError, ObjectSlot, RevertDiff};
 use crate::edit::changes::{Change, ChangeKind, ChangeSet, Edit, IdentityScope, change_key};
 use crate::edit::error::EditError;
+use crate::edit::kept::KeptValue;
 use crate::format::KeptReason;
 
 /// Fills `changes` (emptied first, its capacity kept) with what `edit` would change in
 /// `document`, whose component types are `types`; nothing changes. The validation reads only
 /// the objects the edit names, and the ancestors of a new parent: never the whole document
-/// (§3.14, the table of the long edits).
+/// (§3.14, the table of the long edits). An edit that would leave the document as it is (the
+/// same value bit for bit, the same name, the same place, no object) leaves `changes` empty.
 ///
 /// # Errors
 ///
@@ -46,9 +48,14 @@ pub fn plan(
             if !place.type_desc().same_type(value.type_desc())
                 && !place.type_desc().value_kind.is_scalar()
             {
-                return Err(EditError::ValueRefused(
-                    t3dd_reflect::ReflectError::TypeMismatch,
-                ));
+                return Err(EditError::ValueRefused(ReflectError::TypeMismatch));
+            }
+            // Its old value is kept for the undo: refused here when it cannot be.
+            if !KeptValue::keepable(place) {
+                return Err(EditError::ValueRefused(ReflectError::NoDefault));
+            }
+            if KeptValue::unchanged_by(place, value) {
+                return Ok(());
             }
             changes.push(Change {
                 kind: if field.is_empty() {
@@ -76,6 +83,7 @@ pub fn plan(
             if document.component(slot, component).is_none() {
                 return Err(EditError::ComponentNotFound(object));
             }
+            kept_whole(types, component)?;
             changes.push(Change {
                 kind: ChangeKind::ComponentRemoved,
                 key: change_key(object, Some(name), None),
@@ -83,8 +91,11 @@ pub fn plan(
                 objects: 0,
             });
         }
-        Edit::Rename { object, .. } => {
-            writable(document, object)?;
+        Edit::Rename { object, name } => {
+            let slot = writable(document, object)?;
+            if document.name(slot) == name {
+                return Ok(());
+            }
             changes.push(object_change(ChangeKind::ObjectRenamed, object, 0));
         }
         Edit::Move {
@@ -93,13 +104,32 @@ pub fn plan(
             after,
         } => {
             let slot = writable(document, object)?;
-            let parent = parent.map(|parent| found(document, parent)).transpose()?;
+            // Right after itself: where it is.
+            if after == Some(object) {
+                return Ok(());
+            }
+            // The old parent and the new one both change.
+            let old = document.parent(slot);
+            if let Some(old) = old
+                && document.is_read_only(old)
+            {
+                return Err(DocumentError::ReadOnly.into());
+            }
+            let parent = parent
+                .map(|parent| writable(document, parent))
+                .transpose()?;
             if let Some(parent) = parent
                 && is_at_or_under(document, parent, slot)
             {
                 return Err(DocumentError::Cycle.into());
             }
             sibling_of(document, after, parent)?;
+            let before = document
+                .sibling_before(slot)
+                .and_then(|sibling| document.id(sibling));
+            if old == parent && before == after {
+                return Ok(());
+            }
             changes.push(object_change(ChangeKind::ObjectMoved, object, 0));
         }
         Edit::CreateObjects {
@@ -344,6 +374,7 @@ fn component_set(
     let name = value.type_desc().stable_name;
     let component = types.type_by_name(name)?;
     not_kept_read_only(document, slot, object, name)?;
+    kept_whole(types, component)?;
     let kind = if document.component(slot, component).is_some() {
         ChangeKind::ComponentReplaced
     } else {
@@ -376,6 +407,15 @@ fn sibling_of(
         && document.parent(found(document, after)?) != parent
     {
         return Err(DocumentError::OrderAnchor.into());
+    }
+    Ok(())
+}
+
+/// Refuses a component of the type `component` when it has no starting value: the step keeps
+/// it whole, copied into one.
+fn kept_whole(types: &FrozenTypes, component: ComponentKey) -> Result<(), EditError> {
+    if types.decl(component)?.desc.default_value.is_none() {
+        return Err(EditError::ValueRefused(ReflectError::NoDefault));
     }
     Ok(())
 }

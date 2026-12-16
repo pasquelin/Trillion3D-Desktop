@@ -52,7 +52,7 @@ pub(crate) fn tree_bytes(tree: &SourceTree) -> usize {
 }
 
 /// The bytes of the buffer of `items`, at its capacity.
-fn held<T>(items: &Vec<T>) -> usize {
+pub(crate) fn held<T>(items: &Vec<T>) -> usize {
     items.capacity() * size_of::<T>()
 }
 

@@ -359,6 +359,22 @@ pub fn entity_of(world: &World, document: DocumentKey, id: StableId) -> Option<E
     state.find(document)?.map.entity(id)
 }
 
+/// Calls `read` with the map of the objects of the document `document` projected into
+/// `world`, or `None` when it is not: one look-up for every identity `read` asks of it.
+pub(crate) fn with_projection_map<R>(
+    world: &World,
+    document: DocumentKey,
+    read: impl FnOnce(Option<&ProjectionMap>) -> R,
+) -> R {
+    let state = world.resource::<SceneWorld>().ok();
+    read(
+        state
+            .as_ref()
+            .and_then(|state| state.find(document))
+            .map(|found| &*found.map),
+    )
+}
+
 /// The count of objects of the document `document` projected into `world`.
 pub fn projected_len(world: &World, document: DocumentKey) -> usize {
     world

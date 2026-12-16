@@ -5,6 +5,7 @@
 
 use core::any::Any;
 use core::cell::RefCell;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{FieldPath, IdSource, StableId};
@@ -24,9 +25,17 @@ use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, revert_changes, writable};
 use crate::edit::projection::{Mark, Projection, column_for};
 use crate::edit::step::{
-    Before, GestureGoesOn, KeysRedo, OneOrMore, Place, SceneStep, set_instance,
+    Before, GestureGoesOn, KeysRedo, OneOrMore, Place, Renewed, SceneStep, set_instance,
 };
 use crate::settings::SceneEditSettings;
+
+/// The refusal `error` of an edit, once its rollback is done: what the caller learns, whatever
+/// the rollback `undone` met.
+fn rolled_back<T>(error: impl Into<EditError>, undone: Result<T, EditError>) -> EditError {
+    // The rollback is best effort: the refusal is what the caller can act on.
+    let _ = undone;
+    error.into()
+}
 
 /// What the redo of one change needs: the state of the document when its step was undone.
 enum After {
@@ -44,6 +53,25 @@ enum After {
     Head(Box<HeadReplaced>),
     /// The blocks outside any object and the comments that end the file.
     Loose(Box<LooseReplaced>),
+}
+
+impl After {
+    /// The bytes it holds: what the history counts for a step undone.
+    fn bytes(&self) -> usize {
+        size_of::<Redo>()
+            + match self {
+                Self::Value(value) => value.bytes(),
+                Self::Component(value) => value.as_ref().map_or(0, KeptValue::bytes),
+                Self::Name(name) => name.as_ref().map_or(0, |name| name.len()),
+                Self::Subtree(removed) => size_of::<Removed>() + removed.bytes(),
+                Self::Subtrees(subtrees) => subtrees
+                    .iter()
+                    .map(|removed| size_of::<Removed>() + removed.bytes())
+                    .sum(),
+                Self::Head(head) => head.bytes(),
+                Self::Loose(loose) => loose.bytes(),
+            }
+    }
 }
 
 /// One entry of the redo stack: the step it belongs to, and what it holds.
@@ -102,6 +130,8 @@ struct Work {
     loose: LooseReplaced,
     /// The comparison of the document with its file.
     diff: RevertDiff,
+    /// The order keys an undo gives back, by slot.
+    keys_back: OrderKeys,
 }
 
 /// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
@@ -171,6 +201,17 @@ impl EditedDocument {
         ids: &mut IdSource,
         changes: &mut ChangeSet,
     ) -> Result<Applied, EditError> {
+        self.planned(edit, changes)?;
+        self.apply_planned(edit, label, gesture, ids, changes)
+    }
+
+    /// The plan of `edit` into `changes`, as `apply` makes it: the comparison with the file of
+    /// a coming back to it is kept for the application that follows.
+    pub(crate) fn planned(
+        &mut self,
+        edit: &Edit<'_>,
+        changes: &mut ChangeSet,
+    ) -> Result<(), EditError> {
         match *edit {
             // The comparison with the file is the plan: made once.
             Edit::RevertTo { file } => {
@@ -180,7 +221,38 @@ impl EditedDocument {
             }
             _ => plan(&self.document, &self.types, edit, changes)?,
         }
-        if self.unchanged(edit)? {
+        Ok(())
+    }
+
+    /// `apply`, `changes` holding the plan of `edit` (`planned`), the document unchanged since.
+    pub(crate) fn apply_planned(
+        &mut self,
+        edit: &Edit<'_>,
+        label: &'static str,
+        gesture: Option<GestureId>,
+        ids: &mut IdSource,
+        changes: &mut ChangeSet,
+    ) -> Result<Applied, EditError> {
+        // An edit that changes nothing, or is refused, leaves the revision where it was.
+        let revision = self.document.revision;
+        let applied = self.run(edit, label, gesture, ids, changes);
+        if !matches!(applied, Ok(Applied::Step(_) | Applied::GestureGoesOn)) {
+            self.document.revision = revision;
+        }
+        applied
+    }
+
+    /// `apply_planned`, the revision left to it.
+    fn run(
+        &mut self,
+        edit: &Edit<'_>,
+        label: &'static str,
+        gesture: Option<GestureId>,
+        ids: &mut IdSource,
+        changes: &mut ChangeSet,
+    ) -> Result<Applied, EditError> {
+        // The plan leaves the set empty for an edit that would change nothing.
+        if changes.is_empty() {
             return Ok(Applied::Unchanged);
         }
         // The gesture goes on over the fields its step already holds: write, keep nothing.
@@ -232,6 +304,9 @@ impl EditedDocument {
             [one] => OneOrMore::One([one.key]),
             more => OneOrMore::More(more.iter().map(|change| change.key).collect()),
         };
+        // Only the keys of a change a gesture joins go on without a step: a move then a rename
+        // of the same object share a key, and the rename keeps its old name.
+        let joinable = matches!(parts.as_slice(), [before] if before.joins_gesture());
         match (gesture, joins) {
             (Some(gesture), None) => {
                 self.gesture = Some(OpenGesture {
@@ -239,7 +314,9 @@ impl EditedDocument {
                     step: number,
                 });
                 self.gesture_keys.clear();
-                self.gesture_keys.extend_from_slice(keys.as_slice());
+                if joinable {
+                    self.gesture_keys.extend_from_slice(keys.as_slice());
+                }
             }
             (Some(_), Some(_)) => {
                 for key in keys.as_slice() {
@@ -256,6 +333,7 @@ impl EditedDocument {
             joins,
             keys,
             changes: parts,
+            redo_bytes: AtomicUsize::new(0),
         })))
     }
 
@@ -266,41 +344,6 @@ impl EditedDocument {
             .as_ref()
             .filter(|open| open.gesture == gesture)
             .map(|open| open.step)
-    }
-
-    /// Whether `edit` would leave the document as it is: the same value, the same name, the
-    /// same place.
-    fn unchanged(&self, edit: &Edit<'_>) -> Result<bool, EditError> {
-        let document = &self.document;
-        Ok(match *edit {
-            Edit::SetField {
-                object,
-                component,
-                field,
-                value,
-            } => {
-                let slot = found(document, object)?;
-                let current = document
-                    .component(slot, component)
-                    .ok_or(EditError::ComponentNotFound(object))?;
-                let place = resolve(current, &field)?;
-                match (KeptValue::plain(place), KeptValue::plain(value)) {
-                    (Some(current), Some(new)) => current == new,
-                    _ => false,
-                }
-            }
-            Edit::Rename { object, name } => document.name(found(document, object)?) == name,
-            Edit::Move {
-                object,
-                parent,
-                after,
-            } => {
-                let slot = found(document, object)?;
-                let place = self.place_of(slot);
-                place.parent == parent && place.after == after
-            }
-            _ => false,
-        })
     }
 
     /// Where `slot` lies.
@@ -426,7 +469,7 @@ impl EditedDocument {
                 objects,
             } => {
                 let place = Place { parent, after };
-                let mut renewed = OrderKeys::default();
+                let mut renewed = Renewed::default();
                 let mut tops: Vec<StableId> = Vec::with_capacity(objects.len());
                 for object in objects {
                     let at = Place {
@@ -444,15 +487,15 @@ impl EditedDocument {
                         // renewed. Were it, the step could not give it back: refused.
                         Ok(mine) => {
                             tops.push(object.id);
-                            self.document.restore_order_keys(&mine)?;
-                            Err(DocumentError::OrderAnchor.into())
+                            let undone = self.give_back_keys(None, &mine);
+                            Err(rolled_back(DocumentError::OrderAnchor, undone))
                         }
                         Err(error) => Err(error),
                     };
                     if let Err(error) = made {
                         // All or nothing: the ones made go, the keys come back.
-                        self.take_away(&tops, &renewed)?;
-                        return Err(error);
+                        let undone = self.take_away(&tops, &renewed);
+                        return Err(rolled_back(error, undone));
                     }
                     tops.push(object.id);
                 }
@@ -493,8 +536,8 @@ impl EditedDocument {
                     )?)
                 });
                 if let Err(error) = made {
-                    self.take_away(&[object.id], &renewed)?;
-                    return Err(error);
+                    let undone = self.take_away(&[object.id], &renewed);
+                    return Err(rolled_back(error, undone));
                 }
                 Ok(Some(Before::Created {
                     object: object.id,
@@ -568,9 +611,10 @@ impl EditedDocument {
                     // All or nothing: the identities given come back (the header is named
                     // last, never before a refusal).
                     let back = swapped(&pairs);
-                    self.document
-                        .reidentify(&back, None, &mut self.work.keys, &mut head)?;
-                    return Err(error.into());
+                    let undone =
+                        self.document
+                            .reidentify(&back, None, &mut self.work.keys, &mut head);
+                    return Err(rolled_back(error, undone.map_err(EditError::from)));
                 }
                 Ok(Some(Before::Identities {
                     pairs: pairs.into_boxed_slice(),
@@ -615,12 +659,7 @@ impl EditedDocument {
             match self.change(&set, true, ids) {
                 Ok(Some(before)) => parts.push(before),
                 Ok(None) => {}
-                Err(error) => {
-                    for before in parts.iter().rev() {
-                        self.undo_change(before)?;
-                    }
-                    return Err(error);
-                }
+                Err(error) => return Err(self.roll_back(&parts, error)),
             }
         }
         Ok(OneOrMore::More(parts))
@@ -641,10 +680,7 @@ impl EditedDocument {
         let done = self.revert_parts(&mut file, &diff, &mut parts, ids);
         self.work.diff = diff;
         if let Err(error) = done {
-            for before in parts.iter().rev() {
-                self.undo_change(before)?;
-            }
-            return Err(error);
+            return Err(self.roll_back(&parts, error));
         }
         Ok(OneOrMore::More(parts))
     }
@@ -738,22 +774,56 @@ impl EditedDocument {
 
     /// Moves `slot` to `place`, with an order key made for it: the keys of the siblings it
     /// renewed come back.
-    fn move_to(&mut self, slot: ObjectSlot, place: Place) -> Result<OrderKeys, EditError> {
+    fn move_to(&mut self, slot: ObjectSlot, place: Place) -> Result<Renewed, EditError> {
         let (parent, after) = self.slots_of(place)?;
         let renewed = self.order_key(parent, after)?;
         if let Err(error) = self
             .document
             .move_object(slot, parent, after, &self.work.order)
         {
-            self.document.restore_order_keys(&renewed)?;
-            return Err(error.into());
+            let undone = self.give_back_keys(None, &renewed);
+            return Err(rolled_back(error, undone));
         }
         Ok(renewed)
     }
 
+    /// Gives back, the last first, what `parts` changed: the rollback of an edit refused
+    /// midway, done to the end whatever one of them meets. `error`, the refusal, comes back.
+    fn roll_back(&mut self, parts: &[Before], error: EditError) -> EditError {
+        for before in parts.iter().rev() {
+            if let Ok(Some(after)) = self.undo_change(before) {
+                self.spend(after);
+            }
+        }
+        error
+    }
+
+    /// Gives the siblings of `renewed`, and `first` before them, their order keys of before.
+    /// All or nothing.
+    fn give_back_keys(
+        &mut self,
+        first: Option<(ObjectSlot, &str)>,
+        renewed: &Renewed,
+    ) -> Result<(), EditError> {
+        let mut keys = core::mem::take(&mut self.work.keys_back);
+        keys.clear();
+        if let Some((slot, key)) = first {
+            keys.push(slot, key);
+        }
+        let given = renewed
+            .each()
+            .try_for_each(|(id, key)| {
+                keys.push(found(&self.document, id)?, key);
+                Ok::<(), EditError>(())
+            })
+            .and_then(|()| Ok(self.document.restore_order_keys(&keys)?));
+        self.work.keys_back = keys;
+        given
+    }
+
     /// Adds `object` at `place`: the order keys of the siblings renewed to make room come
     /// back. All or nothing.
-    fn create(&mut self, object: &NewObject<'_>, place: Place) -> Result<OrderKeys, EditError> {
+    fn create(&mut self, object: &NewObject<'_>, place: Place) -> Result<Renewed, EditError> {
         let (parent, after) = self.slots_of(place)?;
         let mine = self.order_key(parent, after)?;
         let made =
@@ -762,8 +832,8 @@ impl EditedDocument {
         let slot = match made {
             Ok(slot) => slot,
             Err(error) => {
-                self.document.restore_order_keys(&mine)?;
-                return Err(error.into());
+                let undone = self.give_back_keys(None, &mine);
+                return Err(rolled_back(error, undone));
             }
         };
         for value in object.components {
@@ -771,10 +841,9 @@ impl EditedDocument {
                 self.document
                     .set_component(slot, &self.types, *value, &mut self.work.replaced)
             {
-                let undone = self.remove_kept(slot)?;
-                self.recycle(undone);
-                self.document.restore_order_keys(&mine)?;
-                return Err(error.into());
+                let undone = self.remove_kept(slot).map(|removed| self.recycle(removed));
+                let undone = undone.and_then(|()| self.give_back_keys(None, &mine));
+                return Err(rolled_back(error, undone));
             }
         }
         Ok(mine)
@@ -820,10 +889,10 @@ impl EditedDocument {
     fn take_away(
         &mut self,
         tops: &[StableId],
-        renewed: &OrderKeys,
+        renewed: &Renewed,
     ) -> Result<Vec<Removed>, EditError> {
         // The keys first: a key renewed may be one of an object added.
-        self.document.restore_order_keys(renewed)?;
+        self.give_back_keys(None, renewed)?;
         let mut subtrees = Vec::with_capacity(tops.len());
         for &top in tops.iter().rev() {
             let slot = writable(&self.document, top)?;
@@ -839,7 +908,7 @@ impl EditedDocument {
         sources: &[StableId],
         place: Place,
         ids: &mut IdSource,
-    ) -> Result<(Vec<StableId>, OrderKeys), EditError> {
+    ) -> Result<(Vec<StableId>, Renewed), EditError> {
         let (parent, after) = self.slots_of(place)?;
         let mut slots = core::mem::take(&mut self.work.slots);
         slots.clear();
@@ -856,8 +925,8 @@ impl EditedDocument {
             {
                 Ok(()) => Ok(renewed),
                 Err(error) => {
-                    self.document.restore_order_keys(&renewed)?;
-                    Err(error.into())
+                    let undone = self.give_back_keys(None, &renewed);
+                    Err(rolled_back(error, undone))
                 }
             }
         });
@@ -892,14 +961,17 @@ impl EditedDocument {
         &mut self,
         parent: Option<ObjectSlot>,
         after: Option<ObjectSlot>,
-    ) -> Result<OrderKeys, EditError> {
+    ) -> Result<Renewed, EditError> {
         let mut order = core::mem::take(&mut self.work.order);
         let made = self.document.order_key_for(parent, after, &mut order);
         self.work.order = order;
         made?;
-        let mut renewed = OrderKeys::default();
+        // By identity: an object an undo gives back takes another slot.
+        let mut renewed = Renewed::default();
         for (slot, key) in self.document.renewed_order_keys() {
-            renewed.push(slot, key);
+            if let Some(id) = self.document.id(slot) {
+                renewed.push(id, key);
+            }
         }
         Ok(renewed)
     }
@@ -994,22 +1066,41 @@ impl EditedDocument {
     // ---- undo and redo ----
 
     /// Undoes `step`: each change, the last first, gives back what it was, and what it was
-    /// after goes to the redo stack.
+    /// after goes to the redo stack, counted in the bytes of the step. All or nothing: a change
+    /// refused gives the ones undone again.
     pub(crate) fn revert(&mut self, step: &SceneStep) -> Result<(), EditError> {
+        let revision = self.document.revision;
         self.document.advance_revision();
-        for before in step.changes().iter().rev() {
-            let after = self.undo_change(before)?;
-            self.mark_before(before, true);
-            if let Some(after) = after {
-                if self.redo.capacity() == self.redo.len() {
-                    self.redo.reserve(self.redo_block);
+        let changes = step.changes();
+        let mut bytes = 0;
+        for (rank, before) in changes.iter().enumerate().rev() {
+            match self.undo_change(before) {
+                Ok(after) => {
+                    self.mark_before(before, true);
+                    if let Some(after) = after {
+                        bytes += after.bytes();
+                        if self.redo.capacity() == self.redo.len() {
+                            self.redo.reserve(self.redo_block);
+                        }
+                        self.redo.push(Redo {
+                            step: step.number,
+                            after,
+                        });
+                    }
                 }
-                self.redo.push(Redo {
-                    step: step.number,
-                    after,
-                });
+                Err(error) => {
+                    // The ones undone, from the first after it, are done again.
+                    for again in changes.iter().skip(rank + 1) {
+                        if self.redo_change(step.number, again).is_ok() {
+                            self.mark_before(again, false);
+                        }
+                    }
+                    self.document.revision = revision;
+                    return Err(error);
+                }
             }
         }
+        step.redo_bytes.store(bytes, Ordering::Relaxed);
         if self
             .gesture
             .as_ref()
@@ -1020,13 +1111,31 @@ impl EditedDocument {
         Ok(())
     }
 
-    /// Redoes `step`, from the redo stack: each change, the first first.
+    /// Redoes `step`, from the redo stack: each change, the first first. All or nothing: a
+    /// change refused undoes the ones done again, their entries back on the stack.
     pub(crate) fn reapply(&mut self, step: &SceneStep) -> Result<(), EditError> {
+        let revision = self.document.revision;
         self.document.advance_revision();
-        for before in step.changes() {
-            self.redo_change(step.number, before)?;
+        let changes = step.changes();
+        for (rank, before) in changes.iter().enumerate() {
+            if let Err(error) = self.redo_change(step.number, before) {
+                for again in changes.iter().take(rank).rev() {
+                    if let Ok(after) = self.undo_change(again) {
+                        self.mark_before(again, true);
+                        if let Some(after) = after {
+                            self.redo.push(Redo {
+                                step: step.number,
+                                after,
+                            });
+                        }
+                    }
+                }
+                self.document.revision = revision;
+                return Err(error);
+            }
             self.mark_before(before, false);
         }
+        step.redo_bytes.store(0, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1085,18 +1194,21 @@ impl EditedDocument {
                 renewed,
                 ..
             } => {
+                // The keys of before first, its own and those of the siblings the move renewed,
+                // then the object back at its place: with the keys of before, it sorts there.
+                // No new key is made, none checked against the alphabet: they were the file's.
                 let slot = writable(&self.document, *object)?;
                 let (parent, after) = self.slots_of(*old)?;
-                self.document.move_object(slot, parent, after, old_order)?;
-                self.document.restore_order_keys(renewed)?;
+                self.give_back_keys(Some((slot, old_order)), renewed)?;
+                self.document.set_parent(slot, parent, after)?;
                 Ok(None)
             }
             Before::Created {
                 object, renewed, ..
             } => {
                 let slot = writable(&self.document, *object)?;
+                self.give_back_keys(None, renewed)?;
                 let removed = self.remove_kept(slot)?;
-                self.document.restore_order_keys(renewed)?;
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
             Before::Added { tops, renewed, .. } => {
@@ -1142,84 +1254,38 @@ impl EditedDocument {
         }
     }
 
-    /// Redoes `before`, a change of the step `number`.
+    /// Redoes `before`, a change of the step `number`. An entry of the redo stack it takes goes
+    /// back on a refusal: never lost.
     fn redo_change(&mut self, number: u64, before: &Before) -> Result<(), EditError> {
+        if !before.has_after() {
+            return self.redo_in_place(before);
+        }
+        let after = self.pop_redo(number)?;
+        match self.redo_from(before, &after) {
+            Ok(()) => {
+                self.spend(after);
+                Ok(())
+            }
+            Err(error) => {
+                self.redo.push(Redo {
+                    step: number,
+                    after,
+                });
+                Err(error)
+            }
+        }
+    }
+
+    /// Redoes `before`, a change whose redo needs no entry of the redo stack.
+    fn redo_in_place(&mut self, before: &Before) -> Result<(), EditError> {
         match before {
-            Before::Field {
-                object,
-                component,
-                field,
-                ..
-            } => {
-                let After::Value(after) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let slot = writable(&self.document, *object)?;
-                self.write(slot, *object, *component, field, &mut |place| {
-                    after.put(place)
-                })?;
-            }
-            Before::Component {
-                object, component, ..
-            } => {
-                let After::Component(after) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let slot = writable(&self.document, *object)?;
-                self.put_component(slot, *component, after.as_ref())?;
-            }
-            Before::Name { object, .. } => {
-                let After::Name(after) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let slot = writable(&self.document, *object)?;
-                self.document.set_name(slot, after.as_deref())?;
-            }
             Before::Place { object, new, .. } => {
                 let slot = writable(&self.document, *object)?;
                 self.move_to(slot, *new)?;
             }
-            Before::Created { place, .. } => {
-                let After::Subtree(removed) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let (parent, after) = self.slots_of(*place)?;
-                // The siblings take the keys the edit gave them, the same again.
-                let renewed = self.order_key(parent, after)?;
-                let restored = self.document.restore_subtree(&removed, after, &self.types);
-                self.recycle(*removed);
-                if let Err(error) = restored {
-                    self.document.restore_order_keys(&renewed)?;
-                    return Err(error.into());
-                }
-            }
-            Before::Added { place, .. } => {
-                let After::Subtrees(mut subtrees) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let (parent, after) = self.slots_of(*place)?;
-                // The siblings take the keys the edit gave them, the same again; the copies
-                // come back the first first, each after the one before it.
-                self.order_key(parent, after)?;
-                while let Some(removed) = subtrees.pop() {
-                    self.restore_removed(&removed)?;
-                }
-            }
             Before::Keys { object, redo, .. } => {
                 let slot = writable(&self.document, *object)?;
                 redo.apply(&mut self.document, slot, &mut self.work.keys)?;
-            }
-            Before::Head(_) => {
-                let After::Head(after) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                self.document.restore_head(&after, &mut self.work.head);
-            }
-            Before::Loose(_) => {
-                let After::Loose(after) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                self.document.restore_loose(&after, &mut self.work.loose);
             }
             Before::Identities {
                 pairs, document, ..
@@ -1239,22 +1305,104 @@ impl EditedDocument {
                 self.document
                     .reidentify_occurrence(*id, *occurrence, *new)?;
             }
-            Before::Brought { .. } => {
-                let After::Subtree(removed) = self.pop_redo(number)? else {
-                    return Err(EditError::StepLost);
-                };
-                let restored = self.restore_removed(&removed);
-                self.recycle(*removed);
-                restored?;
-            }
             Before::Removed { removed } => {
                 let id = removed.ids().next().ok_or(EditError::StepLost)?;
                 let slot = writable(&self.document, id)?;
                 let again = self.remove_kept(slot)?;
                 self.recycle(again);
             }
+            _ => return Err(EditError::StepLost),
         }
         Ok(())
+    }
+
+    /// Redoes `before` from `after`, its entry of the redo stack.
+    fn redo_from(&mut self, before: &Before, after: &After) -> Result<(), EditError> {
+        match (before, after) {
+            (
+                Before::Field {
+                    object,
+                    component,
+                    field,
+                    ..
+                },
+                After::Value(value),
+            ) => {
+                let slot = writable(&self.document, *object)?;
+                self.write(slot, *object, *component, field, &mut |place| {
+                    value.put(place)
+                })?;
+            }
+            (
+                Before::Component {
+                    object, component, ..
+                },
+                After::Component(value),
+            ) => {
+                let slot = writable(&self.document, *object)?;
+                self.put_component(slot, *component, value.as_ref())?;
+            }
+            (Before::Name { object, .. }, After::Name(name)) => {
+                let slot = writable(&self.document, *object)?;
+                self.document.set_name(slot, name.as_deref())?;
+            }
+            (Before::Created { place, .. }, After::Subtree(removed)) => {
+                let (parent, at) = self.slots_of(*place)?;
+                // The siblings take the keys the edit gave them, the same again.
+                let renewed = self.order_key(parent, at)?;
+                if let Err(error) = self.document.restore_subtree(removed, at, &self.types) {
+                    let undone = self.give_back_keys(None, &renewed);
+                    return Err(rolled_back(error, undone));
+                }
+            }
+            (Before::Added { place, .. }, After::Subtrees(subtrees)) => {
+                let (parent, at) = self.slots_of(*place)?;
+                // The siblings take the keys the edit gave them, the same again; the copies
+                // come back the first first, each after the one before it.
+                let renewed = self.order_key(parent, at)?;
+                for (rank, removed) in subtrees.iter().rev().enumerate() {
+                    if let Err(error) = self.restore_removed(removed) {
+                        // The ones back go again, the keys come back.
+                        let back = subtrees
+                            .iter()
+                            .rev()
+                            .take(rank)
+                            .filter_map(|removed| removed.ids().next());
+                        let tops: Vec<StableId> = back.collect();
+                        let undone = self.take_away(&tops, &renewed).map(|gone| {
+                            for removed in gone {
+                                self.recycle(removed);
+                            }
+                        });
+                        return Err(rolled_back(error, undone));
+                    }
+                }
+            }
+            (Before::Head(_), After::Head(head)) => {
+                self.document.restore_head(head, &mut self.work.head);
+            }
+            (Before::Loose(_), After::Loose(loose)) => {
+                self.document.restore_loose(loose, &mut self.work.loose);
+            }
+            (Before::Brought { .. }, After::Subtree(removed)) => {
+                self.restore_removed(removed)?;
+            }
+            _ => return Err(EditError::StepLost),
+        }
+        Ok(())
+    }
+
+    /// Gives the buffers of `after`, spent, back to the pool.
+    fn spend(&mut self, after: After) {
+        match after {
+            After::Subtree(removed) => self.recycle(*removed),
+            After::Subtrees(subtrees) => {
+                for removed in subtrees {
+                    self.recycle(removed);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The last entry of the redo stack, which must belong to the step `number`: entries of

@@ -4995,6 +4995,12 @@ fn parent_states(resolution: &Resolution) -> Vec<(StableId, OverrideState)> {
     states
 }
 
+/// `states` in the order `parent_states` gives: by the final identity of the target.
+fn sorted(mut states: Vec<(StableId, OverrideState)>) -> Vec<(StableId, OverrideState)> {
+    states.sort_by_key(|(target, _)| *target);
+    states
+}
+
 /// Every parent comes before its children in a resolution.
 fn parents_first(resolution: &Resolution) -> bool {
     resolution.objects().enumerate().all(|(rank, object)| {
@@ -5069,6 +5075,127 @@ fn override_parent_deferred_waits() -> Outcome {
     assert!(resolution.find(in_room(0x11)).is_none());
     assert!(resolution.held().contains(&in_room(0x11)));
     assert!(resolution.deferred().contains(&in_room(0x12)));
+    // Its override waits with it: deferred, not orphaned.
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(in_room(0x11), OverrideState::Deferred)]
+    );
+    Ok(())
+}
+
+/// The furniture with a book and a vase on the shelf.
+fn furniture_with_shelf_items() -> String {
+    format!(
+        "{FURNITURE}\n[[object]]\nid = \"5a5a000000000000-0000000000000013\"\nname = \"Book\"\nparent = \"5a5a000000000000-0000000000000012\"\norder = \"a0\"\n\n[[object]]\nid = \"5a5a000000000000-0000000000000014\"\nname = \"Vase\"\nparent = \"5a5a000000000000-0000000000000012\"\norder = \"a2\"\n"
+    )
+}
+
+#[test]
+fn override_parent_under_a_deferred_or_removed_object_follows_it() -> Outcome {
+    let book = furniture_chain(0x13);
+    // The book's shelf deferred: the lamp waits with the shelf, its override too.
+    let mut open = Open::new()?;
+    open.open(&furniture_with_shelf_items().replace(
+        "name = \"Shelf\"\norder = \"a1\"\n",
+        "name = \"Shelf\"\norder = \"a1\"\nload = \"deferred\"\n",
+    ))?;
+    open.open(&furnished(&moved(0x11, &book)))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert!(resolution.find(in_room(0x11)).is_none());
+    assert!(resolution.held().contains(&in_room(0x11)));
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(in_room(0x11), OverrideState::Deferred)]
+    );
+    // The book's shelf removed: the move fails, the lamp stays on the table.
+    let removal =
+        "\n[[object.override]]\ntarget = \"5a5a000000000000-0000000000000012\"\nremove = true\n";
+    let mut open = Open::new()?;
+    open.open(&furniture_with_shelf_items())?;
+    open.open(&furnished(&format!("{removal}{}", moved(0x11, &book))))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentRemoved)
+        )]
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    Ok(())
+}
+
+#[test]
+fn override_parent_takes_its_place_by_its_key() -> Outcome {
+    // The lamp, of key `a1`, goes between the book (`a0`) and the vase (`a2`).
+    let mut open = Open::new()?;
+    open.open(&furniture_with_shelf_items().replace(
+        "name = \"Lamp\"\nparent = \"5a5a000000000000-0000000000000010\"\norder = \"a0\"",
+        "name = \"Lamp\"\nparent = \"5a5a000000000000-0000000000000010\"\norder = \"a1\"",
+    ))?;
+    open.open(&furnished(&moved(0x11, &furniture_chain(0x12))))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    let shelf = Some(in_room(0x12));
+    let on_shelf: Vec<StableId> = resolution
+        .objects()
+        .filter(|object| object.parent() == shelf)
+        .map(|object| object.id())
+        .collect();
+    assert_eq!(on_shelf, vec![in_room(0x13), in_room(0x11), in_room(0x14)]);
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+#[test]
+fn override_parent_waiting_for_a_move_that_fails_is_applied() -> Outcome {
+    // The shelf under the lamp, which waits for its table; the table's own new parent is
+    // missing: only the table's move fails, in either order of the file.
+    let shelf = moved(0x12, &furniture_chain(0x11));
+    let table = moved(0x10, &furniture_chain(0x99));
+    for overrides in [format!("{shelf}{table}"), format!("{table}{shelf}")] {
+        let (_, resolution) = furnished_room(&overrides)?;
+        assert_eq!(
+            parent_states(&resolution),
+            sorted(vec![
+                (
+                    in_room(0x10),
+                    OverrideState::Orphaned(OrphanReason::ParentMissing)
+                ),
+                (in_room(0x12), OverrideState::Applied),
+            ])
+        );
+        assert_eq!(parent_in(&resolution, in_room(0x12))?, Some(in_room(0x11)));
+        assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+        assert!(parents_first(&resolution));
+    }
+    Ok(())
+}
+
+#[test]
+fn override_parent_under_its_own_child_moved_away_is_no_cycle() -> Outcome {
+    // The table under its lamp, the lamp under the shelf: the final hierarchy holds no cycle.
+    let table = moved(0x10, &furniture_chain(0x11));
+    let lamp = moved(0x11, &furniture_chain(0x12));
+    for overrides in [format!("{table}{lamp}"), format!("{lamp}{table}")] {
+        let (_, resolution) = furnished_room(&overrides)?;
+        assert_eq!(
+            parent_states(&resolution),
+            sorted(vec![
+                (in_room(0x10), OverrideState::Applied),
+                (in_room(0x11), OverrideState::Applied),
+            ])
+        );
+        assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x12)));
+        assert_eq!(parent_in(&resolution, in_room(0x10))?, Some(in_room(0x11)));
+        assert_eq!(
+            resolution
+                .objects()
+                .filter(|object| object.id() == in_room(0x11))
+                .count(),
+            1
+        );
+        assert!(parents_first(&resolution));
+    }
     Ok(())
 }
 
@@ -5121,6 +5248,16 @@ fn override_parent_cycle_order_is_deterministic() -> Outcome {
     let last = in_room(0x10).max(in_room(0x12));
     assert!(states.contains(&(last, OverrideState::Cycle)));
     assert!(parents_first(&first) && parents_first(&second));
+    // The objects themselves in the other order (the table after the shelf): the same answer.
+    let mut open = Open::new()?;
+    open.open(&FURNITURE.replace(
+        "name = \"Table\"\norder = \"a0\"",
+        "name = \"Table\"\norder = \"a2\"",
+    ))?;
+    open.open(&furnished(&format!("{one}{other}")))?;
+    let third = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(parent_states(&third), states);
+    assert!(parents_first(&third));
     Ok(())
 }
 

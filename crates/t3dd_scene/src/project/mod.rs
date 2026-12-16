@@ -42,6 +42,7 @@ pub use node::{SCENE_NODE, SceneNode, with_scene_node};
 pub use partial::{AddRequest, PartialLoad};
 pub use pending::{PendingFlags, has_pending};
 pub use plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
+pub(crate) use resource::with_projection_map;
 pub use resource::{
     FilledProjection, PreparedProjection, ProjectionMode, ProjectionOptions, SCENE_RESOURCES,
     TrackWork, WorkNumber, deposit, entity_of, has_work, install, projected_len, with_document,

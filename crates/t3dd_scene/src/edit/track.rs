@@ -13,7 +13,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::World;
 
-use crate::edit::changes::{ChangeSet, Edit};
+use crate::edit::changes::Edit;
 use crate::edit::document::{Applied, EditedDocument};
 use crate::edit::error::EditError;
 use crate::edit::projection::{Projected, Projection};
@@ -46,51 +46,33 @@ pub fn edit_in_track(
     label: &'static str,
 ) -> Result<EditDone, CommandError> {
     let gesture = ctx.gesture(document);
-    // A copy, or identities given again, draw from the source of the call: as many as the
-    // plan counts, handed out before the document is reached (the two are not borrowed
-    // together).
-    let count = match edit {
-        Edit::CopyObjects { .. } | Edit::SetIdentity { .. } => {
-            with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
-                let mut changes = ChangeSet::new();
-                edited(documents, document)?.plan(edit, &mut changes)?;
-                Ok(changes.drawn())
-            })?
-            .map_err(EditError::to_command)?
-        }
-        _ => 0,
-    };
+    // The plan, made once into the buffer of the projection, which the application reads: a
+    // copy, or identities given again, draw from the source of the call as many as it counts,
+    // handed out before the document is reached again (the two are not borrowed together).
+    let count = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+        let edited = edited(documents, document)?;
+        let mut projection = edited.take_projection();
+        let planned = edited.planned(edit, &mut projection.changes);
+        let drawn = projection.changes.drawn();
+        edited.put_projection(projection);
+        planned.map(|()| drawn)
+    })?
+    .map_err(EditError::to_command)?;
     if count > ctx.ids().remaining() {
         return Err(EditError::IdentitiesUsedUp.to_command());
     }
     let mut ids = ctx.ids().split(count);
-    let (applied, revision, mut projection) =
-        with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
-            let edited = edited(documents, document)?;
-            let mut projection = edited.take_projection();
-            let mut changes = core::mem::take(&mut projection.changes);
-            let applied = edited.apply(edit, label, gesture, &mut ids, &mut changes);
-            projection.changes = changes;
-            let filled = applied.and_then(|applied| {
-                edited.fill_projection(&mut projection)?;
-                Ok(applied)
-            });
-            match filled {
-                Ok(applied) => Ok((applied, edited.document().revision(), projection)),
-                Err(error) => {
-                    edited.put_projection(projection);
-                    Err(error)
-                }
-            }
-        })?
-        .map_err(EditError::to_command)?;
-    let projected = project(ctx, &mut projection);
-    with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
-        if let Ok(edited) = edited(documents, document) {
-            edited.put_projection(projection);
-        }
-    })?;
-    let projected = projected.map_err(EditError::to_command)?;
+    let (applied, revision) = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+        let edited = edited(documents, document)?;
+        let mut projection = edited.take_projection();
+        let mut changes = core::mem::take(&mut projection.changes);
+        let applied = edited.apply_planned(edit, label, gesture, &mut ids, &mut changes);
+        projection.changes = changes;
+        edited.put_projection(projection);
+        Ok((applied?, edited.document().revision()))
+    })?
+    .map_err(EditError::to_command)?;
+    // The step first: whatever the world then meets, the change can be undone.
     let step = match Applied::into_entry(applied) {
         Some(entry) => {
             let recorded = ctx.record_step(document, entry)?;
@@ -102,11 +84,35 @@ pub fn edit_in_track(
         }
         None => None,
     };
+    let projected = follow(ctx, document)?;
     Ok(EditDone {
         revision,
         step,
         projected,
     })
+}
+
+/// The world of the track follows what changed of `document` since it last did.
+fn follow(ctx: &mut EditCtx<'_>, document: DocumentId) -> Result<Projected, CommandError> {
+    let mut projection = with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+        let edited = edited(documents, document)?;
+        let mut projection = edited.take_projection();
+        match edited.fill_projection(&mut projection) {
+            Ok(()) => Ok(projection),
+            Err(error) => {
+                edited.put_projection(projection);
+                Err(error)
+            }
+        }
+    })?
+    .map_err(EditError::to_command)?;
+    let projected = project(ctx, &mut projection);
+    with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+        if let Ok(edited) = edited(documents, document) {
+            edited.put_projection(projection);
+        }
+    })?;
+    projected.map_err(EditError::to_command)
 }
 
 /// The world of the track takes `projection`; a track whose world is no world of entities

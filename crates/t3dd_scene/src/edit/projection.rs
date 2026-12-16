@@ -15,7 +15,7 @@ use crate::document::walk::renumber_held;
 use crate::document::{Document, DocumentKey};
 use crate::edit::changes::ChangeSet;
 use crate::edit::error::EditError;
-use crate::project::{TrackWork, deposit, entity_of};
+use crate::project::{TrackWork, deposit, with_projection_map};
 
 /// What an edit, an undo or a redo changed of one object, for the world to follow.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -116,15 +116,35 @@ pub struct Projected {
 impl Projection {
     /// Copies into the buffer what `marks` say of `document`, then forgets the marks. A
     /// value is copied as the document holds it now: two marks of one component cost one copy
-    /// when they follow each other.
+    /// when they follow each other. A copy refused empties the buffer and keeps every mark:
+    /// nothing reached the world, the next fill takes them all again.
     pub(crate) fn fill(
         &mut self,
         document: &Document,
         types: &FrozenTypes,
         marks: &mut Vec<Mark>,
     ) -> Result<(), EditError> {
+        match self.fill_from(document, types, marks) {
+            Ok(()) => {
+                marks.clear();
+                Ok(())
+            }
+            Err(error) => {
+                self.clear();
+                Err(error)
+            }
+        }
+    }
+
+    /// `fill`, the marks left as they are.
+    fn fill_from(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        marks: &[Mark],
+    ) -> Result<(), EditError> {
         self.document = document.key();
-        for mark in marks.drain(..) {
+        for &mark in marks {
             let (object, what) = match mark {
                 Mark::Component { object, component } => {
                     (object, self.copy(document, types, object, component)?)
@@ -216,18 +236,21 @@ impl Projection {
         let Some(document) = self.document else {
             return Ok(projected);
         };
-        // The entities, read before the world changes.
+        // The entities, read before the world changes, from the map of the document found once.
         self.handles.clear();
-        for id in &self.ids {
-            let entity = entity_of(world, document, *id).unwrap_or(EntityHandle::DANGLING);
-            self.handles.push(entity.raw());
-        }
-        for op in &mut self.ops {
-            op.entity = entity_of(world, document, op.object);
-            if let What::Parent(Some(parent)) = op.what {
-                op.parent = entity_of(world, document, parent);
+        let (ids, handles, ops) = (&self.ids, &mut self.handles, &mut self.ops);
+        with_projection_map(world, document, |map| {
+            let entity_of = |id: StableId| map.and_then(|map| map.entity(id));
+            for id in ids {
+                handles.push(entity_of(*id).unwrap_or(EntityHandle::DANGLING).raw());
             }
-        }
+            for op in ops.iter_mut() {
+                op.entity = entity_of(op.object);
+                if let What::Parent(Some(parent)) = op.what {
+                    op.parent = entity_of(parent);
+                }
+            }
+        });
         let parent_key = world.types().key_of::<ParentLink>();
         for op in &self.ops {
             let Some(entity) = op.entity else {
@@ -290,7 +313,12 @@ impl Projection {
                     }
                     (None, _, _) => {}
                 },
-                What::Created => continue,
+                // Still in the world: taken away before (an undo then a redo, a coming back to
+                // the file) and not yet gone. The scene node brings it back: it waits.
+                What::Created => {
+                    projected.waiting = projected.waiting.saturating_add(1);
+                    continue;
+                }
                 What::Removed => self.removed.push(op.object),
             }
             projected.applied = projected.applied.saturating_add(1);

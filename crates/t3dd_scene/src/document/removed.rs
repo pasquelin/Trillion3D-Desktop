@@ -14,6 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes, ReferenceJud
 use crate::document::change::Replaced;
 use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
+use crate::document::head_edit::{held, tree_bytes};
 use crate::document::read::dangling_field;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
@@ -97,6 +98,29 @@ impl Removed {
     /// The count of objects removed.
     pub fn len(&self) -> usize {
         self.objects.len()
+    }
+
+    /// The bytes it holds beyond its own size, at the capacity of its buffers: its objects,
+    /// texts, links, values, kept blocks, unknown fields, comments, keys held by syntax and
+    /// references (what an undo step keeping it counts against the bounds of the history).
+    pub fn bytes(&self) -> usize {
+        let values: usize = self
+            .values
+            .iter()
+            .map(|(_, column)| usize::try_from(column.room_bytes()).unwrap_or(usize::MAX))
+            .sum();
+        held(&self.objects)
+            + self.texts.capacity()
+            + held(&self.links)
+            + held(&self.values)
+            + values
+            + held(&self.kept)
+            + held(&self.unknown)
+            + held(&self.comments)
+            + tree_bytes(&self.syntax)
+            + held(&self.references.ids)
+            + self.references.numbers.capacity() * (size_of::<StableId>() + size_of::<u32>())
+            + held(&self.dangling)
     }
 
     /// Whether nothing was removed.

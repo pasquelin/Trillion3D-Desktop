@@ -9,6 +9,7 @@
 //! §3.14, « Regrouper un glisser »).
 
 use core::any::Any;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 use t3dd_base::{FieldPath, StableId};
 use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, UndoProgress};
@@ -16,7 +17,7 @@ use t3dd_ecs::ComponentKey;
 
 use crate::document::{
     Document, DocumentError, DocumentKey, HeadReplaced, InstanceLink, KeysReplaced, LooseReplaced,
-    ObjectSlot, OrderKeys, OverrideAddress, OverrideEdit, Removed, Replaced,
+    ObjectSlot, OverrideAddress, OverrideEdit, Removed, Replaced,
 };
 use crate::edit::changes::Edit;
 use crate::edit::document::EditedDocument;
@@ -53,13 +54,13 @@ pub(crate) enum Before {
         old: Place,
         old_order: Box<str>,
         new: Place,
-        renewed: OrderKeys,
+        renewed: Renewed,
     },
     /// An object added at `place`, with the order keys of the siblings its key renewed.
     Created {
         object: StableId,
         place: Place,
-        renewed: OrderKeys,
+        renewed: Renewed,
     },
     /// A subtree removed, all it held, and the sibling it came after.
     Removed { removed: Box<Removed> },
@@ -68,7 +69,7 @@ pub(crate) enum Before {
     Added {
         tops: Vec<StableId>,
         place: Place,
-        renewed: OrderKeys,
+        renewed: Renewed,
     },
     /// The keys of composition of an instance (its source, its variant, its overrides) as they
     /// were, whole, and the change, for the redo.
@@ -298,6 +299,55 @@ impl KeysRedo {
     }
 }
 
+/// The order keys of the siblings an edit renewed, by identity: an object an undo gave back has
+/// another slot, never another identity. What the undo of the edit gives back.
+#[derive(Default)]
+pub(crate) struct Renewed {
+    /// Each object, and its key in `text`.
+    keys: Vec<(StableId, u32, u32)>,
+    text: String,
+}
+
+impl Renewed {
+    /// Whether no key was renewed.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// Adds the key `key` of the object `id`.
+    pub(crate) fn push(&mut self, id: StableId, key: &str) {
+        let start = t3dd_base::saturated_u32(self.text.len());
+        self.text.push_str(key);
+        let end = t3dd_base::saturated_u32(self.text.len());
+        self.keys.push((id, start, end));
+    }
+
+    /// Each object and its key.
+    pub(crate) fn each(&self) -> impl Iterator<Item = (StableId, &str)> + '_ {
+        self.keys.iter().map(|&(id, start, end)| {
+            (
+                id,
+                self.text
+                    .get(start as usize..end as usize)
+                    .unwrap_or_default(),
+            )
+        })
+    }
+
+    /// The bytes it holds beyond its own size.
+    fn bytes(&self) -> usize {
+        self.keys.capacity() * size_of::<(StableId, u32, u32)>() + self.text.capacity()
+    }
+}
+
+/// The bytes what a change of a component took away holds: its texts and its entries.
+fn replaced_bytes(replaced: &Replaced) -> usize {
+    replaced.texts().len()
+        + size_of_val(replaced.kept())
+        + size_of_val(replaced.unknown())
+        + size_of_val(replaced.comments())
+}
+
 /// Where an object lies: its parent and the sibling it comes after, by identity.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Place {
@@ -331,6 +381,22 @@ impl Before {
         }
     }
 
+    /// Whether its redo takes an entry of the redo stack of the document: what the document
+    /// was after it, taken when the step is undone.
+    pub(crate) fn has_after(&self) -> bool {
+        matches!(
+            self,
+            Self::Field { .. }
+                | Self::Component { .. }
+                | Self::Name { .. }
+                | Self::Created { .. }
+                | Self::Added { .. }
+                | Self::Head(_)
+                | Self::Loose(_)
+                | Self::Brought { .. }
+        )
+    }
+
     /// Whether a gesture can join this change.
     pub(crate) fn joins_gesture(&self) -> bool {
         match self {
@@ -343,15 +409,19 @@ impl Before {
     /// The bytes it holds beyond its own size.
     fn bytes(&self) -> usize {
         match self {
-            Self::Field { old, .. } => old.bytes(),
-            Self::Component { old, .. } => old.as_ref().map_or(0, KeptValue::bytes),
-            Self::Name { old, .. } => old.as_ref().map_or(0, |name| name.len()),
-            Self::Place { old_order, .. } => old_order.len(),
-            Self::Created { .. } => 0,
-            Self::Added { tops, .. } => tops.len() * size_of::<StableId>(),
-            Self::Removed { removed } => {
-                size_of::<Removed>() + removed.len() * size_of::<StableId>()
+            Self::Field { old, replaced, .. } => old.bytes() + replaced_bytes(replaced),
+            Self::Component { old, replaced, .. } => {
+                old.as_ref().map_or(0, KeptValue::bytes) + replaced_bytes(replaced)
             }
+            Self::Name { old, .. } => old.as_ref().map_or(0, |name| name.len()),
+            Self::Place {
+                old_order, renewed, ..
+            } => old_order.len() + renewed.bytes(),
+            Self::Created { renewed, .. } => renewed.bytes(),
+            Self::Added { tops, renewed, .. } => {
+                tops.capacity() * size_of::<StableId>() + renewed.bytes()
+            }
+            Self::Removed { removed } => size_of::<Removed>() + removed.bytes(),
             Self::Keys { keys, redo, .. } => {
                 size_of::<KeysReplaced>() + keys.bytes() + size_of::<KeysRedo>() + redo.bytes()
             }
@@ -409,6 +479,9 @@ pub struct SceneStep {
     pub(crate) joins: Option<u64>,
     pub(crate) keys: OneOrMore<ChangeKey>,
     pub(crate) changes: OneOrMore<Before>,
+    /// While the step is undone: the bytes its entries of the redo stack of the document hold,
+    /// which the history counts with it.
+    pub(crate) redo_bytes: AtomicUsize,
 }
 
 impl SceneStep {
@@ -441,7 +514,7 @@ impl UndoEntry for SceneStep {
             OneOrMore::One(_) => 0,
             OneOrMore::More(changes) => changes.len() * size_of::<Before>(),
         };
-        size_of::<Self>() + keys + changes + list
+        size_of::<Self>() + keys + changes + list + self.redo_bytes.load(Ordering::Relaxed)
     }
 
     fn keys(&self) -> &[ChangeKey] {
@@ -481,12 +554,16 @@ impl UndoEntry for SceneStep {
         if next.joins != Some(self.number) {
             return false;
         }
-        // New fields of the same gesture: their old values join the step. The document made
-        // `next` only from changes a gesture joins, so each copies.
+        // New fields of the same gesture: their old values join the step, all or none. The
+        // document made `next` only from changes a gesture joins, so each copies.
+        let mut copies = Vec::with_capacity(next.changes().len());
         for change in next.changes() {
             let Some(copy) = change.duplicate() else {
                 return false;
             };
+            copies.push(copy);
+        }
+        for copy in copies {
             self.changes.push(copy);
         }
         for key in next.keys() {
