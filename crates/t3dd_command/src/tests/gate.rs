@@ -7,6 +7,7 @@ use crate::endpoint::{Grants, KeyLookup};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
+use crate::{COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, SESSION_INFO};
 use t3dd_base::test_support::Outcome;
 
 fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
@@ -17,8 +18,8 @@ fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
 fn catalog_built_once_and_described_from_bytes() -> Outcome {
     let registry = registry()?;
     assert_eq!(registry.catalog_builds(), 1);
-    let first = registry.describe("command.list")?.as_ptr();
-    let second = registry.describe("command.list")?.as_ptr();
+    let first = registry.describe(COMMAND_LIST)?.as_ptr();
+    let second = registry.describe(COMMAND_LIST)?.as_ptr();
     assert_eq!(first, second);
     assert_eq!(registry.catalog_builds(), 1);
     assert!(registry.describe("command.nothing").is_err());
@@ -187,7 +188,7 @@ fn untrusted_text_never_in_descriptions() -> Outcome {
     let _ = registry.call(
         &mut source,
         CallRequest::json(
-            "command.search",
+            COMMAND_SEARCH,
             &serde_json::json!({ "query": tempting }).to_string(),
         ),
     );
@@ -351,7 +352,7 @@ fn new_tool_needs_approval_per_connection() -> Outcome {
         (AuthorKind::Agent, 2),
         false,
     );
-    let seen = ready(without.call(&mut agent, CallRequest::json("session.info", "{}")))?;
+    let seen = ready(without.call(&mut agent, CallRequest::json(SESSION_INFO, "{}")))?;
     assert_eq!(seen.status, Status::Done);
     let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
     builder.add_set(&crate::commands::CORE_SET)?;
@@ -363,7 +364,7 @@ fn new_tool_needs_approval_per_connection() -> Outcome {
         CallRequest::json("demo.read", "{\"seed\":\"1\",\"small\":1}"),
     ))?;
     assert_eq!(new.error_code(), Some(codes::NEEDS_CONFIRMATION));
-    let old = ready(reloaded.call(&mut agent, CallRequest::json("session.info", "{}")))?;
+    let old = ready(reloaded.call(&mut agent, CallRequest::json(SESSION_INFO, "{}")))?;
     assert_eq!(old.status, Status::Done);
     Ok(())
 }
@@ -503,7 +504,7 @@ fn search_finds_the_command() -> Outcome {
     let mut source = interface();
     let found = ready(registry.call(
         &mut source,
-        CallRequest::json("command.search", "{\"query\":\"undo the last steps\"}"),
+        CallRequest::json(COMMAND_SEARCH, "{\"query\":\"undo the last steps\"}"),
     ))?;
     assert!(found.to_json(&registry).contains("history.undo"));
     Ok(())
@@ -519,7 +520,7 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
     let search = |registry: &Registry| -> Outcome<bool> {
         let found = ready(registry.call(
             &mut interface(),
-            CallRequest::json("command.search", "{\"query\":\"revert\"}"),
+            CallRequest::json(COMMAND_SEARCH, "{\"query\":\"revert\"}"),
         ))?;
         // A refused search would hold no `history.undo` either: the premise needs a done one.
         assert_eq!(found.status, Status::Done, "{found:?}");
@@ -557,7 +558,7 @@ fn author_set_by_gate() -> Outcome {
 fn session_info_says_the_project() -> Outcome {
     let info = |registry: &Registry| -> Outcome<serde_json::Value> {
         let mut source = interface();
-        let envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
+        let envelope = ready(registry.call(&mut source, CallRequest::json(SESSION_INFO, "{}")))?;
         Ok(serde_json::from_str(&envelope.to_json(registry))?)
     };
     // A registry the facade named: `session.info` says the name, a text not to trust.
@@ -568,7 +569,7 @@ fn session_info_says_the_project() -> Outcome {
     assert_eq!(named.project(), "demo");
     let said = info(&named)?;
     assert_eq!(said["result"]["project"], "demo", "{said}");
-    let describe: serde_json::Value = serde_json::from_slice(&named.describe("session.info")?)?;
+    let describe: serde_json::Value = serde_json::from_slice(&named.describe(SESSION_INFO)?)?;
     assert_eq!(
         describe["result_schema"]["properties"]["project"]["x-t3dd-untrusted"], true,
         "{describe}"
@@ -588,7 +589,7 @@ fn session_info_says_the_project() -> Outcome {
 fn refused_by_host_reaches_envelope() -> Outcome {
     let registry = registry()?;
     let mut source = interface();
-    let mut envelope = ready(registry.call(&mut source, CallRequest::json("session.info", "{}")))?;
+    let mut envelope = ready(registry.call(&mut source, CallRequest::json(SESSION_INFO, "{}")))?;
     envelope.fail(CommandError::new(
         codes::REFUSED_BY_HOST,
         t3dd_base::message!("the host refused: {reason}", reason = "cycle of parents"),
@@ -1109,7 +1110,7 @@ fn a_parked_call_of_a_source_ended_frees_its_key() -> Outcome {
         "{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{}}}",
         crate::settings::defaults::EVENT_READ_WAIT_MAX_MS
     );
-    let read = || CallRequest::json("event.read", &args).key("read");
+    let read = || CallRequest::json(EVENT_READ, &args).key("read");
     let waiting = ready(registry.call(&mut agent, read()))?;
     assert!(waiting.answer_follows, "{waiting:?}");
     agent.remember(&waiting, 0);

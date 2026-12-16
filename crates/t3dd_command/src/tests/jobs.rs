@@ -3,6 +3,7 @@
 use t3dd_base::test_support::{Lift, Outcome};
 
 use super::*;
+use crate::JOB_WAIT;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
@@ -403,7 +404,7 @@ fn no_wait_when_caller_may_not_wait() -> Outcome {
         let answer = registry
             .call(
                 &mut source,
-                CallRequest::json("job.wait", &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
+                CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
             )
             .ready()
             .ok_or("now")?;
@@ -577,13 +578,13 @@ fn job_wait_answers_pending_then_once() -> Outcome {
     let mut source = interface();
     let wait = format!("{{\"id\":\"{job}\",\"wait_ms\":500}}");
     let first = registry
-        .call(&mut source, CallRequest::json("job.wait", &wait))
+        .call(&mut source, CallRequest::json(JOB_WAIT, &wait))
         .ready()
         .ok_or("now")?;
     assert_eq!(first.status, Status::Pending, "{first:?}");
     // The table of waits is bounded by `command.max_waiting_calls`.
     let second = registry
-        .call(&mut source, CallRequest::json("job.wait", &wait))
+        .call(&mut source, CallRequest::json(JOB_WAIT, &wait))
         .ready()
         .ok_or("now")?;
     assert_eq!(second.error_code(), Some(crate::codes::BUSY));
@@ -3149,7 +3150,7 @@ fn a_resumed_job_keeps_the_number_of_its_call() -> Outcome {
     let wait = registry
         .call(
             &mut source,
-            CallRequest::json("job.wait", &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
+            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
         )
         .ready()
         .ok_or("now")?;

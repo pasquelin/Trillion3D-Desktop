@@ -88,6 +88,8 @@ use crate::tally::{
     tally_registry,
 };
 use crate::trial::{add_track_in, install_born, main_settings, service_graph};
+use jobs::AddCommand;
+use tally::calls::AddDigitCommand;
 
 /// The arguments of the global job of the tests: the digit its end appends to the tally, and in
 /// how many slices its end is applied.
@@ -552,7 +554,7 @@ impl Bench {
             let call = Cell::new(None);
             outside.stage(
                 "the job started",
-                |outside| call.set(Some(outside.call(None, "idle.digit.add", &args))),
+                |outside| call.set(Some(outside.call(None, AddCommand::NAME, &args))),
                 |outside| outside.held() > held,
             );
             call.get().unwrap_or_else(|| panic!("the call"))
@@ -686,7 +688,7 @@ fn a_global_end_wakes_the_service_not_the_steps() {
             outside.stage_call(
                 "the call played",
                 Some(main),
-                "tally.digit.add",
+                AddDigitCommand::NAME,
                 r#"{"digit": 5}"#,
             );
         });
@@ -718,7 +720,7 @@ fn a_global_end_never_swallows_the_next_wake() {
             let played = outside.stage_call(
                 "the call played",
                 Some(main),
-                "tally.digit.add",
+                AddDigitCommand::NAME,
                 r#"{"digit": 3}"#,
             );
             (ends, played)
@@ -942,7 +944,7 @@ fn a_paused_track_cut_by_its_budget_gets_its_next_lot() {
                         let args = format!(r#"{{"digit": {digit}}}"#);
                         calls
                             .locked()
-                            .push(outside.call(Some(main), "tally.digit.add", &args));
+                            .push(outside.call(Some(main), AddDigitCommand::NAME, &args));
                     }
                 },
                 |outside| calls.locked().iter().all(|&call| outside.done(call)),

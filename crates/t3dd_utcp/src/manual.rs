@@ -144,7 +144,7 @@ static HTTP_OFF: MessageTemplate = MessageTemplate::checked(
     "the HTTP server of the tool is off: no template asked for can call {name}",
     &["name"],
     Some("turn the HTTP server of the tool on, or ask for the cli template too"),
-    Some("http.enable"),
+    Some(t3dd_command::grammar::cited_below::HTTP_ENABLE),
 );
 
 /// The refusal of a command the templates asked for do not cover.

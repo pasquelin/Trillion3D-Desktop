@@ -19,6 +19,7 @@ use t3dd_command::{
     PlayerTable, Registry, RegistryBuilder, StoragePath, StorageRoot, TrackCommands,
 };
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::commands::GetCommand;
 use t3dd_settings::commands::{
     SETTING_COMMANDS, SettingsCatalog, SettingsSearch, SettingsService, declare_sets,
 };
@@ -987,7 +988,7 @@ impl Host {
 
 /// The value of `name` the registry runs, as text: the first state `setting.get` answers.
 pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
-    let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let envelope = host.run(GetCommand::NAME, &format!(r#"{{"names":["{name}"]}}"#));
     let states = envelope
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;

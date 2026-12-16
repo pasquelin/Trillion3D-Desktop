@@ -10,6 +10,7 @@ use crate::events::{SubscriptionId, TopicId};
 use crate::gate::CallRequest;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
 use crate::settings::names;
+use crate::{COMMAND_LIST, EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE, RUN_BATCH};
 use t3dd_base::test_support::Outcome;
 
 fn topic(registry: &Registry, name: &str) -> Outcome<TopicId> {
@@ -46,7 +47,7 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
         let answer = registry
             .call(
                 source,
-                CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+                CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.finished"]}"#),
             )
             .ready()
             .ok_or("at once")?;
@@ -87,7 +88,7 @@ fn subscriptions_given_back_at_the_end_of_their_connection() -> Outcome {
         &mut track,
         &mut source,
         CallRequest::json(
-            "command.run_batch",
+            RUN_BATCH,
             r#"{"steps":[{"name":"event.subscribe","args":{"topics":["job.finished"]}}]}"#,
         ),
     )?;
@@ -431,7 +432,7 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
     let subscribed = registry
         .call(
             &mut source,
-            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.finished"]}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -451,7 +452,7 @@ fn last_given_back_to_event_read_is_accepted() -> Outcome {
             .call(
                 source,
                 CallRequest::json(
-                    "event.read",
+                    EVENT_READ,
                     &format!("{{\"topics\":[\"job.finished\"],\"after\":{after}}}"),
                 ),
             )
@@ -488,7 +489,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
     let subscribed = registry
         .call(
             &mut source,
-            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.finished"]}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -508,7 +509,7 @@ fn a_loss_is_told_once_and_a_wait_sleeps_until_something_comes() -> Outcome {
         registry.call(
             source,
             CallRequest::json(
-                "event.read",
+                EVENT_READ,
                 &format!("{{\"topics\":[\"job.finished\"],\"after\":{after},\"wait_ms\":{wait}}}"),
             ),
         )
@@ -704,14 +705,14 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
         r#"{"topics":["job.progress"]}"#,
     ] {
         let subscribed = registry
-            .call(&mut source, CallRequest::json("event.subscribe", topics))
+            .call(&mut source, CallRequest::json(EVENT_SUBSCRIBE, topics))
             .ready()
             .ok_or("at once")?;
         assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
     }
     let page_of = |source: &mut CallSource, args: &str| {
         registry
-            .call(source, CallRequest::json("event.read", args))
+            .call(source, CallRequest::json(EVENT_READ, args))
             .ready()
             .and_then(|envelope| envelope.result_as::<crate::commands::EventPage>().cloned())
             .ok_or("a page")
@@ -751,7 +752,7 @@ fn event_read_newest_gives_the_last_events() -> Outcome {
     let refused = registry
         .call(
             &mut source,
-            CallRequest::json("event.read", r#"{"subscription":1,"newest":true}"#),
+            CallRequest::json(EVENT_READ, r#"{"subscription":1,"newest":true}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -828,16 +829,11 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
     let registry = registry()?;
     let finished = topic(&registry, "job.finished")?;
     let mut agent = observer(2);
-    let listed = called_at_once(
-        &registry,
-        &mut agent,
-        "command.list",
-        r#"{"domain":"event"}"#,
-    )?;
+    let listed = called_at_once(&registry, &mut agent, COMMAND_LIST, r#"{"domain":"event"}"#)?;
     let page = listed
         .result_as::<crate::commands::ListResult>()
         .ok_or("a page of the index")?;
-    for name in ["event.subscribe", "event.unsubscribe"] {
+    for name in [EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE] {
         let entry = page
             .commands
             .iter()
@@ -848,7 +844,7 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
     let subscribed = called_at_once(
         &registry,
         &mut agent,
-        "event.subscribe",
+        EVENT_SUBSCRIBE,
         r#"{"topics":["job.finished"]}"#,
     )?;
     assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
@@ -867,7 +863,7 @@ fn an_observe_connection_subscribes_for_itself() -> Outcome {
     let ended = called_at_once(
         &registry,
         &mut agent,
-        "event.unsubscribe",
+        EVENT_UNSUBSCRIBE,
         &format!("{{\"subscription\":{number}}}"),
     )?;
     assert_eq!(ended.status, Status::Done, "{ended:?}");
@@ -896,14 +892,14 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
     let subscribed = called_at_once(
         &registry,
         &mut owner,
-        "event.subscribe",
+        EVENT_SUBSCRIBE,
         r#"{"topics":["job.finished"]}"#,
     )?;
     let number = subscription_of(&subscribed)?;
     let of_owner = format!("{{\"subscription\":{number}}}");
     let unknown = format!("{{\"subscription\":{}}}", number.saturating_add(1000));
     for args in [of_owner, unknown] {
-        let refused = called_at_once(&registry, &mut other, "event.unsubscribe", &args)?;
+        let refused = called_at_once(&registry, &mut other, EVENT_UNSUBSCRIBE, &args)?;
         assert_eq!(
             refused.error_code(),
             Some(codes::NOT_FOUND),
@@ -934,9 +930,9 @@ fn unsubscribe_of_another_connection_is_refused() -> Outcome {
 fn the_hints_of_a_subscription_say_what_it_does() -> Outcome {
     let registry = registry()?;
     for (name, read_only, destructive, idempotent) in [
-        ("event.subscribe", false, false, false),
-        ("event.unsubscribe", false, false, true),
-        ("event.read", true, false, true),
+        (EVENT_SUBSCRIBE, false, false, false),
+        (EVENT_UNSUBSCRIBE, false, false, true),
+        (EVENT_READ, true, false, true),
     ] {
         let described: serde_json::Value = serde_json::from_slice(&registry.describe(name)?)?;
         assert_eq!(
@@ -968,10 +964,10 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
     let (mut greedy, mut other) = (observer(2), observer(3));
     let mut numbers = Vec::new();
     for _ in 0..2 {
-        let subscribed = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+        let subscribed = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
         numbers.push(subscription_of(&subscribed)?);
     }
-    let refused = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    let refused = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
     let said = refused.error.as_ref().ok_or("an error")?.0.to_string();
     assert_eq!(refused.error_code(), Some(codes::LIMIT_EXCEEDED), "{said}");
     assert!(
@@ -980,16 +976,16 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
         "{said}"
     );
     assert_eq!(registry.subscribers(finished), 2);
-    let beside = called_at_once(&registry, &mut other, "event.subscribe", topics)?;
+    let beside = called_at_once(&registry, &mut other, EVENT_SUBSCRIBE, topics)?;
     assert_eq!(beside.status, Status::Done, "{beside:?}");
     let ended = called_at_once(
         &registry,
         &mut greedy,
-        "event.unsubscribe",
+        EVENT_UNSUBSCRIBE,
         &format!("{{\"subscription\":{}}}", numbers[0]),
     )?;
     assert_eq!(ended.status, Status::Done, "{ended:?}");
-    let again = called_at_once(&registry, &mut greedy, "event.subscribe", topics)?;
+    let again = called_at_once(&registry, &mut greedy, EVENT_SUBSCRIBE, topics)?;
     assert_eq!(again.status, Status::Done, "{again:?}");
     Ok(())
 }
@@ -1001,7 +997,7 @@ fn a_connection_holds_its_own_bound_of_subscriptions() -> Outcome {
 fn a_subscription_of_no_topic_is_refused() -> Outcome {
     let registry = registry()?;
     let mut agent = observer(2);
-    let refused = called_at_once(&registry, &mut agent, "event.subscribe", r#"{"topics":[]}"#)?;
+    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, r#"{"topics":[]}"#)?;
     assert_eq!(
         refused.error_code(),
         Some(codes::INVALID_ARGUMENTS),
@@ -1012,7 +1008,7 @@ fn a_subscription_of_no_topic_is_refused() -> Outcome {
     let planned = registry
         .call(
             &mut agent,
-            CallRequest::json("event.subscribe", r#"{"topics":[]}"#).dry_run(),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":[]}"#).dry_run(),
         )
         .ready()
         .ok_or("at once")?;
@@ -1034,7 +1030,7 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
     let subscribed = called_at_once(
         &registry,
         &mut agent,
-        "event.subscribe",
+        EVENT_SUBSCRIBE,
         r#"{"topics":["job.finished","job.finished"]}"#,
     )?;
     assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
@@ -1043,7 +1039,7 @@ fn a_topic_named_twice_is_counted_once() -> Outcome {
     let ended = called_at_once(
         &registry,
         &mut agent,
-        "event.unsubscribe",
+        EVENT_UNSUBSCRIBE,
         &format!("{{\"subscription\":{number}}}"),
     )?;
     assert_eq!(ended.status, Status::Done, "{ended:?}");
@@ -1072,7 +1068,7 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     }
     let mut agent = observer(2);
     let topics = r#"{"topics":["job.finished"]}"#;
-    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
     assert_eq!(
         refused.error_code(),
         Some(codes::LIMIT_EXCEEDED),
@@ -1088,9 +1084,9 @@ fn a_subscription_refused_at_a_bound_names_its_setting() -> Outcome {
     values.event_max_source_subscriptions = 1;
     let registry = registry_with(&values, host(true), |_| Ok(()))?;
     let mut agent = observer(2);
-    let subscribed = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    let subscribed = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
     assert_eq!(subscribed.status, Status::Done, "{subscribed:?}");
-    let refused = called_at_once(&registry, &mut agent, "event.subscribe", topics)?;
+    let refused = called_at_once(&registry, &mut agent, EVENT_SUBSCRIBE, topics)?;
     let said = details(&registry, &refused)?;
     assert_eq!(
         said["setting"],

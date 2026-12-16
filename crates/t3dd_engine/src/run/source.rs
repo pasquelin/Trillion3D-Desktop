@@ -2105,7 +2105,11 @@ mod tests {
     impl Harness {
         /// What `module.status` says, through the registry of the host.
         fn module_status(&self) -> serde_json::Value {
-            let Some(mut value) = answer(&self.sink.commands, "module.status", "{}") else {
+            let Some(mut value) = answer(
+                &self.sink.commands,
+                t3dd_module::commands::ModuleStatusCommand::NAME,
+                "{}",
+            ) else {
                 panic!("module.status answers at once, in JSON");
             };
             value["result"].take()
@@ -2178,7 +2182,7 @@ mod tests {
 
     /// The commands of a page of `command.list`, called by a person granted every class.
     fn page_length(commands: &t3dd_command::Registry) -> Option<usize> {
-        answer(commands, "command.list", "{}")?["result"]["commands"]
+        answer(commands, t3dd_command::COMMAND_LIST, "{}")?["result"]["commands"]
             .as_array()
             .map(Vec::len)
     }
@@ -2187,7 +2191,7 @@ mod tests {
     fn write_list_limit(commands: &t3dd_command::Registry) {
         let _waits = answer(
             commands,
-            "setting.set",
+            t3dd_settings::commands::commands::SetCommand::NAME,
             &format!(
                 r#"{{"name":"{}","value":"{LIST_LIMIT}"}}"#,
                 crate::settings::command::CommandSettings::LIST_LIMIT_NAME
@@ -3614,7 +3618,12 @@ mod tests {
 
     /// Whether the main track of the engine of `commands` sleeps, as `frame.status` says it.
     fn main_asleep(commands: &t3dd_command::Registry) -> bool {
-        answer(commands, "frame.status", "{}").is_some_and(|status| {
+        answer(
+            commands,
+            t3dd_frame::commands::FrameStatusCommand::NAME,
+            "{}",
+        )
+        .is_some_and(|status| {
             status["result"]["tracks"]
                 .as_array()
                 .and_then(|tracks| tracks.first())
@@ -3666,7 +3675,7 @@ mod tests {
                 let waits = commands
                     .call(
                         &mut reader,
-                        t3dd_command::CallRequest::json("event.read", &read),
+                        t3dd_command::CallRequest::json(t3dd_command::EVENT_READ, &read),
                     )
                     .ready()
                     .is_some_and(|envelope| envelope.status == t3dd_command::Status::Pending);
@@ -3744,7 +3753,12 @@ mod tests {
     /// The count `field` of the conductor of `commands`, as `frame.status` says it: the one
     /// reader of the counts of the conductor of these tests.
     fn conductor_count(commands: &t3dd_command::Registry, field: &str) -> Option<u64> {
-        answer(commands, "frame.status", "{}").and_then(|status| {
+        answer(
+            commands,
+            t3dd_frame::commands::FrameStatusCommand::NAME,
+            "{}",
+        )
+        .and_then(|status| {
             let count = &status["result"]["conductor"][field];
             count
                 .as_str()

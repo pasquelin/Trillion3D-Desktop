@@ -189,7 +189,8 @@ fn accepted_set_writes_its_parts() -> Result<(), String> {
         "impl :: t3dd_command :: TypedCommand for StepCommand { type Args = StepArgs ; type Result = StepDone ;",
         // The static in a scope of its own: its address the identity, no name to meet.
         ":: t3dd_command :: Entry :: Control (__t3dd_run_step) ,) } ; & __T3DD_DECL } ; }",
-        "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (\"demo.sim.step\")",
+        "pub const NAME : & 'static str = \"demo.sim.step\" ;",
+        "pub const REF : :: t3dd_command :: CommandRef = :: t3dd_command :: CommandRef :: new (Self :: NAME)",
         "impl :: t3dd_command :: SystemSendable for StepCommand { }",
         "* out = step (args , ctx) ? ; :: core :: result :: Result :: Ok (:: t3dd_command :: Applied :: Done)",
         "fn __t3dd_plan_step (args : & dyn :: t3dd_command :: __macro_support :: Reflect , ctx : & mut :: t3dd_command :: ObserveCtx < '_ > ,)",
@@ -2354,6 +2355,60 @@ fn path_of_the_support_is_said_once() {
 }
 
 #[test]
+fn an_end_names_its_command_after_pending_by_the_path_of_its_name() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                phase = immediate,
+                scope = global,
+                switches_module = "name",
+                ending(
+                    done = "demo.sim.stepped",
+                    answer = STEP_ANSWER,
+                    after_pending = GetOutcomeCommand::NAME
+                ),
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    holds(&code, "after_pending : GetOutcomeCommand :: NAME ,")?;
+    // Neither a number nor a call is a name or the path of one.
+    for value in [quote!(1), quote!(GetOutcomeCommand::name())] {
+        let refused = written(
+            module(),
+            one_command(
+                quote!(
+                    name = "demo.sim.step",
+                    effect = control,
+                    phase = immediate,
+                    scope = global,
+                    switches_module = "name",
+                    ending(
+                        done = "demo.sim.stepped",
+                        answer = STEP_ANSWER,
+                        after_pending = #value
+                    ),
+                    example(args = "{}")
+                ),
+                control_step(),
+            ),
+        );
+        match refused {
+            Err(refusal) => holds(
+                &refusal,
+                "`after_pending` takes the name of the command or the path",
+            )?,
+            Ok(code) => return Err(format!("`{value}` after pending is written: {code}")),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
     let code = written(
         module(),
@@ -2459,4 +2514,51 @@ fn a_switch_names_its_module_and_an_end_its_topics() -> Result<(), String> {
     )?;
     holds(&refusal, "an end by an event says its topic")?;
     Ok(())
+}
+
+#[test]
+fn a_set_that_gathers_its_markers_makes_them_public_and_its_functions_stay() -> Result<(), String> {
+    let attribute = quote!(
+        name = "demo.sim.step",
+        effect = control,
+        example(args = "{}")
+    );
+    let code = written(
+        quote!(module = "demo", markers),
+        one_command(attribute.clone(), control_step()),
+    )?;
+    holds(&code, "pub enum StepCommand { }")?;
+    holds(
+        &code,
+        "pub mod markers { pub use super :: { StepCommand } ; }",
+    )?;
+    holds(&code, "fn step (args : & StepArgs")?;
+    lacks(&code, "pub fn step (")?;
+    // Without the key, the marker keeps the visibility of its function, and no module is written.
+    let code = written(module(), one_command(attribute, control_step()))?;
+    lacks(&code, "pub enum StepCommand")?;
+    lacks(&code, "mod markers")
+}
+
+#[test]
+fn a_set_that_gathers_its_markers_without_a_command_is_refused() -> Result<(), String> {
+    let refused = written(
+        quote!(module = "demo", markers),
+        quote! {
+            mod commands {
+                /// The simulation stepped.
+                #[event_topic(name = "demo.sim.stepped")]
+                pub type SimStepped;
+            }
+        },
+    );
+    match refused {
+        Err(refusal) => holds(
+            &refusal,
+            "`markers` gathers the markers of the commands of the set, and it has none",
+        ),
+        Ok(code) => Err(format!(
+            "a set with `markers` and no command is written: {code}"
+        )),
+    }
 }

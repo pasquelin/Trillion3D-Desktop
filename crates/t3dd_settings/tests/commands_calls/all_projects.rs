@@ -12,6 +12,10 @@ use serde_json::json;
 use t3dd_base::test_support::Outcome;
 #[cfg(not(feature = "author-files"))]
 use t3dd_settings::codes;
+#[cfg(not(feature = "author-files"))]
+use t3dd_settings::commands::commands::{
+    AllProjectsClearCommand, AllProjectsSetCommand, SaveCommand,
+};
 
 /// Calls `name` and checks it is refused with `code`; its message.
 fn refused_with(
@@ -43,15 +47,15 @@ fn all_projects_commands_say_author_files_absent_first() -> Outcome {
     });
     for (name, args) in [
         (
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             json!({"name": "calls.count", "value": "5"}),
         ),
         (
-            "setting.all_projects.clear",
+            AllProjectsClearCommand::NAME,
             json!({"names": ["calls.count"]}),
         ),
         (
-            "setting.save",
+            SaveCommand::NAME,
             json!({"names": ["calls.count"], "to": "all_projects"}),
         ),
     ] {
@@ -73,6 +77,12 @@ mod with_files {
     use t3dd_base::HostProfile;
     use t3dd_command::{AuthorKind, CallOrigin, CallSource, CallTicket, Envelope, Grants, Status};
     use t3dd_settings::codes;
+    use t3dd_settings::commands::commands::{
+        AllProjectsClearCommand, AllProjectsSetCommand, DiffCommand, ExportCommand,
+        FileCheckCommand, FileListCommand, FileMigrateCommand, FileReloadCommand, ImportCommand,
+        ListCommand, ProfileRemoveCommand, ProjectClearCommand, SaveCommand, SetCommand,
+        SourceListCommand,
+    };
     use t3dd_settings::commands::forms::{
         CheckResult, DiffResult, ExportResult, FileList, FileState, FileWritten, ListResult,
         ProvenanceResult,
@@ -120,7 +130,7 @@ mod with_files {
 
     /// The rows of `setting.file.list`.
     fn file_rows(host: &mut Host) -> Outcome<Vec<t3dd_settings::commands::forms::FileRow>> {
-        let listed = host.run("setting.file.list", "{}");
+        let listed = host.run(FileListCommand::NAME, "{}");
         Ok(listed
             .result_as::<FileList>()
             .ok_or("a list")?
@@ -136,13 +146,13 @@ mod with_files {
     fn a_project_value_beats_the_all_projects_one() -> Outcome {
         let mut host = host_with(None, Some(PROJECT));
         let args = json!({"name": "calls.count", "value": "9"}).to_string();
-        let plan = crate::surface::plan_changes(&host.run_dry("setting.all_projects.set", &args));
+        let plan = crate::surface::plan_changes(&host.run_dry(AllProjectsSetCommand::NAME, &args));
         assert!(
             plan.iter()
                 .any(|line| line.starts_with("masked by the project")),
             "{plan:?}"
         );
-        let written = host.run("setting.all_projects.set", &args);
+        let written = host.run(AllProjectsSetCommand::NAME, &args);
         assert_eq!(written.status, Status::Done, "{written:?}");
         assert!(
             written.warnings.codes().contains(&codes::warnings::MASKED),
@@ -150,7 +160,7 @@ mod with_files {
         );
         assert!(global_text(&host)?.contains("\"calls.count\" = 9"));
         assert_eq!(value(&mut host, "calls.count")?, "7");
-        let cleared = host.run("setting.project.clear", r#"{"names":["calls.count"]}"#);
+        let cleared = host.run(ProjectClearCommand::NAME, r#"{"names":["calls.count"]}"#);
         assert_eq!(cleared.status, Status::Done, "{cleared:?}");
         assert_eq!(value(&mut host, "calls.count")?, "9");
         Ok(())
@@ -165,14 +175,14 @@ mod with_files {
         let mut host = headless();
         let path = json!({"path": all_projects_path().to_text()}).to_string();
         for name in [
-            "setting.file.reload",
-            "setting.file.check",
-            "setting.file.migrate",
+            FileReloadCommand::NAME,
+            FileCheckCommand::NAME,
+            FileMigrateCommand::NAME,
         ] {
             let message = refused_with(&mut host, name, &path, codes::ALL_PROJECTS_ABSENT)?;
             assert!(message.contains("headless"), "{name}: {message}");
         }
-        let every = host.run("setting.file.reload", "{}");
+        let every = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(every.status, Status::Done, "{every:?}");
         assert_eq!(value(&mut host, "calls.count")?, "4");
         assert_eq!(global_text(&host)?, GLOBAL, "nothing written");
@@ -193,7 +203,7 @@ mod with_files {
         });
         refused_with(
             &mut host,
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "sim.gravity", "value": "false"}).to_string(),
             codes::SOURCE_NOT_ALLOWED,
         )?;
@@ -209,7 +219,7 @@ mod with_files {
         );
         // Another write keeps the refused line where it is.
         let written = host.run(
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "calls.count", "value": "3"}).to_string(),
         );
         assert_eq!(written.status, Status::Done, "{written:?}");
@@ -225,7 +235,7 @@ mod with_files {
         let mut host = host_with(Some(GLOBAL), None);
         let kept = host.kept_copies();
         let written = host.run(
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "calls.count", "value": "5"}).to_string(),
         );
         assert_eq!(written.status, Status::Done, "{written:?}");
@@ -249,7 +259,7 @@ mod with_files {
         let by_hand = GLOBAL.replace("\"mine\"", "\"by hand\"");
         host.put(&all_projects_path(), &by_hand);
         let written = host.run(
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "calls.count", "value": "5"}).to_string(),
         );
         assert_eq!(written.status, Status::Done, "{written:?}");
@@ -275,7 +285,7 @@ mod with_files {
         const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[select]\n\"calls.tier\" = \"top\"\n\n[profiles.calls_tier.top]\n\"calls.quality\" = 6\n\n[limits]\n\"calls.quality\" = { max = 4 }\n";
         let mut host = host_with(Some(SHAPED), None);
         let check = host.run(
-            "setting.file.check",
+            FileCheckCommand::NAME,
             &json!({"path": all_projects_path().to_text()}).to_string(),
         );
         let findings = &check.result_as::<CheckResult>().ok_or("findings")?.findings;
@@ -294,7 +304,7 @@ mod with_files {
         // The profile is none of the project's: the choice of it is refused, the quality stays.
         assert_eq!(value(&mut host, "calls.quality")?, "2");
         let written = host.run(
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "calls.count", "value": "5"}).to_string(),
         );
         assert_eq!(written.status, Status::Done, "{written:?}");
@@ -315,7 +325,7 @@ mod with_files {
         });
         refused_with(
             &mut host,
-            "setting.all_projects.set",
+            AllProjectsSetCommand::NAME,
             &json!({"name": "calls.count", "value": "5"}).to_string(),
             codes::ALL_PROJECTS_ABSENT,
         )?;
@@ -351,27 +361,27 @@ mod with_files {
                 "setting.all_projects_file is empty",
             ),
         ] {
-            let set = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+            let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
             assert_eq!(set.status, Status::Done, "{set:?}");
             let before = host.storage.snapshot().len();
             for (name, args) in [
                 (
-                    "setting.all_projects.set",
+                    AllProjectsSetCommand::NAME,
                     json!({"name": "calls.count", "value": "5"}),
                 ),
                 (
-                    "setting.all_projects.clear",
+                    AllProjectsClearCommand::NAME,
                     json!({"names": ["calls.count"]}),
                 ),
                 (
-                    "setting.save",
+                    SaveCommand::NAME,
                     json!({"names": ["calls.count"], "to": "all_projects"}),
                 ),
                 (
-                    "setting.diff",
+                    DiffCommand::NAME,
                     json!({"a": {"source": "all_projects"}, "b": {"source": "project"}}),
                 ),
-                ("setting.list", json!({"winning_source": "all_projects"})),
+                (ListCommand::NAME, json!({"winning_source": "all_projects"})),
             ] {
                 let message = refused_with(
                     &mut host,
@@ -416,11 +426,11 @@ mod with_files {
         let mut caller = agent();
         for (name, args) in [
             (
-                "setting.all_projects.set",
+                AllProjectsSetCommand::NAME,
                 json!({"name": "gate.folder", "value": "\"elsewhere\""}),
             ),
             (
-                "setting.all_projects.clear",
+                AllProjectsClearCommand::NAME,
                 json!({"names": ["gate.folder"]}),
             ),
         ] {
@@ -447,7 +457,7 @@ mod with_files {
     #[test]
     fn source_list_names_the_all_projects_file_and_line() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
-        let listed = host.run("setting.source.list", r#"{"name":"calls.count"}"#);
+        let listed = host.run(SourceListCommand::NAME, r#"{"name":"calls.count"}"#);
         let rows = &listed
             .result_as::<ProvenanceResult>()
             .ok_or("a provenance")?
@@ -470,13 +480,13 @@ mod with_files {
     fn setting_list_keeps_only_the_winning_source_asked() -> Outcome {
         let mut host = host_with(Some(GLOBAL), Some(PROJECT));
         let listed = host.run(
-            "setting.list",
+            ListCommand::NAME,
             &json!({"winning_source": "all_projects", "prefix": "calls."}).to_string(),
         );
         let rows = &listed.result_as::<ListResult>().ok_or("a list")?.rows;
         let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["calls.title"], "{listed:?}");
-        let unknown = host.run("setting.list", r#"{"winning_source":"nowhere"}"#);
+        let unknown = host.run(ListCommand::NAME, r#"{"winning_source":"nowhere"}"#);
         assert_eq!(
             unknown.error_code(),
             Some(t3dd_command::codes::INVALID_ARGUMENTS),
@@ -491,11 +501,11 @@ mod with_files {
     #[test]
     fn save_to_all_projects_writes_the_file_once_and_leaves_the_session() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
-        let set = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+        let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
         assert_eq!(set.status, Status::Done, "{set:?}");
         let kept = host.kept_copies();
         let saved = host.run(
-            "setting.save",
+            SaveCommand::NAME,
             r#"{"names":["calls.count"],"to":"all_projects"}"#,
         );
         assert_eq!(saved.status, Status::Done, "{saved:?}");
@@ -510,7 +520,7 @@ mod with_files {
                 .is_none(),
             "nothing written to the project"
         );
-        let listed = host.run("setting.source.list", r#"{"name":"calls.count"}"#);
+        let listed = host.run(SourceListCommand::NAME, r#"{"name":"calls.count"}"#);
         let rows = &listed.result_as::<ProvenanceResult>().ok_or("rows")?.rows;
         let first = rows
             .first()
@@ -528,7 +538,7 @@ mod with_files {
     fn diff_compares_the_all_projects_source() -> Outcome {
         let mut host = host_with(Some(GLOBAL), Some(PROJECT));
         let diff = host.run(
-            "setting.diff",
+            DiffCommand::NAME,
             &json!({"a": {"source": "all_projects"}, "b": {"source": "project"}}).to_string(),
         );
         let differences = &diff.result_as::<DiffResult>().ok_or("a diff")?.differences;
@@ -558,7 +568,7 @@ mod with_files {
     fn export_explicit_carries_the_all_projects_entries() -> Outcome {
         let mut host = host_with(Some(GLOBAL), None);
         let exported = host.run(
-            "setting.export",
+            ExportCommand::NAME,
             r#"{"include":"explicit","with_provenance":true}"#,
         );
         let values = &exported
@@ -579,7 +589,7 @@ mod with_files {
             .filter(|entry| entry.name.starts_with("calls."))
             .map(|entry| json!({"name": entry.name, "value": entry.value}))
             .collect();
-        let imported = host.run("setting.import", &json!({ "values": back }).to_string());
+        let imported = host.run(ImportCommand::NAME, &json!({ "values": back }).to_string());
         assert_eq!(imported.error_code(), None, "{imported:?}");
         assert_eq!(value(&mut host, "calls.count")?, "9");
         Ok(())
@@ -673,7 +683,7 @@ mod with_files {
         ] {
             let message = refused_with(
                 &mut host,
-                "setting.set",
+                SetCommand::NAME,
                 &json!({"name": t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME, "value": text}).to_string(),
                 codes::WRONG_TYPE,
             )?;
@@ -693,7 +703,7 @@ mod with_files {
         );
         for text in [other.as_str(), ""] {
             let set = host.run(
-                "setting.set",
+                SetCommand::NAME,
                 &json!({"name": t3dd_settings::commands::FileSettings::ALL_PROJECTS_FILE_NAME, "value": text}).to_string(),
             );
             assert_eq!(set.error_code(), None, "{text}: {set:?}");
@@ -714,7 +724,7 @@ mod with_files {
         assert_eq!(value(&mut host, "calls.quality")?, "1");
         let message = refused_with(
             &mut host,
-            "setting.profile.remove",
+            ProfileRemoveCommand::NAME,
             &json!({"selector": "calls.tier", "profile": "low"}).to_string(),
             codes::PROFILE_IN_USE,
         )?;
@@ -735,7 +745,7 @@ mod with_files {
         host.storage
             .remove(&all_projects_path())
             .map_err(|error| format!("{error:?}"))?;
-        let every = host.run("setting.file.reload", "{}");
+        let every = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(every.error_code(), None, "{every:?}");
         assert_eq!(value(&mut host, "calls.count")?, "4");
         assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
@@ -758,7 +768,7 @@ mod with_files {
             &GLOBAL.replace("\"calls.count\" = 9", "\"calls.count\" = 8"),
         );
         let reloaded = host.run(
-            "setting.file.reload",
+            FileReloadCommand::NAME,
             &json!({"path": all_projects_path().to_text()}).to_string(),
         );
         assert_eq!(reloaded.status, Status::Done, "{reloaded:?}");
@@ -781,7 +791,7 @@ mod with_files {
             &all_projects_path(),
             &GLOBAL.replace("\"calls.count\" = 9", "\"calls.count\" = 3"),
         );
-        let every = host.run("setting.file.reload", "{}");
+        let every = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(every.status, Status::Done, "{every:?}");
         assert_eq!(value(&mut host, "calls.count")?, "3");
         Ok(())
@@ -810,7 +820,7 @@ mod with_files {
             "format = \"t3dd.settings.v1\"\n\n[values]\n\"duo.low\" = 9\n\"duo.high\" = 3\n";
         let mut host = host_with(Some(GLOBAL), None);
         host.put(&all_projects_path(), BROKEN);
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         let errors = global_errors(&mut host)?;
         assert!(
@@ -834,12 +844,12 @@ mod with_files {
         {
             return Err(format!("{error:?}").into());
         }
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         host.storage
             .remove(&all_projects_path())
             .map_err(|error| format!("{error:?}"))?;
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         let row = file_rows(&mut host)?
             .into_iter()
@@ -865,7 +875,7 @@ mod with_files {
             &crate::host::project_path(t3dd_settings::PROJECT_FILE),
             &PROJECT.replace("= 7", "= 6"),
         );
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         assert_eq!(value(&mut host, "calls.count")?, "6");
         assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
@@ -873,13 +883,13 @@ mod with_files {
         assert_eq!(row.state, FileState::Unreadable, "{row:?}");
         // Unreadable, it holds no text: an empty file is no text unchanged, it is read.
         host.put(&all_projects_path(), "");
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         let row = global_row(&mut host)?;
         assert_eq!(row.state, FileState::Read, "{row:?}");
         // Written again, it is read.
         host.put(&all_projects_path(), GLOBAL);
-        let reloaded = host.run("setting.file.reload", "{}");
+        let reloaded = host.run(FileReloadCommand::NAME, "{}");
         assert_eq!(reloaded.error_code(), None, "{reloaded:?}");
         assert_eq!(value(&mut host, "calls.title")?, "\"mine\"");
         Ok(())

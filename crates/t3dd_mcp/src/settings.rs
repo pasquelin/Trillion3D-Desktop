@@ -82,7 +82,7 @@ impl ConfirmedClass {
 // The choices of the two lists are the classes of effect, rank by rank, then `admin`: the class
 // of a choice is read by its rank in `Effect::ALL`, the one list of them.
 const _: () = assert!(
-    Effect::choices_are(GrantedScope::TYPE_DESC.variants, &["admin"])
+    Effect::choices_are(GrantedScope::TYPE_DESC.variants, &[Grants::ADMIN_SCOPE])
         && Effect::choices_are(ConfirmedClass::TYPE_DESC.variants, &[])
 );
 
@@ -996,7 +996,7 @@ mod tests {
                 GrantedScope::Admin.to_value(),
                 GrantedScope::TYPE_DESC.variants
             ),
-            Some("admin")
+            Some(Grants::ADMIN_SCOPE)
         );
     }
 

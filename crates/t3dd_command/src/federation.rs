@@ -2062,6 +2062,9 @@ const WRITTEN_UNKNOWN: &str = "unknown";
 
 /// The commands of the federation (amendment 87 point B12).
 pub use declared::SET as FEDERATION_SET;
+/// The markers of the commands that inscribe and withdraw a provider, which the tests call.
+#[cfg(test)]
+pub(crate) use declared::{ProviderDisableCommand, ProviderEnableCommand};
 
 #[crate::command_set]
 mod declared {
@@ -2200,7 +2203,7 @@ mod declared {
         ),
         checked_by = check_enable,
     )]
-    fn provider_enable(
+    pub(crate) fn provider_enable(
         args: &ProviderArgs,
         out: &mut ProviderInscribed,
         ctx: &mut JobCtx<'_>,
@@ -2365,7 +2368,7 @@ mod declared {
         example(args = "{\"provider\":\"dev\"}"),
         errors(codes::NOT_FOUND),
     )]
-    fn provider_disable(
+    pub(crate) fn provider_disable(
         args: &ProviderArgs,
         out: &mut ProviderWithdrawn,
         ctx: &mut ControlCtx<'_>,
@@ -2541,5 +2544,29 @@ mod declared {
             format!("a reading of the catalogue of this provider is in flight: the job {job}"),
             vec![("job", t3dd_base::BuiltDetail::Text(job.to_string()))],
         )
+    }
+}
+
+/// The public names of the commands of the federation, `command.provider.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 3] = [
+        "command.provider.disable",
+        "command.provider.enable",
+        "command.provider.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::declared::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
     }
 }

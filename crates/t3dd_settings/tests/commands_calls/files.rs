@@ -9,6 +9,7 @@ use t3dd_settings::commands::forms::FileWritten;
 
 use crate::host::{Host, Start, project_path, queued, value};
 use t3dd_settings::PROJECT_FILE;
+use t3dd_settings::commands::commands::ProjectSetCommand;
 
 /// The project file the tests start from.
 const PROJECT: &str =
@@ -21,7 +22,7 @@ fn project_set_edits_the_file_and_applies_it() -> Outcome {
         ..Start::default()
     });
     let envelope = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
@@ -50,20 +51,20 @@ fn author_file_command_waits_for_the_compiler() -> Outcome {
         ..Start::default()
     });
     let first = queued(host.call(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"11"}"#,
     ));
     let second = queued(host.call(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.title","value":"second"}"#,
     ));
     // One batch: the first takes the compiler and starts its job; the second waits, without a
     // job of its own.
     host.lot();
-    assert_eq!(host.spawned("setting.project.set"), 1);
+    assert_eq!(host.spawned(ProjectSetCommand::NAME), 1);
     assert!(host.lent.0.take_compiler().is_none(), "the compiler is out");
     host.settle();
-    assert_eq!(host.spawned("setting.project.set"), 2);
+    assert_eq!(host.spawned(ProjectSetCommand::NAME), 2);
     assert_eq!(host.answer(first).status, Status::Done);
     assert_eq!(host.answer(second).status, Status::Done);
     // Both edits are in the file: the second read the file the first wrote.
@@ -86,7 +87,7 @@ fn failed_author_file_job_gives_the_compiler_back() -> Outcome {
         "format = \"t3dd.settings.v99\"\n",
     );
     let envelope = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert_eq!(envelope.status, Status::Failed, "{envelope:?}");
@@ -104,7 +105,7 @@ fn pose_refused_after_write_says_so() -> Outcome {
     });
     // Prepared (checked) while texts of 4 096 bytes are admitted; its job not run yet.
     let write = queued(host.call(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.title","value":"a title of the project longer than sixteen bytes"}"#,
     ));
     host.lot();
@@ -171,7 +172,7 @@ fn file_changed_on_disk_is_taken_in() -> Outcome {
     let by_hand = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\"calls.title\" = \"by hand\"\n";
     host.put(&project_path(PROJECT_FILE), by_hand);
     let envelope = host.run(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"8"}"#,
     );
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
@@ -196,7 +197,7 @@ fn dry_run_of_a_file_command_writes_nothing() -> Outcome {
     });
     let before = host.storage.snapshot();
     let envelope = host.run_dry(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     );
     assert!(envelope.dry_run, "{envelope:?}");
@@ -206,7 +207,7 @@ fn dry_run_of_a_file_command_writes_nothing() -> Outcome {
     compiler_is_home(&mut host, "the compiler stayed")?;
     // A value the registry refuses is refused by the dry run too.
     let refused = host.run_dry(
-        "setting.project.set",
+        ProjectSetCommand::NAME,
         r#"{"name":"calls.count","value":"900"}"#,
     );
     assert_eq!(

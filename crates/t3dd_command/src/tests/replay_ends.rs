@@ -5,6 +5,7 @@
 
 use super::lot::run_until_answered;
 use super::*;
+use crate::JOB_CANCEL;
 use crate::codes;
 use crate::envelope::Status;
 use crate::gate::CallRequest;
@@ -54,7 +55,7 @@ fn cancel(registry: &Registry, pending: &Envelope) -> Outcome {
     let stopped = registry
         .call(
             &mut interface(),
-            CallRequest::json("job.cancel", &format!("{{\"id\":\"{job}\"}}")),
+            CallRequest::json(JOB_CANCEL, &format!("{{\"id\":\"{job}\"}}")),
         )
         .ready()
         .ok_or("now")?;

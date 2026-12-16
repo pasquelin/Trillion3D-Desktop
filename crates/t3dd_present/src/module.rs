@@ -70,10 +70,6 @@ pub(crate) const PRESENT_CHANNEL: &str = "present";
 /// only (the rule of the levels of the facade).
 pub const PRESENT_CHANNEL_LEVEL: t3dd_journal::JournalLevel = t3dd_journal::JournalLevel::Info;
 
-/// Fixed (format): the name of the command that starts an output again, which the module poses
-/// itself after a failure (§3.7, `reason = failure`).
-const RUN_COMMAND: &str = "present.output.run";
-
 /// The sets of settings of the module, in the order they are declared.
 pub(crate) const SETTING_SETS: &[&SettingSetDecl] =
     &[PresentBaseSettings::DECL, PresentOutputSettings::DECL];
@@ -922,7 +918,13 @@ impl Life {
     ) -> bool {
         let args = format!("{{\"output\":\"{window}\",\"reason\":\"failure\"}}");
         let posed = shared.handoff.with_caller(commands, |source| {
-            match commands.call(source, t3dd_command::CallRequest::json(RUN_COMMAND, &args)) {
+            match commands.call(
+                source,
+                t3dd_command::CallRequest::json(
+                    crate::commands::PresentOutputRunCommand::NAME,
+                    &args,
+                ),
+            ) {
                 t3dd_command::CallTicket::Queued(_) => true,
                 t3dd_command::CallTicket::Ready(envelope) => envelope.error.is_none(),
             }

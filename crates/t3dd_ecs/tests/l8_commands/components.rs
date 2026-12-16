@@ -6,11 +6,15 @@ use t3dd_ecs::commands::{ComponentDescribeResult, ComponentListResult, SwitchRes
 use t3dd_ecs::{Component, ReflectedValues};
 
 use crate::support::{Bench, Health, Visible, text};
+use t3dd_ecs::commands::{
+    ComponentDescribeCommand, ComponentDisableCommand, ComponentEnableCommand, ComponentListCommand,
+};
 
 #[test]
 fn component_list_and_describe() -> Outcome {
     let mut bench = Bench::new()?;
-    let game: ComponentListResult = bench.call("component.list", r#"{"module":"game"}"#)?;
+    let game: ComponentListResult =
+        bench.call(ComponentListCommand::NAME, r#"{"module":"game"}"#)?;
     let names: Vec<&str> = game.types.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(
         names,
@@ -34,10 +38,10 @@ fn component_list_and_describe() -> Outcome {
         .find(|row| row.name == "game.follows")
         .ok_or("listed")?;
     assert!(follows.relation);
-    let every: ComponentListResult = bench.call_on_share("component.list", "{}")?;
+    let every: ComponentListResult = bench.call_on_share(ComponentListCommand::NAME, "{}")?;
     assert!(every.types.len() > game.types.len());
     let knows: ComponentDescribeResult =
-        bench.call("component.describe", r#"{"type":"game.knows"}"#)?;
+        bench.call(ComponentDescribeCommand::NAME, r#"{"type":"game.knows"}"#)?;
     assert_eq!(knows.shape, "struct");
     assert_eq!(knows.fields.len(), 1);
     assert_eq!(
@@ -48,7 +52,7 @@ fn component_list_and_describe() -> Outcome {
         ("rank", "std.u32")
     );
     assert_eq!(
-        bench.refusal("component.describe", r#"{"type":"game.nothing"}"#)?,
+        bench.refusal(ComponentDescribeCommand::NAME, r#"{"type":"game.nothing"}"#)?,
         "ecs.unknown_type"
     );
     Ok(())
@@ -64,23 +68,23 @@ fn switches_turn_and_turn_back() -> Outcome {
     let visible = bench.world.types().key_of::<Visible>().ok_or("declared")?;
     let args = format!(r#"{{"entity":"{}","type":"game.visible"}}"#, text(entity));
     let start = bench.world.is_enabled(entity, visible)?;
-    let off: SwitchResult = bench.call("component.disable", &args)?;
+    let off: SwitchResult = bench.call(ComponentDisableCommand::NAME, &args)?;
     assert_eq!(off.switched, u32::from(start));
     assert!(!bench.world.is_enabled(entity, visible)?);
-    let again: SwitchResult = bench.call("component.disable", &args)?;
+    let again: SwitchResult = bench.call(ComponentDisableCommand::NAME, &args)?;
     assert_eq!(again.switched, 0, "already off");
-    let plan = bench.plan("component.enable", &args)?;
+    let plan = bench.plan(ComponentEnableCommand::NAME, &args)?;
     assert!(plan.summary.contains("would be on"), "{plan:?}");
     assert!(
         !bench.world.is_enabled(entity, visible)?,
         "a dry run changes nothing"
     );
-    let on: SwitchResult = bench.call("component.enable", &args)?;
+    let on: SwitchResult = bench.call(ComponentEnableCommand::NAME, &args)?;
     assert_eq!(on.switched, 1);
     assert!(bench.world.is_enabled(entity, visible)?);
     assert_eq!(
         bench.refusal(
-            "component.enable",
+            ComponentEnableCommand::NAME,
             &format!(r#"{{"entity":"{}","type":"game.health"}}"#, text(entity)),
         )?,
         "ecs.not_toggle"

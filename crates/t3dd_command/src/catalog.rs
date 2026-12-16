@@ -170,9 +170,6 @@ const UNTIL_KEY: &str = "until";
 /// The key of the phase in an entry of the catalogue, read by its index.
 pub(crate) const PHASE_KEY: &str = "phase";
 
-/// The key of the list of the commands in a catalogue, written and read here.
-pub(crate) const COMMANDS_KEY: &str = "commands";
-
 /// The key of the format of a catalogue, written by `assemble` and read by the federation.
 pub(crate) const FORMAT_KEY: &str = "format";
 /// The key of the level of API of a catalogue.
@@ -202,7 +199,7 @@ pub fn take_catalog_hints(command: &mut Value) -> Map<String, Value> {
 
 /// The list of the commands of a full catalogue, moved out of it: `None` when it holds none.
 pub fn take_catalog_commands(catalog: &mut Value) -> Option<Vec<Value>> {
-    match catalog.get_mut(COMMANDS_KEY).map(Value::take) {
+    match catalog.get_mut(Catalog::COMMANDS_KEY).map(Value::take) {
         Some(Value::Array(commands)) => Some(commands),
         _ => None,
     }
@@ -331,6 +328,12 @@ pub struct Catalog {
     /// each catalogue of today (empty in a catalogue of today).
     #[cfg(feature = "federation")]
     pub(crate) textless: Vec<Vec<u8>>,
+}
+
+impl Catalog {
+    /// The key of the list of the commands in a catalogue `t3dd.catalog.v1`, written here and
+    /// read by a surface that walks a catalogue it fetched (the terminal of `t3dd`).
+    pub const COMMANDS_KEY: &'static str = "commands";
 }
 
 /// Whether the explanations of the reflection are compiled in: the level "texts" of the
@@ -622,7 +625,7 @@ fn write_catalog<C: Borrow<Encoded>>(
         FINGERPRINT_KEY,
         TEXTS_KEY,
         MODULES_KEY,
-        COMMANDS_KEY,
+        Catalog::COMMANDS_KEY,
     ]
     .iter()
     .map(|key| key.len() + b"\"\":,".len())
@@ -689,7 +692,7 @@ trait CatalogSink {
 
     /// Writes `"commands":[…]}`, the commands `items` put end to end.
     fn write_list<'a>(&mut self, items: impl Iterator<Item = &'a [u8]>) {
-        self.write_key(COMMANDS_KEY);
+        self.write_key(Catalog::COMMANDS_KEY);
         self.put(b"[");
         for (rank, item) in items.enumerate() {
             if rank > 0 {

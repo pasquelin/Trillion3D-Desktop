@@ -14,6 +14,7 @@ use t3dd_frame::step::StepTemplate;
 
 use super::boundary::{AWAKE, tally_of, tally_world};
 use super::service::serve_settings;
+use super::tally::calls::AddGlobalDigitCommand;
 use super::tally::{TALLY_READER, tally_commands_on};
 use super::trial::{add_track_in, core, play, service_graph};
 use crate::l2_common::settings::TrialTrack;
@@ -83,9 +84,10 @@ pub(crate) fn calls_source() -> CallSource {
 /// track.
 fn add_global(registry: &Registry, source: &mut CallSource, digit: u32) -> InvocationId {
     let args = format!(r#"{{"digit": {digit}}}"#);
-    t3dd_command::test_support::queued(
-        registry.call(source, CallRequest::json("tally.global.add", &args)),
-    )
+    t3dd_command::test_support::queued(registry.call(
+        source,
+        CallRequest::json(AddGlobalDigitCommand::NAME, &args),
+    ))
 }
 
 /// The entries of the global ring for `invocation`.

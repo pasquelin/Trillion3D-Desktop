@@ -10,6 +10,7 @@ use t3dd_base::test_support::Outcome;
 use super::endpoint_waits::CountedWakes;
 use super::global_service::{queued, wakes_of};
 use super::*;
+use crate::JOB_WAIT;
 use crate::codes;
 use crate::decl::{Ending, EndingAnswer, EndingDecl, TopicDecl};
 use crate::endpoint::{Grants, LocalSource};
@@ -355,7 +356,7 @@ fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let waiting = registry
         .call(
             &mut other,
-            CallRequest::json("job.wait", &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
+            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":500}}")),
         )
         .ready()
         .ok_or("now")?;

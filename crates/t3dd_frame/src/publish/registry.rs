@@ -22,6 +22,7 @@ use t3dd_base::{EngineError, HasErrorCode, ModuleName, NameKey, message};
 
 use super::channel::PublishChannel;
 use super::channel_out::ChannelValue;
+use crate::commands::FrameChannelListCommand;
 use crate::track::FrameError;
 
 /// One channel declared: its name, the module that declared it, the type of its values and its
@@ -127,7 +128,7 @@ impl ChannelRegistry {
             EngineError::new(
                 refused.code(),
                 message!("the account {account} of the channel {name} could not be declared", account = C::ACCOUNT, name = C::NAME.as_str();
-                         hint = "read the accounts of the memory"; hint_command = "memory.status"),
+                         hint = "read the accounts of the memory"; hint_command = t3dd_command::grammar::cited_below::MEMORY_STATUS),
             )
         })?;
         self.declare::<C::Value>(C::NAME, module, account)
@@ -307,7 +308,7 @@ fn type_mismatch(name: NameKey, held: &'static str) -> FrameError {
     EngineError::new(
         super::codes::CHANNEL_TYPE_MISMATCH,
         message!("the channel {name} is declared with the type {held}: it is not declared again with another", name = name.as_str(), held = held;
-                 hint = "read the channels"; hint_command = "frame.channel.list"),
+                 hint = "read the channels"; hint_command = FrameChannelListCommand::NAME),
     )
 }
 
@@ -317,7 +318,7 @@ pub(crate) fn type_mismatch_of_rank(rank: u16) -> FrameError {
     EngineError::new(
         super::codes::CHANNEL_TYPE_MISMATCH,
         message!("the lanes of the channel of rank {rank} are not of the type it is declared with, or it is not declared", rank = rank;
-                 hint = "read the channels"; hint_command = "frame.channel.list"),
+                 hint = "read the channels"; hint_command = FrameChannelListCommand::NAME),
     )
 }
 
@@ -326,7 +327,7 @@ fn channels_full(ranks: usize) -> FrameError {
     EngineError::new(
         super::codes::CHANNELS_FULL,
         message!("the {ranks} ranks of the registry of the channels are taken: the channel is refused", ranks = ranks;
-                 hint = "raise frame.channels.max"; hint_command = "frame.channel.list"),
+                 hint = "raise frame.channels.max"; hint_command = FrameChannelListCommand::NAME),
     )
 }
 

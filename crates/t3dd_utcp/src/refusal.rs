@@ -61,7 +61,7 @@ mod tests {
         "nothing at {place}",
         &["place"],
         Some("look at {place} again"),
-        Some("command.list"),
+        Some(t3dd_command::COMMAND_LIST),
     );
 
     #[test]

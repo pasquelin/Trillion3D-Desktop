@@ -4,7 +4,7 @@
 //! through `scene.*`. A write applies at node 1 of the boundary, on the world; a read at node 2,
 //! on the share of its storage, while nothing writes.
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan};
 
@@ -465,3 +465,43 @@ mod set {
 }
 
 pub use set::SET;
+pub use set::markers::*;
+
+/// The public names of the commands of the world, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 18] = [
+        "component.describe",
+        "component.disable",
+        "component.enable",
+        "component.list",
+        "entity.destroy",
+        "entity.list",
+        "entity.relation.add",
+        "entity.relation.list",
+        "entity.relation.remove",
+        "entity.search",
+        "entity.set_parent",
+        "world.archetype.list",
+        "world.change.list",
+        "world.get_fingerprint",
+        "world.hierarchy.status",
+        "world.random.set",
+        "world.resource.list",
+        "world.types.reload",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
+}

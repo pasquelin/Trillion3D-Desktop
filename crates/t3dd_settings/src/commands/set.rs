@@ -65,25 +65,10 @@ macro_rules! author_work {
     }};
 }
 
-/// The commands of the domain `setting`, each a thin call to the module that does its work;
-/// `commands::SET` is their set, without the topics (`SETTING_COMMANDS` has both).
-///
-/// A system never sends one: their scope is `global`, and `SystemSendable`, which
-/// `DeferredWriter::send` takes, is not theirs. This does not compile:
-///
-/// ```compile_fail
-/// fn sendable<C: t3dd_command::SystemSendable>() {}
-/// sendable::<t3dd_settings::commands::commands::SetCommand>();
-/// ```
-///
-/// while the same command is a typed command:
-///
-/// ```
-/// fn typed<C: t3dd_command::TypedCommand>() {}
-/// typed::<t3dd_settings::commands::commands::SetCommand>();
-/// ```
-#[t3dd_command::command_set]
-pub mod commands {
+/// The commands of the domain `setting`, each a thin call to the module that does its work.
+/// Private: only their markers leave the crate, through `commands`.
+#[t3dd_command::command_set(markers)]
+mod handlers {
     use super::ProfileTableUse;
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
@@ -629,7 +614,7 @@ pub mod commands {
               checked_by = session_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
-    pub fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let outcome = ctx
             .with_module_state::<SettingsService, _>(|service| {
@@ -1992,4 +1977,33 @@ pub mod commands {
     ) -> Result<Prepared, CommandError> {
         files::machine_prepare(args, result, ctx)
     }
+}
+
+/// The commands of the domain `setting`, seen from outside the crate: `commands::SET` is their
+/// set, without the topics (`SETTING_COMMANDS` has both), with their lists of codes and the
+/// marker of each, its name (`NAME`) and its reference (`REF`); their functions stay inside.
+///
+/// A system never sends one: their scope is `global`, and `SystemSendable`, which
+/// `DeferredWriter::send` takes, is not theirs. This does not compile:
+///
+/// ```compile_fail
+/// fn sendable<C: t3dd_command::SystemSendable>() {}
+/// sendable::<t3dd_settings::commands::commands::SetCommand>();
+/// ```
+///
+/// while the same command is a typed command:
+///
+/// ```
+/// fn typed<C: t3dd_command::TypedCommand>() {}
+/// typed::<t3dd_settings::commands::commands::SetCommand>();
+/// ```
+pub mod commands {
+    pub use super::handlers::markers::*;
+    pub use super::handlers::{AUTHOR_ERRORS, FILE_WRITE_ERRORS, LIST_ERRORS, READ_ERRORS, SET};
+}
+
+// The name of `setting.get` that `t3dd_command`, below this crate, cites, held once by
+// `t3dd_command::grammar::cited_below`: it is the name declared here.
+t3dd_base::named_below! {
+    commands::GetCommand::NAME => t3dd_command::grammar::cited_below::SETTING_GET,
 }

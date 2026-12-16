@@ -10,7 +10,7 @@ mod settings;
 mod topics;
 
 pub use declared::{
-    SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED,
+    SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED, markers,
 };
 pub(crate) use preparation::preparation_of;
 pub use preparation::{PreparationSetEntry, PreparationStatus};

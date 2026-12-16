@@ -3,7 +3,8 @@
 //! read twice, a key out of its place and a value of the wrong form are refused here, at the
 //! attribute.
 
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream};
+use quote::ToTokens;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{Attribute, Ident, LitInt, LitStr, Path, Token};
@@ -179,17 +180,35 @@ impl NameAttr {
     }
 }
 
+/// The name as the expansion writes it: the text, or the path of its constant.
+impl ToTokens for NameAttr {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Self::Text(text) => text.to_tokens(tokens),
+            Self::Declared(path) => path.to_tokens(tokens),
+        }
+    }
+}
+
 /// Reads `= "<name>"` or `= <path>`; any other value is refused by `form`.
 fn name_value(meta: &ParseNestedMeta, form: &str) -> syn::Result<NameAttr> {
     let value = meta.value()?;
     if value.peek(LitStr) {
         Ok(NameAttr::Text(value.parse()?))
-    } else if let Ok(path) = value.parse::<Path>() {
+    } else if let Ok(path) = value.parse::<Path>()
+        // A path followed by more than the next entry (a call, an operation) is no path either.
+        && (value.is_empty() || value.peek(Token![,]))
+    {
         Ok(NameAttr::Declared(path))
     } else {
         Err(meta.error(form))
     }
 }
+
+/// The refusal of a value of `after_pending` that is neither a text nor a path.
+const AFTER_PENDING_FORM: &str = "`after_pending` takes the name of the command or the path of \
+                                  its name: write `after_pending = \"<domain>.<verb>\"` or \
+                                  `after_pending = <Function>Command::NAME`";
 
 /// The refusal of a value of `module` that is neither a text nor a path.
 const MODULE_FORM: &str = "`module` takes the name of the module or the path of its constant: \
@@ -201,13 +220,17 @@ const TOPIC_FORM: &str = "a topic takes `name = \"<domain>.<event>\"` or `name =
 
 /// The refusal of a key a set does not take.
 const SET_FORM: &str = "a set takes `module = \"<name>\"` or `module = <path of its ModuleName>`, \
-                        or nothing for the foundation and the tool";
+                        or nothing for the foundation and the tool, and `markers` to make the \
+                        marker of each command public, gathered in its module `markers`";
 
 /// What the attributes of a set say.
 #[derive(Default)]
 pub(crate) struct SetAttrs {
     /// The module whose commands these are; none for the foundation and the tool.
     pub(crate) module: Option<NameAttr>,
+    /// `markers`: the marker of each command public whatever the visibility of its function,
+    /// and gathered in a module `markers` of the set, which a crate re-exports once.
+    pub(crate) markers: Option<Span>,
 }
 
 /// What the attribute of a command says.
@@ -251,13 +274,15 @@ pub(crate) struct EndingAttr {
     pub(crate) done: LitStr,
     pub(crate) failed: Option<LitStr>,
     pub(crate) answer: Path,
-    pub(crate) after_pending: LitStr,
+    /// The command written, or the path of its name (`<Function>Command::NAME`), so that the
+    /// name is written once.
+    pub(crate) after_pending: NameAttr,
     /// Where it is written.
     pub(crate) span: Span,
 }
 
-/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`; `failed` may be left
-/// out, for an end that cannot fail.
+/// Reads `(done = "…", failed = "…", answer = PATH, after_pending = "…")`, `after_pending` also
+/// the path of the name of its command; `failed` may be left out, for an end that cannot fail.
 fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
     let (mut done, mut failed, mut answer, mut after_pending) = (None, None, None, None);
     meta.parse_nested_meta(|inner| {
@@ -268,7 +293,11 @@ fn ending_value(meta: &ParseNestedMeta) -> syn::Result<EndingAttr> {
         } else if inner.path.is_ident("answer") {
             set_once(&mut answer, inner.value()?.parse()?, &inner)
         } else if inner.path.is_ident("after_pending") {
-            set_once(&mut after_pending, text_value(&inner)?, &inner)
+            set_once(
+                &mut after_pending,
+                name_value(&inner, AFTER_PENDING_FORM)?,
+                &inner,
+            )
         } else {
             Err(inner
                 .error("an end by an event takes `done`, `failed`, `answer` and `after_pending`"))
@@ -435,6 +464,8 @@ impl SetAttrs {
             if meta.path.is_ident("module") {
                 let module = name_value(&meta, MODULE_FORM)?;
                 set_once(&mut read.module, module, &meta)
+            } else if meta.path.is_ident("markers") {
+                set_once(&mut read.markers, meta.path.span(), &meta)
             } else {
                 Err(meta.error(SET_FORM))
             }
