@@ -730,3 +730,27 @@ fn save_writes_only_dirty_shards() -> Outcome {
     );
     Ok(())
 }
+
+/// A long list of texts read from a file is a component like any other, whatever its length;
+/// the save then refuses it past the bound, as it refuses the same value set by an edit.
+#[test]
+fn a_long_list_read_from_text_is_a_component() -> Outcome {
+    let types = types()?;
+    let most = 16;
+    for count in [2_u32, most, most + 1, 40] {
+        let tags: Vec<String> = (0..count).map(|rank| format!("\"t{rank}\"")).collect();
+        let text = crates(1).replace("tags = [\"a\"]", &format!("tags = [{}]", tags.join(", ")));
+        let (document, report) = open_document(&text, &types, &MigrationRegistry::new())?;
+        assert_eq!(report.components, 1, "{count} texts");
+        let saved = SaveSerializer::new()
+            .serialize(
+                &document,
+                SaveLimits {
+                    inline_max_values: most,
+                },
+            )
+            .map(|_| ());
+        assert_eq!(saved.is_err(), count > most, "{count} texts");
+    }
+    Ok(())
+}
