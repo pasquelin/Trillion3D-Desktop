@@ -4,19 +4,19 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use t3dd_base::TickIndex;
-use t3dd_ecs::{Activation, BuiltSystem, World};
+use t3dd_ecs::{Activation, BuiltSystem, GraphSlot, World};
 use t3dd_settings::SettingValue;
-use t3dd_tasks::ModulePresence;
+use t3dd_tasks::{ModulePresence, NodeRank};
 
 use crate::conductor::{SleepRequest, TrackLot};
 use crate::settings::FrameIdleSettings;
 
 /// The systems of a graph of steps that keep its track awake: those that run at each step
-/// (they read the clock, or are declared `always`), and those that ask to be called back at a
-/// step (`WakeAt`), since the closing node does not read their deadline: a track is never
-/// slept past one. Gathered when the graph is assembled, off the frame, with their names: a
-/// system of the core keeps the track awake for good, one of a module only while its module
-/// is present, read by one flag per module.
+/// (they read the clock, or are declared `always`). One that asks to be called back at a step
+/// (`WakeAt`) keeps nothing awake: the closing node reads its deadline, and the track sleeps
+/// until it. Gathered when the graph is assembled, off the frame, with their names: a system of
+/// the core keeps the track awake for good, one of a module only while its module is present,
+/// read by one flag per module.
 #[derive(Default, Debug)]
 pub(crate) struct AwakeSystems {
     core: bool,
@@ -26,11 +26,16 @@ pub(crate) struct AwakeSystems {
 
 impl AwakeSystems {
     /// Notes `built`, placed in the graph with the flag of presence of its module, `presence`
-    /// (`None` for a system of the core). A system the graph leaves out, or woken only by a
-    /// change, keeps nothing awake. A system placed in several passes, or a module of several
-    /// such systems, is noted once.
+    /// (`None` for a system of the core). A system the graph leaves out, woken only by a
+    /// change, or called back at its deadline, keeps nothing awake. A system placed in several
+    /// passes, or a module of several such systems, is noted once.
     pub(crate) fn note(&mut self, built: &BuiltSystem, presence: Option<&ModulePresence>) {
-        if built.left_out() || built.activation == Activation::OnChange {
+        if built.left_out()
+            || matches!(
+                built.activation,
+                Activation::OnChange | Activation::AtDeadline
+            )
+        {
             return;
         }
         if !self.names.contains(&built.name) {
@@ -80,13 +85,17 @@ const ALL_SKIPPED: u64 = u64::MAX;
 
 /// What the closing node of a graph of steps decides of the sleep of its track: chosen when
 /// the graph is assembled — whether its variant decides the sleep, the systems that keep the
-/// track awake — and the values of `frame.idle.*` read from the copy of the world when a
-/// version of its settings was applied. The node runs through `&self`, alone in its graph: the
-/// values are kept in atomics, which it alone writes and reads.
+/// track awake, the name of each node by its rank — and the values of `frame.idle.*` read from
+/// the copy of the world when a version of its settings was applied. The node runs through
+/// `&self`, alone in its graph: the values are kept in atomics, which it alone writes and
+/// reads.
 #[derive(Debug)]
 pub(crate) struct SleepRule {
     decides: bool,
     awake: AwakeSystems,
+    /// The name of each node of the graph, by its rank, kept at the assembly: what
+    /// `frame.idle.verify` says of a system that wrote.
+    names: Box<[&'static str]>,
     /// The version of the settings of the world the switches were read at.
     seen: AtomicU64,
     /// `frame.idle.sleep` and `frame.idle.verify`, as bits.
@@ -105,13 +114,14 @@ pub(crate) struct SleepRule {
 
 impl SleepRule {
     /// The rule of a graph whose variant decides the sleep or not (`decides`), with the
-    /// systems that keep its track awake; the switches at their defaults until the world's copy
-    /// is read.
-    pub(crate) fn new(decides: bool, awake: AwakeSystems) -> Self {
+    /// systems that keep its track awake and the names of its nodes by rank; the switches at
+    /// their defaults until the world's copy is read.
+    pub(crate) fn new(decides: bool, awake: AwakeSystems, names: Box<[&'static str]>) -> Self {
         let defaults = FrameIdleSettings::default();
         Self {
             decides,
             awake,
+            names,
             seen: AtomicU64::new(NOT_READ),
             switches: AtomicU8::new(switch_bits(defaults.sleep, defaults.verify)),
             refusal_said: AtomicBool::new(false),
@@ -120,20 +130,33 @@ impl SleepRule {
         }
     }
 
+    /// Whether the steps the sleep would skip are watched (`frame.idle.verify`, after a step
+    /// the track would have slept at): node 10 then reads the systems that write in the step
+    /// before it closes it. One relaxed load.
+    #[inline]
+    pub(crate) fn watching(&self) -> bool {
+        self.decides && self.skipped_until.load(Ordering::Relaxed) != NONE_SKIPPED
+    }
+
     /// After the step of `lot` closed, `wrote` saying whether it wrote: at the last step of
     /// the lot, what the track does next — asleep when `frame.idle.sleep` is on, the step
-    /// wrote nothing, its mailbox is empty and no system that keeps it awake is present; until
-    /// the step of its next dated entry, if one waits past the next step. `None` at an earlier
-    /// step, and for a variant that does not decide the sleep. Under `frame.idle.verify`, the
-    /// track stays awake, and each step the sleep would have skipped that wrote is said; a
-    /// step where its mailbox received an entry or a version of its settings arrived, either of
-    /// which wakes an asleep track, or from the deadline on, is one the sleep plays. At each
-    /// step, one atomic read and a comparison; no allocation.
+    /// wrote nothing, its mailbox is empty, no command keeps it awake and no system that keeps
+    /// it awake is present; until the earliest of the step of its next dated entry and the
+    /// deadline a system of `graph` asked for (`World::next_deadline`), or awake when that
+    /// step is the next one or before. `None` at an earlier step, and for a variant that does
+    /// not decide the sleep. Under `frame.idle.verify`, the track stays awake, and each step
+    /// the sleep would have skipped that wrote is said with the systems that wrote there
+    /// (`lot.writers`); a step where its mailbox received an entry or a version of its settings
+    /// arrived, either of which wakes an asleep track, a step after a resume from a pause, or
+    /// one from the deadline on, is one the sleep plays. At each step, one atomic read and a
+    /// comparison; at the last, one read of the due step of each system called back; no
+    /// allocation.
     pub(crate) fn after_step(
         &self,
         lot: &TrackLot,
         wrote: bool,
         last: bool,
+        graph: GraphSlot,
     ) -> Option<SleepRequest> {
         if !self.decides {
             return None;
@@ -155,7 +178,11 @@ impl SleepRule {
             SleepRequest::Awake
         } else {
             let next = TickIndex(tick.0.saturating_add(1));
-            match lot.queue.next_at() {
+            let earliest = match (lot.queue.next_at(), lot.world.next_deadline(graph)) {
+                (Some(dated), Some(called)) => Some(dated.min(called)),
+                (dated, called) => dated.or(called),
+            };
+            match earliest {
                 Some(at) if at <= next => SleepRequest::Awake,
                 Some(at) => SleepRequest::Until(at),
                 None => SleepRequest::Indefinitely,
@@ -175,9 +202,10 @@ impl SleepRule {
     }
 
     /// Under `frame.idle.verify`, at the step `tick` of `lot`: a step the sleep would have
-    /// skipped and that wrote is said, once; a step it would have played ends the skip — its
-    /// mailbox received an entry, whether node 1 moved it into the dated queue or left it
-    /// there, a version of settings arrived (`applied`), or the deadline is reached.
+    /// skipped and that wrote is said, once, with each system that wrote there; a step it
+    /// would have played ends the skip — its mailbox received an entry, whether node 1 moved
+    /// it into the dated queue or left it there, a version of settings arrived (`applied`),
+    /// the track was resumed from a pause, or the deadline is reached.
     fn verify(&self, lot: &TrackLot, tick: TickIndex, wrote: bool, applied: bool) {
         let until = self.skipped_until.load(Ordering::Relaxed);
         if until == NONE_SKIPPED {
@@ -185,21 +213,53 @@ impl SleepRule {
         }
         let received =
             !lot.mailbox.is_empty() || lot.queue.len() > self.queued.load(Ordering::Relaxed);
-        if received || applied || tick.0 >= until {
+        if received || applied || lot.resumed || tick.0 >= until {
             self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
             return;
         }
         if wrote {
             self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
+            self.say_writers(lot, tick);
+        }
+    }
+
+    /// Says the step `tick` of `lot`, which the sleep would have skipped and which wrote: one
+    /// record per system that wrote there (`lot.writers`, filled by node 10 before it closed
+    /// the step), or one that names none when the write is of no system — a change of the
+    /// structure, an event ranged, a resource or settings written outside the systems. No
+    /// allocation once the ring of the thread is made.
+    fn say_writers(&self, lot: &TrackLot, tick: TickIndex) {
+        let track = lot.track();
+        let mut named = false;
+        for (rank, name) in self.names.iter().enumerate() {
+            let Ok(rank) = u32::try_from(rank) else {
+                break;
+            };
+            if lot.writers.contains(NodeRank(rank)) {
+                named = true;
+                t3dd_journal::journal!(
+                    warn,
+                    crate::CHANNEL,
+                    t3dd_base::joined_text!(
+                        FrameIdleSettings::VERIFY_NAME,
+                        ": the step {} of the track {} wrote, which the sleep would have skipped: the system {} wrote there and is not declared to run at each step"
+                    ),
+                    tick.0,
+                    track,
+                    *name
+                );
+            }
+        }
+        if !named {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
                 t3dd_base::joined_text!(
                     FrameIdleSettings::VERIFY_NAME,
-                    ": the step {} of the track {} wrote, which the sleep would have skipped: a system that writes there is not declared to run at each step"
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: no system wrote there, but a change of the structure, an event, or a resource or settings written outside the systems"
                 ),
                 tick.0,
-                lot.track()
+                track
             );
         }
     }
@@ -260,20 +320,21 @@ mod tests {
 
     use t3dd_command::{CallRequest, CallSource};
     use t3dd_ecs::SystemId;
+    use t3dd_ecs::change::NodeSet;
     use t3dd_tasks::NodeRank;
 
     use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
     use crate::clock::{RateAnchor, SimStep};
     use crate::conductor::{SleepRequest, TrackLot};
-    use crate::step::BoundaryCommands;
     use crate::step::tests::{step_lot, tally, world};
+    use crate::step::{BoundaryCommands, STEP_GRAPH};
 
     /// What the rule of the closing node, sleep on, decides at the last step of `lot`, a step
     /// that wrote nothing.
     fn decided(lot: &TrackLot) -> Option<SleepRequest> {
-        let rule = SleepRule::new(true, AwakeSystems::default());
+        let rule = SleepRule::new(true, AwakeSystems::default(), Box::default());
         rule.switches.store(SLEEP, Ordering::Relaxed);
-        rule.after_step(lot, false, true)
+        rule.after_step(lot, false, true, STEP_GRAPH)
     }
 
     #[test]
@@ -318,7 +379,8 @@ mod tests {
 
     /// The rule of the closing node allocates nothing in a steady state, `frame.idle.verify`
     /// on: the comparison of the version of the settings at each step, the decision at the
-    /// last step of a lot, the steps the sleep would skip watched, and the one that wrote said.
+    /// last step of a lot, the steps the sleep would skip watched, and the one that wrote said
+    /// with the system that wrote there, by its name.
     #[test]
     fn the_closing_rule_allocates_nothing() -> Outcome {
         let rate = Rate::whole(120);
@@ -330,19 +392,22 @@ mod tests {
             SimStep::of_rate(rate),
             1,
         );
-        let rule = SleepRule::new(true, AwakeSystems::default());
+        let names: Box<[&'static str]> = Box::new(["node.one", "node.two", "node.three"]);
+        let rule = SleepRule::new(true, AwakeSystems::default(), names);
         rule.switches.store(SLEEP | VERIFY, Ordering::Relaxed);
+        lot.writers = NodeSet::for_graph(STEP_GRAPH, 3);
+        let _ = lot.writers.insert(NodeRank(1));
         // Off the count: the first reading of the copy, and the first step said, whose record
         // makes the ring of this thread.
-        let _ = rule.after_step(&lot, false, true);
+        let _ = rule.after_step(&lot, false, true, STEP_GRAPH);
         lot.plan.first = TickIndex(1);
-        let _ = rule.after_step(&lot, true, true);
+        let _ = rule.after_step(&lot, true, true, STEP_GRAPH);
         let counted = allocation_counter::measure(|| {
             for tick in 2..ROUNDS {
                 lot.plan.first = TickIndex(tick);
                 // An earlier step of a lot, then its last: one in two writes, and is said.
-                let _ = rule.after_step(&lot, false, false);
-                let _ = rule.after_step(&lot, tick % 2 == 1, true);
+                let _ = rule.after_step(&lot, false, false, STEP_GRAPH);
+                let _ = rule.after_step(&lot, tick % 2 == 1, true, STEP_GRAPH);
             }
         });
         assert_eq!(counted.count_total, 0, "{counted:?}");

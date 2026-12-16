@@ -39,6 +39,9 @@ pub struct SimTrack {
     group: Option<GroupId>,
     /// The steps it skipped asleep, as if they were played, by every way out of its sleep.
     slept: u64,
+    /// Resumed from a pause, and no lot of steps has left since: the conductor carries it to
+    /// that lot, where the steps the sleep would have skipped end (`frame.idle.verify`).
+    resumed: bool,
 }
 
 impl SimTrack {
@@ -56,6 +59,7 @@ impl SimTrack {
             queue: DatedQueue::new(),
             group: None,
             slept: 0,
+            resumed: false,
         }
     }
 
@@ -111,8 +115,16 @@ impl SimTrack {
             TrackState::Paused { .. } => {
                 self.state = TrackState::Awake;
                 self.clock.re_anchor(now);
+                self.resumed = true;
             }
         }
+    }
+
+    /// Whether the track was resumed from a pause since the last call: taken by the conductor
+    /// as it launches a lot of steps, once.
+    #[inline]
+    pub(crate) fn take_resumed(&mut self) -> bool {
+        core::mem::take(&mut self.resumed)
     }
 
     /// Plans the next lot of an awake track at real instant `now`, with `pending` steps

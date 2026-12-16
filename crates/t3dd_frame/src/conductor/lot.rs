@@ -10,6 +10,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
+use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
@@ -88,6 +89,14 @@ pub struct TrackLot {
     /// point 4 (d)): node 1 gives it to the publication at the first step of the lot, and
     /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
     pub(crate) resume: Option<PublishCursor>,
+    /// Set by the conductor on the first lot of steps after the track was resumed from a pause
+    /// (`SimTrack::resume`): the steps the sleep would have skipped end there, since a resume
+    /// wakes an asleep track (`docs/design/frame.md` amendment 13 point 99 (b)).
+    pub(crate) resumed: bool,
+    /// Under `frame.idle.verify`, the systems that wrote in a step the sleep would have
+    /// skipped, filled by node 10 before it closes the step (`World::writers_in`): its room
+    /// taken at the first such step, then kept.
+    pub(crate) writers: NodeSet,
 }
 
 impl TrackLot {
@@ -119,6 +128,8 @@ impl TrackLot {
             service: ServiceLoad::default(),
             boundary,
             resume: None,
+            resumed: false,
+            writers: NodeSet::default(),
         }
     }
 

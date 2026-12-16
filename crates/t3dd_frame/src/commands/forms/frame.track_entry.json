@@ -379,7 +379,7 @@
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64",
-        "description": "The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,\na variable step)."
+        "description": "The sleeps it asked that the loop held awake (in lockstep before a step of its next\nturn, or while it owes a stage what it lost)."
       },
       "pipeline_slots_asked": {
         "type": "integer",

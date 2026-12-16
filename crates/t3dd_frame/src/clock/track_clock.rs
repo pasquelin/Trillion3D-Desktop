@@ -327,9 +327,10 @@ impl TrackClock {
 
     /// The last step due at the last beat of the external source, if a beat came since the
     /// clock was anchored: the last that starts at or before the instant it has reached, kept
-    /// once the last burst of beats is settled.
+    /// once the last burst of beats is settled. Read by the wake of an asleep track, which
+    /// follows the beats as it sleeps.
     #[inline]
-    fn last_due_external(&self) -> Option<TickIndex> {
+    pub(crate) fn last_due_external(&self) -> Option<TickIndex> {
         self.external.as_ref()?.last_due_under(self.anchor)
     }
 

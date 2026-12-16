@@ -13,17 +13,21 @@
 //!   them would have changed anything. The step number jumps and the simulated time moves on
 //!   as if they were played, the real anchor kept, with a deadline or without one: a sleep
 //!   never changes the time of the game in real time.
-//! - **Only where the jump is written.** A track falls asleep in `realtime` and
-//!   `as_fast_as_possible` at a fixed step; in `lockstep`, `external` and at a variable step it
-//!   stays awake, the sleeps it asked counted; a change of mode wakes an asleep track first.
+//! - **In every mode of the clock.** `realtime` and `as_fast_as_possible` jump to the step
+//!   slept until; under an external source the beats are followed as the track sleeps; in
+//!   `lockstep` the steps of each turn not played are skipped at its image; at a variable step
+//!   the sleep lasts until the next image of the phase master. A change of mode wakes an asleep
+//!   track first.
 //! - **Nothing is lost at rest.** When no lot is in flight and no track is awake, the loop
 //!   arms the wake of the log before it sleeps: the first record written into an empty ring wakes
 //!   it, and a record written while it arms is either seen by the arming or wakes it.
+//! - **A system called back sleeps with its track.** The closing node reads the deadlines the
+//!   systems asked for (`WakeAt`, `World::next_deadline`): the track sleeps until the earliest
+//!   of them and of its next dated entry, and wakes on time for it.
+//! - **The rest is each conductor's**: the process rests while none of its conductors plays.
 //! - **`frame.idle.verify`** plays the steps the sleep would skip, and says each one that
-//!   wrote: an activation declared wrong shows there.
-//! - **A system called back keeps its track awake.** The closing node does not read the
-//!   deadline a system asks for (`WakeAt`): such a system keeps its track awake while its
-//!   module is present, so that no call back is ever missed and no track sleeps past one.
+//!   wrote with the systems that wrote there (`World::writers_in`), by the names of the nodes
+//!   kept at the assembly: an activation declared wrong shows there.
 
 mod decide;
 mod rest;
@@ -32,4 +36,7 @@ mod wake;
 pub(crate) use decide::{AwakeSystems, SleepRule};
 pub(crate) use rest::Rest;
 pub use rest::{RestArming, arm_at_rest, at_rest, drains_refused, rest_turns};
-pub(crate) use wake::{due_to_wake, jumps_slept_steps, wake_to_pause, wake_track};
+pub(crate) use wake::{
+    due_to_wake, skip_turn, sleeps_until, source_wakes, wake_to_pause, wake_track,
+    wakes_with_images,
+};

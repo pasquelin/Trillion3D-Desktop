@@ -463,11 +463,19 @@ impl StepTemplate {
         #[cfg(test)]
         let written = executed.clone();
         let keeping_awake = awake.take_names();
+        // The name of each node by its rank, node 10 last: what `frame.idle.verify` says of a
+        // system that wrote.
+        let names = spec
+            .nodes
+            .iter()
+            .map(|node| node.name)
+            .chain(core::iter::once(CLOSING_NODE))
+            .collect();
         spec.nodes.push(template_node(
             CLOSING_NODE,
             Box::new(ClosingNode {
                 executed,
-                sleep: SleepRule::new(sleep_decided, awake),
+                sleep: SleepRule::new(sleep_decided, awake, names),
                 publication: publication.as_ref().map(Publication::feed),
             }),
         ));

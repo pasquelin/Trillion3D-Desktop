@@ -65,12 +65,19 @@ again, they follow it again.
 A simulation whose steps change nothing falls asleep and costs nothing. In real time it
 wakes at the step it would be playing awake: its game time never falls behind. As fast as
 possible, no step is due at a given time, so a sleep without a deadline stops the game
-clock: the simulation goes on at its next step when something wakes it. In lockstep,
-external and variable-step modes a simulation does not fall asleep.
+clock: the simulation goes on at its next step when something wakes it. Driven by an
+external source, it follows the beats as it sleeps and wakes at the beat that reaches its
+step. In lockstep, the steps of each image it does not play are skipped as the image is made,
+so that its step stays a function of the image number; it wakes for the image that holds its
+step and plays that image's steps whole. At a variable step, it sleeps until the next image,
+where an awake simulation plays its next step. In every mode, the game is the same as if it
+never slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
-awake, and so does a system that asks to be called back. A setting changed wakes it.
+awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
+until the earliest step its systems asked for, or its next dated setting, and plays that step
+on time. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
@@ -81,8 +88,10 @@ queue); a track takes it when its place first opens and keeps it when opened aga
 value applies to every track at the next start of the host. `command.outbound_capacity` sets
 how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
-steps the sleep would skip and says in the journal each one that wrote — a system that
-should have kept its track awake.
+steps the sleep would skip and says in the journal each one that wrote, with the systems
+that wrote there — a system that should have kept its track awake. When no system wrote, the
+journal says the change came from outside them: the structure, an event, or a resource or
+setting written by other code.
 
 ## Waiting for the next step
 
