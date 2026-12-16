@@ -2,8 +2,7 @@
 //! `relation`, `asset_ref`, `rate`, `timecode`, `timecode_format`, `cell_key`, `text_key`,
 //! and the identities, names, references and positions.
 
-use core::num::NonZeroU32;
-
+use t3dd_base::test_support::handle_at_generation;
 use t3dd_base::{AssetId, ColorSpace, Nanos, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::intern;
 use t3dd_reflect::{
@@ -20,7 +19,7 @@ use crate::types::{FILM, Kinds, Link, MIDNIGHT, TRACK_FIELDS};
 /// A value of every kind.
 pub fn kinds_sample() -> Outcome<Kinds> {
     Ok(Kinds {
-        target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
+        target: handle_at_generation(17, 3),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
         rate: Rate::new(24_000, 1001)?,
         at: Timecode {

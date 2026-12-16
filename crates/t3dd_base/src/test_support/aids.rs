@@ -156,7 +156,17 @@ pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
 /// The handle of slot `index`, of its first generation: what a test names when it needs a handle
 /// and no table gave it one (core.md amendment 108).
 pub const fn handle_at(index: u32) -> crate::RawHandle {
-    crate::RawHandle::new(index, core::num::NonZeroU32::MIN)
+    handle_at_generation(index, 1)
+}
+
+/// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
+/// names when the generation it writes and reads back must be another than the first (core.md
+/// amendment 108).
+pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
+    crate::RawHandle::new(
+        index,
+        core::num::NonZeroU32::MIN.saturating_add(generation.saturating_sub(1)),
+    )
 }
 
 /// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of

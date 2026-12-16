@@ -289,7 +289,7 @@ impl SameBits for WorldPosition {
 #[cfg(test)]
 mod tests {
     use t3dd_base::NAME_KEY_MAX_BYTES;
-    use t3dd_base::test_support::{Outcome, handle_at};
+    use t3dd_base::test_support::{Outcome, handle_at, handle_at_generation};
 
     use super::*;
 
@@ -313,11 +313,10 @@ mod tests {
     #[test]
     fn every_part_of_a_type_of_the_socle_is_compared() -> Result<(), t3dd_base::BaseError> {
         // Each type, then the same with one part changed: the last part as much as the first.
-        let two = NonZeroU32::MIN.saturating_add(1);
         let handle = handle_at(3);
         assert!(handle.same_bits(&handle_at(3)));
         assert!(!handle.same_bits(&handle_at(4)));
-        assert!(!handle.same_bits(&RawHandle::new(3, two)));
+        assert!(!handle.same_bits(&handle_at_generation(3, 2)));
         let rate = Rate::new(30_000, 1001)?;
         assert!(rate.same_bits(&Rate::new(30_000, 1001)?));
         assert!(!rate.same_bits(&Rate::new(30_000, 1003)?));

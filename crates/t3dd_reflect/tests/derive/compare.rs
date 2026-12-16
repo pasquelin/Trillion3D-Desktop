@@ -3,12 +3,11 @@
 //! one twin to the other by the walk and the reader alone.
 
 use core::any::TypeId;
-use core::num::NonZeroU32;
 
-use t3dd_base::test_support::handle_at;
+use t3dd_base::test_support::{handle_at, handle_at_generation};
 use t3dd_base::{
-    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
-    TickIndex, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, StableId, TickIndex,
+    Timecode, TimecodeFormat,
 };
 use t3dd_collections::intern;
 use t3dd_math::{Vec3, WorldPosition};
@@ -289,7 +288,7 @@ fn derived_desc_equals_handwritten() -> Outcome {
 /// The value of every kind of the tests of the reflection, by hand.
 fn kinds_by_hand() -> Outcome<handwritten::Kinds> {
     Ok(handwritten::Kinds {
-        target: RawHandle::new(17, NonZeroU32::new(3).ok_or("a generation above zero")?),
+        target: handle_at_generation(17, 3),
         mesh: AssetId::from_bits(0x0123_4567_89ab_cdef_0011_2233_4455_6677),
         rate: Rate::new(24_000, 1001)?,
         at: Timecode {

@@ -137,4 +137,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [104.md](104.md) | 15 | Amendement 104, « Le répertoire vide et le module d'un essai, écrits une fois ; les bornes d'attente des essais prises telles quelles » — validé par le mainteneur le 2026-12-16 (questionnaire) … |
 | [105.md](105.md) | 14 | Amendement 105, « La date d'un temps universel, la règle d'un nom de module et la largeur d'un champ d'horloge écrites une fois au socle » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [106.md](106.md) | 10 | Amendement 106, « La façade et les modules : leurs commandes nommées par leur déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
-| [108.md](108.md) | 14 | Amendement 108, « Une seule mesure des allocations des essais, et la poignée d'un essai, écrites une fois au socle » — à valider par le mainteneur (questionnaire). … |
+| [108.md](108.md) | 15 | Amendement 108, « Une seule mesure des allocations des essais, et la poignée d'un essai, écrites une fois au socle » — à valider par le mainteneur (questionnaire). … |

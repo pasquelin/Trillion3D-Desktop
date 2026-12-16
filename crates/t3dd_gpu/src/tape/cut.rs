@@ -483,6 +483,7 @@ impl PassRecorder<'_> {
 mod tests {
     use super::*;
     use core::sync::atomic::AtomicU32;
+    use t3dd_base::test_support::handle_at_generation;
 
     /// The words written, for a test.
     struct Written(Vec<u32>);
@@ -495,7 +496,7 @@ mod tests {
 
     #[test]
     fn every_cut_reads_back_as_written() {
-        let raw = RawHandle::new(77, NonZeroU32::MIN.saturating_add(3));
+        let raw = handle_at_generation(77, 4);
         let cuts = [
             SyncCut::Stages {
                 before: StageMask::COPY,
