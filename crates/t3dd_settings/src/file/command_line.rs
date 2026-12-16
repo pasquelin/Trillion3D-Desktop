@@ -307,8 +307,9 @@ fn read_set(
 /// Reads `--fact name=value`: a boolean, a count, a real or a text; for `cpu.levels`, the
 /// levels of cores, an array of objects (`[{"name": "performance", "available": 8, "max": 8,
 /// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4, "frame_workers": 8}]`), which
-/// simulates a topology, `frame_workers` read as 0 when absent; `null`, a fact absent. The one reader of a fact written as text: the command
-/// line, `setting.fact.simulate` and the table of the synthetic machines.
+/// simulates a topology, `frame_workers` read as 0 when absent; `null`, a fact absent. The one
+/// reader of a fact written as text: the command line, `setting.fact.simulate` and the table of
+/// the synthetic machines.
 pub(crate) fn read_fact(
     given: &str,
     argument: u32,

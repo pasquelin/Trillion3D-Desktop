@@ -178,36 +178,44 @@ impl World {
 
 impl World {
     /// Places the copies of the settings the world reads, ranged by the rank of their set:
-    /// when the modules of the world are installed, out of a step. Then each set of the socle
-    /// the world reads besides its own (`SOCLE_SETTINGS`: `ecs.spatial.*`, `ecs.relation.*`)
-    /// gives its rules, taken from its copy, or its defaults when the copies do not hold it, as
-    /// at a version that changes it: the same function, never a second writing of it here.
-    /// Before them, the world learns where the key of each of its types of link sits in its
-    /// copy of `ecs.relation.*`, by its name in `index`, the index of the names of the registry
-    /// that made `copies`: every world given copies, the main one as a track born later, reads
-    /// the rules of its links by name.
+    /// when the modules of the world are installed, out of a step. Each set of the socle the
+    /// world reads besides its own (`SOCLE_SETTINGS`: `ecs.spatial.*`, `ecs.relation.*`) gives
+    /// its rules, taken from its copy, or its defaults when the copies do not hold it, by the
+    /// writing a version that changes it uses (`set_spatial_rules`, `RelationSlots::set_rules`),
+    /// never a second one here. The world first learns where the key of each of its types of
+    /// link sits in its copy of `ecs.relation.*`, by its name in `index`, the index of the names
+    /// of the registry that made `copies`: every world given copies, the main one as a track
+    /// born later, reads the rules of its links by name. Everything that may refuse is judged
+    /// before anything is written: a refusal leaves the world as it was.
     pub fn install_settings(
         &mut self,
         copies: PublishedCopies,
         index: &DeclIndex,
     ) -> Result<(), EcsError> {
+        // Every set of the socle is written below: one added to `SOCLE_SETTINGS` stops the
+        // compilation until it is.
+        const _: () = assert!(SOCLE_SETTINGS.len() == 2);
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
+        let slots = self.name_relation_keys(index)?;
         let cells = &self.cells;
+        // The copies borrowed first, then the table of the hierarchy written: the last that may
+        // refuse. The rules of the links, whose declarations were read with their keys, refuse
+        // nothing after it.
         let mut held = cells
             .settings
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
+        let spatial = EcsSpatialSettings::of_copy(copies.get(EcsSpatialSettings::DECL));
+        crate::spatial::set_spatial_rules(cells, spatial)?;
+        slots.set_rules(cells, copies.get(EcsRelationSettings::DECL))?;
         *held = SettingsCopies::from_published(copies, self.version);
         cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         drop(held);
-        self.name_relation_keys(index)?;
-        for (_, apply) in SOCLE_SETTINGS {
-            apply(self)?;
-        }
+        self.relation_slots = slots;
         Ok(())
     }
 

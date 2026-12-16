@@ -216,7 +216,10 @@ its rows, so the result is the same as the same operations entity by entity, and
 ## Links
 
 A link between two entities is a component declared as a relation. What happens to its
-source when its target is destroyed is part of its declaration:
+source when its target is destroyed is first said by its declaration, then set per type of
+link by the setting `ecs.relation.on_target_destroyed.<key>`, whose default is the rule the
+type declares (the key is the stable name of the type, each `.` made `_`, or the one it gives
+with `setting_key`; the hierarchy has none). A change takes effect at the next boundary:
 
 | Rule | When the target is destroyed |
 |------|------------------------------|

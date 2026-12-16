@@ -7,11 +7,11 @@ use t3dd_base::{HostKind, HostProfile, TrackId};
 use t3dd_ecs::settings::{
     EcsRelationSettings, RELATION_KEYS, RELATION_SETS, RelationKeyRefusal, relation_keys,
 };
-use t3dd_ecs::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::spatial::{HierarchyTable, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::test_support::{test_world, type_key};
 use t3dd_ecs::{
-    Component, ComponentSet, EntityHandle, OnTargetDestroyed, SystemId, TypeRegistry, World,
-    component_set,
+    Component, ComponentSet, EcsError, EntityHandle, OnTargetDestroyed, SystemId, TypeRegistry,
+    World, component_set,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::test_support::project_swap;
@@ -342,5 +342,27 @@ fn a_renamed_link_never_takes_the_rule_of_another() -> Outcome {
     let mut targets = 0;
     world.for_each_target(type_key::<Tied>(&world)?, source, &mut |_, _| targets += 1)?;
     assert_eq!(targets, 0, "the link removed, as `bond.tied` declares");
+    Ok(())
+}
+
+/// Copies refused leave the world as it was: here the table of the hierarchy read by a share,
+/// the rules of the placement not written (`Busy`). Fault caught: the copies placed and the keys
+/// of the links named before the refusal, the world reading settings it was refused.
+#[test]
+fn copies_refused_leave_the_world_as_it_was() -> Outcome {
+    let mut registry = registry()?;
+    let mut world = bare_world()?;
+    let before = world.settings_changed_at();
+    let share = world.storage_binding()?.share();
+    let read = share.resource_read::<HierarchyTable>()?;
+    let installed = world.install_settings(
+        registry.track_born(TrackId::MAIN, None, None),
+        registry.decl_index(),
+    );
+    assert_eq!(installed, Err(EcsError::Busy));
+    drop(read);
+    drop(share);
+    assert_eq!(world.settings_version(EcsRelationSettings::DECL)?, None);
+    assert_eq!(world.settings_changed_at(), before);
     Ok(())
 }

@@ -250,7 +250,10 @@ pub enum RekeyRefusal {
     /// of events that holds events.
     TypeGone,
     /// The world changed since the new keys were prepared (`World::prepare_rekey`): its version
-    /// moved or an archetype was made, and the tables prepared no longer match it.
+    /// moved, the freeze of its types changed, an archetype was made, or a rule the tables of
+    /// the new keys are made with (`TableRules`: the size of a chunk and what its rule reads,
+    /// the page, the retention of the events) changed, in force or given; the tables prepared no
+    /// longer match it.
     ChangedSincePrepared,
     /// The new keys were prepared for another world: their tables are of that world.
     PreparedForAnotherWorld,

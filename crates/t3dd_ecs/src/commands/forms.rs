@@ -641,7 +641,8 @@ pub struct TypesReloadResult {
     pub log_records: u64,
     /// Whether the reload was left to the service of a running host, which gives the new keys
     /// out of the frame: `world.status` says it waiting, then its outcome, and the event
-    /// `world.types_reloaded` says it.
+    /// `world.types_reloaded` says it. Always false until the service of the reload
+    /// (`frame-regel`) is written: a running host refuses the reload (`ecs.binding_open`).
     pub scheduled: bool,
 }
 
