@@ -102,11 +102,12 @@ holds an image.
 `render_graph.status` says, for each output, its `compilation`: its `state` (`idle`, `in_flight`,
 `waiting`), `priority`, `age_ms`, the ticket of the work (`ticket_case`, `ticket_sequence`), whether
 a newer demand waits, and the code of the last refused post while that demand stands: it goes once
-a post is taken, or once the graph in place or the compilation in flight answers the shape again;
-after a refusal for good (the scheduler stopping), it stays. `render_graph.stats.read` counts the
-compilations posted, cancelled, interrupted, refused and stale (`compilations_stale`: finished,
-their graph dropped because the shape had gone back), and the time of the last one
-(`last_compile_us`). The work is named `render_graph.compile` in `module.background.list`; to
+a post is taken, or once the demand goes away (the graph in place or the compilation in flight
+answers the shape again); after a refusal for good (the scheduler stopping), its demand is gone
+already and the code stays. `render_graph.stats.read` counts the compilations posted, cancelled,
+interrupted, refused, stale (`compilations_stale`: finished, their graph dropped because the shape
+had gone back) and let go (`compilations_let_go`: finished while no board of the outputs was there
+to make their graph, posted again), and the time of the last one (`last_compile_us`). The work is named `render_graph.compile` in `module.background.list`; to
 stop it, give its ticket to `module.background.cancel`: the graph in place stays until the shape
 changes again.
 

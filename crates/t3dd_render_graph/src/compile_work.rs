@@ -85,8 +85,8 @@ impl CompileWork {
         }
     }
 
-    /// What it gave back, the work dropped: its copy of the declarations and its source of the
-    /// footprints let go here.
+    /// What it gave back, the work dropped: its source of the footprints let go here — its
+    /// contributions went when it ran (`run`).
     pub(crate) fn into_result(self) -> CompileResult {
         CompileResult {
             form: self.form,
@@ -100,8 +100,9 @@ impl CompileWork {
     /// The work itself, as its step runs it and the fake poster of the tests: cancelled, nothing
     /// is compiled; otherwise the form, or its refusal, and how long it took on the clock of the
     /// engine.
-    /// The contributions are let go here, run or not: the output that deposits again before the
-    /// end is taken writes its own in place.
+    ///
+    /// The contributions are let go here, run or not — after the time is read, off the time it
+    /// counts —: the output that deposits again before the end is taken writes its own in place.
     pub(crate) fn run(&mut self, cancelled: bool) {
         let Some(sets) = self.sets.take() else {
             return;
@@ -113,7 +114,6 @@ impl CompileWork {
         let order = &self.order;
         let began = order.clock.now();
         self.form = Some(compile(&sets, &order.input, order.footprints.as_ref()));
-        drop(sets);
         self.took_ns = order.clock.now().saturating_since(began).0;
     }
 }

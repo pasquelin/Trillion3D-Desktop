@@ -294,9 +294,10 @@ impl RunningModule for Running {
     }
 
     /// The end of a compilation of the background: its form made, bound and its graph ready, at
-    /// node S3 before the point of service; without a board of the outputs, a form is let go and
-    /// its demand posted again at the first point of service that has one, a cancel or an
-    /// interruption noted as with one, and the service asked. The end of a work of another type
+    /// node S3 before the point of service; without a board of the outputs, a form or a refusal is
+    /// let go, counted, and its demand posted again at the first point of service that has one,
+    /// a cancel, an interruption or an end without its form noted as with one — the last as
+    /// interrupted —, and the service asked. The end of a work of another type
     /// is let go.
     fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.compile_ended");

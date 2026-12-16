@@ -300,6 +300,9 @@ mod set {
         /// Compilations finished since the output opened whose graph was dropped: the shape had
         /// gone back to the graph in place meanwhile.
         pub compilations_stale: u64,
+        /// Compilations finished since the output opened whose graph was dropped because no
+        /// board of the outputs was there at their end: they are posted again.
+        pub compilations_let_go: u64,
         /// How long its last compilation took, in microseconds; 0 before one.
         pub last_compile_us: u64,
     }
@@ -320,6 +323,7 @@ mod set {
             compilations_interrupted: facts.compilations_interrupted,
             compilations_refused_to_post: facts.compilations_refused_to_post,
             compilations_stale: facts.compilations_stale,
+            compilations_let_go: facts.compilations_let_go,
             last_compile_us: facts.last_compile_ns / t3dd_base::NS_PER_US,
             ..ImageCountsEntry::default()
         });

@@ -3330,3 +3330,107 @@ fn a_work_without_its_form_and_without_a_board_is_not_posted_again() {
         .unwrap_or_else(|| panic!("the output"));
     assert_eq!(facts.compilations_interrupted, 1);
 }
+
+/// A post refused for good keeps its code when the shape then goes back to the form in place:
+/// its demand went already, and the refusal still stands. Fault seen failing: the code cleared by
+/// the form in place answering the shape.
+#[test]
+fn a_final_refusal_stays_when_the_shape_goes_back() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    extent.write([400, 400]);
+    let mut poster = FakePoster {
+        refuse: Some(t3dd_tasks::codes::STOPPING),
+        ..FakePoster::default()
+    };
+    let _ = graphs.serve(&compiler, 1, &mut poster);
+    extent.write([16, 16]);
+    let _ = graphs.serve(&compiler, 2, &mut poster);
+    assert_eq!(
+        graphs.compilation(id, 3).and_then(|facts| facts.refused),
+        Some(t3dd_tasks::codes::STOPPING)
+    );
+}
+
+/// A post refused for the cases goes with its demand when the shape goes back to words already
+/// tried: no demand waits, so no refusal stands. Fault seen failing: the code kept because neither
+/// the form in place nor a flight answers those words.
+#[test]
+fn a_refusal_goes_with_its_demand_back_to_words_tried() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
+    let extent = graphs
+        .extent_handle(id)
+        .unwrap_or_else(|error| panic!("the extent: {error}"));
+    // The words of 400: tried, interrupted.
+    extent.write([400, 400]);
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let _ = poster.take(ticket);
+    let _ = graphs.compile_ended(ticket, CompileEnd::Interrupted, &compiler, 2);
+    // The words of 800: refused for the cases.
+    extent.write([800, 800]);
+    poster.refuse = Some(t3dd_module::codes::BACKGROUND_BUSY);
+    let _ = graphs.serve(&compiler, 3, &mut poster);
+    let refused = |graphs: &RenderGraphs| graphs.compilation(id, 4).and_then(|facts| facts.refused);
+    assert_eq!(refused(&graphs), Some(t3dd_module::codes::BACKGROUND_BUSY));
+    extent.write([400, 400]);
+    let _ = graphs.serve(&compiler, 4, &mut poster);
+    assert_eq!(refused(&graphs), None);
+}
+
+/// A form finished while no board of the outputs is there is let go, counted, the time it took
+/// kept, and its demand posted again at the next point of service. Fault seen failing: nothing
+/// counted, the time of the compilation lost.
+#[test]
+fn a_form_without_a_board_is_counted_let_go() {
+    let (scheduler, device) = reference();
+    let log: Log = Arc::default();
+    let mut graphs = graphs(4);
+    let id = open(&mut graphs, &device, "window", [16, 16], &log);
+    let compiler = scheduler.graph_compiler();
+    assert!(
+        graphs
+            .sink()
+            .deposit(id, contribution(&device, &log, 1_000))
+            .is_ok()
+    );
+    let mut poster = FakePoster::default();
+    assert_eq!(graphs.serve(&compiler, 0, &mut poster).posted, 1);
+    let ticket = last_ticket(&poster);
+    let mut work = poster
+        .take(ticket)
+        .unwrap_or_else(|| panic!("the work posted"));
+    work.run(false);
+    graphs.let_go_compilation(ticket, CompileEnd::Finished(work));
+    let facts = graphs
+        .output_facts(id)
+        .unwrap_or_else(|| panic!("the output"));
+    assert_eq!(facts.compilations_let_go, 1);
+    assert!(facts.last_compile_ns > 0, "the time it took kept");
+    assert_eq!(graphs.serve(&compiler, 1, &mut poster).posted, 1);
+}
