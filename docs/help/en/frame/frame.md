@@ -646,6 +646,30 @@ runs is numbered as a run starts, what the last cycle of a run emitted as the ru
 the stop reads at its last look (`engine.stopped_on_panic`) before the host lets its registry go.
 A cycle that emitted nothing pays a read or two for all of this.
 
+## Pausing, stepping, resuming
+
+Three commands stop a track, play it step by step and let it play again. Each acts at the
+boundary of the next step of the track it names (the main track when none is named), so a pause
+falls on the same step on every machine and in a replay.
+
+| Command | What it does |
+|---------|--------------|
+| `frame.pause` | stops the track at the boundary of its next step: that step is not opened, the track has played up to the one before. Answers at once with `paused_at`, the step it stops at; on a track already paused, `unchanged` with the step it is paused at. An asleep track is woken by the call and pauses where an awake one would. |
+| `frame.step` | plays `steps` steps of a paused track, then pauses it again. The steps follow the clock mode of the track: at their time in real time, one after another as fast as possible, with the images in lockstep, with the beats of an external source. The call answers once the track is paused again, with `steps_played`, `last_tick` and `cut_short`. At most `frame.command.step_max` steps (100 000 by default); a script that wants more chains its calls. |
+| `frame.resume` | lets a paused track play again from the step it stopped at, its next step due at once, with no burst of the steps the pause covered. On a track that plays, `unchanged`. |
+
+A `frame.pause` or a `frame.resume` sent while the steps of a `frame.step` play stops them: the
+`frame.step` answers first, `cut_short: true` with the steps it played, and the track is paused
+there, or plays on from where it is. A second `frame.step` while one plays is refused
+`frame.control_in_progress`, worth retrying. A track in a group (the two tracks of a pair) is not
+controlled yet by these commands: they answer `command.unavailable`.
+
+```sh
+t3dd call frame.pause
+t3dd call frame.step --args '{"steps":10}'
+t3dd call frame.resume
+```
+
 ## Looking at it
 
 Every reading is a command of the domain `frame`. They answer at once, on the caller's
@@ -677,6 +701,9 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 |------|---------------|
 | `engine.conductor_panicked` | the conductor's thread, made when the window loop took the main thread, ended on a panic: the loop was asked to leave and the engine stopped as the panic unwound; the panic's message is on the standard error |
 | `frame.unknown_track` | no track has this number or this name: `frame.track.list` lists them |
+| `frame.not_paused` | `frame.step` on a track that plays: pause it first with `frame.pause` |
+| `frame.control_in_progress` | the steps of a `frame.step` play on the track, or its boundary already applied a pause, a step or a resume: retry after `retry_after_ms`, or stop them with `frame.pause` or `frame.resume` |
+| `frame.control_lot_failed` | a step failed while a `frame.step` played: the track is paused at its fault, and the call says the step |
 | `world.track_rate_out_of_bounds` | `world.track.open` asked steps per second outside the bounds of `frame.sim.rate_hz`: `setting.describe frame.sim.rate_hz` gives them |
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
