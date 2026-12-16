@@ -1,0 +1,146 @@
+//! The serialization of a save (docs/design/scene.md §3.13 step 3, §3.22.7): the canonical text
+//! of a document, written by the one writer of the documents, after a check that no component
+//! writes heavy data inline. Off the frame: a job of the background, on the owned snapshot of
+//! the document, never on the document an edit track holds.
+
+use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
+use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc};
+
+use crate::document::{Document, DocumentWriter, DocumentWritten};
+use crate::save::error::SaveError;
+use crate::settings::SceneSaveSettingSets;
+
+/// What a save reads of its settings, once per save.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SaveLimits {
+    /// `scene.inline_array.max_values`.
+    pub inline_max_values: u32,
+}
+
+impl SaveLimits {
+    /// The limits the settings give.
+    pub fn from_settings(settings: &SceneSaveSettingSets) -> Self {
+        Self {
+            inline_max_values: settings.inline_array.max_values,
+        }
+    }
+}
+
+/// The serializer of the saves: the writer of the documents and the text it writes, their
+/// capacity kept from one save to the next.
+#[derive(Default)]
+pub struct SaveSerializer {
+    writer: DocumentWriter,
+    text: String,
+    lists: ListBound,
+}
+
+impl SaveSerializer {
+    /// A serializer with empty buffers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Writes `document` in canonical text: refused, and nothing written, when a component
+    /// holds a list longer than `limits` allow (`scene.heavy_inline_refused`). The text lives
+    /// until the next call.
+    pub fn serialize(
+        &mut self,
+        document: &Document,
+        limits: SaveLimits,
+    ) -> Result<(&str, DocumentWritten), SaveError> {
+        self.refuse_heavy_inline(document, limits)?;
+        self.text.clear();
+        let written = self.writer.write_text(document, &mut self.text)?;
+        Ok((&self.text, written))
+    }
+
+    /// The first list of a component longer than the bound, as a refusal.
+    fn refuse_heavy_inline(
+        &mut self,
+        document: &Document,
+        limits: SaveLimits,
+    ) -> Result<(), SaveError> {
+        for slot in document.slots() {
+            for key in document.component_keys(slot) {
+                let Some(value) = document.component(slot, key) else {
+                    continue;
+                };
+                self.lists.start(limits.inline_max_values);
+                value.visit(&mut self.lists);
+                if let Some((field, count)) = self.lists.past {
+                    return Err(SaveError::HeavyInline {
+                        type_name: value.type_desc().stable_name,
+                        field,
+                        count: u64::try_from(count).unwrap_or(u64::MAX),
+                        most: limits.inline_max_values,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A walk of a value that finds its first list longer than a bound, and the field at the top of
+/// the value that holds it.
+#[derive(Default)]
+struct ListBound {
+    most: usize,
+    /// The depth of the composites open: the top of the value is at one.
+    depth: u32,
+    /// The field at the top of the value being walked.
+    top: &'static str,
+    /// The first list past the bound: its top field and its count.
+    past: Option<(&'static str, usize)>,
+}
+
+impl ListBound {
+    fn start(&mut self, most: u32) {
+        self.most = usize::try_from(most).unwrap_or(usize::MAX);
+        self.depth = 0;
+        self.top = "";
+        self.past = None;
+    }
+}
+
+impl ValueVisitor for ListBound {
+    fn begin_composite(&mut self, _desc: &'static TypeDesc) {
+        self.depth += 1;
+    }
+
+    fn variant(&mut self, _variant: &'static VariantDesc, _rank: usize) {}
+
+    fn field(&mut self, field: &'static FieldDesc, _rank: usize) {
+        if self.depth == 1 {
+            self.top = field.name;
+        }
+    }
+
+    fn end_composite(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    fn begin_list(&mut self, count: usize) {
+        if count > self.most && self.past.is_none() {
+            self.past = Some((self.top, count));
+        }
+    }
+
+    fn end_list(&mut self) {}
+    fn none(&mut self) {}
+    fn bool(&mut self, _value: bool) {}
+    fn signed(&mut self, _value: i64, _bits: u8) {}
+    fn unsigned(&mut self, _value: u64, _bits: u8) {}
+    fn float(&mut self, _value: f64, _bits: u8) {}
+    fn text(&mut self, _value: &str) {}
+    fn name(&mut self, _value: &str) {}
+    fn stable_id(&mut self, _value: StableId) {}
+    fn entity(&mut self, _value: RawHandle) {}
+    fn world_position(&mut self, _value: [f64; t3dd_math::AXES]) {}
+    fn asset_ref(&mut self, _value: AssetId) {}
+    fn rate(&mut self, _value: Rate) {}
+    fn timecode(&mut self, _value: Timecode, _format: Option<TimecodeFormat>) {}
+    fn cell_key(&mut self, _value: CellCoords) {}
+    fn text_key(&mut self, _value: &str) {}
+}

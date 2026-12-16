@@ -45,6 +45,7 @@ mod read;
 mod referrers;
 mod removed;
 mod siblings;
+mod snapshot;
 mod splice;
 mod store;
 mod syntax_copy;
@@ -61,6 +62,7 @@ pub use composition::{InstanceLink, KeysReplaced, OverrideAddress, OverrideEdit,
 pub use error::{DocumentError, codes};
 pub use read::{DocumentLimits, DocumentRead, DocumentReading};
 pub use removed::{DanglingReference, Removed};
+pub use snapshot::SaveSnapshot;
 #[cfg(test)]
 pub(crate) use store::StepCount;
 pub(crate) use store::id_text;

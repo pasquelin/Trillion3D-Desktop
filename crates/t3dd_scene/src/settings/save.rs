@@ -1,3 +1,103 @@
-//! The settings of the saving (`scene.save.*`, `scene.file.*` with the count of shards and its
-//! check of a power of two, `scene.inline_array.*`, `scene.save_game.*`), declared by the lot
-//! scene-L6 with their reader.
+//! The settings of the saving (`scene.save.*`, `scene.inline_array.*`), declared by the lot
+//! scene-L6 with their reader (docs/design/scene.md §9): each once, here, its default and its
+//! bounds in its attributes. Their readers take them from these sets, never a number of their
+//! own: `save::SaveLimits` (the most values of an array written inline), `SaveSnapshot` (the
+//! objects of a page of a snapshot, the share of the step a snapshot takes at the boundary).
+//! `scene.file.*` (the count of shards and its check of a power of two) and `scene.save_game.*`
+//! are declared with their reader, by the step of the lot that writes it.
+
+use t3dd_reflect::Reflect;
+use t3dd_settings::{SettingSetDecl, Settings};
+
+/// The settings of the domain `scene.save`: the snapshot a save takes of a document.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "scene.save_settings", version = 1, default)]
+#[settings(domain = "scene.save", group = none)]
+pub struct SceneSaveSettings {
+    /// The share of the nominal step of the edit track the snapshot of a save takes at the
+    /// boundary; what remains goes to the scene node of the next service batches.
+    #[reflect(range(0.001..=0.5), unit = "ratio")]
+    #[setting(default = 0.03, machine = none,
+              origin = "to_measure: bench/scene-document B7; 0.25 ms of a step at 120 steps per second, inside the budget of the boundary",
+              sources = "project", writer = author)]
+    pub snapshot_budget_fraction: f64,
+
+    /// The objects of one page of a snapshot: the grain of the copy before a change. Large
+    /// enough that the table of the pages stays short, small enough that a page copies within
+    /// the budget of the boundary.
+    #[reflect(range(64..=1_048_576), unit = "count(objects)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "to_measure: bench/scene-document B7; a size of structure, a page of a few hundred KiB",
+              sources = "project", writer = author)]
+    pub snapshot_page_objects: u32,
+}
+
+/// The settings of the domain `scene.inline_array`: the arrays of values written in the text
+/// of a document.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "scene.inline_array_settings", version = 1, default)]
+#[settings(domain = "scene.inline_array", group = none)]
+pub struct SceneInlineArraySettings {
+    /// The most items of a list a component writes in the text of a document; past it, the
+    /// data is heavy (tiles, weights of a brush) and goes to a binary file named by an asset
+    /// identity: the save is refused, the field named (`scene.heavy_inline_refused`).
+    #[reflect(range(16..=1_000_000), unit = "count(values)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "reasoning: past it, an array is heavy data that belongs in a binary file named by an asset identity, not in the text one merges",
+              sources = "project", writer = author)]
+    pub max_values: u32,
+}
+
+/// Every setting of the saving: one set per domain. The module (lot scene-L7) inscribes `SETS`
+/// and passes the values the registry resolved.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SceneSaveSettingSets {
+    /// `scene.save.*`.
+    pub save: SceneSaveSettings,
+    /// `scene.inline_array.*`.
+    pub inline_array: SceneInlineArraySettings,
+}
+
+impl SceneSaveSettingSets {
+    /// The declarations of the sets, in the order of the fields.
+    pub const SETS: &'static [&'static SettingSetDecl] =
+        &[SceneSaveSettings::DECL, SceneInlineArraySettings::DECL];
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::HostKind;
+    use t3dd_base::test_support::Outcome;
+    use t3dd_settings::test_support::{common_value as value, registry_of_sets};
+    use t3dd_settings::{FactSet, SettingValue};
+
+    use super::*;
+
+    /// The sets freeze in a registry, which resolves each setting to its default.
+    #[test]
+    fn the_sets_resolve_to_their_defaults() -> Outcome {
+        let sets: Vec<_> = SceneSaveSettingSets::SETS
+            .iter()
+            .map(|set| ("scene", *set))
+            .collect();
+        let registry = registry_of_sets(HostKind::Tool, &sets, FactSet::new(), None)?;
+        let defaults = SceneSaveSettingSets::default();
+        assert_eq!(
+            value(&registry, SceneSaveSettings::SNAPSHOT_PAGE_OBJECTS_NAME),
+            Some(SettingValue::Unsigned(u64::from(
+                defaults.save.snapshot_page_objects
+            )))
+        );
+        assert_eq!(
+            value(&registry, SceneSaveSettings::SNAPSHOT_BUDGET_FRACTION_NAME),
+            Some(SettingValue::Float(defaults.save.snapshot_budget_fraction))
+        );
+        assert_eq!(
+            value(&registry, SceneInlineArraySettings::MAX_VALUES_NAME),
+            Some(SettingValue::Unsigned(u64::from(
+                defaults.inline_array.max_values
+            )))
+        );
+        Ok(())
+    }
+}

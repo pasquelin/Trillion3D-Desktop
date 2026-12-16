@@ -1,4 +1,24 @@
 //! Saving: snapshots by page, serialization in tasks, files replaced together, reload, files
 //! changed on the disk, and game saves.
 //!
-//! Written by the lot scene-L6.
+//! Written by the lot scene-L6 (docs/design/scene.md §3.13, §3.22.5 to §3.22.8).
+//!
+//! - **The snapshot** (`SaveSnapshot`, in the document): the state of a document at the moment
+//!   of `scene.save`, copied page by page under the budget of the boundary, a page an edit is
+//!   about to change copied first; owned, handed to the background.
+//! - **The serialization** (`SaveSerializer`): the canonical text of the snapshot, by the one
+//!   writer of the documents, off the frame; a list longer than `scene.inline_array.max_values`
+//!   refuses the save (`scene.heavy_inline_refused`).
+//! - **The files** (`read_scene_file`, `check_unchanged`, `play_snapshot_path`): read and
+//!   written only through the storage of the engine (`StorageBackend`): on a disk, in memory, in
+//!   a browser, the same code; a file changed by another tool refuses the save
+//!   (`command.conflict`); one `replace_files` writes every file of a save.
+
+mod error;
+mod files;
+mod serialize;
+
+pub use crate::document::SaveSnapshot;
+pub use error::{SaveError, codes};
+pub use files::{ReadSceneFile, SaveFile, check_unchanged, play_snapshot_path, read_scene_file};
+pub use serialize::{SaveLimits, SaveSerializer};

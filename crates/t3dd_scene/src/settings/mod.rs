@@ -25,3 +25,4 @@ pub use document::{
 pub use load::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, ScenePlaySettings, StableIds,
 };
+pub use save::{SceneInlineArraySettings, SceneSaveSettingSets, SceneSaveSettings};
