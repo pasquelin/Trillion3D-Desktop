@@ -22,7 +22,7 @@ use t3dd_collections::FastMap;
 use t3dd_command::Revision;
 use t3dd_ecs::{ComponentKey, FrozenTypes};
 
-use crate::document::compact::{WithTexts, moved};
+use crate::document::compact::{WithTexts, copied_entries, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
     CommentEntry, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag,
@@ -43,8 +43,6 @@ pub struct SaveSnapshot {
     page_objects: u32,
     /// The first record not yet copied.
     next: u32,
-    /// The revision of the document at the moment of the save.
-    revision: Revision,
 }
 
 impl SaveSnapshot {
@@ -54,7 +52,7 @@ impl SaveSnapshot {
         let mut copy = Document::new();
         copy.compact_dead_factor = document.compact_dead_factor;
         copy.revision = document.revision;
-        copy_head(document, &mut copy);
+        copy_head_tree(&document.head, None, &mut copy.head);
         for loose in &document.loose {
             let mut block = *loose;
             block.block = block
@@ -71,13 +69,12 @@ impl SaveSnapshot {
             length: to_u32(document.records.len()),
             page_objects: settings.snapshot_page_objects.max(1),
             next: 0,
-            revision: document.revision(),
         }
     }
 
     /// The revision of the document the snapshot holds.
     pub fn revision(&self) -> Revision {
-        self.revision
+        self.copy.revision()
     }
 
     /// Whether every page is copied.
@@ -153,13 +150,9 @@ impl SaveSnapshot {
     }
 }
 
-/// Copies the header of `from`, as the writer writes it: its schema, its format, its tables, its
-/// tables after the objects and the comments that end it.
-fn copy_head(from: &Document, to: &mut Document) {
-    copy_head_tree(&from.head, None, &mut to.head);
-}
-
-/// Copies the header tree `head` into `out`, emptied first; its identity written `id` when given.
+/// Copies the header tree `head` into `out`, emptied first, as the writer writes it: its schema,
+/// its format, its tables, its tables after the objects and the comments that end it; its
+/// identity written `id` when given.
 fn copy_head_tree(head: &SourceTree, id: Option<&str>, out: &mut SourceTree) {
     out.clear();
     out.set_schema(head.schema());
@@ -300,13 +293,13 @@ impl MigratedOrigins {
             .push((key, version, text.into()));
     }
 
-    /// The text of the block `key` of the record `at` as the file had it, and its version.
-    pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32)> {
-        self.by_record
-            .get(&at)?
-            .iter()
-            .find(|(of, _, _)| *of == key)
-            .map(|(_, version, text)| (&**text, *version))
+    /// The blocks of the record `at` as the file had them: each its key, its version and its
+    /// text; none when it kept nothing.
+    pub(crate) fn of_record(&self, at: u32) -> &[(ComponentKey, u32, Box<str>)] {
+        if self.by_record.is_empty() {
+            return &[];
+        }
+        self.by_record.get(&at).map_or(&[], Vec::as_slice)
     }
 
     /// Copies those of the record `at` of `from`.
@@ -366,7 +359,9 @@ fn copy_record(
         to.records.push(copy);
         return Ok(());
     }
-    to.origins.copy_record(&from.origins, at);
+    if record.revision == 0 {
+        to.origins.copy_record(&from.origins, at);
+    }
     copy.name = moved(&from.texts, record.name, &mut to.texts);
     copy.order = moved(&from.texts, record.order, &mut to.texts);
     let first_link = to_u32(to.links.len());
@@ -397,20 +392,17 @@ fn copy_record(
     if let Some(aux) = from.aux_of(&record) {
         copy.aux = to_u32(to.aux.len());
         let texts = &from.texts;
-        let kept = copy_entries(&from.kept, aux.kept, &mut to.kept, texts, &mut to.texts);
-        let unknown = copy_entries(
-            &from.unknown,
-            aux.unknown,
-            &mut to.unknown,
-            texts,
-            &mut to.texts,
+        let kept = copied_entries(
+            (slice(&from.kept, aux.kept), texts),
+            (&mut to.kept, &mut to.texts),
         );
-        let comments = copy_entries(
-            &from.comments,
-            aux.comments,
-            &mut to.comments,
-            texts,
-            &mut to.texts,
+        let unknown = copied_entries(
+            (slice(&from.unknown, aux.unknown), texts),
+            (&mut to.unknown, &mut to.texts),
+        );
+        let comments = copied_entries(
+            (slice(&from.comments, aux.comments), texts),
+            (&mut to.comments, &mut to.texts),
         );
         let syntax = match from.syntax.objects().get(aux.syntax as usize) {
             Some(object) => copy_object(&from.syntax, object, record.id, &[], &mut to.syntax),
@@ -432,20 +424,4 @@ fn copy_record(
     to.index.entry(record.id).or_insert(at);
     to.records.push(copy);
     Ok(())
-}
-
-/// Appends the entries `range` of `from` to `to`, their texts moved from `texts` to `out`; their
-/// range in `to`.
-fn copy_entries<T: WithTexts>(
-    from: &[T],
-    range: (u32, u32),
-    to: &mut Vec<T>,
-    texts: &str,
-    out: &mut String,
-) -> (u32, u32) {
-    let first = to_u32(to.len());
-    for entry in slice(from, range) {
-        to.push(entry.with_texts(|text| moved(texts, text, out)));
-    }
-    (first, to_u32(to.len()))
 }

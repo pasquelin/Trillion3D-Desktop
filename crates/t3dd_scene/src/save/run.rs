@@ -193,13 +193,13 @@ pub fn begin_save(
     if options.save_as.is_none() && saved.is_clean(document) {
         return Ok(SaveBegin::Unchanged);
     }
-    let (path, known) = match &options.save_as {
-        Some(save_as) => (save_as.path.clone(), None),
-        None => (saved.path.clone().ok_or(SaveError::NoPath)?, saved.hash),
-    };
-    let key = match &options.save_as {
-        Some(save_as) => Some(save_as.key),
-        None => document.key(),
+    let (path, known, key) = match &options.save_as {
+        Some(save_as) => (save_as.path.clone(), None, Some(save_as.key)),
+        None => (
+            saved.path.clone().ok_or(SaveError::NoPath)?,
+            saved.hash,
+            document.key(),
+        ),
     };
     Ok(SaveBegin::Begun(Box::new(SaveRun {
         snapshot: SaveSnapshot::begin(document, settings),
@@ -354,18 +354,14 @@ impl SaveWork {
         followed: bool,
     ) -> Result<Saved, SaveError> {
         let (text, _) = self.serializer.serialize(&self.copy, limits)?;
-        let file = SaveFile {
+        let files = [SaveFile {
             path: &self.plan.path,
             known: self.plan.known,
             bytes: text.as_bytes(),
-        };
-        check_unchanged(&mut storage.files()?, &[file], self.plan.options.overwrite)?;
+        }];
+        check_unchanged(&mut storage.files()?, &files, self.plan.options.overwrite)?;
         let size = u64::try_from(text.len()).unwrap_or(u64::MAX);
-        let oversized = if size > limits.warn_bytes {
-            vec![(self.plan.path.clone(), size)]
-        } else {
-            Vec::new()
-        };
+        let oversized = oversized(&files, limits.warn_bytes);
         let written = storage.replace_files(&[FileWrite {
             path: &self.plan.path,
             bytes: text.as_bytes(),
@@ -408,7 +404,7 @@ impl SaveWork {
             &[]
         };
         let mut dirty = Vec::new();
-        dirty_shards(&self.copy, count, saved, (&members, stamps), &mut dirty);
+        dirty_shards(&self.copy, count, saved, &members, stamps, &mut dirty);
         let (header, shards) =
             self.serializer
                 .serialize_shards(&mut self.copy, limits, count, &dirty)?;
@@ -451,13 +447,7 @@ impl SaveWork {
             storage.replace_files(&writes)?
         };
         let bytes = files.iter().map(|file| file.bytes.len()).sum::<usize>();
-        let oversized = files
-            .iter()
-            .filter_map(|file| {
-                let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
-                (size > limits.warn_bytes).then(|| (file.path.clone(), size))
-            })
-            .collect();
+        let oversized = oversized(&files, limits.warn_bytes);
         let new_stamps = members
             .iter()
             .enumerate()
@@ -487,6 +477,17 @@ impl SaveWork {
             oversized,
         })
     }
+}
+
+/// The files of `files` larger than `warn_bytes`, and their size.
+fn oversized(files: &[SaveFile<'_>], warn_bytes: u64) -> Vec<(StoragePath, u64)> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let size = u64::try_from(file.bytes.len()).unwrap_or(u64::MAX);
+            (size > warn_bytes).then(|| (file.path.clone(), size))
+        })
+        .collect()
 }
 
 /// What a save did: the content of the event `scene.saved {document, revision, files, bytes}`.

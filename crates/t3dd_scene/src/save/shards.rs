@@ -14,7 +14,7 @@ use t3dd_command::Revision;
 use t3dd_command::persist::{StorageCalls, StoragePath};
 
 use crate::document::Document;
-use crate::format::syntax::{is_shard_count, shard_of};
+use crate::format::syntax::{SHARDS_KEY, is_shard_count, shard_of};
 use crate::save::error::SaveError;
 
 /// Fixed (format): the folder of the shards, in the folder of the document.
@@ -38,9 +38,6 @@ pub fn shard_count_of(document: &Document) -> Option<u32> {
     let entry = head.entry(keys, SHARDS_KEY)?;
     head.value(entry).parse().ok()
 }
-
-/// Fixed (format): the key of the header that names the count of shards.
-const SHARDS_KEY: &str = "shards";
 
 /// The file of the shard `shard` of `count`, beside the header file `header`.
 pub fn shard_path(header: &StoragePath, shard: u32, count: u32) -> Option<StoragePath> {
@@ -164,7 +161,8 @@ pub fn dirty_shards(
     document: &Document,
     count: u32,
     saved: Option<Revision>,
-    (members, stamps): (&[ContentHash], &[ShardStamp]),
+    members: &[ContentHash],
+    stamps: &[ShardStamp],
     out: &mut Vec<bool>,
 ) {
     out.clear();

@@ -20,15 +20,13 @@ use t3dd_base::STABLE_ID_TEXT_BYTES;
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{PendingWrite, StorageCalls, StoragePath, StorageRoot, pending_write};
 
-use crate::document::DocumentKey;
+use crate::document::{DocumentKey, id_text};
+use crate::index::SINGLE_FILE_END;
 use crate::save::error::SaveError;
 
 /// Fixed (format): the folder of the project where « Play » finds the snapshot of a document,
 /// local to the machine and never next to the document (docs/design/scene.md §3.22.7).
 const PLAY_FOLDER: &str = ".t3dd/local/play";
-
-/// Fixed (format): the end of the name of a scene file of one piece.
-const SCENE_FILE_END: &str = ".scene.toml";
 
 /// A file read for a document.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -101,10 +99,9 @@ pub fn check_unchanged(
 /// never next to the document (`scene.snapshot.write`, docs/design/scene.md §3.22.7).
 pub fn play_snapshot_path(key: DocumentKey) -> Option<StoragePath> {
     let mut id = [0_u8; STABLE_ID_TEXT_BYTES];
-    key.0.write_text(&mut id);
-    let id = core::str::from_utf8(&id).ok()?;
+    let id = id_text(key.0, &mut id);
     StoragePath::new(
         StorageRoot::Project,
-        &format!("{PLAY_FOLDER}/{id}{SCENE_FILE_END}"),
+        &format!("{PLAY_FOLDER}/{id}{SINGLE_FILE_END}"),
     )
 }

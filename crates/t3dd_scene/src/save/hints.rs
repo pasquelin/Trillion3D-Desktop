@@ -10,7 +10,7 @@ use t3dd_collections::FastMap;
 use crate::document::{
     Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, ObjectSlot,
 };
-use crate::index::DocumentIndex;
+use crate::index::{DocumentIndex, DocumentResolver};
 
 /// A link to bring up to date: its object, the document it names, its variant, the path found.
 type StaleLink = (ObjectSlot, DocumentKey, Option<String>, String);
@@ -22,20 +22,23 @@ pub fn refresh_path_hints(
     document: &mut Document,
     index: &DocumentIndex,
 ) -> Result<u32, DocumentError> {
-    let mut first_path: FastMap<StableId, &str> = FastMap::default();
-    let mut key_of_path: FastMap<&str, StableId> = FastMap::default();
-    for (key, path) in index.entries() {
-        first_path.entry(key.0).or_insert(path);
-        key_of_path.insert(path, key.0);
-    }
+    // The identity of each path, built only when a hint names another file than the first of
+    // its identity (a duplicate of the same identity is current too).
+    let mut key_of_path: Option<FastMap<&str, StableId>> = None;
     let stale: Vec<StaleLink> = document
         .slots()
         .filter_map(|slot| {
             let link = document.instance_of(slot)?;
-            let found = *first_path.get(&link.document.0)?;
-            let current = link
-                .hint
-                .is_some_and(|hint| key_of_path.get(hint) == Some(&link.document.0));
+            let found = index.path_of(link.document)?;
+            let current = link.hint.is_some_and(|hint| {
+                hint == found
+                    || key_of_path
+                        .get_or_insert_with(|| {
+                            index.entries().map(|(key, path)| (path, key.0)).collect()
+                        })
+                        .get(hint)
+                        == Some(&link.document.0)
+            });
             (!current).then(|| {
                 (
                     slot,

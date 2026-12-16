@@ -23,6 +23,8 @@ pub use cut::{Blocks, cut_blocks};
 #[cfg(feature = "engine")]
 pub(crate) use cut::{cut_header, last_block_start};
 pub use events::SyntaxEvent;
+#[cfg(feature = "engine")]
+pub(crate) use read::SHARDS_KEY;
 pub use read::{
     KNOWN_CURVE_EDGES, KNOWN_CURVE_KINDS, RESERVED_HEAD_KEYS, RESERVED_INSTANCE_KEYS, SyntaxReader,
     read_source_tree,

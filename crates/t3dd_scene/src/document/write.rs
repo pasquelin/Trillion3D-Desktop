@@ -196,6 +196,11 @@ impl DocumentWriter {
         let unknown = aux.map_or((0, 0), |aux| aux.unknown);
         let comments = aux.map_or((0, 0), |aux| aux.comments);
         self.origin_names.clear();
+        let origins = if self.migrate_all || record.revision != 0 {
+            &[]
+        } else {
+            document.origins.of_record(to_u32(at))
+        };
         for link in document.links_of(record) {
             let Some(value) = document
                 .column(link.key)
@@ -203,12 +208,9 @@ impl DocumentWriter {
             else {
                 continue;
             };
-            if !self.migrate_all
-                && record.revision == 0
-                && let Some((text, version)) = document.origins.of(to_u32(at), link.key)
-            {
+            if let Some((_, version, text)) = origins.iter().find(|(key, _, _)| *key == link.key) {
                 let mine = slice(&document.comments, comments);
-                write_origin(document, mine, link.key, (text, version), out);
+                write_origin(document, mine, link.key, (text, *version), out);
                 self.origin_names.push(value.type_desc().stable_name);
                 continue;
             }

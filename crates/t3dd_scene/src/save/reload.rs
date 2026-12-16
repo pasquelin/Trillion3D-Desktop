@@ -14,7 +14,6 @@ use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
 use crate::document::{Document, DocumentRead};
 use crate::format::{ParseProblem, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::save::error::SaveError;
-use crate::save::files::read_scene_file;
 use crate::save::run::{FileStamp, SaveStorage, SavedState};
 use crate::save::shards::{ShardStamp, read_in_shards, shard_count_in};
 
@@ -52,8 +51,9 @@ pub struct ReloadedDocument {
     pub report: ReadReport,
     /// Its file on the disk now, and the hash of what it holds.
     pub file: FileStamp,
-    /// For a document in shards, each shard file read.
-    pub shards: Vec<Option<ContentHash>>,
+    /// For a document in shards read from its files, the stamp of each shard: what says a
+    /// shard dirty afterwards; none from a kept copy.
+    pub shards: Vec<ShardStamp>,
     /// Read from a kept copy: the document differs from its file until it is saved.
     pub from_backup: bool,
 }
@@ -85,32 +85,29 @@ impl ReloadWork {
         context: &DocumentRead<'_>,
     ) -> Result<Reloaded, SaveError> {
         let mut files = storage.files()?;
-        let current = read_scene_file(&mut files, &self.path)?;
+        // The interrupted write of the file is not asked: a reload does not say it.
+        let current = files.read(&self.path).map_err(StorageError::into_command)?;
+        let hash = ContentHash::of(&current);
         let (bytes, shards, from_backup) = match self.backup {
             None => {
-                let unchanged = Some(current.hash) == self.known;
+                let unchanged = Some(hash) == self.known;
                 let mut shards = Vec::new();
-                let text = match shard_count_in(&current.bytes) {
+                let text = match shard_count_in(&current) {
                     Some(count) => {
-                        let text = read_in_shards(
-                            &mut files,
-                            &self.path,
-                            &current.bytes,
-                            count,
-                            &mut shards,
-                        )?;
+                        let text =
+                            read_in_shards(&mut files, &self.path, &current, count, &mut shards)?;
                         if unchanged && shards == self.shards {
                             return Ok(Reloaded::Unchanged);
                         }
                         text
                     }
                     None if unchanged => return Ok(Reloaded::Unchanged),
-                    None => current.bytes,
+                    None => current,
                 };
                 (text, shards, false)
             }
             Some(rank) => {
-                if shard_count_in(&current.bytes).is_some() {
+                if shard_count_in(&current).is_some() {
                     return Err(SaveError::UnknownCopy {
                         rank,
                         in_shards: true,
@@ -128,14 +125,18 @@ impl ReloadWork {
         let mut document = Document::new();
         let mut report = ReadReport::new();
         document.read(text, context, &mut RecordReader::new(), &mut report)?;
+        let mut stamps = Vec::new();
+        if !from_backup {
+            ShardStamp::of_files(&document, &shards, &mut stamps);
+        }
         Ok(Reloaded::Read(Box::new(ReloadedDocument {
             document,
             report,
             file: FileStamp {
                 path: self.path.clone(),
-                hash: current.hash,
+                hash,
             },
-            shards,
+            shards: stamps,
             from_backup,
         })))
     }
@@ -167,14 +168,10 @@ impl ReloadedDocument {
     /// it is saved, and every shard is to be written. What the reading met.
     pub fn apply(self, document: &mut Document, saved: &mut SavedState) -> ReadReport {
         document.replace_with(self.document);
-        let mut stamps = Vec::new();
-        if !self.from_backup {
-            ShardStamp::of_files(document, &self.shards, &mut stamps);
-        }
         saved.restart(
             (!self.from_backup).then(|| document.revision()),
             self.file,
-            stamps,
+            self.shards,
         );
         self.report
     }
