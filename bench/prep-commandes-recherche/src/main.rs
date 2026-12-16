@@ -356,6 +356,13 @@ struct SurfacePart {
     written: String,
 }
 
+/// The part `part` of the folder `folder` as the result and the messages write it, the same on
+/// every system: the folder without its last separators, each `\` a `/`, then `/` and the part.
+fn written_path(folder: &str, part: &str) -> String {
+    let folder = folder.trim_end_matches(['/', '\\']).replace('\\', "/");
+    format!("{folder}/{part}")
+}
+
 /// The part that holds the command table of the design whose parts are in `folder` (from the
 /// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`];
 /// refused when the folder cannot be read, or holds none or several; refused too when it names a
@@ -391,7 +398,7 @@ fn command_surface_part(root: &Path, folder: &str) -> Result<SurfacePart, Stop> 
     match parts.as_slice() {
         [part] => Ok(SurfacePart {
             path: Path::new(folder).join(part),
-            written: format!("{}/{part}", folder.trim_end_matches('/')),
+            written: written_path(folder, part),
         }),
         _ => Err(refused(
             DESIGNS_SETTING,
@@ -1019,6 +1026,11 @@ mod tests {
         );
         assert!(std::fs::write(root.join("design/09-02-surface-de-commande.md"), "x").is_ok());
         assert_eq!(part("design"), None);
+        // The written form is the same whatever the separators of the folder given.
+        assert_eq!(
+            written_path("docs\\design\\x\\/", PART),
+            format!("docs/design/x/{PART}")
+        );
     }
 
     #[test]
