@@ -327,6 +327,7 @@ mod tests {
 
     use crate::registry::decl::{Component, ComponentDecl, ComponentSet};
     use crate::registry::frozen::TypeRegistry;
+    use crate::resource::{Resource, ResourceDecl, ResourceSet};
 
     use crate::ReflectedValues;
 
@@ -434,6 +435,86 @@ mod tests {
         assert_eq!(world.types().name_of(key), "test.hp");
         // The same declarations once more: nothing to change now.
         assert!(!super::types_reload(&mut world, &after.freeze()?)?.rekeyed);
+        Ok(())
+    }
+
+    /// A level of the tests, placed as a resource.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Resource)]
+    #[reflect(name = "test.tank")]
+    struct Tank(u32);
+
+    /// The module of the tests, its resource under its first name.
+    static TANKS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[Tank::DECL],
+        events: &[],
+    };
+
+    /// The same type of Rust renamed `test.cistern`, its first name kept as a former one.
+    static CISTERN_DESC: TypeDesc = TypeDesc {
+        stable_name: "test.cistern",
+        aliases: &["test.tank"],
+        ..*<Tank as Reflected>::TYPE_DESC
+    };
+
+    /// The same type of Rust renamed `test.vat`, its first name lost.
+    static VAT_DESC: TypeDesc = TypeDesc {
+        stable_name: "test.vat",
+        aliases: &[],
+        ..*<Tank as Reflected>::TYPE_DESC
+    };
+
+    /// The declaration of the resource renamed, its first name kept.
+    static CISTERN: ResourceDecl = ResourceDecl::opaque::<Tank>(&CISTERN_DESC);
+
+    /// The declaration of the resource renamed, its first name lost.
+    static VAT: ResourceDecl = ResourceDecl::opaque::<Tank>(&VAT_DESC);
+
+    /// The module of the tests, its resource renamed under its first name kept.
+    static CISTERNS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[&CISTERN],
+        events: &[],
+    };
+
+    /// The module of the tests, its resource renamed without its first name.
+    static VATS: ResourceSet = ResourceSet {
+        module: "test",
+        resources: &[&VAT],
+        events: &[],
+    };
+
+    /// The types of `set`, frozen.
+    fn tanks(set: &'static ResourceSet) -> Result<crate::FrozenTypes, crate::EcsError> {
+        let mut types = TypeRegistry::new();
+        types.declare_resources(set);
+        types.freeze()
+    }
+
+    /// A resource is judged forgotten by its names, as the reload finds it, never by its type of
+    /// Rust: renamed under its first name kept, the dry run and the reload keep it; renamed
+    /// without it, both refuse the resource placed. Fault caught: a dry run that judged the
+    /// resources by their type of Rust, saying « types kept » where the reload refuses.
+    #[test]
+    fn a_resource_renamed_is_judged_by_its_names() -> Outcome {
+        let mut first = TypeRegistry::new();
+        first.declare_resources(&TANKS);
+        let mut world = crate::test_support::test_world(first)?;
+        world.insert_resource(Tank(4))?;
+        let lost = tanks(&VATS)?;
+        let gone = crate::entity::world::ReloadOutlook::Refused {
+            ty: Some("test.tank"),
+            reason: crate::RekeyRefusal::TypeGone,
+        };
+        assert_eq!(world.cells.reload_outlook(&lost)?, gone);
+        assert!(super::types_reload(&mut world, &lost).is_err());
+        let kept = tanks(&CISTERNS)?;
+        assert!(matches!(
+            world.cells.reload_outlook(&kept)?,
+            crate::entity::world::ReloadOutlook::Rekeys { .. }
+        ));
+        assert!(super::types_reload(&mut world, &kept)?.rekeyed);
+        assert_eq!(*world.resource::<Tank>()?, Tank(4), "the resource kept");
         Ok(())
     }
 }

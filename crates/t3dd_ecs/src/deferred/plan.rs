@@ -304,12 +304,18 @@ pub(crate) struct ApplyState {
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
     pub(crate) last: ApplyReport,
-    /// Whether a list may have grown since its bytes were last counted (`held`): set where a
-    /// plan ends, cleared where they are counted again, only by a reader of them (the status
-    /// of the world, a trim, new keys, a share of the storage made at the boundary). An
-    /// application never walks its lists to count them (docs/design/ecs.md amendment 79
-    /// point 1).
+    /// Whether the list of the steps of a store changed its room since the bytes were last
+    /// counted (`held`): set where a step is pushed into a full list (`Planner::op`, the one
+    /// place these lists grow) and where a list of another room is swapped in at the end of a
+    /// plan; cleared where they are counted again (`World::note_apply_held`).
     pub(crate) held_stale: AtomicBool,
+    /// The room of the other lists (`room`) when the bytes were last counted: an application
+    /// that ends with another counts again, one that reallocated nothing does not walk its
+    /// lists (docs/design/ecs.md amendment 79 point 5).
+    pub(crate) room_counted: usize,
+    /// The counts of the bytes, for the tests of their cost.
+    #[cfg(test)]
+    pub(crate) held_counts: core::sync::atomic::AtomicU32,
 }
 
 /// The room of the lists of a plan of application at the new keys of the types of a world
@@ -390,6 +396,43 @@ impl ApplyState {
             .refused
             .saturating_add(t3dd_base::saturated_u32_of(n));
         self.refusals.refused = self.refusals.refused.saturating_add(n);
+    }
+
+    /// The room of the lists it keeps between two applications, the steps of each store apart
+    /// (followed by `held_stale`): their capacities summed, a read per list, never a walk of
+    /// the types. Moves when one of them reserves or reallocates.
+    pub(crate) fn room(&self) -> usize {
+        [
+            self.ops.capacity(),
+            self.touched.capacity(),
+            self.records.capacity(),
+            self.moved.entities.capacity(),
+            self.list.capacity(),
+            self.spans.capacity(),
+            self.terms.capacity(),
+            self.cascade.capacity(),
+            self.spared.capacity(),
+            self.occupied_links.capacity(),
+            self.occupied_keyed.capacity(),
+            self.from_columns.capacity(),
+            self.to_columns.capacity(),
+            self.asking.capacity(),
+            self.companions.capacity(),
+            self.adding.capacity(),
+            self.filled.keys.capacity(),
+            self.applied.capacity(),
+            self.doomed.capacity(),
+            self.touched_set.capacity(),
+            self.given.capacity(),
+        ]
+        .iter()
+        .fold(0_usize, |sum, &room| sum.wrapping_add(room))
+    }
+
+    /// Whether the bytes of its lists are to be counted again: a list of steps grew, or the
+    /// room of the others moved since the last count.
+    pub(crate) fn held_moved(&self) -> bool {
+        self.held_stale.load(Ordering::Relaxed) || self.room() != self.room_counted
     }
 
     /// The bytes it holds: every list it keeps between two applications.
@@ -869,7 +912,11 @@ impl World {
         }
         records.clear();
         self.apply.records = records;
-        self.apply.held_stale.store(true, Ordering::Relaxed);
+        // The bytes of the lists, counted again only when one changed its room: once per
+        // application, in a step or out of one, never a walk otherwise.
+        if self.apply.held_moved() {
+            self.note_apply_held();
+        }
         Ok(self.apply.report)
     }
 }
@@ -1451,6 +1498,10 @@ impl Planner<'_> {
             .ops
             .get_mut(key.index())
             .ok_or(EcsError::UnknownType)?;
+        if ops.len() == ops.capacity() {
+            // The list reallocates: its bytes are to be counted again.
+            *self.st.held_stale.get_mut() = true;
+        }
         ops.push(op);
         if self.st.touched_set.insert(key.index()) {
             self.st.touched.push(key);
@@ -3065,6 +3116,10 @@ impl Planner<'_> {
                 .ok_or(EcsError::UnknownType)?;
             let mut ops = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             if let Some(mine) = self.st.ops.get_mut(key.index()) {
+                if ops.capacity() != mine.capacity() {
+                    // The list kept now has another room.
+                    *self.st.held_stale.get_mut() = true;
+                }
                 core::mem::swap(&mut *ops, mine);
                 mine.clear();
             }
@@ -3675,28 +3730,48 @@ mod tests {
         Ok(())
     }
 
-    /// An application never counts the bytes of its lists: it marks them to be counted again,
-    /// and only a reader counts them (`World::status` here). Fault caught: every application of
-    /// every step walking all its lists (docs/design/ecs.md amendment 79 point 1).
+    /// An application counts the bytes of its lists only when one changed its room, once, at
+    /// its end, out of a step as in one: `world.status` then reads them right without counting.
+    /// Fault caught: every application walking all its lists, or an application out of a step
+    /// leaving the status behind (docs/design/ecs.md amendment 79 point 5).
     #[test]
-    fn an_application_leaves_the_count_of_its_lists_to_their_readers() -> Result<(), EcsError> {
+    fn an_application_counts_its_lists_only_when_they_grew() -> Result<(), EcsError> {
         let (mut world, writers) = plan_world(1)?;
+        let count = |world: &World| world.apply.held_counts.load(Ordering::Relaxed);
         let before = world.cells.apply_held.load(Ordering::Relaxed);
         for &writer in &writers {
             create_one(&mut world, writer)?;
         }
+        let counts = count(&world);
         world.write_queued_now()?;
-        // The lists grew, but the application did not count them.
+        // The lists grew: counted once, at the end of the application, out of a step.
         assert!(world.apply.held() > before);
-        assert_eq!(world.cells.apply_held.load(Ordering::Relaxed), before);
-        assert!(world.apply.held_stale.load(Ordering::Relaxed));
-        // The status counts them once, and clears the mark.
-        world.status()?;
+        assert_eq!(count(&world), counts + 1);
         assert_eq!(
             world.cells.apply_held.load(Ordering::Relaxed),
             world.apply.held()
         );
-        assert!(!world.apply.held_stale.load(Ordering::Relaxed));
+        assert!(!world.apply.held_moved());
+        // The status reads them as they are, without counting.
+        world.status()?;
+        assert_eq!(count(&world), counts + 1);
+        // The same application again, on lists that have the room: nothing walked.
+        for _ in 0..3 {
+            for &writer in &writers {
+                create_one(&mut world, writer)?;
+            }
+            world.write_queued_now()?;
+        }
+        let warm = count(&world);
+        for &writer in &writers {
+            create_one(&mut world, writer)?;
+        }
+        world.write_queued_now()?;
+        assert_eq!(count(&world), warm, "no list reallocated: no count");
+        assert_eq!(
+            world.cells.apply_held.load(Ordering::Relaxed),
+            world.apply.held()
+        );
         Ok(())
     }
 

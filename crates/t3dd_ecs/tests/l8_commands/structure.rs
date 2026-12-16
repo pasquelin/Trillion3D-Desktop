@@ -566,8 +566,7 @@ fn apply_refuses_new_keys_prepared_for_another_world() -> Outcome {
 
 /// What the boundary writes between the two phases, the version and the archetypes kept, is
 /// judged again: a link of a type the new keys forget refuses them (`TypeGone`, the type
-/// named), and the size of a chunk taken since stays the world's. Faults caught: the link lost
-/// with its type; the size of the preparation put back.
+/// named). Fault caught: the link lost with its type.
 #[test]
 fn apply_judges_again_what_the_boundary_wrote() -> Outcome {
     let mut held = declared();
@@ -593,19 +592,40 @@ fn apply_judges_again_what_the_boundary_wrote() -> Outcome {
         })
     );
     assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
-    // Without the link, the size of a chunk given between the two phases is kept.
-    let mut bench = Bench::new()?;
+    Ok(())
+}
+
+/// Rules given between the two phases, which keep the version, refuse the new keys prepared
+/// under the rules before (`ChangedSincePrepared`): a size of chunk, a size of page, a retention
+/// of the events, kept until a new world as it is. Faults caught: the tables of the new keys
+/// made under a size of page, of chunk or a retention the world no longer has.
+#[test]
+fn apply_refuses_new_keys_prepared_under_other_rules() -> Outcome {
     let mut reloaded = declared();
     reloaded.declare(&EXTRA);
-    let prepared = bench.world.prepare_rekey(&reloaded.freeze()?)?;
-    let before = bench.world.status()?.chunk_target_bytes;
-    let mut rules = t3dd_ecs::test_support::test_rules();
-    rules.chunk_target_bytes = Some(CHUNK_GIVEN);
-    bench.world.apply_rules(&rules)?;
-    let target = bench.world.status()?.chunk_target_bytes;
-    assert_ne!(target, before, "the rules gave another size");
-    bench.world.apply_rekey(prepared)?;
-    assert_eq!(bench.world.status()?.chunk_target_bytes, target);
+    let frozen = reloaded.freeze()?;
+    let base = *Bench::new()?.world.rules();
+    let mut chunked = base;
+    chunked.chunk_target_bytes = Some(CHUNK_GIVEN);
+    let mut paged = base;
+    paged.facts.page_bytes = base.facts.page_bytes.saturating_mul(2);
+    let mut kept_longer = base;
+    kept_longer.events_retention_steps = base.events_retention_steps.saturating_add(1);
+    for rules in [chunked, paged, kept_longer] {
+        let mut bench = Bench::new()?;
+        let stamp = bench.world.types().stamp();
+        let prepared = bench.world.prepare_rekey(&frozen)?;
+        bench.world.apply_rules(&rules)?;
+        assert_eq!(
+            bench.world.apply_rekey(prepared),
+            Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::ChangedSincePrepared
+            }),
+            "{rules:?}"
+        );
+        assert_eq!(bench.world.types().stamp(), stamp, "the world as it was");
+    }
     Ok(())
 }
 

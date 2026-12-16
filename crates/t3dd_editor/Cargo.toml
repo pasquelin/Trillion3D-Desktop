@@ -145,6 +145,11 @@ allocation-counter = { workspace = true }
 # read an aid are built with the debug assertions only (`cargo test`), and a `cargo test --release`
 # builds the others, the measures among them.
 t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
+# For the tests only: the aids of the tests of the facade (the module of the links of the tests,
+# `test_support::WITH_BONDS`), written once for its tests and for these. As for the controls: a
+# build shipped never turns the option on, a build without the debug assertions holds none of it,
+# and the test that reads it is built with the debug assertions only.
+t3dd_engine = { path = "../t3dd_engine", features = ["test-support"] }
 
 # For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
 # thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.

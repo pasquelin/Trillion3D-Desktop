@@ -2160,7 +2160,10 @@ mod tests {
         let mut registry = registry(FactSet::new())?;
         let track = TrackId::MAIN;
         let mut world = world_of(&EcsSettings::default())?;
-        world.install_settings(registry.track_born(track, None, None))?;
+        world.install_settings(
+            registry.track_born(track, None, None),
+            registry.decl_index(),
+        )?;
         let mut held = SourceSnapshot::default();
         let spare = |count: u32| {
             [(

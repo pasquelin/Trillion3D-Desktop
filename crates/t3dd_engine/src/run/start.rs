@@ -495,11 +495,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         .ok_or_else(|| error::part("the main track", &"its lot is out at its birth"))?
         .world;
     world
-        .install_settings(copies)
-        .map_err(|refused| error::part("the copies of the main world", &refused))?;
-    // Where the key of each type of link sits in the copies, by its name in the registry.
-    world
-        .name_relation_keys(service.registry().decl_index())
+        .install_settings(copies, service.registry().decl_index())
         .map_err(|refused| error::part("the copies of the main world", &refused))?;
     conductor.open_boundary(main)?;
     conductor.set_status_board(status_board);

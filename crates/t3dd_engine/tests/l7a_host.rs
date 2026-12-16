@@ -157,57 +157,6 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
     .collect()
 }
 
-/// A tie of the module of the links of the tests: its target gone, its source goes too.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
-#[reflect(name = "bonds.tie")]
-#[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
-struct Tie;
-
-/// A thread of the module of the links of the tests, under a key of its own: kept dangling.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, t3dd_ecs::Component)]
-#[reflect(name = "bonds.thread")]
-#[component(relation(
-    targets = "many",
-    on_target_destroyed = "keep_dangling",
-    setting_key = "threads"
-))]
-struct Thread;
-
-/// The components of the module of the links of the tests.
-static BOND_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::component_set!(bonds: Tie, Thread);
-
-/// A module of the tests that declares two types of link, and nothing else.
-struct Bonds;
-
-impl t3dd_module::ModuleDefinition for Bonds {
-    fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
-        let mut declared = t3dd_module::ModuleDeclarations::new();
-        declared.components(&BOND_TYPES);
-        Ok(declared)
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut t3dd_module::PrepareContext<'_>,
-    ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
-        Err(t3dd_base::EngineError::new(
-            t3dd_module::codes::STEP_FAILED,
-            t3dd_base::message!("a module only declared is never prepared"),
-        ))
-    }
-}
-
-/// The module of the links of the tests, for a host of tools.
-static BONDS: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
-    t3dd_base::ModuleName("bonds"),
-    &[],
-    t3dd_base::HostSet::of(&[t3dd_base::HostKind::Tool]),
-    &Bonds,
-);
-
-/// The modules of the host of the test of the links.
-static WITH_BONDS: [&t3dd_module::PresentModule; 1] = [&BONDS];
-
 /// The setting of the links is inscribed with its keys, one per type of link the modules of the
 /// host declare (the hierarchy apart), each a setting of the registry found by its name, at
 /// the rule its type declares: here the two of the module of the tests, one under the key it
@@ -218,7 +167,7 @@ fn a_host_starts_with_the_relation_settings() {
     let project = Project::new(None);
     let host = started(t3dd_engine::start_declaring(
         project.launching(&[], &PROBE_SETS),
-        &WITH_BONDS,
+        &t3dd_engine::test_support::WITH_BONDS,
         t3dd_base::NO_MODULES,
     ));
     let registry = host.settings();

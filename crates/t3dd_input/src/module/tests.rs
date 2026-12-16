@@ -640,7 +640,10 @@ fn running_with_window_of(
     )?;
     let mut service = input_settings()?;
     let mut world = test_world(types_of(&host))?;
-    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        service.registry_mut().track_born(TrackId::MAIN, None, None),
+        service.registry().decl_index(),
+    )?;
     let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
     let lease = lent.locked().take().ok_or("the ring of the window lent")?;

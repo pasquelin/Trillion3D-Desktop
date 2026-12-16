@@ -10,7 +10,7 @@ use syn::{DeriveInput, Path};
 use t3dd_macro_support::quoted_word;
 
 use crate::names::{
-    both, engine_check, flag, flag_at, is_segment, refuse_generics, refuse_twice, text_of,
+    NameKeyRule, both, engine_check, flag, flag_at, refuse_generics, refuse_twice, text_of,
 };
 use crate::same_bits;
 
@@ -125,9 +125,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
         } else if inner.path.is_ident("setting_key") {
             refuse_twice(setting_key.is_some(), &inner)?;
             let key = text_of(&inner)?;
-            if !is_segment(&key.value()) {
-                return Err(syn::Error::new(key.span(), SETTING_KEY_RULE));
-            }
+            SETTING_KEY_RULE.check(&key)?;
             setting_key = Some(key);
         } else {
             return Err(inner.error(
@@ -379,20 +377,18 @@ fn shape_checks(attrs: &Attrs, ty: &syn::Ident) -> TokenStream {
 }
 
 /// The rule of the key a link gives its setting (`setting_key`), said where it breaks.
-const SETTING_KEY_RULE: &str = "the key of a link in `ecs.relation.on_target_destroyed.*` is a \
-     name key (`base.name_key_invalid`): one segment `[a-z][a-z0-9_]*`, without a dot, of \
-     `NAME_KEY_MAX_BYTES` bytes at most (`ties`, never `bond.ties`)";
+const SETTING_KEY_RULE: NameKeyRule = NameKeyRule {
+    what: "the key of a link in `ecs.relation.on_target_destroyed.*`",
+    example: "`ties`, never `bond.ties`",
+};
 
 /// The check of the key a link gives its setting, in a constant, with the engine's grammar: its
 /// length as its segment.
 fn setting_key_check(relation: &RelationAttrs) -> Option<TokenStream> {
-    relation.setting_key.as_ref().map(|key| {
-        engine_check(
-            key.span(),
-            &quote!(::t3dd_ecs::__support::is_name_key(#key)),
-            SETTING_KEY_RULE,
-        )
-    })
+    relation
+        .setting_key
+        .as_ref()
+        .map(|key| SETTING_KEY_RULE.engine_check(key))
 }
 
 /// The constructor of the declaration of a link of `relation`, for the type `ty`.

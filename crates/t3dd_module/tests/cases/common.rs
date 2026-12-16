@@ -1265,7 +1265,10 @@ pub fn launched(
     commands: &Arc<Registry>,
 ) -> Outcome<(ModuleHost, World)> {
     let mut world = world()?;
-    world.install_settings(service.registry_mut().track_born(TrackId::MAIN, None, None))?;
+    world.install_settings(
+        service.registry_mut().track_born(TrackId::MAIN, None, None),
+        service.registry().decl_index(),
+    )?;
     let mut host = prepared_host(present, all_on, scheduler, commands)?;
     let set_count = service.registry().set_count();
     host.launch_recipe(launch_target(&world)?, set_count)?;

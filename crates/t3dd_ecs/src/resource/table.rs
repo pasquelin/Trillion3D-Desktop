@@ -109,13 +109,16 @@ impl<D: Declared> FrozenTable<D> {
         self.by_type.get(&id).copied()
     }
 
-    /// The stable name of the declaration of rank `rank` when `new` forgets its type: what the
-    /// dry run of a reload reads, one search, nothing allocated.
+    /// The stable name of the declaration of rank `rank` when `new` forgets its type: when no
+    /// declaration of `new` has it as its stable name or a former name, as `ranks_in` finds it.
+    /// What the dry run of a reload reads: one walk of `new`, nothing allocated.
     pub(crate) fn forgotten_in(&self, rank: usize, new: &Self) -> Option<&'static str> {
-        let decl = self.decl(rank)?;
-        new.rank_of(decl.value_type())
-            .is_none()
-            .then(|| decl.desc().stable_name)
+        let name = self.decl(rank)?.desc().stable_name;
+        let found = new.entries.iter().any(|(decl, _)| {
+            let desc = decl.desc();
+            desc.stable_name == name || desc.aliases.contains(&name)
+        });
+        (!found).then_some(name)
     }
 
     /// The rank in `new` of each declaration of `self`, by its rank, and the rank in `self` of

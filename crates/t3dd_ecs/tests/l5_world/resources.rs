@@ -361,7 +361,10 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     )?;
     let track = TrackId::MAIN;
     let mut world = world(4096)?;
-    world.install_settings(registry.track_born(track, None, None))?;
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
     let read = |world: &World| -> Result<(SettingValue, bool), EcsError> {
         let mut seen = (SettingValue::Unsigned(0), false);
         world.with_settings(GameSettings::DECL, &mut |copy, changed| {
@@ -561,7 +564,10 @@ fn settings_copies_allocate_nothing() -> Outcome {
     )?;
     let track = TrackId::MAIN;
     let mut world = world(4096)?;
-    world.install_settings(registry.track_born(track, None, None))?;
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
     // A version of the settings for the track, a count and a text: made by the registry, off
     // the world.
     let mut delta_of = |lanes: u64, banner: &str| -> Outcome<_> {

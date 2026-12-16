@@ -704,13 +704,10 @@ impl World {
     /// barrier; no write shared by the tasks. A system that writes the same values back by a
     /// tracked slice raises no version: the step stays without writing, and the track may
     /// sleep. Then closes the step open: the world is out of a step, the current version at
-    /// its end, the version of the boundary. The bytes the lists of the applications keep are
-    /// counted here, once per step and only when a plan of the step ended, for the reads of
-    /// the boundary on a share (`world.status`): never by an application.
+    /// its end, the version of the boundary.
     pub fn written_in(&mut self, step: VersionRange, executed: &NodeSet) -> bool {
         let written = self.wrote(step, executed);
         self.close_played_step();
-        self.note_apply_held_if_stale();
         written
     }
 

@@ -4015,65 +4015,51 @@ mod tests {
         "ecs.relation.on_target_destroyed.*",
     ];
 
-    /// A tie of the module of the links of the test below: its target gone, its source too.
-    #[derive(
-        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, t3dd_ecs::Component,
-    )]
-    #[reflect(name = "bonds.tie")]
-    #[component(relation(targets = "one", on_target_destroyed = "destroy_source"))]
-    struct Tie;
-
-    /// A thread of the module of the links of the test below, under a key of its own.
-    #[derive(
-        Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect, t3dd_ecs::Component,
-    )]
-    #[reflect(name = "bonds.thread")]
-    #[component(relation(
-        targets = "many",
-        on_target_destroyed = "keep_dangling",
-        setting_key = "threads"
-    ))]
-    struct Thread;
-
-    /// The components of the module of the links of the test below.
-    static BOND_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::component_set!(bonds: Tie, Thread);
-
-    /// A module of the test below that declares two types of link, and nothing else.
-    struct Bonds;
-
-    impl t3dd_module::ModuleDefinition for Bonds {
-        fn declare(&self) -> Result<t3dd_module::ModuleDeclarations, t3dd_base::EngineError> {
-            let mut declared = t3dd_module::ModuleDeclarations::new();
-            declared.components(&BOND_TYPES);
-            Ok(declared)
+    /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
+    /// link of the main world of its host, the hierarchy apart: the types of the socle, of the
+    /// step and of each module the editor declares (docs/design/ecs.md amendment 52 point 4).
+    #[test]
+    fn the_editor_shows_one_line_per_link_type_of_its_modules() {
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let mut world = t3dd_ecs::TypeRegistry::new();
+        world.declare(&t3dd_frame::publish::DISPLAY_SET_TYPES);
+        for module in crate::engine_host::MODULES {
+            let declared = match module.module.declare() {
+                Ok(declared) => declared,
+                Err(why) => panic!("{why}"),
+            };
+            for set in declared.component_sets() {
+                world.declare(set);
+            }
         }
-
-        fn prepare(
-            &self,
-            _context: &mut t3dd_module::PrepareContext<'_>,
-        ) -> Result<Box<dyn t3dd_module::PreparedModule>, t3dd_base::EngineError> {
-            Err(t3dd_base::EngineError::new(
-                t3dd_module::codes::STEP_FAILED,
-                t3dd_base::message!("a module only declared is never prepared"),
-            ))
-        }
+        let keys = match t3dd_ecs::settings::relation_keys(world.component_sets()) {
+            Ok(keys) => keys,
+            Err(refused) => panic!("{refused}"),
+        };
+        let (head, tail) = t3dd_settings::key_template_parts(
+            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+        );
+        let mut lines: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with(head) && name.ends_with(tail))
+            .collect();
+        lines.sort_unstable();
+        let mut expected: Vec<String> = keys
+            .iter()
+            .map(|key| format!("{head}{}{tail}", key.key.as_str()))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(lines, expected, "one line per type of link");
     }
-
-    /// The module of the links of the test below, for the host of an editor.
-    static BONDS: t3dd_module::PresentModule = t3dd_module::PresentModule::new(
-        t3dd_base::ModuleName("bonds"),
-        &[],
-        t3dd_base::HostSet::of(&[t3dd_base::HostKind::Editor]),
-        &Bonds,
-    );
-
-    /// The modules of the host of the test below.
-    static WITH_BONDS: [&t3dd_module::PresentModule; 1] = [&BONDS];
 
     /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
     /// link the modules of its host declare, the hierarchy apart, by the key of each: here a host
-    /// of an editor whose module declares two (docs/design/ecs.md amendment 52 point 4, amendment
-    /// 79 point 1). Fault caught: the lines of a type of link missing from the page.
+    /// of an editor whose module of the tests declares two (`t3dd_engine::test_support::
+    /// WITH_BONDS`; docs/design/ecs.md amendment 52 point 4, amendment 79 point 1). Fault caught:
+    /// the lines of a type of link missing from the page, which the modules of the editor, none
+    /// of which declares a link today, cannot show.
+    #[cfg(debug_assertions)]
     #[test]
     fn the_editor_shows_one_line_per_link_type() {
         let mut turn = host_turn();
@@ -4085,10 +4071,12 @@ mod tests {
             sets: crate::engine_host::passed_sets(),
             program: t3dd_engine::ProgramCommands::NONE,
         };
-        let host = match t3dd_engine::start_declaring(launch, &WITH_BONDS, &[]) {
-            Ok(host) => host,
-            Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
-        };
+        let host =
+            match t3dd_engine::start_declaring(launch, &t3dd_engine::test_support::WITH_BONDS, &[])
+            {
+                Ok(host) => host,
+                Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
+            };
         let commands = host.commands();
         let Some(number) = commands.take_source_number() else {
             panic!("a source of calls");

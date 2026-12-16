@@ -607,8 +607,10 @@ fn reloads_after_tracks_added_while_the_main_lot_is_out_allocate_nothing() {
         rig.settle(at);
         assert!(!rig.conductor.in_flight_of(main));
         for (&track, name) in tracks[2..].iter().zip(&names) {
-            let copies = born_copies(super::home_settings::home_settings(&mut rig), track, name);
-            install_copies(&mut rig, track, copies);
+            let service = super::home_settings::home_settings(&mut rig);
+            let copies = born_copies(service, track, name);
+            let index = service.registry().decl_index().clone();
+            install_copies(&mut rig, track, copies, &index);
         }
         reloads_allocate_nothing(&mut rig, main, &tracks, start, 2);
     });

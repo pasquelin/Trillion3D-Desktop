@@ -135,7 +135,13 @@ pub(crate) fn give_birth(
     let copies = service
         .registry_mut()
         .track_born(place, birth.name, birth.scene.take());
-    let made = complete(birth, &mut world, place, clock, costs, copies);
+    let made = complete(
+        birth,
+        &mut world,
+        (place, clock, costs),
+        copies,
+        service.registry().decl_index(),
+    );
     match made {
         Ok((graphs, boundary)) => Ok(BornTrack {
             place,
@@ -156,15 +162,14 @@ pub(crate) fn give_birth(
 fn complete(
     birth: &mut TrackBirth,
     world: &mut World,
-    place: TrackId,
-    clock: TrackClockSettings,
-    costs: Option<PropagationCosts>,
+    (place, clock, costs): (TrackId, TrackClockSettings, Option<PropagationCosts>),
     copies: t3dd_settings::PublishedCopies,
+    index: &t3dd_settings::DeclIndex,
 ) -> Result<(TrackGraphs, TrackBoundary), FrameError> {
     // The lines of its files their sets refused: the journal says them.
     copies.journal_refused();
     world
-        .install_settings(copies)
+        .install_settings(copies, index)
         .map_err(|error| errors::of_world(&error))?;
     let clock = crate::step::read_clock(world, clock);
     let rate = birth.spec.rate;

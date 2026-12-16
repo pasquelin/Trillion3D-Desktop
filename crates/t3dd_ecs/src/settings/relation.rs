@@ -5,9 +5,10 @@
 //! The host declares its keys (`relation_keys`, under `RELATION_KEYS`) then inscribes its set
 //! (`RELATION_SETS`), as for any setting per key: a set with keys whose keys are not declared is
 //! refused by the registry. A world learns once where the key of each of its types of link sits
-//! in the copy, by its name (`World::name_relation_keys`), reads its copy at the boundary and
-//! keeps a table of one byte per type (`RelationRules`), which the plan, the destruction at
-//! once, the extraction and the dry run of `entity.destroy` read the same way.
+//! in the copy, by its name, when its copies are installed (`World::install_settings`), reads
+//! its copy at the boundary and keeps a table of one byte per type (`RelationRules`), which the
+//! plan, the destruction at once, the extraction and the dry run of `entity.destroy` read the
+//! same way.
 
 use core::fmt;
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -196,7 +197,7 @@ fn rule_of(decl: &ComponentDecl) -> OnTargetDestroyed {
 
 /// Where the key of each type of link of a world sits in its copy of `ecs.relation.*`: the
 /// stable name of the type and the rank of its key, in the order of the stable names, the order
-/// of `relations_by_name`. Made once from the names of the registry (`World::name_relation_keys`);
+/// of `relations_by_name`. Made once from the names of the registry (`World::install_settings`);
 /// a type of link without an entry (none named yet, its key unknown to the registry, a type
 /// renamed since) keeps the rule it declares.
 #[derive(Debug, Default)]
@@ -206,16 +207,9 @@ impl World {
     /// Learns where the key of each type of link of the world sits in its copy of
     /// `ecs.relation.*`, by the name of its setting in `index` (the registry the copies come
     /// from): the key of the type (`setting_key`, or its stable name), never its rank among the
-    /// links. Then takes the rules of the copy. Out of a step (`StepOpen` inside one), once per
-    /// world given copies, after `install_settings`; allocates the list once.
-    ///
-    /// # Errors
-    ///
-    /// `StepOpen` inside a step; `Busy` while the copies are borrowed.
-    pub fn name_relation_keys(&mut self, index: &DeclIndex) -> Result<(), EcsError> {
-        if self.step.is_some() {
-            return Err(EcsError::StepOpen);
-        }
+    /// links. Part of `install_settings`, which every world given copies passes through, so
+    /// that none forgets it; allocates the list once.
+    pub(crate) fn name_relation_keys(&mut self, index: &DeclIndex) -> Result<(), EcsError> {
         let (head, tail) =
             t3dd_settings::key_template_parts(EcsRelationSettings::ON_TARGET_DESTROYED_NAME);
         let cells = &self.cells;
@@ -243,7 +237,7 @@ impl World {
             }
         }
         self.relation_slots = RelationSlots(slots);
-        self.take_relation_rules()
+        Ok(())
     }
 
     /// Takes the rules of the links from the copy of `ecs.relation.*` the world holds: each type

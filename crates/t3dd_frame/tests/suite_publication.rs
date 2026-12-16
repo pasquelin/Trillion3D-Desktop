@@ -298,8 +298,13 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "suite_world");
-    assert!(world.install_settings(copies).is_ok());
+    let mut registry = TrialSettings::of(&sets);
+    let copies = registry.track_born(TrackId::MAIN, "suite_world");
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     let mut truth = BTreeMap::new();
     let mut entities = Vec::new();
     for rank in 0..STILL + hops {

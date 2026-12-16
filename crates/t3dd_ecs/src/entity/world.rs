@@ -40,7 +40,7 @@ use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::pairs::{Linked, PairColumn};
 use crate::entity::table::{EntityTable, Location};
-use crate::event::{EventCells, RekeyedEvents};
+use crate::event::{EventCells, EventKey, RekeyedEvents};
 use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
@@ -54,7 +54,7 @@ use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::{EcsRules, RuleField, RuleFields, RulesApplied};
 use crate::registry::{ArchetypeId, ComponentKey, KeyMap, RekeyReport};
 use crate::resource::{
-    NodeResources, RekeyedResources, ResourceCells, SettingsCopies, first_draw_key,
+    NodeResources, RekeyedResources, ResourceCells, ResourceKey, SettingsCopies, first_draw_key,
 };
 use crate::settings::{RelationRules, RelationSlots};
 use crate::storage::{
@@ -438,19 +438,83 @@ pub(crate) enum ReloadOutlook {
     Rekeys { kept: u32, added: u32 },
 }
 
+/// Which types of a world a reload forgets: those the map of the keys gives no new key (the
+/// reload and the application of new keys prepared before), or those the new freeze holds
+/// under none of its stable names and former names, read without a table made (the dry run of
+/// `world.types.reload`). Both find a type as `FrozenTypes::key_map_to` does: by its stable
+/// name or a former name, components, resources and events alike.
+#[derive(Clone, Copy)]
+pub(crate) enum Forgotten<'a> {
+    /// By the map of the keys.
+    ByMap(&'a KeyMap),
+    /// By the names of the types of `new`, those of the world being `old`.
+    ByNames {
+        old: &'a FrozenTypes,
+        new: &'a FrozenTypes,
+    },
+}
+
+impl Forgotten<'_> {
+    /// Whether the type of component `key` is forgotten.
+    fn component(self, key: ComponentKey) -> bool {
+        match self {
+            Self::ByMap(map) => map.component(key).is_none(),
+            Self::ByNames { old, new } => new.type_by_name(old.name_of(key)).is_err(),
+        }
+    }
+
+    /// Whether the resource of `key` is forgotten.
+    fn resource(self, key: ResourceKey) -> bool {
+        match self {
+            Self::ByMap(map) => map.resource(key).is_none(),
+            Self::ByNames { old, new } => {
+                old.resources().forgotten_in(key, new.resources()).is_some()
+            }
+        }
+    }
+
+    /// Whether the type of event of `key` is forgotten.
+    fn event(self, key: EventKey) -> bool {
+        match self {
+            Self::ByMap(map) => map.event(key).is_none(),
+            Self::ByNames { old, new } => old.events().forgotten_in(key, new.events()).is_some(),
+        }
+    }
+}
+
 impl WorldCells {
-    /// Refuses (`TypeGone`) the first type of the world `map` forgets of which a keyed store or
-    /// a store of links holds values, in the order of the keys: what the first phase of a
-    /// reload refuses, and its application again, the world having been written in between. A
-    /// store borrowed elsewhere, which an exclusive call never meets, counts as holding.
-    fn refuse_values_gone(&self, map: &KeyMap) -> Result<(), EcsError> {
+    /// Refuses (`TypeGone`) the first type `gone` says forgotten that the world still holds, the
+    /// type named: an archetype that has it, even empty, a keyed value or a link, then a
+    /// resource placed, then an event in a queue, each in the order of the keys. The one
+    /// judgement of a reload, the same for its dry run (read in shared mode), its first phase
+    /// and the application of new keys prepared before (read again, the world having been
+    /// written in between); nothing allocated. A store, a cell or a ring borrowed elsewhere,
+    /// which an exclusive call never meets, counts as holding.
+    pub(crate) fn refuse_held_gone(&self, gone: Forgotten<'_>) -> Result<(), EcsError> {
         let old = &self.types;
-        for key in old.keys().filter(|&key| map.component(key).is_none()) {
-            if self.holds_values(key) {
-                return Err(EcsError::RekeyRefused {
-                    ty: Some(old.name_of(key)),
-                    reason: RekeyRefusal::TypeGone,
-                });
+        let refused = |ty| {
+            Err(EcsError::RekeyRefused {
+                ty: Some(ty),
+                reason: RekeyRefusal::TypeGone,
+            })
+        };
+        let archetypes = self.archetypes()?;
+        for key in old.keys().filter(|&key| gone.component(key)) {
+            if archetypes.iter().any(|(_, archetype)| archetype.has(key)) || self.holds_values(key)
+            {
+                return refused(old.name_of(key));
+            }
+        }
+        let resources = old.resources();
+        for key in resources.keys().filter(|&key| gone.resource(key)) {
+            if self.resources.holds(key) {
+                return refused(resources.decl(key).map_or("", |decl| decl.desc.stable_name));
+            }
+        }
+        let events = old.events();
+        for key in events.keys().filter(|&key| gone.event(key)) {
+            if self.events.holds(key) {
+                return refused(events.decl(key).map_or("", |decl| decl.desc.stable_name));
             }
         }
         Ok(())
@@ -468,40 +532,17 @@ impl WorldCells {
                 .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0))
     }
 
-    /// The first resource placed, then the first type of event still queued, of a type `new`
-    /// forgets: what the dry run of a reload and the application of new keys both refuse.
-    fn held_gone(&self, new: &FrozenTypes) -> Option<&'static str> {
-        let old = &self.types;
-        self.resources
-            .held_gone(old.resources(), new.resources())
-            .or_else(|| self.events.held_gone(old.events(), new.events()))
-    }
-
-    /// Refuses (`TypeGone`) what the world holds of a type `new` forgets, as the reload to `new`
-    /// by `map` would: a keyed value or a link, a resource placed, an event in a queue. Read
-    /// again at the application of new keys prepared before, nothing allocated.
-    fn refuse_held_gone(&self, new: &FrozenTypes, map: &KeyMap) -> Result<(), EcsError> {
-        self.refuse_values_gone(map)?;
-        match self.held_gone(new) {
-            Some(name) => Err(EcsError::RekeyRefused {
-                ty: Some(name),
-                reason: RekeyRefusal::TypeGone,
-            }),
-            None => Ok(()),
-        }
-    }
-
     /// Whether a graph is bound to the world: a running host.
     pub(crate) fn binding_open(&self) -> bool {
         self.bindings.load(Ordering::Acquire) > 0
     }
 
     /// What a reload of the types to `frozen` would do, read in shared mode, without a table
-    /// made and without allocation: the comparison of the declarations, type by type
+    /// made and without allocation, in the order of the call (`world.types.reload`): a running
+    /// pair, a graph bound, the comparison of the declarations, type by type
     /// (`FrozenTypes::rekey_refusal`, the type named), and, for a type `frozen` forgets,
-    /// whether the world still holds it (an archetype, a keyed value, a link, a resource
-    /// placed, an event in a queue), as the reload refuses it. The archetypes and the records
-    /// of the log are counted only by the reload itself.
+    /// whether the world still holds it (`refuse_held_gone`, the judgement of the reload). The
+    /// archetypes and the records of the log are counted only by the reload itself.
     pub(crate) fn reload_outlook(&self, frozen: &FrozenTypes) -> Result<ReloadOutlook, EcsError> {
         let types = &self.types;
         if types.same_declarations(frozen) {
@@ -510,34 +551,25 @@ impl WorldCells {
         if self.pair_running() {
             return Ok(ReloadOutlook::PairRunning);
         }
+        if self.binding_open() {
+            return Ok(ReloadOutlook::BindingOpen);
+        }
         if let Some((ty, reason)) = types.rekey_refusal(frozen) {
             return Ok(ReloadOutlook::Refused {
                 ty: Some(ty),
                 reason,
             });
         }
-        let archetypes = self.archetypes()?;
-        for key in types.keys() {
-            let name = types.name_of(key);
-            if frozen.type_by_name(name).is_ok() {
-                continue;
+        let gone = Forgotten::ByNames {
+            old: types,
+            new: frozen,
+        };
+        match self.refuse_held_gone(gone) {
+            Err(EcsError::RekeyRefused { ty, reason }) => {
+                return Ok(ReloadOutlook::Refused { ty, reason });
             }
-            if archetypes.iter().any(|(_, archetype)| archetype.has(key)) || self.holds_values(key)
-            {
-                return Ok(ReloadOutlook::Refused {
-                    ty: Some(name),
-                    reason: RekeyRefusal::TypeGone,
-                });
-            }
-        }
-        if let Some(name) = self.held_gone(frozen) {
-            return Ok(ReloadOutlook::Refused {
-                ty: Some(name),
-                reason: RekeyRefusal::TypeGone,
-            });
-        }
-        if self.binding_open() {
-            return Ok(ReloadOutlook::BindingOpen);
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
         let kept = types.kept_in(frozen);
         let added = t3dd_base::saturated_u32(frozen.len()).saturating_sub(kept);
@@ -1230,7 +1262,6 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::ShareInStep);
         }
-        self.note_apply_held_if_stale();
         self.cells.bindings.fetch_add(1, Ordering::Relaxed);
         Ok(StorageBinding {
             cells: Arc::clone(&self.cells),
@@ -2317,21 +2348,20 @@ impl World {
     }
 
     /// The bytes the world holds.
-    /// Writes the bytes the lists of the applications keep, read by `resident_bytes`: only
-    /// when they changed. Called by the readers of those bytes, never by an application.
-    pub(crate) fn note_apply_held(&self) {
-        self.apply.held_stale.store(false, Ordering::Relaxed);
-        let held = self.apply.held();
+    /// Counts the bytes the lists of the applications keep, read by `resident_bytes`, written
+    /// only when they changed: at the end of an application whose lists changed their room
+    /// (`ApplyState::held_moved`), at a trim and at new keys. A reader never counts them.
+    pub(crate) fn note_apply_held(&mut self) {
+        let apply = &mut self.apply;
+        *apply.held_stale.get_mut() = false;
+        apply.room_counted = apply.room();
+        #[cfg(test)]
+        apply
+            .held_counts
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        let held = apply.held();
         if self.cells.apply_held.load(Ordering::Relaxed) != held {
             self.cells.apply_held.store(held, Ordering::Relaxed);
-        }
-    }
-
-    /// `note_apply_held`, only when a plan ended since the bytes were last counted: one
-    /// relaxed read otherwise.
-    pub(crate) fn note_apply_held_if_stale(&self) {
-        if self.apply.held_stale.load(Ordering::Relaxed) {
-            self.note_apply_held();
         }
     }
 
@@ -2552,7 +2582,6 @@ impl World {
     /// storage give (`WorldCells::status`), the current version its own (the version of the
     /// node that runs, in a step).
     pub fn status(&self) -> Result<WorldStatus, EcsError> {
-        self.note_apply_held_if_stale();
         let mut status = self.cells.status()?;
         status.version = WorldVersion(self.version);
         Ok(status)
@@ -3979,15 +4008,20 @@ impl core::fmt::Debug for PreparedRekey {
     }
 }
 
-/// What a world is at for its new keys: the world itself, its version, its freeze and its
-/// archetypes. The changes made at once at a boundary keep the version, never the archetypes
-/// they make; what they write of a type the new keys forget is judged again at the application.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// What a world is at for its new keys: the world itself, its version, its freeze, its
+/// archetypes and its rules, those in force and those given (`World::apply_rules`, which keeps
+/// the version): the size of a chunk and of a page, the retention of the events, every rule the
+/// tables of the new keys are made with. The changes made at once at a boundary keep the
+/// version, never the archetypes they make; what they write of a type the new keys forget is
+/// judged again at the application.
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct RekeyPoint {
     world: WorldId,
     version: u64,
     types: u64,
     archetypes: usize,
+    rules: EcsRules,
+    given: EcsRules,
 }
 
 impl RekeyPoint {
@@ -3998,6 +4032,8 @@ impl RekeyPoint {
             version: world.version,
             types: world.cells.types.stamp(),
             archetypes: world.cells.archetypes()?.len(),
+            rules: world.rules,
+            given: world.given,
         })
     }
 }
@@ -4040,17 +4076,13 @@ impl Rekeyed {
     fn made(world: &World, types: &FrozenTypes, map: &KeyMap) -> Result<Self, EcsError> {
         let cells: &WorldCells = &world.cells;
         let old = &cells.types;
+        cells.refuse_held_gone(Forgotten::ByMap(map))?;
         let archetypes = cells.archetypes()?.rekeyed(old, types, map)?;
-        cells.refuse_values_gone(map)?;
-        let resources = cells
-            .resources
-            .rekeyed(old.resources(), types.resources(), map)?;
-        let events = cells.events.rekeyed(
-            old.events(),
-            types.events(),
-            map,
-            world.rules.events_retention_steps,
-        )?;
+        let resources = ResourceCells::rekeyed(types.resources());
+        let events =
+            cells
+                .events
+                .rekeyed(types.events(), map, world.rules.events_retention_steps)?;
         let tables = TypeTables::of(types)?;
         let live_relations = Vec::with_capacity(tables.relations_by_name.len());
         let live_destroying = Vec::with_capacity(tables.relations_by_name.len());
@@ -4181,13 +4213,12 @@ impl World {
     /// The second phase of `rekey`: the tables `prepared` made exchanged with the world's,
     /// nothing that can fail. Refused, the world as it was, with `ecs.rekey_refused`:
     /// `PreparedForAnotherWorld` for new keys prepared on another world; `ChangedSincePrepared`
-    /// when the world changed since the preparation (its version, its types or its
-    /// archetypes); `TypeGone` when it holds now a keyed value, a link, a resource or an event
-    /// of a type the new keys forget (written at once at the boundary, which keeps the
-    /// version); and the refusals of `rekey` while a step is open, a graph bound, a share alive
-    /// or a deferred change waits. The size of a chunk the archetypes aim at is the world's at
-    /// the application, never the one of the preparation. Given a preparation of the freeze the
-    /// world has already, an empty report.
+    /// when the world changed since the preparation (its version, its types, its archetypes or
+    /// its rules, in force or given: the tables of the new keys were made under them);
+    /// `TypeGone` when it holds now a keyed value, a link, a resource or an event of a type the
+    /// new keys forget (written at once at the boundary, which keeps the version); and the
+    /// refusals of `rekey` while a step is open, a graph bound, a share alive or a deferred
+    /// change waits. Given a preparation of the freeze the world has already, an empty report.
     pub fn apply_rekey(&mut self, prepared: PreparedRekey) -> Result<RekeyReport, EcsError> {
         let refused = |reason| EcsError::RekeyRefused { ty: None, reason };
         let at = RekeyPoint::of(self)?;
@@ -4204,11 +4235,8 @@ impl World {
         if self.apply.planned || self.cells.deferred.pending() {
             return Err(refused(RekeyRefusal::DeferredPending));
         }
-        self.cells.refuse_held_gone(&made.types, &map)?;
-        let mut made = *made;
-        // The rules in force now, which a version of the settings may have changed since the
-        // preparation.
-        made.archetypes.take_chunk_target(&self.rules);
+        self.cells.refuse_held_gone(Forgotten::ByMap(&map))?;
+        let made = *made;
         let Some(cells) = Arc::get_mut(&mut self.cells) else {
             return Err(refused(RekeyRefusal::SharesAlive { shares: 0 }));
         };

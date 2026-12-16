@@ -41,7 +41,7 @@ use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
 use crate::identity::WorldSeed;
-use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
 use crate::stage::GraphSlot;
@@ -358,23 +358,9 @@ impl ResourceCells {
             .map_or(0, |slot| slot.version.load(Ordering::Acquire))
     }
 
-    /// The first resource of `old` the world holds that `new` forgets, by its stable name:
-    /// what the dry run of a reload reads in shared mode, nothing allocated; what `rekeyed`
-    /// refuses (`TypeGone`). A cell borrowed elsewhere counts as held.
-    pub(crate) fn held_gone(
-        &self,
-        old: &FrozenResources,
-        new: &FrozenResources,
-    ) -> Option<&'static str> {
-        old.keys().find_map(|key| {
-            let name = old.forgotten_in(key, new)?;
-            self.holds(key).then_some(name)
-        })
-    }
-
     /// Whether the world holds the resource of `key`: a cell borrowed elsewhere, which an
     /// exclusive call never meets, counts as held.
-    fn holds(&self, key: ResourceKey) -> bool {
+    pub(crate) fn holds(&self, key: ResourceKey) -> bool {
         self.slot(key).is_ok_and(|slot| {
             slot.value
                 .try_borrow()
@@ -383,23 +369,10 @@ impl ResourceCells {
     }
 
     /// The cells of the resources of `new`, empty, made beside the world for its types given
-    /// new keys by `map` (`World::rekey`): its first phase, which changes nothing. Refused
-    /// (`TypeGone`) when the world holds a resource of `old` that `new` forgets.
-    pub(crate) fn rekeyed(
-        &self,
-        old: &FrozenResources,
-        new: &FrozenResources,
-        map: &KeyMap,
-    ) -> Result<RekeyedResources, EcsError> {
-        for key in old.keys() {
-            if map.resource(key).is_none() && self.holds(key) {
-                return Err(EcsError::RekeyRefused {
-                    ty: old.decl(key).map(|decl| decl.desc.stable_name),
-                    reason: RekeyRefusal::TypeGone,
-                });
-            }
-        }
-        Ok(RekeyedResources(Self::new(new).slots))
+    /// new keys (`World::rekey`): its first phase, which changes nothing, once the world judged
+    /// what it holds of a resource forgotten (`WorldCells::refuse_held_gone`).
+    pub(crate) fn rekeyed(new: &FrozenResources) -> RekeyedResources {
+        RekeyedResources(Self::new(new).slots)
     }
 
     /// Takes the cells `rekeyed` made, each resource and its version moved to its new key: the

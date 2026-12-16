@@ -17,10 +17,16 @@ use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
 use t3dd_macro_support::{TextOrPath, optional, text_or_path};
 
 use crate::names::{
-    both, canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
-    segments_follow_grammar, text_of,
+    NameKeyRule, both, canonical, check_module, engine_check, flag, flag_at, is_segment,
+    refuse_twice, segments_follow_grammar, text_of,
 };
 use crate::platform_math;
+
+/// The rule of the name of a family of systems, said where it breaks.
+const FAMILY_RULE: NameKeyRule = NameKeyRule {
+    what: "the name of a family",
+    example: "`npc_decide`, never `npc.decide`",
+};
 
 /// What `ecs.passes_refused` says of an exclusive system.
 const PASSES_ON_EXCLUSIVE: &str = "an exclusive system is a barrier, one node: never in passes; \
@@ -218,14 +224,8 @@ impl Attrs {
             return Err(both(exclusive, family.span(), &message));
         }
         self.check_passes()?;
-        if let Some(family) = &self.family
-            && !is_segment(&family.value())
-        {
-            return Err(syn::Error::new(
-                family.span(),
-                "the name of a family is a name key (`base.name_key_invalid`): one segment \
-                 `[a-z][a-z0-9_]*`, without a dot (`npc_decide`, never `npc.decide`)",
-            ));
+        if let Some(family) = &self.family {
+            FAMILY_RULE.check(family)?;
         }
         Ok(())
     }
@@ -405,12 +405,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         ));
     }
     if let Some(family) = &attrs.family {
-        checks.extend(engine_check(
-            family.span(),
-            &quote!(#support::is_name_key(#family)),
-            "the name of a family is a name key (`base.name_key_invalid`): one segment of the \
-             engine's grammar, of `NAME_KEY_MAX_BYTES` bytes at most",
-        ));
+        checks.extend(FAMILY_RULE.engine_check(family));
     }
     let predicted = attrs.predicted.is_some();
     let cosmetic = attrs.cosmetic.is_some();

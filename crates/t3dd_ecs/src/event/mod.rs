@@ -22,7 +22,7 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World, WorldCells};
-use crate::registry::error::{EcsError, RekeyRefusal};
+use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
 
@@ -843,20 +843,9 @@ impl EventCells {
         self.sum_over_rings(|ring| ring.lost())
     }
 
-    /// The first type of event of `old` whose ring still holds an event and that `new`
-    /// forgets, by its stable name: what the dry run of a reload reads in shared mode, nothing
-    /// allocated; what `rekeyed` refuses (`TypeGone`). A ring borrowed elsewhere counts as
-    /// holding.
-    pub(crate) fn held_gone(&self, old: &FrozenEvents, new: &FrozenEvents) -> Option<&'static str> {
-        old.keys().find_map(|key| {
-            let name = old.forgotten_in(key, new)?;
-            self.holds(key).then_some(name)
-        })
-    }
-
     /// Whether the ring of `key` still holds an event: a ring borrowed elsewhere, which an
     /// exclusive call never meets, counts as holding.
-    fn holds(&self, key: EventKey) -> bool {
+    pub(crate) fn holds(&self, key: EventKey) -> bool {
         let mut held = false;
         match self.ring(key) {
             Ok(ring) => ring.lengths(&mut |length| held |= length > 0),
@@ -868,23 +857,14 @@ impl EventCells {
     /// The rings of the types of events of `new` the world does not have, each of `steps`
     /// queues, made beside the world for its types given new keys by `map` (`World::rekey`):
     /// its first phase, which changes nothing; a type kept has an empty place, which its own
-    /// ring takes. Refused (`TypeGone`) when a ring of a type of `old` that `new` forgets still
-    /// holds an event.
+    /// ring takes; once the world judged what it holds of a type forgotten
+    /// (`WorldCells::refuse_held_gone`).
     pub(crate) fn rekeyed(
         &self,
-        old: &FrozenEvents,
         new: &FrozenEvents,
         map: &KeyMap,
         steps: u32,
     ) -> Result<RekeyedEvents, EcsError> {
-        for key in old.keys() {
-            if map.event(key).is_none() && self.holds(key) {
-                return Err(EcsError::RekeyRefused {
-                    ty: old.decl(key).map(|decl| decl.desc.stable_name),
-                    reason: RekeyRefusal::TypeGone,
-                });
-            }
-        }
         let turning = AtomicBitSet::with_capacity(new.len());
         let rings = new
             .table
@@ -1234,7 +1214,7 @@ mod tests {
         let mut cells = EventCells::new(old.events(), 2);
         cells.ring_mut(tick)?.add_reflected(&Tick(1))?;
         cells.mark_turning(tick);
-        let rekeyed = cells.rekeyed(old.events(), new.events(), &map, 2)?;
+        let rekeyed = cells.rekeyed(new.events(), &map, 2)?;
         cells.take_rekeyed(rekeyed, &map);
         let marked: Vec<EventKey> = new
             .events()

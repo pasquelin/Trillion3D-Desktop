@@ -117,8 +117,10 @@ fn world_with_copies(registry: &mut SettingsRegistry) -> Outcome<World> {
 
 /// `world` given its copies of the settings of `registry`, its types of link named in it.
 fn copies_for(mut world: World, registry: &mut SettingsRegistry) -> Outcome<World> {
-    world.install_settings(registry.track_born(TrackId::MAIN, None, None))?;
-    world.name_relation_keys(registry.decl_index())?;
+    world.install_settings(
+        registry.track_born(TrackId::MAIN, None, None),
+        registry.decl_index(),
+    )?;
     Ok(world)
 }
 

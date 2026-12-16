@@ -9,8 +9,8 @@
 use core::sync::atomic::Ordering;
 
 use t3dd_settings::{
-    FieldBits, KindMismatch, PublishedCopies, SettingSetDecl, SettingSetValue, SettingsPublisher,
-    TrackDelta,
+    DeclIndex, FieldBits, KindMismatch, PublishedCopies, SettingSetDecl, SettingSetValue,
+    SettingsPublisher, TrackDelta,
 };
 
 use t3dd_base::HasErrorCode;
@@ -182,7 +182,15 @@ impl World {
     /// the world reads besides its own (`SOCLE_SETTINGS`: `ecs.spatial.*`, `ecs.relation.*`)
     /// gives its rules, taken from its copy, or its defaults when the copies do not hold it, as
     /// at a version that changes it: the same function, never a second writing of it here.
-    pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
+    /// Before them, the world learns where the key of each of its types of link sits in its
+    /// copy of `ecs.relation.*`, by its name in `index`, the index of the names of the registry
+    /// that made `copies`: every world given copies, the main one as a track born later, reads
+    /// the rules of its links by name.
+    pub fn install_settings(
+        &mut self,
+        copies: PublishedCopies,
+        index: &DeclIndex,
+    ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -196,6 +204,7 @@ impl World {
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         drop(held);
+        self.name_relation_keys(index)?;
         for (_, apply) in SOCLE_SETTINGS {
             apply(self)?;
         }
