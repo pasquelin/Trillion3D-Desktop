@@ -11,7 +11,6 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use t3dd_frame::step::StepSystem;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
@@ -28,6 +27,7 @@ use t3dd_frame::settings::{
     FrameLockstepSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
     FrameVariableStepSettings,
 };
+use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::TrackState;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{Address, SettingSetDecl, SettingValue, SettingsEntry, TrackName};

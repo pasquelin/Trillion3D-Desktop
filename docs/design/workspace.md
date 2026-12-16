@@ -560,7 +560,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](workspace/amendements/README.md) | 1, 2-31, 32-53, 55-58 | 2189 |
+| [amendements/README.md](workspace/amendements/README.md) | 1, 2-31, 32-53, 55-59 | 2189 |
 
 ## 16. Validation
 

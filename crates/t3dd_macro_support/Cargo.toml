@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_macro_support"
-description = "Shared parsing helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault."
+description = "Shared helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault, and the pieces every expansion writes alike."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

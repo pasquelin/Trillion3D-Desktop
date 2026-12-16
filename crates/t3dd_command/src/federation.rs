@@ -249,7 +249,7 @@ fn progress_of(line: &str) -> Option<u32> {
 /// What wakes the service of a registry when one of its providers answers: through a weak
 /// reference to the registry, its wake (`Registry::wake_service`); nothing once the registry is
 /// gone. The waker a program that holds the registry gives a provider it declares
-/// (docs/design/commandes.md amendment 108).
+/// (docs/design/commandes.md amendment 110).
 pub struct WakeThroughRegistry(pub Weak<Registry>);
 
 impl ServiceWaker for WakeThroughRegistry {

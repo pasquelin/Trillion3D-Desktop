@@ -13,8 +13,7 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
-use t3dd_frame::step::StepSystem;
-use t3dd_frame::step::{StepSettings, StepTarget, StepTemplate};
+use t3dd_frame::step::{StepSettings, StepSystem, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
 use super::STEP_RESOURCES;

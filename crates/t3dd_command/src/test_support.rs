@@ -360,11 +360,18 @@ pub fn written_as_kept(
 
 /// Checks that the commands of `set` are named `names`, in their sorted order: the one comparison
 /// of the test that pins, in clear, the public names of each set beside its declaration
-/// (`declared_names`, docs/design/commandes.md amendment 107 point 9, amendment 108).
+/// (`declared_names`, docs/design/commandes.md amendment 107 point 9, amendment 110).
+#[track_caller]
 pub fn assert_names_pinned(set: &CommandSet, names: &[&str]) {
     let mut declared: Vec<&str> = set.commands.iter().map(|decl| decl.name).collect();
     declared.sort_unstable();
-    assert_eq!(declared, names);
+    assert_eq!(
+        declared,
+        names,
+        "the public names of the commands of the set of {}",
+        set.module
+            .map_or("the foundation or the tool", |module| module.0)
+    );
 }
 
 /// `value` written as JSON as an answer writes it (`ValueToSerde`), then read back as the

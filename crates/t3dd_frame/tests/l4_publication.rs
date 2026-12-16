@@ -54,8 +54,7 @@ use t3dd_frame::settings::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FramePublishProbeSettings, FramePublishSettings,
     OutputBoardSettings, PUBLISH_SETS, publish_threads,
 };
-use t3dd_frame::step::StepSystem;
-use t3dd_frame::step::{STEP_RESOURCES, StepTemplate};
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_settings::{
     CpuLevel, DefaultRule, FactSet, FactValue, FactView, PublishTarget, SettingSetDecl,

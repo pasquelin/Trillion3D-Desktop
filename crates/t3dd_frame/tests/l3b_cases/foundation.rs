@@ -5,8 +5,7 @@
 
 use t3dd_ecs::TypeRegistry;
 use t3dd_ecs::spatial::PROPAGATE;
-use t3dd_frame::step::StepSystem;
-use t3dd_frame::step::StepVariant;
+use t3dd_frame::step::{StepSystem, StepVariant};
 
 use super::STEP_RESOURCES;
 use super::trial::node_names;

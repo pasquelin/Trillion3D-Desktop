@@ -2072,7 +2072,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             );
             written.extend(quote!(const _: () = { #check };));
             (
-                quote!(::core::option::Option::Some(#r::ModuleName(#module))),
+                Some(quote!(#r::ModuleName(#module))),
                 format!(
                     "The commands and topics of the module `{}`: what its step `declare` gives the \
                      registry.",
@@ -2094,7 +2094,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             );
             written.extend(quote!(const _: () = { #check };));
             (
-                quote!(::core::option::Option::Some(#path)),
+                Some(quote!(#path)),
                 format!(
                     "The commands and topics of the module that `{shown}` names: what its step \
                      `declare` gives the registry."
@@ -2102,12 +2102,13 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             )
         }
         None => (
-            quote!(::core::option::Option::None),
+            None,
             "The commands and topics of the foundation: what its step `declare` gives the \
              registry."
                 .to_owned(),
         ),
     };
+    let module = optional(module);
     if set.markers.is_some() {
         written.extend(quote! {
             /// The marker of each command of the set, public: its name (`NAME`) and its
