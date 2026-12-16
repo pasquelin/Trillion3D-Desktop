@@ -1275,7 +1275,6 @@ mod tests {
                 (HostWake::new(), EDITOR_PROGRAM),
             )
         };
-
         // Dropped unjoined.
         drop(start());
         // Its wait run out at once: its end kept, then dropped.

@@ -9026,9 +9026,8 @@ impl App {
                 Some((held, limits))
             });
             // Its steps numbered at the rate assumed: no screen is read yet.
-            let budget = t3dd_command::BoundaryBudget::with_defaults(
-                t3dd_base::NS_PER_SECOND
-                    / u64::from(settings.followed().present.now().assumed_rate_hz.max(1)),
+            let budget = crate::session::step_budget(
+                settings.followed().present.now().assumed_rate_hz.max(1),
             );
             let mut tick = 0_u64;
             let bound =
@@ -9192,7 +9191,6 @@ impl App {
                 std::sync::Arc::clone(link.wake())
             });
         let (mut host, mut session) = Host::open(swarm, (rate, settings), track, &wake)?;
-
         // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), in the folder
         // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
@@ -11418,7 +11416,6 @@ impl App {
             self.options.host_wait(),
             &mut || host.play_alone(),
         );
-
         let mut ended = running
             .host_link
             .take()

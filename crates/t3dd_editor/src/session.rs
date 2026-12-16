@@ -25,7 +25,6 @@ use t3dd_reflect::Reflect;
 
 use crate::command;
 use crate::engine_host::HeldTrack;
-
 use crate::engine_settings::{EngineSettings, Refusal};
 use crate::history::History;
 use crate::sample_data::Samples;
@@ -1197,7 +1196,6 @@ impl Host {
         wake: &Arc<crate::engine_host::HostWake>,
     ) -> Result<(Self, Session), String> {
         let rate_hz = rate.hz;
-        let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
         let steps = NonZeroU32::new(rate_hz).ok_or("a rate of zero steps a second")?;
         let limits = PlayLimits::with_rules(steps);
         let sized = track_limits(rate)?;
@@ -1257,7 +1255,7 @@ impl Host {
             registry,
             source,
             track,
-            budget: BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(rate_hz)),
+            budget: step_budget(rate_hz),
             limits,
             rate,
             steps: NoDocuments,
@@ -1379,7 +1377,7 @@ impl Host {
         session.swarm.follow_rate(hz)?;
         self.rate.hz = hz;
         self.limits = PlayLimits::with_rules(steps);
-        self.budget = BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz));
+        self.budget = step_budget(hz);
         Ok(true)
     }
 
@@ -1492,10 +1490,20 @@ impl Host {
     }
 }
 
+/// `what` that failed, and why.
+fn failed(what: &str, error: &dyn std::fmt::Display) -> String {
+    format!("{what}: {error}")
+}
+
+/// The budget of a boundary whose steps are numbered at `hz` (above zero): a step of the second
+/// divided by it, the other bounds by their defaults.
+pub(crate) fn step_budget(hz: u32) -> BoundaryBudget {
+    BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz))
+}
+
 /// The registry the editor makes without a host (D11): the engine's own commands and the editor's,
 /// its codes, frozen; the window alone calls it.
 fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
-    let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
     let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
     let mut builder = RegistryBuilder::new(
         DIRECTORY,

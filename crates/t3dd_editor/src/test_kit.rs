@@ -403,21 +403,10 @@ impl HostTurn {
             // The host the tests share serves the settings alone, its main track held by the
             // facade: a test of the commands of the editor opens the editor's own registry, on the
             // thread of the test (`opened`), never the track of a host that outlives it.
-            let (link, served) = match crate::engine_host::HostStart::begin(
-                crate::engine_host::arguments(&folder.project(), &[], &folder.facts()),
-                (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
-                &crate::engine_settings::FOLLOWED,
-                (
-                    crate::engine_host::HostWake::new(),
-                    t3dd_engine::ProgramCommands::NONE,
-                ),
-            )
-            .join(TEST_WAIT_LIMIT)
-            {
+            let (link, served) = match folder.start(&[]) {
                 Ok(joined) => joined,
-                Err(absent) => panic!("the host of the tests starts: {}", absent.why),
+                Err(why) => panic!("the host of the tests starts: {why}"),
             };
-
             SharedHost {
                 link,
                 served,

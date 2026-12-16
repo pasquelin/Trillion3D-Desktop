@@ -351,7 +351,6 @@ The host reads the machine, the files of settings of the project, the file of th
 project and the command line; it knows the settings of every module the editor links (the GPU, the
 input, the window, the presentation), which it declares without running them, and the settings of
 the entry point a terminal reaches (`link.*`). The editor
-
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
 default 10 000). At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
