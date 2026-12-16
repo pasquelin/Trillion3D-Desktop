@@ -3,6 +3,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::test_support::name_key;
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
@@ -211,7 +212,7 @@ fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraph
     run(&mut plan, &scene.form, 3, &mut kept);
     assert_eq!(plan.counts().recorded, 0, "a still image records nothing");
     assert!(plan.units().is_empty());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for image in 4..4 + WINDOW {
             plan.plan(
                 &scene.form,
@@ -223,10 +224,7 @@ fn still_image_records_nothing_and_allocates_nothing() -> Result<(), RenderGraph
             );
         }
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "the plan of an image allocates nothing"
-    );
+    assert_eq!(counted, 0, "the plan of an image allocates nothing");
     Ok(())
 }
 

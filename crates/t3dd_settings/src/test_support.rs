@@ -160,7 +160,7 @@ pub fn put_text(storage: &MemoryStorage, path: &StoragePath, text: &str) {
 }
 
 /// The text of the file at `path` of `storage`; `None` when it is absent or not UTF-8: what a
-/// test reads back of a file written (reglages.md amendment 69).
+/// test reads back of a file written (reglages.md amendment 70).
 pub fn text_at(storage: &MemoryStorage, path: &StoragePath) -> Option<String> {
     storage
         .read(path)
@@ -168,7 +168,7 @@ pub fn text_at(storage: &MemoryStorage, path: &StoragePath) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
-/// The copies of former versions `storage` keeps (reglages.md amendment 69).
+/// The copies of former versions `storage` keeps (reglages.md amendment 70).
 pub fn backup_copies(storage: &MemoryStorage) -> usize {
     storage
         .snapshot()

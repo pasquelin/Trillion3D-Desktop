@@ -152,8 +152,9 @@ mod tests {
     /// The read of the class of the system, its allocations counted.
     fn counted_read() -> ReadBack {
         let mut read = ReadBack::NotReadable;
-        let counted = allocation_counter::measure(|| read = crate::system::current_class());
-        READS.with(|reads| reads.set((reads.get().0 + 1, counted.count_total)));
+        let counted =
+            t3dd_base::test_support::allocations_of!(|| read = crate::system::current_class());
+        READS.with(|reads| reads.set((reads.get().0 + 1, counted)));
         read
     }
 

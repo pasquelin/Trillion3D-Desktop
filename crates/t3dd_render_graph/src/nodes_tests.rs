@@ -3,6 +3,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
@@ -659,7 +660,7 @@ fn image_graph_allocates_nothing_once_warm() {
     for _ in 0..4 {
         let _ = play(&image, &device, false);
     }
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..100 {
             assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
             let facts = image.facts();
@@ -669,10 +670,7 @@ fn image_graph_allocates_nothing_once_warm() {
             assert_eq!(image.gather(), ExclusiveOutcome::Continue);
         }
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "the nodes of an image allocate nothing"
-    );
+    assert_eq!(counted, 0, "the nodes of an image allocate nothing");
 }
 
 /// A window imported of a version, its object and its cell.
@@ -1158,7 +1156,7 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
     let mut total = 0;
     for _ in 0..100 {
         open_regions(&device);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             assert_eq!(image.plan(None), ExclusiveOutcome::Continue);
             let facts = image.facts();
             for block in 0..image.unit_count() {
@@ -1166,7 +1164,7 @@ fn image_graph_allocates_nothing_with_kept_tapes_and_a_block() {
             }
             assert_eq!(image.gather(), ExclusiveOutcome::Continue);
         });
-        total += counted.count_total;
+        total += counted;
     }
     assert!(
         image.counts.kept.load(Ordering::Relaxed) > 0,

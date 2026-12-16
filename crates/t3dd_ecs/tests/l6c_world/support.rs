@@ -6,6 +6,7 @@ pub use t3dd_ecs::test_support::type_key;
 
 use core::any::TypeId;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::StableId;
 use t3dd_base::sync::MutexThroughPoison;
@@ -975,8 +976,7 @@ pub fn edges_followed(between: impl FnOnce(&mut World) -> Outcome) -> Outcome<Fo
     between(&mut world)?;
     let archetypes = world.status()?.archetypes;
     let mut after = Ok(before);
-    let allocations =
-        allocation_counter::measure(|| after = give_each(&mut world, two)).count_total;
+    let allocations = allocations_of!(|| after = give_each(&mut world, two));
     let after = after?;
     assert_eq!(after, before);
     let same = world.status()?.archetypes == archetypes

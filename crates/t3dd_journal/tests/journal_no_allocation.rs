@@ -7,6 +7,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Barrier;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::ArgValue;
 use t3dd_journal::{
@@ -105,12 +106,12 @@ fn journal_writes_and_drains_allocate_nothing() {
             if !warmed_up {
                 return u64::MAX;
             }
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 while draining.load(Ordering::Acquire) {
                     drain();
                 }
             });
-            counted.count_total
+            counted
         });
         let mut written = Vec::new();
         for writer in 0..writers {
@@ -120,7 +121,7 @@ fn journal_writes_and_drains_allocate_nothing() {
                 write(writer as u64, 0);
                 warmed.wait();
                 wait_delivered(writer, 1);
-                let counted = allocation_counter::measure(|| {
+                let counted = allocations_of!(|| {
                     let mut sent = 0;
                     while sent < per_writer {
                         let end = (sent + burst).min(per_writer);
@@ -131,7 +132,7 @@ fn journal_writes_and_drains_allocate_nothing() {
                         wait_delivered(writer, 1 + sent);
                     }
                 });
-                counted.count_total
+                counted
             }));
         }
         // Every writer is joined and the drain stopped before any check: a failed writer

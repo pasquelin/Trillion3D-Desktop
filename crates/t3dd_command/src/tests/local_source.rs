@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::test_support::Outcome;
 
@@ -612,7 +613,7 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
     let mut args = ValueArgs { value: 0 };
     for round in 0..1000 {
         args.value = round;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = local.call(&registry, CallRequest::lent("demo.set", &args));
             if !matches!(ticket, CallTicket::Queued(_)) {
                 return;
@@ -621,8 +622,7 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
             if let Some(answer) = local.next_answer(&registry) {
                 local.give_back(answer);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }

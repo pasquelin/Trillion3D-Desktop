@@ -4,6 +4,7 @@
 //! written.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{IdSource, SessionSeed};
 use t3dd_command::test_support::CountingSink;
 use t3dd_command::{command_args, run_sent};
@@ -143,7 +144,7 @@ fn a_game_action_writes_without_allocating() -> Outcome {
             &mut sink,
         );
     }
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         for health in 0..64 {
             run_sent::<game::HealCommand>(
                 &HealArgs {
@@ -154,8 +155,7 @@ fn a_game_action_writes_without_allocating() -> Outcome {
                 &mut sink,
             );
         }
-    })
-    .count_total;
+    });
     assert_eq!(
         allocations, 0,
         "a value written by a game action allocates nothing"

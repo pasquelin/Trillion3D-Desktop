@@ -9,6 +9,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
 use crate::{COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, SESSION_INFO};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
     ticket.ready().ok_or_else(|| "an envelope now".into())
@@ -611,9 +612,7 @@ fn settings_applied_without_allocation() -> Outcome {
     let changed = crate::settings::CommandSettingsChanged::NONE
         .with(crate::settings::SettingField::Suggestions);
     let mut refused = crate::settings::CommandSettingsChanged::ALL;
-    let allocations =
-        allocation_counter::measure(|| refused = registry.apply_settings(&values, &changed))
-            .count_total;
+    let allocations = allocations_of!(|| refused = registry.apply_settings(&values, &changed));
     assert_eq!(allocations, 0);
     assert_eq!(refused, crate::settings::CommandSettingsChanged::NONE);
     // A path that is not text is refused with its code, at its write and in the checks of

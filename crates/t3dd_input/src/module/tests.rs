@@ -9,6 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use t3dd_base::NO_MODULES;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock, TrackId};
@@ -939,14 +940,14 @@ fn input_off_costs_nothing() -> Outcome {
     let mut world = test_world(types_of(&host))?;
     let mut ctx = ServiceContext::main(&mut world);
     install(&mut host, &mut ctx)?;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             host.serve(&mut ctx, unbounded());
         }
     });
     // No allocation at its service points, no producer made, no thread, no ring nor state in
     // the world, no fact.
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert_eq!(host.board().state_of(INPUT), Some(ModuleState::Off));
     assert_eq!(OFF_MADE.load(Ordering::Relaxed), 0);
     assert_eq!(scheduler.thread_list().len(), threads);
@@ -1287,12 +1288,12 @@ fn a_text_past_the_bound_is_refused_before_its_pieces_are_made() -> Outcome {
         }],
     };
     let mut refused = None;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         refused = state.check(&args).err().map(|error| error.code());
     });
     assert_eq!(refused, Some(codes::TEXT_TOO_LONG));
     // The room of the events of the call, and no piece made.
-    assert_eq!(counted.count_total, 1, "{counted:?}");
+    assert_eq!(counted, 1);
     Ok(())
 }
 
@@ -1710,10 +1711,9 @@ fn overflow(ring: &mut ProducerRing, keyboard: AttachedDevice, at: u64, more: u3
 
 /// Plays the boundary on `rings` at `now`: the allocations it made.
 fn boundary(rings: &mut InputRings, now: u64) -> u64 {
-    allocation_counter::measure(|| {
+    allocations_of!(|| {
         rings.drain(t3dd_base::Nanos(now), &mut |_| {});
     })
-    .count_total
 }
 
 static LENT_TO_DEVICES: LentWindow = Mutex::new(None);
@@ -1832,7 +1832,7 @@ fn attach_lost_cases(
     // The boundary allocates nothing, nor does the detach written during it.
     let mut leaving = Some(mouse);
     let mut written = None;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         rings.drain(t3dd_base::Nanos(160), &mut |_| {
             if let Some(mouse) = leaving.take() {
                 written = Some(window.detach(
@@ -1842,8 +1842,7 @@ fn attach_lost_cases(
                 ));
             }
         });
-    })
-    .count_total;
+    });
     assert_eq!(allocations, 0);
     assert_eq!(written, Some(Written::Pushed));
     assert_eq!(
@@ -1923,10 +1922,10 @@ fn ring_overflow_reported_once_per_interval() -> Outcome {
     // Seen, it asks the service of the module, which says it once, with its count; neither
     // allocates.
     assert_eq!(boundary(&mut rings, u64::MAX), 0);
-    let served = allocation_counter::measure(|| {
+    let served = allocations_of!(|| {
         host.serve(&mut ctx, unbounded());
     });
-    assert_eq!(served.count_total, 0);
+    assert_eq!(served, 0);
     let said = heard.since(&commands, usize::MAX);
     let [(0, [0, since, total, told, 0, 0])] = said.as_slice() else {
         return Err(format!("one overflow of the window said: {said:?}").into());

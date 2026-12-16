@@ -4,6 +4,7 @@
 
 use core::sync::atomic::AtomicU8;
 use std::time::Duration;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
 
@@ -1225,10 +1226,10 @@ fn carrying_the_cut_owed_allocates_nothing() {
     image(&device, &mut images, owing_each());
     assert_eq!(device.claim_image_cases(0), Ok(()));
     lend_all(&device, owing_each());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         assert!(device.image.plan(&device, 2) > 0);
     });
-    assert_eq!(counted.count_total, 0, "the plan allocates nothing");
+    assert_eq!(counted, 0, "the plan allocates nothing");
     assert!(!device.image.is_refused());
     let marked: Vec<(u32, PassKinds)> = marks_of(&device).into_iter().flatten().collect();
     assert!(marked.contains(&(0, PassKinds::COPY)), "{marked:?}");

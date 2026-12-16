@@ -1,6 +1,6 @@
 //! What the tests of the crates of procedural macros share, and nothing a macro ships
 //! (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates;
-//! docs/design/workspace.md amendment 59): a text read spaces aside, a part looked for in it, and
+//! docs/design/workspace.md amendment 60): a text read spaces aside, a part looked for in it, and
 //! the code a derivation writes, as text.
 
 use proc_macro2::TokenStream;

@@ -12,6 +12,7 @@ mod rounds;
 
 use holders::holders_of;
 use rounds::{MEASURED, WARM};
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key};
 use t3dd_ecs::{
@@ -127,7 +128,7 @@ fn measured_rounds(
     for _ in 0..rounds {
         let entity = made(world)?;
         let mut outcome = Ok(());
-        allocations += allocation_counter::measure(|| outcome = act(world, entity)).count_total;
+        allocations += allocations_of!(|| outcome = act(world, entity));
         outcome?;
         holders_of(world, &mut state, &mut found)?;
         assert!(!found.is_empty(), "the round made its entity");
@@ -377,8 +378,7 @@ fn a_removal_of_a_type_twice_is_refused_before_the_entity_is_found() -> Outcome 
     );
     let many = [count; 64];
     let mut refused = Ok(());
-    let allocations =
-        allocation_counter::measure(|| refused = world.remove_all_now(live, &many)).count_total;
+    let allocations = allocations_of!(|| refused = world.remove_all_now(live, &many));
     assert_eq!(refused, Err(EcsError::DuplicateComponent));
     assert_eq!(allocations, 0);
     assert!(world.has(live, count)?);
@@ -506,12 +506,11 @@ fn batch_allocations(
     found: &mut Vec<EntityHandle>,
 ) -> Result<u64, EcsError> {
     let mut applied = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         applied = world
             .apply_creation_batch(&mut batch, BatchOrigin::World)
             .map(|_| ());
-    })
-    .count_total;
+    });
     applied?;
     holders_of(world, state, found)?;
     for &entity in found.iter() {
@@ -651,8 +650,7 @@ fn a_deferred_birth_after_a_rekey_past_64_types_allocates_nothing() -> Outcome {
     world.rekey(&wide.freeze()?)?;
     assert!(before <= 64 && world.types().len() > 64, "past 64 types");
     let mut born = Ok(());
-    let allocations =
-        allocation_counter::measure(|| born = deferred_birth(&mut world, writer)).count_total;
+    let allocations = allocations_of!(|| born = deferred_birth(&mut world, writer));
     born?;
     assert_eq!(allocations, 0);
     Ok(())

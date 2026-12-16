@@ -11,6 +11,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
@@ -1051,28 +1052,25 @@ fn idle_window_costs_nothing_per_image() -> Outcome {
     assert!(hold.is_err(), "the module holds the window already");
     let value: Box<dyn Any + Send> = Box::new(3_u64);
     let mut posted = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         posted = depot.post(value).map_err(|_| ());
     });
-    assert_eq!(counted.count_total, 0, "a post: {counted:?}");
+    assert_eq!(counted, 0, "a post");
     assert!(posted.is_ok());
     let mut taken = None;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         taken = intake.take();
     });
-    assert_eq!(counted.count_total, 0, "a take: {counted:?}");
+    assert_eq!(counted, 0, "a take");
     assert!(taken.is_some());
     // The module says the window done at its service: the pass that serves it, reads the holds
     // and closes the window allocates nothing.
     IDLE_SEEN.ready.store(true, Ordering::Release);
     poster.request_service();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         serve(&mut bench.host, &mut ctx);
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "a pass that reads the holds: {counted:?}"
-    );
+    assert_eq!(counted, 0, "a pass that reads the holds");
     assert_eq!(
         bench.host.board().loading_phase(),
         LoadingPhase::Closed { epoch }
@@ -1382,11 +1380,11 @@ fn a_late_window_is_said_without_allocation() -> Outcome {
     assert!(rest(&mut bench.host, &mut ctx));
     let mut counted = None;
     assert!(until(|| {
-        let measured = allocation_counter::measure(|| {
+        let measured = allocations_of!(|| {
             serve(&mut bench.host, &mut ctx);
         });
         if late.load(Ordering::Acquire) > 0 {
-            counted = Some(measured.count_total);
+            counted = Some(measured);
             true
         } else {
             false
@@ -1442,11 +1440,11 @@ fn a_taker_of_three_depots_is_said_late_once_without_allocation() -> Outcome {
     }));
     let mut counted = None;
     assert!(until(|| {
-        let measured = allocation_counter::measure(|| {
+        let measured = allocations_of!(|| {
             serve(&mut bench.host, &mut ctx);
         });
         if late.load(Ordering::Acquire) > 0 {
-            counted = Some(measured.count_total);
+            counted = Some(measured);
             true
         } else {
             false

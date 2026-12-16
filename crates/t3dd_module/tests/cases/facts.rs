@@ -6,6 +6,7 @@
 use std::sync::Mutex;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::common::{
     Inert, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,
@@ -169,14 +170,14 @@ fn nothing_published_costs_one_load() -> Outcome {
     let board = host.board();
     let mut taken = FactSet::new();
     let mut pending = false;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..1_000 {
             pending |= board.facts_pending();
             board.take_facts(&mut taken);
         }
     });
     assert!(!pending, "a box waits with nothing published");
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert!(taken.is_empty());
     scheduler.stop();
     drop(commands);

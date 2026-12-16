@@ -53,6 +53,7 @@ mod tally;
 mod trial;
 
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::allocations_of;
 /// What the commands of the boundary of the tests name of the crate.
 pub(crate) use t3dd_frame::clock::SimStep;
 pub(crate) use t3dd_frame::step::{BoundarySettingsReader, STEP_RESOURCES};
@@ -872,8 +873,8 @@ fn the_service_reasons_allocate_nothing() {
             let idle = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
             bench.outside.end_a_job();
             let at = now(bench);
-            let done = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
-            idle.count_total + done.count_total
+            let done = allocations_of!(|| bench.rig.settle_with(&mut lent, at));
+            idle.count_total + done
         };
         round(&mut bench);
         let counted: u64 = (1..jobs).map(|_| round(&mut bench)).sum();

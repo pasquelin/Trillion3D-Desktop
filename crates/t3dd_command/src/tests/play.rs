@@ -2,6 +2,7 @@
 //! on other bases.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{Rate, RationalTime, Timecode, TimecodeFormat};
 
 use super::*;
@@ -302,10 +303,9 @@ fn play_order_allocates_nothing() -> Outcome {
         }
     }
     track.world.moves.clear();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         track.step(&registry);
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0);
     let players: Vec<u32> = track
         .world

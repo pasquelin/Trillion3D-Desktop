@@ -4,6 +4,7 @@
 //! world; the rings of queues of events, read by cursor, their losses counted.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{HostKind, TickIndex, TrackId};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::test_support::step_versions;
@@ -229,7 +230,7 @@ fn written_in_with_resources_allocates_nothing() -> Outcome {
         base += 5;
     }
     let mut outcome: Result<bool, EcsError> = Ok(true);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = world
             .open_step(step(base), crate::track::next(&world))
             .and_then(|()| {
@@ -237,8 +238,7 @@ fn written_in_with_resources_allocates_nothing() -> Outcome {
                 world.resource_mut::<Clock>()?.tick += 1;
                 Ok(world.written_in(step(base), &ran))
             });
-    })
-    .count_total;
+    });
     assert!(!outcome?);
     assert_eq!(allocations, 0);
     Ok(())
@@ -449,8 +449,7 @@ fn players_copy_allocates_nothing() -> Outcome {
     // through the copy the resource declares.
     let mut copy = t3dd_command::PlayerTable::new(&limits)?;
     RollbackCopy::copy_into(&source, &mut copy);
-    let allocations =
-        allocation_counter::measure(|| RollbackCopy::copy_into(&source, &mut copy)).count_total;
+    let allocations = allocations_of!(|| RollbackCopy::copy_into(&source, &mut copy));
     assert_eq!(allocations, 0);
     assert_eq!(copy.rows().len(), source.rows().len());
     Ok(())
@@ -545,7 +544,7 @@ fn events_allocate_nothing() -> Outcome {
         base += 5;
     }
     let mut outcome = Ok(0);
-    let allocations = allocation_counter::measure(|| outcome = play(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = play(&mut world, base));
     assert_eq!(outcome?, 65);
     assert_eq!(allocations, 0);
     Ok(())

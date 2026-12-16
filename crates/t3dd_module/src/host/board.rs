@@ -2225,11 +2225,11 @@ mod tests {
             .board
             .place_of("diamond_top")
             .ok_or("the top is present")?;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             host.fail_start(top, crate::codes::REQUIREMENT_FAILED, None, None);
             host.want_another_set();
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         let mut still_asked: Vec<&str> = host
             .board
             .entries
@@ -2583,7 +2583,7 @@ mod tests {
         let mut counts = Vec::new();
         for grace_ms in [WRITTEN_GRACE_MS, SECOND_GRACE_MS] {
             missed_pass(&mut service, &commands, &board, grace_ms);
-            let counted = allocation_counter::measure(|| {
+            let counted = t3dd_base::test_support::allocations_of!(|| {
                 host.serve(
                     &mut ctx,
                     crate::host::ServeLent {
@@ -2592,7 +2592,7 @@ mod tests {
                     },
                 );
             });
-            counts.push(counted.count_total);
+            counts.push(counted);
         }
         assert_eq!(counts.get(1), Some(&0), "{counts:?}");
         assert_eq!(MISSED_TOLD.calls.load(Ordering::Acquire), 2);

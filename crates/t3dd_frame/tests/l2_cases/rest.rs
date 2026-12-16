@@ -10,6 +10,7 @@ mod asleep;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_alloc::{MemoryAccount, declare_account};
@@ -1246,15 +1247,12 @@ fn output_rest_path_allocates_nothing() {
             round(&mut rig);
         }
         let (images, rests) = (told.count(), told.rests().len());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..20 {
                 round(&mut rig);
             }
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "the paths of the rest allocate nothing"
-        );
+        assert_eq!(allocations, 0, "the paths of the rest allocate nothing");
         assert!(
             told.count() > images && told.rests().len() > rests,
             "each passage ran"

@@ -72,7 +72,7 @@ const STABLE_PHRASES: [&str; 4] = [
 /// request make, where each is written once: `Err` names each file of its `src` that writes one
 /// again, with what was found ([`refusals_written_again`]), or the folder that cannot be read.
 /// The one check of the hosts that keep calls under a key (`t3dd_mcp`, `t3dd_link`;
-/// commandes.md amendment 108). Read whole, off any frame.
+/// commandes.md amendment 109). Read whole, off any frame.
 pub fn refusals_written_once(crate_root: &std::path::Path) -> Result<(), String> {
     let again = refusals_written_again(&crate_root.join("src"))
         .map_err(|error| format!("the code of {} is read: {error}", crate_root.display()))?;
@@ -255,13 +255,13 @@ pub fn result_now<T: Reflect + Clone>(
 }
 
 /// The result of `name` called with `args` as [`result_now`] reads it; a call refused, one that
-/// waits or a result of another form fails the test, named (commandes.md amendment 108).
+/// waits or a result of another form fails the test, named (commandes.md amendment 109).
 pub fn result_at_once<T: Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
     result_now(registry, name, args).unwrap_or_else(|said| panic!("{said}"))
 }
 
 /// The JSON of `result`, written by the writer the envelope writes its result with
-/// (`ValueToSerde`); a writer that refuses it fails the test (commandes.md amendment 108).
+/// (`ValueToSerde`); a writer that refuses it fails the test (commandes.md amendment 109).
 pub fn result_json(result: &dyn Reflect) -> String {
     serde_json::to_string(&t3dd_reflect::ValueToSerde(result))
         .unwrap_or_else(|error| panic!("the result is written: {error}"))

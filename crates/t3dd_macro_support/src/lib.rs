@@ -190,7 +190,7 @@ pub fn doc_of(attrs: &[Attribute]) -> String {
 }
 
 // The aids the tests of the crates of macros share, under the two barriers of the rule of the test
-// aids (workspace.md amendment 59).
+// aids (workspace.md amendment 60).
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub mod test_support;
 

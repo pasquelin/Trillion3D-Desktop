@@ -4,6 +4,7 @@
 //! platform when asked; the service emits `setting.changed` and keeps the files of the player to
 //! write.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{HostKind, HostProfile, ModuleName, NS_PER_MS, NameKey, Nanos, TrackId};
 use t3dd_command::test_support::{HeldJobs, listen, test_registry};
@@ -1072,7 +1073,7 @@ fn title_writes(worlds: u16, times: usize) -> u64 {
         out.free_released();
     }
     let mut version = None;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         registry.open_pass(Nanos(2), false, &mut out);
         for entry in texts.drain(..) {
             let _ = registry.apply_entry(1, entry, &mut out);
@@ -1080,7 +1081,7 @@ fn title_writes(worlds: u16, times: usize) -> u64 {
         version = registry.close_pass(&mut out);
     });
     assert!(version.is_some());
-    counted.count_total
+    counted
 }
 
 #[test]
@@ -1573,7 +1574,7 @@ fn context_writes(writes: usize) -> u64 {
                 }),
             ));
         }
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             registry.open_pass(Nanos(1), false, out);
             for entry in entries.drain(..) {
                 let _ = registry.apply_entry(1, entry, out);
@@ -1581,7 +1582,7 @@ fn context_writes(writes: usize) -> u64 {
             let _ = registry.close_pass(out);
         });
         out.free_released();
-        counted.count_total
+        counted
     };
     // The lists and the outputs reach their size.
     for round in 0..3 {
@@ -1820,7 +1821,7 @@ fn ordered_writes(order: &[u16]) -> u64 {
                 }
             })
             .collect();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             registry.open_pass(Nanos(1), false, out);
             for entry in entries.drain(..) {
                 let _ = registry.apply_entry(1, entry, out);
@@ -1828,7 +1829,7 @@ fn ordered_writes(order: &[u16]) -> u64 {
             let _ = registry.close_pass(out);
         });
         out.free_released();
-        counted.count_total
+        counted
     };
     for round in 0..3 {
         pass(&mut registry, round, &mut out);
@@ -1945,12 +1946,12 @@ fn tried_after(title: bool) -> u64 {
         SettingValue::Float(3.0),
         Source::Session,
     );
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         let tried = registry.try_write(&request);
         assert!(tried.is_ok());
     });
     let _ = registry.close_pass(&mut out);
-    counted.count_total
+    counted
 }
 
 #[test]

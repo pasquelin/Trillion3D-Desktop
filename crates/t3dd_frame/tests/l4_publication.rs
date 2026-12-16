@@ -35,6 +35,7 @@ mod l4_common;
 mod trial;
 
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::sync::MutexThroughPoison;
@@ -106,12 +107,12 @@ fn slot_lanes_keep_their_capacity_and_give_it_back_off_the_frame() {
     let grown = slot.publication().transforms().grown();
     assert_eq!(grown, 6, "one lane per block and step");
     // Then the lots go round without allocating: the cases and the lanes trade buffers.
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for lot in 0..200 {
             fill(&mut slot, &mut case, 4 + 2 * lot);
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert_eq!(slot.publication().transforms().grown(), grown);
     // The steps of the last lot, in the order of their blocks, counted exactly.
     assert_eq!(slot.steps().len(), 2);
@@ -180,12 +181,12 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     assert!(first.advanced(2).is_none());
     // Nothing changed: nothing copied, and no allocation for it.
     let mut second = SlotSettings::default();
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for _ in 0..1_000 {
             assert_eq!(extraction.extract(&world, &mut second), 0);
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert!(!second.any_advanced());
     // A version changes the set at a step: the next extraction copies it, and only it.
     let base = world.settings_changed_at().0;
@@ -207,10 +208,10 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     let _ = world.written_in(step, &NodeSet::with_capacity(0));
     first.restart();
     // Copied into the copy the slot already made: a set of numbers, no allocation.
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         assert_eq!(extraction.extract(&world, &mut first), 1);
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert_eq!(weight(&first, 0), Some(SettingValue::Unsigned(7)));
     assert!(
         first.advanced(1).is_none(),
@@ -311,7 +312,7 @@ fn a_channel_reads_each_step_apart() {
     assert!(channels.lane(lights).values().copied().eq([1, 2, 3]));
     // Started again, nothing of the former steps is read; the lanes keep their capacity.
     slot.restart(TickIndex(3));
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for round in 0..1_000_u32 {
             write(&mut slot, &[round]);
             assert!(slot.close_tick(l4_common::step_clock(3, STEP_NS)).is_ok());
@@ -325,7 +326,7 @@ fn a_channel_reads_each_step_apart() {
             slot.restart(TickIndex(3));
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
 }
 
 #[test]

@@ -10,6 +10,7 @@
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
@@ -1070,10 +1071,10 @@ fn taking_a_finished_work_allocates_nothing() -> Outcome {
         opener.spawn_background(Box::new(Sum::of(u64::from(take))), indivisible())?;
         assert!(until(|| host.board().pending()));
         let mut served = 0;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             served = serve(&mut host, &mut ctx).served;
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert_eq!(served, 1);
         assert_eq!(UNALLOCATED_SEEN.handed(), take + 1);
     }

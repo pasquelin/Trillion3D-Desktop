@@ -11,6 +11,7 @@ mod rounds;
 
 use holders::holders_of;
 use rounds::{MEASURED, WARM};
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::test_support::{test_rules, type_key, types_of};
 use t3dd_ecs::{
@@ -138,7 +139,7 @@ fn reused_rounds(
     let mut allocations = 0;
     for round in 0..rounds {
         let mut outcome: Result<usize, EcsError> = Ok(0);
-        allocations += allocation_counter::measure(|| {
+        allocations += allocations_of!(|| {
             outcome = (|| {
                 batch.clear()?;
                 let made = filler(batch, round)?;
@@ -147,8 +148,7 @@ fn reused_rounds(
                 assert_eq!(progress.links_refused, 0);
                 Ok(made)
             })();
-        })
-        .count_total;
+        });
         let made = outcome?;
         holders_of(world, &mut state, &mut found)?;
         assert_eq!(found.len(), made, "the round made its entities");

@@ -5,6 +5,7 @@
 //! counts are counts, never a duration.
 
 use core::sync::atomic::Ordering;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Draws, Outcome};
 
 use t3dd_alloc::{TrimReport, TrimScope};
@@ -358,10 +359,9 @@ fn an_application_in_steady_state_allocates_nothing() -> Outcome {
     }
     let before = world.hierarchy_status()?;
     let mut outcome: Result<(), EcsError> = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = spawn(&mut world, here, Some(parent)).and_then(|leaf| world.destroy_now(leaf));
-    })
-    .count_total;
+    });
     outcome?;
     let after = world.hierarchy_status()?;
     assert_eq!(after.applications - before.applications, 2);

@@ -729,10 +729,10 @@ mod tests {
             .open(AdapterId(3), &DeviceOptions::default())
             .unwrap_or_else(|error| panic!("the device opens: {error}"));
         let mut read = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             read = Some(device.adapter_info().id);
         });
-        assert_eq!(counted.count_total, 0, "no allocation");
+        assert_eq!(counted, 0, "no allocation");
         assert_eq!(read, Some(AdapterId(3)));
         assert_eq!(device.adapter_info(), &system.adapters()[1]);
         assert_eq!(device.drives_display(DisplayKey(8)), Some(true));

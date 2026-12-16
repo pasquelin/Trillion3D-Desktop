@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::common::{
     Heard, Inert, closed, command_settings, commands, host_facts, install_launch, prepared_host,
@@ -148,11 +149,11 @@ fn a_running_module_emits_its_topic() -> Outcome {
     shared(&emitter);
     let clone = emitter.clone();
     let mut recorded = (false, false);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         recorded = (emitter.emit(payload(7)), clone.emit(payload(8)));
     });
     assert_eq!(recorded, (true, true));
-    assert_eq!(counted.count_total, 0, "an emission heard allocated");
+    assert_eq!(counted, 0, "an emission heard allocated");
     assert_eq!(plugged(&mut heard, &commands)?, [7, 8]);
     drop((emitter, clone));
     clear(&RUNNING_KEPT);
@@ -331,13 +332,13 @@ fn emitting_unheard_allocates_and_records_nothing() -> Outcome {
     install_launch(&mut host, &mut ctx)?;
     let emitter = emitter_of(&UNHEARD_KEPT, 0)?;
     let mut recorded = false;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for number in 0..EMISSIONS {
             recorded |= emitter.emit(payload(number));
         }
     });
     assert!(!recorded, "an emission nobody listens to was recorded");
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     drop(emitter);
     clear(&UNHEARD_KEPT);
     scheduler.stop();

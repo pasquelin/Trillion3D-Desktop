@@ -1130,7 +1130,7 @@ mod tests {
             Admission::UnknownPlayer
         );
         let mut copy = PlayerTable::new(&limits)?;
-        let allocations = allocation_counter::measure(|| table.copy_into(&mut copy)).count_total;
+        let allocations = t3dd_base::test_support::allocations_of!(|| table.copy_into(&mut copy));
         assert_eq!(allocations, 0);
         assert_eq!(copy.rows(), table.rows());
         let published = PublishedPlayers::new(limits.max_players);

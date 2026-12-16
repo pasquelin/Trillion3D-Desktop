@@ -2,6 +2,7 @@
 //! clock, no walk of a table; and what comes is still taken at its step.
 
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, Outcome};
 
 use super::*;
@@ -809,10 +810,9 @@ fn waking_sleepers_allocates_nothing() -> Outcome {
         registry.sleep_until(job, TrackId::MAIN, TickIndex(first + (rank * 3) % 5));
     }
     let measured = |main: &mut Track| {
-        allocation_counter::measure(|| {
+        allocations_of!(|| {
             main.step(&registry);
         })
-        .count_total
     };
     assert_eq!(measured(&mut main), 0, "the step {first}");
     for (rank, &job) in asleep.iter().enumerate().skip(1).step_by(2) {

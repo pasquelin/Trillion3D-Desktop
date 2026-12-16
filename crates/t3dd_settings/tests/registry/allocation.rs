@@ -3,6 +3,7 @@
 //! its buffer at step 1c without allocating, a changed list included, with fake worlds; an
 //! import of lists in the session allocates nothing either.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{ColorSpace, HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_reflect::Reflect;
 use t3dd_settings::PROJECT_FILE;
@@ -59,7 +60,7 @@ fn apply(
     let task = allocation_counter::measure(|| {
         version = registry.apply_batch(batch, out);
     });
-    let step_1c = allocation_counter::measure(|| {
+    let step_1c = allocations_of!(|| {
         if let Some(mut version) = version.take() {
             for (track, world) in tracks.iter().zip(worlds.iter_mut()) {
                 world.clear_changed();
@@ -70,8 +71,7 @@ fn apply(
             }
             batch.give_back_version(version);
         }
-    })
-    .count_total;
+    });
     (task, step_1c)
 }
 
@@ -491,10 +491,9 @@ fn nothing_changes_nothing_is_done() {
     let mut batch = SettingsBatch::new();
     let mut out = VersionOut::new();
     for _ in 0..3 {
-        let count = allocation_counter::measure(|| {
+        let count = allocations_of!(|| {
             assert!(registry.apply_batch(&mut batch, &mut out).is_none());
-        })
-        .count_total;
+        });
         assert_eq!(count, 0);
         assert!(out.replies.is_empty() && out.events.is_empty() && out.changed_sets.is_empty());
     }

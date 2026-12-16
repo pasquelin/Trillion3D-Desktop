@@ -6,6 +6,7 @@
 //! `tests/common/machine.rs`.
 
 use t3dd_base::MonotonicClock;
+use t3dd_base::test_support::allocations_of;
 
 use crate::change::step::next_test_time;
 use crate::change::{VersionRange, WorldVersion};
@@ -492,13 +493,12 @@ fn measured_step(
     let step = open_moved_step(world, moved, turn)?;
     let table = share.resource_read::<HierarchyTable>()?;
     let mut outcome: Result<u32, EcsError> = Ok(0);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = passes.iter_mut().try_fold(0_u32, |blocks, state| {
             let more = plan_and_run(state, share, step.start, Some(&*table))?;
             Ok(blocks.saturating_add(more))
         });
-    })
-    .count_total;
+    });
     let blocks = outcome?;
     drop(table);
     close_step(world, step);
@@ -1135,10 +1135,9 @@ fn run_allocations(
     system: &'static crate::stage::SystemDecl,
 ) -> Result<u64, EcsError> {
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = world.run(system).map(|_| ());
-    })
-    .count_total;
+    });
     outcome?;
     Ok(allocations)
 }

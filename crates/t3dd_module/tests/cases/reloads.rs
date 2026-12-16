@@ -7,6 +7,7 @@
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
@@ -388,9 +389,9 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
         }
     }
     let mut said = false;
-    let saying = allocation_counter::measure(|| said = opener.say_reloaded(POOL));
+    let saying = allocations_of!(|| said = opener.say_reloaded(POOL));
     assert!(said);
-    assert_eq!(saying.count_total, 0, "{saying:?}");
+    assert_eq!(saying, 0);
     drop(opener);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

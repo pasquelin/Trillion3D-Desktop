@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::common::{closed, commands, prepared_host, present, scheduler};
 use super::facts::{GIVEN, OutboxKeeper};
@@ -35,12 +36,12 @@ fn a_box_that_republishes_keeps_its_room() -> Outcome {
     // The value made before the count: only what the publication itself allocates is counted.
     let again = FactValue::Text(Box::from("again"));
     let mut published = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         published = outbox.publish(GIVEN, again);
     });
     published?;
     // The name of the fact, which the set of the box owns: nothing else.
-    assert_eq!(counted.count_total, 1);
+    assert_eq!(counted, 1);
     board.take_facts(&mut gathered);
     assert_eq!(gathered.get(GIVEN), &FactValue::Text(Box::from("again")));
     drop((outbox, board));

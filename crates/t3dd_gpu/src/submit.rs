@@ -2094,18 +2094,18 @@ pub(crate) mod tests {
             assert!(device.take_back_image_tapes().is_some());
         }
         encode(&device);
-        let counted = allocation_counter::measure(|| device.submit_image());
-        assert_eq!(counted.count_total, 0, "the submission allocates nothing");
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        assert_eq!(counted, 0, "the submission allocates nothing");
         assert!(device.take_back_image_tapes().is_some());
         // The token held: the deposit, then its drain, allocate nothing either.
         reference(&device).hold_token(main, true);
         encode(&device);
-        let counted = allocation_counter::measure(|| device.submit_image());
-        assert_eq!(counted.count_total, 0, "the deposit allocates nothing");
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        assert_eq!(counted, 0, "the deposit allocates nothing");
         assert!(device.take_back_image_tapes().is_some());
         reference(&device).hold_token(main, false);
-        let counted = allocation_counter::measure(|| device.drain_every_queue());
-        assert_eq!(counted.count_total, 0, "the drain allocates nothing");
+        let counted = t3dd_base::test_support::allocations_of!(|| device.drain_every_queue());
+        assert_eq!(counted, 0, "the drain allocates nothing");
         assert_eq!(words(&device, each), [1, 2, 3, 4]);
         assert_eq!(refused_images(&device), 0);
         // A kept form between two recorded tapes: resubmitted, closing a block.
@@ -2124,12 +2124,9 @@ pub(crate) mod tests {
                 ],
             );
             encoding.run();
-            let counted = allocation_counter::measure(|| device.submit_image());
+            let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
             if round > 0 {
-                assert_eq!(
-                    counted.count_total, 0,
-                    "a form resubmitted allocates nothing"
-                );
+                assert_eq!(counted, 0, "a form resubmitted allocates nothing");
             }
             let mut tapes = device
                 .take_back_image_tapes()
@@ -2142,11 +2139,8 @@ pub(crate) mod tests {
             [1],
             "the form ran after the first tape"
         );
-        let counted = allocation_counter::measure(|| drop(kept.take()));
-        assert_eq!(
-            counted.count_total, 0,
-            "a kept tape let go allocates nothing"
-        );
+        let counted = t3dd_base::test_support::allocations_of!(|| drop(kept.take()));
+        assert_eq!(counted, 0, "a kept tape let go allocates nothing");
         assert_eq!(refused_images(&device), 0);
     }
 
@@ -2287,8 +2281,8 @@ pub(crate) mod tests {
         // main queue deposited behind its case, nothing submitted there, the region not sealed.
         reference(&device).hold_token(copy, true);
         let before = device.last_submitted(main);
-        let counted = allocation_counter::measure(|| device.submit_image());
-        assert_eq!(counted.count_total, 0, "the deposits allocate nothing");
+        let counted = t3dd_base::test_support::allocations_of!(|| device.submit_image());
+        assert_eq!(counted, 0, "the deposits allocate nothing");
         assert!(device.take_back_image_tapes().is_some());
         assert_eq!(device.image_case_word(copy, 0), Some(PENDING));
         assert_eq!(device.image_case_word(main, 0), Some(PENDING));
@@ -2305,8 +2299,8 @@ pub(crate) mod tests {
         assert_eq!(words(&device, target), [0]);
         // The token given back: the list of the copy submitted, then, by the same drainer,
         // without a service point nor an image, the empty submission after its value.
-        let counted = allocation_counter::measure(|| give_back(&device, copy));
-        assert_eq!(counted.count_total, 0, "the drains allocate nothing");
+        let counted = t3dd_base::test_support::allocations_of!(|| give_back(&device, copy));
+        assert_eq!(counted, 0, "the drains allocate nothing");
         assert_eq!(words(&device, target), [7]);
         let copied = match device.image_case_word(copy, 0) {
             Some(word) if word != PENDING && word != REFUSED => word,
@@ -2948,11 +2942,8 @@ pub(crate) mod tests {
         for _ in 0..=places.div_ceil(100) {
             hundred();
         }
-        let counted = allocation_counter::measure(hundred);
-        assert_eq!(
-            counted.count_total, 0,
-            "a hundred deposits allocate nothing"
-        );
+        let counted = t3dd_base::test_support::allocations_of!(hundred);
+        assert_eq!(counted, 0, "a hundred deposits allocate nothing");
         assert_eq!(device.background_pending(QueueRole::Main), 0);
     }
 

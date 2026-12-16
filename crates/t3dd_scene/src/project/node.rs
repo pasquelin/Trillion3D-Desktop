@@ -159,12 +159,12 @@ mod tests {
         assert_eq!(node.serve(track, &mut world), 0);
         assert!(!has_pending(track, &flags));
         let mut work = 0_u32;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..1_000 {
                 work = work.saturating_add(node.serve(track, &mut world));
             }
         });
-        assert_eq!(counted.count_total, 0);
+        assert_eq!(counted, 0);
         assert_eq!(work, 0);
         switched_on.store(false, Ordering::Release);
         flags.raise(track);

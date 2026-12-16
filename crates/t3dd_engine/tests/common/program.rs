@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, Thread, ThreadId};
+use t3dd_base::test_support::allocations_of;
 
 use core::any::{Any, TypeId};
 
@@ -394,10 +395,10 @@ fn window_thread(
                     let _said = said.send(play(&mut track));
                 }
                 Ok(Order::PlayCounted(said)) => {
-                    let counted = allocation_counter::measure(|| {
+                    let counted = allocations_of!(|| {
                         let _report = play(&mut track);
                     });
-                    let _said = said.send(counted.count_total);
+                    let _said = said.send(counted);
                 }
                 Ok(Order::Deposit(said)) => {
                     let ticket = match registry.call(

@@ -8,6 +8,7 @@ use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::common::{
     KeptOpener, SPENT_LOT, closed, commands, install_launch, journal_lines_after, launch_target,
@@ -333,12 +334,12 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
 
     // A due held, not passed: each pass reads the clock and goes back to rest.
     let mut served = 0;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..PASSES_HOLDING {
             served += serve(&mut host, &mut ctx).served;
         }
     });
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     assert_eq!(served, 0, "a due not passed serves nothing");
 
     // A due passed at each pass: every service gives a due again.
@@ -352,10 +353,10 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
             "the clock passes the due"
         );
         let mut served = 0;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             served = serve(&mut host, &mut ctx).served;
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert_eq!(served, 1, "served at its due");
     }
     assert_eq!(SERVED_SEEN.served(), PASSES_SERVING + 1);

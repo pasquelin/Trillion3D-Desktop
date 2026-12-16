@@ -17,6 +17,7 @@ mod machine;
 )]
 mod track;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_SECOND, Rate, RateAnchor, TickIndex};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
@@ -264,10 +265,9 @@ fn open_step_allocates_nothing() -> Outcome {
         };
         let step = next_step(&world, 1);
         let mut opened = Ok(());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             opened = world.open_step(step, time);
-        })
-        .count_total;
+        });
         opened?;
         world.written_in(step, &NodeSet::with_capacity(0));
         assert_eq!(allocations, 0, "step {tick}");
@@ -292,10 +292,9 @@ fn next_deadline_allocates_nothing() -> Outcome {
     world.run(&ASKS_NEAR)?;
     world.run(&ASKS_NONE)?;
     let mut least = None;
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         least = world.next_deadline(GraphSlot::TESTS);
-    })
-    .count_total;
+    });
     assert_eq!(least, Some(TickIndex(NEAR)));
     assert_eq!(allocations, 0);
     Ok(())

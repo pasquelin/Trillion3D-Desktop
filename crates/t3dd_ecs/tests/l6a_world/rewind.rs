@@ -7,6 +7,7 @@
 
 use core::sync::atomic::Ordering;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
@@ -69,13 +70,12 @@ fn round(machine: &mut Machine<'_>) -> Outcome<(u64, u64, u64)> {
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
     HEAR_MEASURED_FAILS.store(true, Ordering::Release);
     let mut failed = Ok(());
-    let in_failed =
-        allocation_counter::measure(|| failed = machine.play_failing(1, codes::FULL)).count_total;
+    let in_failed = allocations_of!(|| failed = machine.play_failing(1, codes::FULL));
     failed?;
     let world = machine.world()?;
-    let in_abandon = allocation_counter::measure(|| world.abandon_step()).count_total;
+    let in_abandon = allocations_of!(|| world.abandon_step());
     let mut again = Ok(());
-    let in_again = allocation_counter::measure(|| again = machine.play(1)).count_total;
+    let in_again = allocations_of!(|| again = machine.play(1));
     again?;
     assert_eq!(heard(machine.world()?)?, read + 1);
     Ok((in_failed, in_abandon, in_again))

@@ -10,6 +10,7 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle, ThreadId};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
@@ -877,7 +878,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     for _ in 0..WARMED {
         image(&mut me, &mut stage, &mut now);
     }
-    let ours = allocation_counter::measure(|| {
+    let ours = allocations_of!(|| {
         for _ in WARMED..MEASURED_FROM {
             image(&mut me, &mut stage, &mut now);
         }
@@ -908,7 +909,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         "each copy recorded"
     );
     assert_eq!(
-        ours.count_total, card.count_total,
+        ours, card.count_total,
         "the path of the conductor allocates beyond the card"
     );
     drop(me);
@@ -922,7 +923,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
 #[test]
 fn a_version_and_another_display_together_make_one_read() {
     let handoff = Handoff::new(test_name());
-    let window = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+    let window = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
     let entry = handoff.entry(window, &|| false);
     let mut watch = crate::thread::RangeWatch::new(1);
     entry.note_other_display();
@@ -1031,7 +1032,7 @@ fn present_loop_allocates_nothing() {
     for image in 0..WARMED {
         let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
     }
-    let ours = allocation_counter::measure(|| {
+    let ours = allocations_of!(|| {
         for image in WARMED..MEASURED_FROM {
             let _ = crate::thread::present_one(&parts, &mut surface, image_submitted(image));
         }
@@ -1069,7 +1070,7 @@ fn present_loop_allocates_nothing() {
         "the card alone presented each image"
     );
     assert_eq!(
-        ours.count_total, card.count_total,
+        ours, card.count_total,
         "the work on an image allocates nothing past what the card does"
     );
     assert_eq!(

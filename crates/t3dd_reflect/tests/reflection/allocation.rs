@@ -5,6 +5,7 @@
 
 use core::fmt;
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
@@ -19,26 +20,13 @@ use crate::kinds::kinds_sample;
 use crate::reader::{path, spawn_events, spawn_expected};
 use crate::types::{Labelled, SPAWN_FIELDS, Shape, Spawn};
 
-/// Counts the allocations `work` makes on this thread.
-fn allocations(work: impl FnOnce()) -> u64 {
-    allocation_counter::measure(work).count_total
-}
-
-#[test]
-fn the_counter_sees_an_allocation() {
-    assert_eq!(
-        allocations(|| drop(std::hint::black_box(Box::new(1_u64)))),
-        1
-    );
-}
-
 #[test]
 fn every_field_checked_allocates_nothing() {
     let spawn = spawn_expected();
     let mut fast = spawn_expected();
     fast.speed = 11.0;
     let mut checked = (false, false);
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         checked = (
             check_fields_bounds(&spawn).is_ok(),
             check_fields_bounds(&fast).is_err(),
@@ -58,7 +46,7 @@ fn a_scalar_written_by_path_allocates_nothing() -> Outcome {
         (path(&[7, 2])?, &4.0f32),
     ];
     let mut failures = 0;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for (at, value) in &paths {
             let written = resolve_mut(&mut spawn, at).and_then(|target| target.set_from(*value));
             failures += usize::from(written.is_err());
@@ -75,7 +63,7 @@ fn a_scalar_written_by_path_allocates_nothing() -> Outcome {
 fn the_reader_writes_a_scalar_without_allocating() {
     let mut count = 0u32;
     let mut failures = 0;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         let mut reader = ReflectReader::new(&mut count, UnknownFields::Refuse, NameRule::Intern);
         failures += usize::from(reader.push(E::Int(42), TextSpan::NONE).is_err());
         failures += usize::from(reader.finish().is_err());
@@ -134,7 +122,7 @@ fn walks_checks_and_names_allocate_nothing() -> Outcome {
     let whole = FieldDesc::of::<Spawn>("spawn");
     let mut walked = Count(0);
     let mut failures = 0;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         spawn.visit(&mut walked);
         kinds.visit(&mut walked);
         failures += usize::from(check_bounds(&SPAWN_FIELDS[0], &spawn.count).is_err());
@@ -201,7 +189,7 @@ fn read_floats(count: usize) -> (usize, u64, Vec<f32>) {
         list: Vec::new(),
     };
     let mut failures = 0;
-    let allocated = allocations(|| {
+    let allocated = allocations_of!(|| {
         let mut reader = ReflectReader::new(&mut counted, UnknownFields::Refuse, NameRule::Intern);
         for event in [E::TableStart, E::Key("list"), E::ListStart] {
             failures += usize::from(reader.push(event, TextSpan::NONE).is_err());
@@ -249,7 +237,7 @@ fn a_long_list_is_read_in_linear_work() {
 fn read_shapes<const N: usize>() -> u64 {
     let mut shapes: [Shape; N] = core::array::from_fn(|_| Shape::Circle(1.0));
     let mut failures = 0;
-    let allocated = allocations(|| {
+    let allocated = allocations_of!(|| {
         let mut reader = ReflectReader::new(&mut shapes, UnknownFields::Refuse, NameRule::Intern);
         failures += usize::from(reader.push(E::ListStart, TextSpan::NONE).is_err());
         for _ in 0..N {
@@ -540,7 +528,7 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
         failures += read_reusing(&mut outline, &dot, &mut stacks, 0);
         failures += read_reusing(&mut branch, &BRANCHES, &mut stacks, 0);
     }
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for value in 0..VALUES {
             let events = if value % 2 == 0 { &sphere } else { &segment };
             failures += read_reusing(&mut spawn, events, &mut stacks, 1);
@@ -568,7 +556,7 @@ fn a_reader_reused_from_value_to_value_allocates_nothing_of_its_own() {
         }
     );
     // A reader with stacks of its own grows them for each value: what the reuse saves.
-    let alone = allocations(|| {
+    let alone = allocations_of!(|| {
         let mut forget = Forget(0);
         let mut reader = ReflectReader::new(
             &mut spawn,
@@ -620,7 +608,7 @@ fn stacks_left_by_an_abandoned_value_serve_the_next() -> Outcome {
     // The next value changes the segment left back into a sphere, and reads the array: both
     // copies come from the abandoned frames.
     let mut failures = 0;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         failures += read_reusing(&mut spawn, &sphere, &mut stacks, 1);
     });
     assert_eq!((counted, failures), (0, 0));

@@ -4,6 +4,7 @@
 use core::num::NonZeroUsize;
 use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::{FrameBuffer, TrimScope};
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
@@ -466,15 +467,12 @@ fn a_trim_keeps_the_last_need() -> Outcome {
         if round == 0 {
             // The default: the lane kept its need, never the peak; a lot of the same size goes
             // round without allocating, the case and the lane trading their buffers.
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 for _ in 0..4 {
                     publish_into(&mut slot, &mut case, NEED);
                 }
             });
-            assert_eq!(
-                counted.count_total, 0,
-                "a lot of the same size after the trim"
-            );
+            assert_eq!(counted, 0, "a lot of the same size after the trim");
             slot.release_capacity_keeping(1_000);
             assert_eq!(first_lane_room(&mut slot)?, NEED);
             // The version of the lot applied to the world, as its step would.
@@ -531,15 +529,12 @@ fn a_slot_freed_without_a_step_keeps_its_lanes() -> Outcome {
     // A lot of steps takes it and plays none: it is free again, its index empty.
     slot.restart(TickIndex(1));
     assert_eq!(slot.release_capacity_keeping(1_000), 0);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..4 {
             publish_into(&mut slot, &mut case, NEED);
         }
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "a lot of the same shape after the trim"
-    );
+    assert_eq!(counted, 0, "a lot of the same shape after the trim");
     Ok(())
 }
 

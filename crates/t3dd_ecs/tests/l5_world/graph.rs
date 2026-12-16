@@ -11,6 +11,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use t3dd_base::test_support::Outcome;
 use t3dd_base::test_support::TEST_MODULE;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
@@ -449,10 +450,9 @@ fn store_replay_allocates_nothing() -> Outcome {
     }
     let mut outcome = Ok(());
     // Zero workers: every node of the lot runs on this thread, the stores included.
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = machine.play(4).map_err(|error| error.to_string());
-    })
-    .count_total;
+    });
     outcome?;
     assert_eq!(allocations, 0);
     Ok(())
@@ -600,15 +600,14 @@ fn trimmed_after(promised: u32, rows: u32, by_nodes: bool) -> Outcome<(u64, u64)
         (report.total_bytes(), &mut world)
     };
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = (0..rows).try_for_each(|at| {
             let x = f32::from(u16::try_from(at).map_err(|_| EcsError::Full)?);
             world
                 .create_now(&mut crate::support::Bundle::at(x))
                 .map(drop)
         });
-    })
-    .count_total;
+    });
     outcome?;
     Ok((given, allocations))
 }
@@ -800,10 +799,9 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
             ended.store(0, Ordering::Release);
             planned.store(0, Ordering::Release);
             let mut back = None;
-            let allocations = allocation_counter::measure(|| {
+            let allocations = allocations_of!(|| {
                 back = Some(runner.lot(slot, base, input));
-            })
-            .count_total;
+            });
             let back = back.ok_or("a lot")??;
             assert!(matches!(back.outcome, RunOutcome::Done));
             base = back.report.version_base_end.0;

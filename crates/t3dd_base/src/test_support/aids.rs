@@ -154,13 +154,13 @@ impl Draws {
 pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
 
 /// The handle of slot `index`, of its first generation: what a test names when it needs a handle
-/// and no table gave it one (core.md amendment 107).
+/// and no table gave it one (core.md amendment 108).
 pub const fn handle_at(index: u32) -> crate::RawHandle {
     crate::RawHandle::new(index, core::num::NonZeroU32::MIN)
 }
 
 /// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of
-/// the allocations of the tests (core.md amendment 107). A macro, not a function: the crate of the
+/// the allocations of the tests (core.md amendment 108). A macro, not a function: the crate of the
 /// counter replaces the global allocator of every program it is linked into, so this crate never
 /// names it; the expansion names it in the test that measures, whose `[dev-dependencies]` declare
 /// `allocation-counter` (a program of tests that installs its own allocator never links it).
@@ -520,7 +520,7 @@ fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{allocations_of, is_comment_line, without_line_comment};
+    use super::{is_comment_line, without_line_comment};
 
     /// The counter sees an allocation: a count of zero in a test of allocations means something.
     #[test]

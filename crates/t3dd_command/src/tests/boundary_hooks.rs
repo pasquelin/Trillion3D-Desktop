@@ -3,6 +3,7 @@
 //! ranks, what node S2 holds of its own.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::{NanoDuration, StableId};
@@ -370,10 +371,9 @@ fn boundary_with_and_without_hook_allocates_nothing() -> Outcome {
         hook.after.clear();
     }
     // An empty boundary does nothing either.
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         track.step(&registry);
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0);
     Ok(())
 }
@@ -645,11 +645,10 @@ fn sent_calls_allocate_nothing() -> Outcome {
             CallRequest::json("demo.set", &format!("{{\"value\":{}}}", round + 2)),
         );
         moved(&registry, &mut player, 1)?;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             send_from_systems(&registry, &mut track);
             track.step_with(&registry, None);
-        })
-        .count_total;
+        });
         assert_eq!(counted, 0, "round {round}");
         let _ = drain(&registry);
     }
@@ -727,13 +726,12 @@ fn reported_pass(
     tick: TickIndex,
 ) -> (u64, BoundaryReport) {
     let mut report = BoundaryReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = apply_global_writes(
             registry,
             global.input(lent, &mut main.history, tick, None, None),
         );
-    })
-    .count_total;
+    });
     (counted, report)
 }
 
@@ -1028,10 +1026,9 @@ impl BoundedService {
     /// A boundary of the main track, measured: its allocations.
     fn counted_step(&mut self) -> u64 {
         let (main, registry) = (&mut self.main, &self.registry);
-        allocation_counter::measure(|| {
+        allocations_of!(|| {
             main.step(registry);
         })
-        .count_total
     }
 
     /// Waits until no due of the stop is ahead (`Registry::stop_due`): sleeps until the due read,

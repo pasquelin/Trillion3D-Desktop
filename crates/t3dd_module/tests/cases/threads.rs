@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
@@ -521,7 +522,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
     ));
     ask(&host, "quiet_stop", false, 9)?;
     let mut report = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
@@ -530,7 +531,7 @@ fn a_stop_with_living_threads_allocates_nothing() -> Outcome {
         0,
         "the thread outlives the stop"
     );
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     assert_eq!(heard.said(&commands).len(), 1, "the stop is said");
     assert_eq!(watched(&commands)?, 1, "its thread is watched");
     drop(let_go);
@@ -731,11 +732,11 @@ fn a_second_stop_after_the_first_threads_ended_allocates_nothing() -> Outcome {
     assert!(until(|| FIRST_SEEN.last_finished()));
     ask(&host, "second_stop", false, 92)?;
     let mut report = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.stopped, 1, "{report:?}");
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     drop(second_go);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

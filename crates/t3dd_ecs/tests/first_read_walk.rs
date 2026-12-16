@@ -16,6 +16,7 @@ mod page_rules;
 )]
 mod track;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{AnyRowsChanged, Enabled, QueryState, RowsChanged, Switch};
 use t3dd_ecs::{
@@ -226,7 +227,7 @@ fn a_first_pass_and_an_ordinary_pass_allocate_nothing() -> Outcome {
         base += stride;
     }
     let mut outcome = Ok(Seen::default());
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
     let seen = outcome?;
     // The first pass kept every row; the ordinary pass, the rows written alone.
     assert_eq!(seen.first, usize::try_from(ENTITIES)?);

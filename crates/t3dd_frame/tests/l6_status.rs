@@ -15,6 +15,7 @@ mod rest;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_base::test_support::name_key;
@@ -505,14 +506,14 @@ fn status_board_allocates_nothing_once_warm() {
         // Warm: every track and the conductor have their ring.
         let mut now = scene.play(STEPS);
         let cycles_before = cycles(&registry);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..1_000 {
                 scene.rig.settle(now);
                 now = now.saturating_add(NanoDuration(STEP_120));
             }
         });
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the cycles that write the board allocate nothing"
         );
         // The board was written in the window measured.

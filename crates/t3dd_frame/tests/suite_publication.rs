@@ -29,6 +29,7 @@ mod trial;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -653,11 +654,8 @@ fn an_ordinary_lot_carries_no_resume() {
         let lots = seen.lots.load(Ordering::Acquire);
         assert!(lots > 0);
         // Ordinary lots: none carries a resume, and none allocates on the conductor.
-        let allocations = allocation_counter::measure(|| play(&mut rig, start, 10, 400));
-        assert_eq!(
-            allocations.count_total, 0,
-            "an ordinary lot allocates nothing"
-        );
+        let allocations = allocations_of!(|| play(&mut rig, start, 10, 400));
+        assert_eq!(allocations, 0, "an ordinary lot allocates nothing");
         assert!(seen.lots.load(Ordering::Acquire) > lots + 100);
         assert_eq!(
             seen.resumes.load(Ordering::Acquire),
@@ -1740,11 +1738,11 @@ fn the_runs_allocate_nothing() {
         let before = skipped(&rig);
         let completes = hidden.completes();
         let mut seen = (false, false);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             seen = hide_and_back(&mut rig, FIRST_HOP + 100);
         });
         let after = skipped(&rig);
-        assert_eq!(allocations.count_total, 0, "the runs allocate nothing");
+        assert_eq!(allocations, 0, "the runs allocate nothing");
         assert!(seen.0, "debts were carried in the window");
         assert!(
             seen.1,

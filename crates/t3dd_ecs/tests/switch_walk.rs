@@ -23,6 +23,7 @@ mod page_rules;
 mod track;
 
 use std::collections::{HashMap, HashSet};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{
@@ -629,7 +630,7 @@ fn switch_walk_allocates_nothing() -> Outcome {
         base += stride;
     }
     let mut outcome = Ok(Seen::default());
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
     // Every access ran on rows in the step measured.
     let seen = outcome?;
     assert!(seen.lamps > 0, "{seen:?}");

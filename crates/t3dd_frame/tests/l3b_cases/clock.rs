@@ -11,6 +11,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
@@ -524,11 +525,11 @@ fn reloads_allocate_nothing(
         assert!(service.push(entry).is_ok());
         let steps = step..step + RELOAD_STEPS;
         step += RELOAD_STEPS;
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             served(rig, &[main], start, steps);
         });
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the conductor allocated while it reloaded, reload {round}"
         );
         for &track in tracks {

@@ -809,7 +809,7 @@ mod tests {
         driven.focus(0, true);
         let window = Driven::native(0);
         for round in 0..4_u32 {
-            let counted = allocation_counter::measure(|| {
+            let counted = t3dd_base::test_support::allocations_of!(|| {
                 driven.key(0, 0x04, true, false);
                 driven.key(0, 0x04, false, false);
                 driven.key(0, 0x04, true, true);
@@ -838,7 +838,7 @@ mod tests {
                 driven.focus(0, true);
                 driven.turn();
             });
-            assert_eq!(counted.count_total, 0, "round {round}");
+            assert_eq!(counted, 0, "round {round}");
             drained(&mut driven.rings);
         }
     }

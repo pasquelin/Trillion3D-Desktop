@@ -5,6 +5,7 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NanoDuration, Rate};
@@ -94,7 +95,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
             script.write(address, 7);
         }
         let mut step = 1;
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..MORE.len() {
                 rig.ask_service(main);
                 rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
@@ -106,10 +107,7 @@ fn tracks_added_past_the_initial_room_are_reserved() {
             rig.ask_service(main);
             rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "nothing allocated on the conductor"
-        );
+        assert_eq!(allocations, 0, "nothing allocated on the conductor");
         assert_eq!(script.route_refused.load(Ordering::Acquire), 0);
         assert_eq!(script.route_leftovers.load(Ordering::Acquire), 0);
         for (track, probe) in tracks.iter().zip(&probes) {

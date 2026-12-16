@@ -3441,14 +3441,12 @@ mod tests {
             "linux",
         );
         let view = FactView::of_facts(&facts, READS);
-        let one_plan = allocation_counter::measure(|| {
+        let one_plan = t3dd_base::test_support::allocations_of!(|| {
             let _ = plan_of_facts(&view);
-        })
-        .count_total;
-        let rule = allocation_counter::measure(|| {
+        });
+        let rule = t3dd_base::test_support::allocations_of!(|| {
             let _ = participants_max_rule(&view);
-        })
-        .count_total;
+        });
         assert!(one_plan > 0);
         assert_eq!(rule, one_plan);
     }

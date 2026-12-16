@@ -1,6 +1,7 @@
 //! The catalogue, the events, the record and the replay of a script, the options.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::*;
 use crate::envelope::Status;
@@ -376,10 +377,8 @@ fn commands_from_systems_run_on_the_world() -> Outcome {
     };
     let args = MoveArgs { dx: 4 };
     crate::boundary::run_sent::<Move>(&args, &mut world, &mut sink);
-    let counted = allocation_counter::measure(|| {
-        crate::boundary::run_sent::<Move>(&args, &mut world, &mut sink)
-    })
-    .count_total;
+    let counted =
+        allocations_of!(|| { crate::boundary::run_sent::<Move>(&args, &mut world, &mut sink) });
     assert_eq!(counted, 0);
     assert_eq!(world.value, 8);
     assert_eq!(world.moves[0].0, PlayerId::WORLD.to_raw());
@@ -441,11 +440,10 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
         assert!(log.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 1 }));
     }
     let mut replayed = crate::play_log::ReplayReport::default();
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         replayed =
             crate::play_log::replay_logged_inputs(&registry, &mut log, TickIndex(2), &mut world);
-    })
-    .count_total;
+    });
     assert_eq!((allocations, replayed.replayed), (0, 1));
     Ok(())
 }

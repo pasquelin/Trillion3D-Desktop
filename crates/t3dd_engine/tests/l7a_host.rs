@@ -22,6 +22,7 @@ mod setting_get;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{NanoDuration, TrackId};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
@@ -1052,11 +1053,11 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
         for _ in 0..SETTLE_ROUNDS {
             host.service_loop().lot();
         }
-        let between = allocation_counter::measure(|| {
+        let between = allocations_of!(|| {
             host.service_loop().lot();
         });
         assert_eq!(
-            between.count_total, 0,
+            between, 0,
             "a lot where nothing changes allocates nothing, the main track held by the {holder}"
         );
     };
@@ -1121,10 +1122,9 @@ fn probe_allocations() -> u64 {
             Err(refused) => panic!("the watcher of the pressure is made: {refused}"),
         };
     let _first = watcher.poll(true);
-    allocation_counter::measure(|| {
+    allocations_of!(|| {
         let _read = watcher.poll(true);
     })
-    .count_total
 }
 
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
@@ -1558,14 +1558,14 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
         1,
         "the loop numbered the first event"
     );
-    let lots = allocation_counter::measure(|| {
+    let lots = allocations_of!(|| {
         for _ in 0..SORTED_LOTS {
             let _emitted = emit();
             host.service_loop().lot();
         }
     });
     assert_eq!(
-        lots.count_total, 0,
+        lots, 0,
         "a lot that sorts the events of a topic whose ring is made allocates nothing"
     );
     assert_eq!(

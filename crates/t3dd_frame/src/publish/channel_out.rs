@@ -1397,8 +1397,10 @@ mod tests {
         mut out: ChannelOut<'_, Bursts>,
     ) -> Result<(), EcsError> {
         let mut written = Ok(());
-        let counted = allocation_counter::measure(|| written = write(&mut rows, since, &mut out));
-        BURST_TASK_ALLOCATIONS.fetch_add(counted.count_total, Ordering::Relaxed);
+        let counted = t3dd_base::test_support::allocations_of!(
+            || written = write(&mut rows, since, &mut out)
+        );
+        BURST_TASK_ALLOCATIONS.fetch_add(counted, Ordering::Relaxed);
         written
     }
 
@@ -1688,14 +1690,14 @@ mod tests {
             let (_, me, port, keep) = &mut self.test;
             let (graph, base) = (self.graph, self.base);
             let mut back = None;
-            let counted = allocation_counter::measure(|| {
+            let counted = t3dd_base::test_support::allocations_of!(|| {
                 back = Some(play(me, *port, keep, graph, base, input));
             });
             let back = back.ok_or("the lot came back")??;
             self.base = back.report.version_base_end;
             self.input = Some(back.input);
             self.next += u64::from(ticks);
-            Ok((back.outcome, counted.count_total))
+            Ok((back.outcome, counted))
         }
 
         /// Plays a lot of `ticks` steps, `before` given the lot first: what each step handed over

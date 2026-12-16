@@ -6,6 +6,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::settings::CommandSettingsChanged;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 static WORLD_SET: CommandDecl = CommandDecl::new(
     "gi.set",
@@ -433,18 +434,16 @@ fn boundary_allocates_nothing() -> Outcome {
             &mut source,
             CallRequest::json("demo.set", &format!("{{\"value\":{}}}", round + 2)),
         );
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             track.step(&registry);
-        })
-        .count_total;
+        });
         assert_eq!(counted, 0, "round {round}");
         boxes.extend(drain(&registry));
     }
     // An empty boundary does nothing either.
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         track.step(&registry);
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0);
     assert_eq!(boxes.len(), 64);
     Ok(())

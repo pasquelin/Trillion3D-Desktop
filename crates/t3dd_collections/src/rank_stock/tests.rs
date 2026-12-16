@@ -2,6 +2,7 @@
 //! the making, and the orders of the stack proved under the model checker.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use super::{MemoryModel, RankStock, Stock, Word32, Word64, top_bits_of};
 
@@ -78,7 +79,7 @@ fn rank_stock_takes_and_gives_back_without_allocating() {
     /// Fixed (test): the takes and gives back counted.
     const ROUNDS: u32 = 10_000;
     let stock = RankStock::new(ROUNDS).unwrap_or_else(|refused| panic!("{refused:?}"));
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..ROUNDS {
             let _ = stock.take();
         }
@@ -91,7 +92,7 @@ fn rank_stock_takes_and_gives_back_without_allocating() {
             }
         }
     });
-    assert_eq!(counted.count_total, 0, "the allocations of the stock");
+    assert_eq!(counted, 0, "the allocations of the stock");
 }
 
 #[test]

@@ -1139,7 +1139,7 @@ mod tests {
         let long = "/".repeat(100);
         let mut formatted = crate::StackText::<FIXED_TEXT_BYTES>::new();
         let mut every_read_matched = true;
-        let counted = allocation_counter::measure(|| {
+        let counted = crate::test_support::allocations_of!(|| {
             // Writing: every kind, a full buffer, and the trait with texts and identifiers.
             let mut log = EncodedArgs::EMPTY;
             write_first_kinds(&mut log.writer());
@@ -1175,7 +1175,7 @@ mod tests {
             formatted.as_str(),
             "3 door at 120 for 3f2a9c0d81e4b7a2-0000000000000017"
         );
-        assert_eq!(counted.count_total, 0, "the encoded arguments allocated");
+        assert_eq!(counted, 0, "the encoded arguments allocated");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! allocation. The
 //! allocations of this thread are counted while every series runs once on prepared slices.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_math::{
     Aabb, Affine, Frustum, Plane, Quat, Ray, Sphere, Vec3, WorldAffine, WorldPosition, lanes,
 };
@@ -41,7 +42,7 @@ fn lanes_allocate_nothing() {
     let mut all_ok = true;
     let mut sums = 0.0;
 
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         all_ok &= lanes::transform_points(&affine, &vectors, &mut out).is_ok();
         all_ok &= lanes::transform_world_points(&world, &positions, &mut moved).is_ok();
         all_ok &= lanes::rotate_vectors(&rotations, &vectors, &mut out).is_ok();
@@ -57,5 +58,5 @@ fn lanes_allocate_nothing() {
 
     assert!(all_ok, "every series accepts slices of the same length");
     assert!(sums > 0.0);
-    assert_eq!(counted.count_total, 0, "the series allocated");
+    assert_eq!(counted, 0, "the series allocated");
 }

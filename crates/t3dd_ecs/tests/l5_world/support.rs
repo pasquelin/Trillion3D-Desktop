@@ -9,6 +9,7 @@ pub use mix::mix;
 pub use t3dd_ecs::test_support::reflected;
 pub use t3dd_ecs::test_support::type_key;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::test_support::give;
 pub use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{
@@ -380,7 +381,7 @@ pub fn steady_allocations(
         round(world)?;
     }
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| outcome = round(world)).count_total;
+    let allocations = allocations_of!(|| outcome = round(world));
     outcome?;
     Ok(allocations)
 }

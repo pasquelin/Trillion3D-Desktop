@@ -3,6 +3,7 @@
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 
@@ -1478,7 +1479,7 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
     let mut args = ValueArgs::default();
     for round in 0..200 {
         args.value = i64::from(round);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
             let CallTicket::Queued(invocation) = ticket else {
                 return;
@@ -1487,8 +1488,7 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
             if let Some(envelope) = answers.take(&registry, invocation) {
                 source.give_back(envelope);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }
@@ -1836,7 +1836,7 @@ fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_h
         source.give_back(end);
         // Then a call of the host, which allocates nothing once warm.
         args.value = i64::from(round);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
             let CallTicket::Queued(invocation) = ticket else {
                 return;
@@ -1845,8 +1845,7 @@ fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_h
             if let Some(envelope) = answers.take(&registry, invocation) {
                 source.give_back(envelope);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }

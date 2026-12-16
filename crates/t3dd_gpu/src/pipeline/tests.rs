@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_collections::{ContentHash, NameId, intern};
 use t3dd_frame::conductor::WakeHandle;
@@ -238,7 +239,7 @@ fn pipeline_on_the_image_path_allocates_nothing() {
     assert_eq!(pass.set_pipeline(ready), Ok(()));
     let handles = device.handles();
     let described = render_desc(&sealed, 1);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         // The key a description is deduplicated by: hashed in pieces, nothing allocated.
         let _key = device.pipeline_key(&described);
         assert_eq!(pass.set_pipeline(ready), Ok(()));
@@ -250,10 +251,7 @@ fn pipeline_on_the_image_path_allocates_nothing() {
         assert_eq!(device.pipeline_state(ready), PipelineState::Ready);
         ends.take(&mut ended);
     });
-    assert_eq!(
-        counted.count_total, 0,
-        "nothing of a pipeline allocates in an image"
-    );
+    assert_eq!(counted, 0, "nothing of a pipeline allocates in an image");
 }
 
 /// The word of a tape that names `id`.

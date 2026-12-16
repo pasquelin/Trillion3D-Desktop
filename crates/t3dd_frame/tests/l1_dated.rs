@@ -12,6 +12,7 @@
 mod l2_common;
 
 use l2_common::settings::{TrialSettings, value_of};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_frame::track::{DatedItem, DatedQueue};
 use t3dd_reflect::Reflect;
@@ -191,7 +192,7 @@ fn dated_queue_allocates_nothing_in_steady_state() {
         settings.give_back_version(version);
         // The frame's part: dated, then taken and applied at node 1 of its step.
         let mut delta = Some(delta);
-        let alloc = allocation_counter::measure(|| {
+        let alloc = allocations_of!(|| {
             if let Some(delta) = delta.take() {
                 queue.push_settings(delta, tick);
             }
@@ -203,7 +204,7 @@ fn dated_queue_allocates_nothing_in_steady_state() {
             }
         });
         if round > 0 {
-            frame_side.push(alloc.count_total);
+            frame_side.push(alloc);
         }
     }
     assert!(frame_side.iter().all(|count| *count == 0), "{frame_side:?}");

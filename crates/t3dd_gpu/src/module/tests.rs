@@ -6,6 +6,7 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use t3dd_base::test_support::allocations_of;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -1115,7 +1116,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     let mut host = host_of(&P_STAYS_OFF, &start, &scheduler, &commands)?;
     let mut world = new_world(&host)?;
     let mut ctx = installed(&mut host, &mut world)?;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..OFF_SERVICE_POINTS {
             serve_point(&mut host, &mut ctx);
         }
@@ -1123,7 +1124,7 @@ fn gpu_off_costs_nothing() -> Outcome {
     // Chosen and off: no allocation at its service points, no backend made (a thread of the
     // layer is opened by a backend or its device, so none either), no thread asked of the
     // scheduler, no state in the world, no capability, no fact.
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert_eq!(
         host.board().state_of(crate::MODULE_NAME.0),
         Some(ModuleState::Off)
@@ -2499,7 +2500,7 @@ mod objects_served {
             let buffer = device.create_buffer(&buffer_desc(256), None)?;
             let view = view_of(&device, ViewResource::Buffer(buffer));
             let mut refused = 0;
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 for object in [DeviceObject::Buffer(buffer), DeviceObject::View(view)] {
                     refused += usize::from(device.destroy(object).is_err());
                 }
@@ -2512,7 +2513,7 @@ mod objects_served {
             assert_eq!(refused, 0);
             assert!(running.asked());
             running.lot();
-            Ok((buffer, counted.count_total))
+            Ok((buffer, counted))
         };
         // Warm, then once more: the destructions and the service points they ask allocate
         // nothing on their thread.

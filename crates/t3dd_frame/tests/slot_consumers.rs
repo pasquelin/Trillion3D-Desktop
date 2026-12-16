@@ -28,6 +28,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
@@ -370,11 +371,10 @@ fn add_stage(
         };
         let report = if seen.measure.load(Ordering::Acquire) {
             let mut report = None;
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 report = Some(image.feed_consumers(instant));
             });
-            seen.allocations
-                .fetch_add(counted.count_total, Ordering::AcqRel);
+            seen.allocations.fetch_add(counted, Ordering::AcqRel);
             report.unwrap_or_default()
         } else {
             image.feed_consumers(instant)

@@ -440,7 +440,7 @@ mod tests {
         use crate::identity::{
             Authority, CellKey64, CellKey128, Name, Predicted, ReplicationGroup, StableIdentity,
         };
-        let handle = |index| RawHandle::new(index, NonZeroU32::MIN);
+        let handle = t3dd_base::test_support::handle_at;
         differs(Nanos(1), Nanos(2));
         differs(NanoDuration(1), NanoDuration(2));
         differs(TickIndex(1), TickIndex(2));

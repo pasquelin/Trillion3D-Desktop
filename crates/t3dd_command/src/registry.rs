@@ -3491,9 +3491,9 @@ mod tests {
     fn near_names_allocates_only_its_answer() -> Outcome {
         let registry = near_registry()?;
         let mut near = Vec::new();
-        let allocations =
-            allocation_counter::measure(|| near = registry.near_names("demo.get_stauts"))
-                .count_total;
+        let allocations = t3dd_base::test_support::allocations_of!(
+            || near = registry.near_names("demo.get_stauts")
+        );
         assert!(!near.is_empty());
         // The array of the nearest, the answer's array, and one text per name given.
         assert_eq!(allocations, 2 + u64::try_from(near.len())?, "{near:?}");

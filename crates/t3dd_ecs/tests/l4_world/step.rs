@@ -6,6 +6,7 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::change::{LogReaderId, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EntityHandle, World};
@@ -351,12 +352,11 @@ fn written_in_allocates_nothing() -> Outcome {
     }
     let mut outcome: Result<bool, EcsError> = Ok(false);
     let time = crate::track::next(&world);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = world
             .open_step(nodes(base), time)
             .map(|()| world.written_in(nodes(base), &ran));
-    })
-    .count_total;
+    });
     assert!(!outcome?);
     assert_eq!(allocations, 0);
     Ok(())
@@ -388,7 +388,7 @@ fn a_stepping_world_changes_its_structure_without_allocating() -> Outcome {
         base += STRIDE;
     }
     let mut outcome = Ok(false);
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
     assert!(outcome?);
     assert_eq!(allocations, 0);
     Ok(())

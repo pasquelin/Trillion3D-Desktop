@@ -8,6 +8,7 @@ use core::cell::Cell;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -75,11 +76,8 @@ fn conductor_passages_allocate_nothing() {
                 .map_or(0, |track| track.clock.dropped().events)
         };
         let (dropped_before, made_before) = (dropped(&rig), images_made(&rig, stage));
-        let allocations = allocation_counter::measure(|| play(&mut rig, 10_000));
-        assert_eq!(
-            allocations.count_total, 0,
-            "the conductor's passages allocate nothing"
-        );
+        let allocations = allocations_of!(|| play(&mut rig, 10_000));
+        assert_eq!(allocations, 0, "the conductor's passages allocate nothing");
         // Each passage took place in the window measured.
         assert!(dropped(&rig) > dropped_before, "time was dropped");
         assert!(images_made(&rig, stage) > made_before, "images were made");
@@ -88,17 +86,6 @@ fn conductor_passages_allocate_nothing() {
         assert!(!second.steps_of(b).is_empty());
         assert_eq!(rig.conductor.port_lost(), 0);
     });
-}
-
-/// The counter counts what this thread allocates: a box made in its window is seen, so that a
-/// window that counts nothing proves nothing was allocated.
-#[test]
-fn the_counter_sees_an_allocation() {
-    let witness = allocation_counter::measure(|| {
-        let boxed = std::hint::black_box(Box::new(STEP_120));
-        drop(boxed);
-    });
-    assert!(witness.count_total >= 1, "a box made is counted");
 }
 
 /// C-2 for a table of five tracks at five cadences and three stages, one track waiting on
@@ -160,9 +147,9 @@ fn many_tracks_and_stages_allocate_nothing() {
                 .collect()
         };
         let (steps_before, made_before) = (steps(&tracks), made(&rig));
-        let allocations = allocation_counter::measure(|| play(&mut rig, 5_000));
+        let allocations = allocations_of!(|| play(&mut rig, 5_000));
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the passes over many tracks and stages allocate nothing"
         );
         // Each track but the one held played, and each stage drew, in the window measured.
@@ -214,9 +201,9 @@ fn host_driven_images_allocate_nothing() {
         };
         play(&mut rig, 200);
         let (steps_before, images_before) = (probe.count_of(track), images.images_count());
-        let allocations = allocation_counter::measure(|| play(&mut rig, 2_000));
+        let allocations = allocations_of!(|| play(&mut rig, 2_000));
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the images a host asks for allocate nothing"
         );
         assert!(probe.count_of(track) > steps_before, "steps were played");
@@ -240,14 +227,14 @@ fn a_refused_lot_allocates_nothing() {
             let _ = rig.cycle(Nanos(now));
             let before = refused(rig);
             assert!(before >= 1, "the lot was refused");
-            let allocations = allocation_counter::measure(|| {
+            let allocations = allocations_of!(|| {
                 for _ in 0..200 {
                     now += STEP_120 / 2;
                     let _ = rig.cycle(Nanos(now));
                 }
             });
             assert_eq!(
-                allocations.count_total, 0,
+                allocations, 0,
                 "a lot refused and retried allocates nothing"
             );
             assert!(refused(rig) > before, "the lot was retried, and refused");
@@ -307,9 +294,9 @@ fn two_stages_that_skip_allocate_nothing() {
         play(&mut rig, 10);
         let skipped = |rig: &Rig| rig.conductor.steps_skipped(wall).unwrap_or(0);
         let (skipped_before, wall_before) = (skipped(&rig), wall_images.images_count());
-        let allocations = allocation_counter::measure(|| play(&mut rig, 100));
+        let allocations = allocations_of!(|| play(&mut rig, 100));
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the passages of two stages allocate nothing"
         );
         // Each passage took place in the window measured.
@@ -361,7 +348,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         let grown = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
         assert_eq!(grown, slots.map(|slots| slots + 1));
         let mut paused = false;
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             drop(held);
             rig.settle(Nanos(now));
             // Paused, the track publishes nothing: both stages read everything, and every slot
@@ -377,7 +364,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         });
         assert!(paused);
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the lot and the image back allocate nothing"
         );
         let free = rig.conductor.ring(track).map(FrameRing::free_slots);
@@ -451,12 +438,12 @@ fn ring_passages_allocate_nothing() {
         round(&mut ring, &mut taken, at * 2);
     }
     let (skipped_before, freed_before) = (skipped.get(), freed.get());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         for at in 64..4_096 {
             round(&mut ring, &mut taken, at * 2);
         }
     });
-    assert_eq!(allocations.count_total, 0, "the ring allocates nothing");
+    assert_eq!(allocations, 0, "the ring allocates nothing");
     // Each passage took place in the window measured.
     assert!(skipped.get() > skipped_before, "slots were taken back");
     assert!(
@@ -515,14 +502,11 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
             t3dd_frame::CHANNEL,
             "the journal of the conductor of the test opens"
         );
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             drop(held);
             rig.settle(Nanos(now));
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "the lot of service back allocates nothing"
-        );
+        assert_eq!(allocations, 0, "the lot of service back allocates nothing");
         assert!(
             rig.conductor.main_service_load().is_some(),
             "the state is home"
@@ -580,12 +564,12 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
             rig.add_stage(name_key(name), TestStage::new(graph, 60, start));
         }
         let given_back = script.given_back.load(Ordering::Acquire);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             drop(held);
             rig.settle(Nanos(now));
         });
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the lot of service back with its lists allocates nothing"
         );
         assert!(
@@ -655,13 +639,13 @@ fn the_gathered_returns_of_the_master_allocate_nothing() {
             round(&mut rig);
         }
         let (given_back, before) = (script.given_back.load(Ordering::Acquire), gathered.get());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..MEASURED {
                 round(&mut rig);
             }
         });
         assert_eq!(
-            allocations.count_total, 0,
+            allocations, 0,
             "the gathered returns of the master allocate nothing"
         );
         assert_eq!(gathered.get() - before, MEASURED, "gathered at each image");

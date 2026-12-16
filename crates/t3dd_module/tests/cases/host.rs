@@ -5,6 +5,7 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use super::common::{
     Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,
@@ -556,23 +557,23 @@ fn serving_at_rest_allocates_nothing() -> Outcome {
         "the taker holds the lease of its offer"
     );
     let mut served = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..1_000 {
             served = serve(&mut host, &mut ctx);
         }
     });
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert_eq!(served, ServeReport::default());
     // Lent the settings service, as every lot of the main track is: no set changed, no fact
     // moved, nothing allocated either.
     let mut service = settings_service(&[], &[], t3dd_settings::FactSet::new(), &[])?;
     serve_with(&mut host, &mut ctx, &mut service);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..1_000 {
             served = serve_with(&mut host, &mut ctx, &mut service);
         }
     });
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     assert_eq!(served, ServeReport::default());
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

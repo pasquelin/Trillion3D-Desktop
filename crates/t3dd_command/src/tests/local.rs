@@ -3,6 +3,7 @@
 //! journal of the arguments written in its place.
 
 use core::num::NonZeroU32;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::{NameId, intern};
@@ -358,7 +359,7 @@ fn a_local_call_allocates_nothing_once_warm() -> Outcome {
         args.x = f64::from(round);
         args.y = f64::from(-round);
         args.steps = round % 7;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = registry.call(&mut source, CallRequest::lent("gi.view.set", &args));
             let CallTicket::Queued(invocation) = ticket else {
                 return;
@@ -367,8 +368,7 @@ fn a_local_call_allocates_nothing_once_warm() -> Outcome {
             if let Some(envelope) = answers.take(&registry, invocation) {
                 source.give_back(envelope);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }
@@ -851,7 +851,7 @@ fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
             far.far = f64::from(round);
             kinds.count = round % 5;
             let mut step = Ok(());
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 let request = match round % commands {
                     0 => CallRequest::lent("gi.view.set", &drag_args),
                     1 => CallRequest::lent("gi.mark.set", &mark),
@@ -859,8 +859,7 @@ fn several_commands_up_to_the_reserve_allocate_nothing_once_warm() -> Outcome {
                     _ => CallRequest::lent("gi.kinds.set", &kinds),
                 };
                 step = gesture_step(&registry, &mut track, &mut source, &mut answers, request);
-            })
-            .count_total;
+            });
             step?;
             if round >= 2 * commands {
                 assert_eq!(counted, 0, "{commands} commands, round {round}");
@@ -1049,11 +1048,10 @@ fn a_call_refused_after_its_arguments_keeps_their_box() -> Outcome {
     track.step(&registry);
     answer_to(&mut answers, &registry, held)?;
     let mut step = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         let request = CallRequest::lent("gi.view.set", &args);
         step = gesture_step(&registry, &mut track, &mut source, &mut answers, request);
-    })
-    .count_total;
+    });
     step?;
     assert_eq!(counted, 0);
     Ok(())
