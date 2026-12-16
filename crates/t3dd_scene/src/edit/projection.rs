@@ -7,9 +7,8 @@
 use core::num::NonZeroU32;
 
 use t3dd_base::{RawHandle, StableId};
-use t3dd_collections::NameId;
 use t3dd_ecs::spatial::ParentLink;
-use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, Name, Role, World};
+use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, Role, World};
 
 use crate::document::walk::renumber_held;
 use crate::document::{Document, DocumentKey};
@@ -45,8 +44,9 @@ enum What {
     },
     /// The component is gone.
     Absent(ComponentKey),
-    /// The name, or none.
-    Name(Option<NameId>),
+    /// The name: projected by the scene node of the track, since the table of names takes a
+    /// lock, which a frame never does.
+    Name,
     /// The parent, or none: the object at the top.
     Parent(Option<StableId>),
     /// Added: projected by the scene node of the track, not by the boundary.
@@ -93,8 +93,9 @@ pub(crate) struct Projection {
 pub struct Projected {
     /// The changes the world took.
     pub applied: u32,
-    /// The objects added the scene node of the track projects (`TrackWork::Add` once the
-    /// edited document is its source; amendment 29).
+    /// The changes left to the scene node of the track (amendment 29 points 14 and 19): an
+    /// object added (`TrackWork::Add` once the edited document is its source), a name (the
+    /// table of names takes a lock), a parent not projected yet.
     pub waiting: u32,
 }
 
@@ -114,15 +115,7 @@ impl Projection {
                 Mark::Component { object, component } => {
                     (object, self.copy(document, types, object, component)?)
                 }
-                Mark::Name(object) => {
-                    let name = document
-                        .find(object)
-                        .and_then(|slot| document.name(slot))
-                        // A name the table refuses (too long) leaves the entity without one,
-                        // as the projection of the document does.
-                        .and_then(|name| t3dd_collections::intern(name).ok());
-                    (object, What::Name(name))
-                }
+                Mark::Name(object) => (object, What::Name),
                 Mark::Parent(object) => {
                     let parent = document
                         .find(object)
@@ -225,7 +218,6 @@ impl Projection {
                 op.parent = entity_of(world, document, parent);
             }
         }
-        let name_key = world.types().key_of::<Name>();
         let parent_key = world.types().key_of::<ParentLink>();
         for op in &self.ops {
             let Some(entity) = op.entity else {
@@ -267,19 +259,26 @@ impl Projection {
                         world.remove_now(entity, component)?;
                     }
                 }
-                What::Name(name) => match (name, name_key) {
-                    (Some(name), _) => world.insert_now(entity, Name(name))?,
-                    (None, Some(key)) if world.has(entity, key)? => {
-                        world.remove_now(entity, key)?
+                What::Name => {
+                    projected.waiting = projected.waiting.saturating_add(1);
+                    continue;
+                }
+                What::Parent(parent) => match (parent, op.parent, parent_key) {
+                    (Some(_), Some(entity_of_parent), _) => world.insert_now(
+                        entity,
+                        ParentLink {
+                            parent: entity_of_parent,
+                        },
+                    )?,
+                    // A parent not projected yet (deferred): the link waits for it.
+                    (Some(_), None, _) => {
+                        projected.waiting = projected.waiting.saturating_add(1);
+                        continue;
                     }
-                    (None, _) => {}
-                },
-                What::Parent(_) => match (op.parent, parent_key) {
-                    (Some(parent), _) => world.insert_now(entity, ParentLink { parent })?,
-                    (None, Some(key)) if world.has(entity, key)? => {
+                    (None, _, Some(key)) if world.has(entity, key)? => {
                         world.remove_now(entity, key)?;
                     }
-                    (None, _) => {}
+                    (None, _, _) => {}
                 },
                 What::Created => continue,
                 What::Removed => self.removed.push(op.object),
