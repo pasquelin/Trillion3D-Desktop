@@ -125,3 +125,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [072.md](072.md) | 17 | Amendement 72, « Le sceau des shaders, le mot des attaches d'une passe et les comparaisons d'un pipeline écrits une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [073.md](073.md) | 12 | Amendement 73, « La borne d'une attente qu'un essai passe à la carte, écrite une fois » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [074.md](074.md) | 12 | Amendement 74, « La longueur d'un envoi d'essai et le périphérique du module, écrits une fois dans les essais » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [078.md](078.md) | 18 | Amendement 78, « Ce que le module `shader` attend de la couche : le réveil à la fin d'une création, la destruction d'un pipeline, la fin du chargement lisible, l'identifiant d'un périphérique » — brouillon, à valider par l'agent qui conduit (DEC-233). … |
