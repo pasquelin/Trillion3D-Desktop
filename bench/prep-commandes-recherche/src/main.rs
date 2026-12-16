@@ -25,7 +25,7 @@
 //! | `T3DD_PREP_RECHERCHE_INTENTIONS` | `bench/prep-commandes-recherche/data/intentions.tsv` | the intentions, from the root or absolute |
 //! | `T3DD_PREP_RECHERCHE_SUMMARIES` | `bench/prep-commandes-recherche/data/summaries.tsv` | the English summaries of the real catalogue |
 //! | `T3DD_PREP_RECHERCHE_SYNONYMS` | unset | the table of synonyms; unset or empty, the parts that need it are blocked |
-//! | `T3DD_PREP_RECHERCHE_DESIGNS` | the seven designs of P1 | the designs whose command tables make the real catalogue |
+//! | `T3DD_PREP_RECHERCHE_DESIGNS` | the seven designs of P1 | the folders of the parts of the designs whose command tables make the real catalogue: in each, the one part whose name ends with `-surface-de-commande.md` |
 //! | `T3DD_PREP_RECHERCHE_SYNTHETIC_COMMANDS` | 2000 | commands of the synthetic catalogue, the real ones included |
 //! | `T3DD_PREP_RECHERCHE_SEED` | 20261119 | seed of the synthetic catalogue |
 //! | `T3DD_PREP_RECHERCHE_BM25_K1` | 1.2 | parameter `k1` of BM25 |
@@ -80,15 +80,13 @@ macro_rules! synonyms_setting {
 const SYNONYMS_SETTING: &str = synonyms_setting!();
 const DESIGNS_SETTING: &str = "T3DD_PREP_RECHERCHE_DESIGNS";
 /// The seven designs of P1 (`docs/plan/P1-coeur.md`), whose command tables are the real
-/// catalogue the demand names: each design is an index and its parts (`docs/design/<x>/`), and
-/// its one command table lives in the part of its §9, « Surface de commande », read here.
-const DEFAULT_DESIGNS: &str = "docs/design/commandes/09-01-p1-9-surface-de-commande.md,\
-     docs/design/core/09-01-p1-9-surface-de-commande.md,\
-     docs/design/ecs/09-01-9-surface-de-commande.md,\
-     docs/design/frame/09-01-p1-9-surface-de-commande.md,\
-     docs/design/ordonnanceur/09-01-9-surface-de-commande.md,\
-     docs/design/reglages/09-01-9-surface-de-commande.md,\
-     docs/design/scene/09-01-p1-9-surface-de-commande.md";
+/// catalogue the demand names: the folder of each design's parts, in which the part of its §9
+/// holds its one command table ([`COMMAND_SURFACE_SUFFIX`]).
+const DEFAULT_DESIGNS: &str = "docs/design/commandes,docs/design/core,docs/design/ecs,\
+     docs/design/frame,docs/design/ordonnanceur,docs/design/reglages,docs/design/scene";
+/// Fixed (format): how the name of the part of a design that holds its command table ends, the
+/// part of its §9, « Surface de commande »: one part of each folder named, and one only.
+const COMMAND_SURFACE_SUFFIX: &str = "-surface-de-commande.md";
 /// The size of the synthetic catalogue the demand and the design name (`commandes.md` §3.12.2).
 const DEFAULT_SYNTHETIC: u64 = 2000;
 const DEFAULT_SEED: u64 = 20_261_119;
@@ -348,6 +346,36 @@ fn read_file(root: &Path, setting: &str, file: &str) -> Result<String, Stop> {
     std::fs::read_to_string(root.join(file)).map_err(|e| refused(setting, file, &e.to_string()))
 }
 
+/// The part that holds the command table of the design whose parts are in `folder` (from the
+/// root or absolute): the one file of the folder whose name ends with [`COMMAND_SURFACE_SUFFIX`],
+/// as a path given the same way; refused when the folder cannot be read, or holds none or
+/// several.
+fn command_surface_part(root: &Path, folder: &str) -> Result<String, Stop> {
+    let entries = std::fs::read_dir(root.join(folder))
+        .map_err(|e| refused(DESIGNS_SETTING, folder, &e.to_string()))?;
+    let mut parts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| refused(DESIGNS_SETTING, folder, &e.to_string()))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.ends_with(COMMAND_SURFACE_SUFFIX) {
+            parts.push(name);
+        }
+    }
+    match parts.as_slice() {
+        [part] => Ok(format!("{}/{part}", folder.trim_end_matches('/'))),
+        _ => Err(refused(
+            DESIGNS_SETTING,
+            folder,
+            &format!(
+                "{} parts end with « {COMMAND_SURFACE_SUFFIX} » ({}); one, and one only, holds \
+                 the command table of a design",
+                parts.len(),
+                parts.join(", ")
+            ),
+        )),
+    }
+}
+
 /// A file of a setting refused for `why`.
 fn refused(setting: &str, file: &str, why: &str) -> Stop {
     Stop::Usage(format!("{setting}: {file}: {why}"))
@@ -366,9 +394,10 @@ fn read_inputs(root: &Path, p: &Params) -> Result<(Inputs, Value), Stop> {
     let mut real: Vec<Command> = Vec::new();
     let mut designs = Vec::new();
     let mut ends = Vec::new();
-    for design in &p.designs {
-        let text = read_file(root, DESIGNS_SETTING, design)?;
-        let given = catalogue::add_design(&mut real, design, &text).map_err(Stop::Usage)?;
+    for folder in &p.designs {
+        let design = command_surface_part(root, folder)?;
+        let text = read_file(root, DESIGNS_SETTING, &design)?;
+        let given = catalogue::add_design(&mut real, &design, &text).map_err(Stop::Usage)?;
         ends.push(format!(
             "{design}: «{}»",
             catalogue::row_cited(&given.last_row)
@@ -911,6 +940,26 @@ mod tests {
             cpu: None,
             trial: false,
         }
+    }
+
+    /// A folder of design gives its one part of command surface; none, or two, are refused.
+    #[test]
+    fn a_design_gives_its_one_part_of_command_surface() {
+        let folder =
+            std::env::temp_dir().join(format!("prep-recherche-parts-{}", std::process::id()));
+        let _cleared = std::fs::remove_dir_all(&folder).is_ok();
+        let made = std::fs::create_dir_all(&folder).is_ok()
+            && std::fs::write(folder.join("01-index.md"), "x").is_ok();
+        assert!(made);
+        let named = folder.display().to_string();
+        let part = |root: &Path| command_surface_part(root, &named).ok();
+        assert_eq!(part(Path::new("/")), None);
+        let one = folder.join("09-01-9-surface-de-commande.md");
+        assert!(std::fs::write(&one, "x").is_ok());
+        assert_eq!(part(Path::new("/")), Some(one.display().to_string()));
+        assert!(std::fs::write(folder.join("09-02-surface-de-commande.md"), "x").is_ok());
+        assert_eq!(part(Path::new("/")), None);
+        let _removed = std::fs::remove_dir_all(&folder).is_ok();
     }
 
     #[test]
