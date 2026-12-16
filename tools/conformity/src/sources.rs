@@ -112,16 +112,13 @@ pub fn changed(present: &[FileFingerprint]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use conformity_check::{Section, Settings, check_and_fingerprint};
 
     use super::*;
-
-    /// The root of the repository this package lies in.
-    fn root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-    }
+    use crate::test_common::{Scratch, git, write};
+    use bench_runner::test_support::repository_root as root;
 
     /// The fingerprints of the sources of the repository at `root`, from a pass that runs the
     /// one section that reads no text.
@@ -157,23 +154,11 @@ mod tests {
         Ok(())
     }
 
-    /// A folder made a repository of git, outside the repository, gone with the value.
-    struct Scratch(PathBuf);
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _removed = fs::remove_dir_all(&self.0).is_ok();
-        }
-    }
-
-    /// A repository of git that holds a copy of the sources of the package and the list of the
-    /// ignored files of the repository, none of them added: git lists them as files it would
-    /// follow.
+    /// A repository of git, outside the repository, that holds a copy of the sources of the
+    /// package and the list of the ignored files of the repository, none of them added: git lists
+    /// them as files it would follow.
     fn copy_of_the_package(label: &str) -> Result<Scratch, String> {
-        let folder =
-            std::env::temp_dir().join(format!("t3dd-conformity-{label}-{}", std::process::id()));
-        let _cleared = fs::remove_dir_all(&folder).is_ok();
-        let scratch = Scratch(folder);
+        let scratch = Scratch::new(label)?;
         let copy = |path: &str| -> Result<(), String> {
             let target = scratch.0.join(path);
             if let Some(parent) = target.parent() {
@@ -187,31 +172,13 @@ mod tests {
             copy(&format!("{PACKAGE}{path}"))?;
         }
         copy(".gitignore")?;
-        let made = conformity_check::git_command(&scratch.0)
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                scratch.0.join(".git-absent-configuration"),
-            )
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args([
-                "-c",
-                "init.defaultBranch=main",
-                "-c",
-                "core.hooksPath=",
-                "init",
-                "-q",
-            ])
-            .status()
-            .map_err(|error| error.to_string())?;
-        if !made.success() {
-            return Err("git init failed".to_owned());
-        }
+        git(&scratch.0, &["init", "-q"])?;
         Ok(scratch)
     }
 
-    /// The file at `path` of the package copied in `scratch`, written with `bytes`.
-    fn write(scratch: &Scratch, path: &str, bytes: &[u8]) -> Result<(), String> {
-        fs::write(scratch.0.join(PACKAGE).join(path), bytes).map_err(|error| error.to_string())
+    /// The file at `path` of the package copied in `scratch`, written with `text`.
+    fn write_in(scratch: &Scratch, path: &str, text: &str) -> Result<(), String> {
+        write(&scratch.0.join(PACKAGE).join(path), text)
     }
 
     /// The files of the system and of the editors beside the sources are no sources: a fresh
@@ -227,7 +194,7 @@ mod tests {
             "templates/crate-map.md.orig",
             "templates/.notes.md",
         ] {
-            write(&scratch, stray, b"x")?;
+            write_in(&scratch, stray, "x")?;
         }
         assert_eq!(changed(&present(&scratch.0)?), Vec::<String>::new());
         Ok(())
@@ -237,12 +204,12 @@ mod tests {
     fn a_binary_older_than_its_sources_refuses() -> Result<(), String> {
         let scratch = copy_of_the_package("sources")?;
         assert_eq!(changed(&present(&scratch.0)?), Vec::<String>::new());
-        write(&scratch, "src/text.rs", b"// changed\n")?;
+        write_in(&scratch, "src/text.rs", "// changed\n")?;
         assert_eq!(
             changed(&present(&scratch.0)?),
             [format!("{PACKAGE}src/text.rs")]
         );
-        write(&scratch, "src/added.rs", b"// added\n")?;
+        write_in(&scratch, "src/added.rs", "// added\n")?;
         assert_eq!(
             changed(&present(&scratch.0)?),
             [

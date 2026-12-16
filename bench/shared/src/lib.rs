@@ -4876,10 +4876,7 @@ mod tests {
         // name, which a canonical form keeps; read on this machine, never written here.
         // When the case does not arise on this machine, the test says so and checks nothing.
         let not_here = |why: &str| eprintln!("a_second_name_of_the_repository: not checked: {why}");
-        let Ok(root) = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .canonicalize()
-        else {
+        let Ok(root) = crate::test_support::repository_root().canonicalize() else {
             return not_here("the root of the repository does not resolve");
         };
         let data = Path::new("/System/Volumes/Data");

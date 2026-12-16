@@ -7,7 +7,7 @@
 use crate::cpu::{DESCRIBED_ARCH, DESCRIBED_DEBUG_ASSERTIONS, DESCRIBED_FEATURES};
 use crate::{CpuLevel, ProcessList};
 use serde_json::{Map, Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub use crate::profile::{pinned_profile_mismatch, profile_table};
 
@@ -68,6 +68,12 @@ pub fn process_list(listing: &str) -> Result<ProcessList, String> {
 /// machine.
 pub fn windows_process_list(listing: &str) -> Result<ProcessList, String> {
     crate::windows_list(listing)
+}
+
+/// The root of the repository: two folders above this crate (`bench/shared`), wherever the test
+/// that reads it lies. The one writing of it for the tests of the benches and of the tooling.
+pub fn repository_root() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.

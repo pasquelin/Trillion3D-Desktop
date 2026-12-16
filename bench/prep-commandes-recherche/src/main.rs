@@ -879,6 +879,7 @@ impl Bench for PrepCommandesRecherche {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_runner::test_support::repository_root as root;
 
     fn params() -> Params {
         Params {
@@ -904,10 +905,6 @@ mod tests {
             cpu: None,
             trial: false,
         }
-    }
-
-    fn root() -> &'static Path {
-        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
     }
 
     #[test]

@@ -23,6 +23,11 @@
 
 mod sources;
 
+/// What the tests make their repositories with, written once with the tests of the package.
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
+
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;

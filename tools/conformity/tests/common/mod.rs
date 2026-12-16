@@ -1,6 +1,7 @@
 //! What the tests make their repositories with: a folder of their own under the temporary
 //! folder of the system, its files, and git run there without the configuration of whoever runs
-//! the tests.
+//! the tests. Written once for the tests of this folder and those of the binary, which takes this
+//! file by its path (`src/main.rs`).
 
 use std::fs;
 use std::path::{Path, PathBuf};

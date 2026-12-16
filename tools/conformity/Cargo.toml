@@ -38,5 +38,10 @@ toml_parser = { workspace = true }
 # The answer of the binary with `--json`.
 serde_json = { workspace = true }
 
+[dev-dependencies]
+# The pieces the tests of the benches and of the tooling share (`bench_runner::test_support`):
+# the root of the repository.
+bench-runner = { path = "../../bench/shared", features = ["test-support"] }
+
 [lints]
 workspace = true
