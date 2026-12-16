@@ -1603,7 +1603,6 @@ mod layer_tests {
 
 #[cfg(test)]
 mod tests {
-
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;

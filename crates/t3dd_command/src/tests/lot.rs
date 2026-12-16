@@ -3,7 +3,7 @@
 //! registry, and the named tests of the plan of tests.
 
 use std::sync::Arc;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, handle_at};
 
 use super::global_service::wakes_of;
 use super::*;
@@ -22,7 +22,7 @@ use crate::{
 };
 
 fn doc() -> DocumentId {
-    DocumentId::from_raw(t3dd_base::test_support::handle_at(0))
+    DocumentId::from_raw(handle_at(0))
 }
 
 fn open_doc(track: &mut Track, value: i64) -> Outcome {
@@ -2980,7 +2980,7 @@ fn group_undo_resumed_after_its_first_document_ends_the_one_cut() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, TrackId::MAIN)?;
     open_doc(&mut track, 10)?;
-    let second = DocumentId::from_raw(t3dd_base::test_support::handle_at(1));
+    let second = DocumentId::from_raw(handle_at(1));
     track
         .world
         .resource::<OpenDocuments>()

@@ -487,7 +487,7 @@ mod tests {
     }
 
     /// The allocations `push` makes, counted: a reallocation counts as one.
-    fn allocations_of(push: impl FnOnce() -> Result<(), ReflectError>) -> u64 {
+    fn allocations_of_push(push: impl FnOnce() -> Result<(), ReflectError>) -> u64 {
         let mut pushed = Ok(());
         let counted = t3dd_base::test_support::allocations_of!(|| pushed = push());
         assert_eq!(pushed, Ok(()));
@@ -508,7 +508,7 @@ mod tests {
     fn a_long_setting_list_is_read_in_linear_work() {
         let mut list = SettingList::<u32>::new();
         let allocations =
-            allocations_of(|| (0..LONG_READING).try_for_each(|item| list.push_item(&item)));
+            allocations_of_push(|| (0..LONG_READING).try_for_each(|item| list.push_item(&item)));
         assert!(
             allocations <= linear_allocations(),
             "{allocations} allocations for {LONG_READING} items"
@@ -522,7 +522,7 @@ mod tests {
         let mut keyed = KeyedSetting::new(0_u32);
         assert_eq!(keyed.write(2, &SettingValue::Unsigned(9)), Ok(()));
         let allocations =
-            allocations_of(|| (0..LONG_READING).try_for_each(|item| keyed.push_item(&item)));
+            allocations_of_push(|| (0..LONG_READING).try_for_each(|item| keyed.push_item(&item)));
         assert!(
             allocations <= linear_allocations(),
             "{allocations} allocations for {LONG_READING} values"

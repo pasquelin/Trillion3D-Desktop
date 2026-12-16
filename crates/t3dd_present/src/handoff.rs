@@ -1007,6 +1007,7 @@ impl SurfaceLine for PresentLine {
 mod tests {
     use core::num::NonZeroUsize;
 
+    use t3dd_base::test_support::handle_at;
     use t3dd_platform::DisplayKey;
 
     use super::*;
@@ -1052,7 +1053,7 @@ mod tests {
     #[test]
     fn a_window_shown_again_is_visible_before_its_image_is_asked() {
         let handoff = Arc::new(Handoff::new(test_name()));
-        let id = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
+        let id = WindowId::from_raw(handle_at(0));
         let entry = handoff.entry(id, &|| false);
         let mut line = PresentLine::new(Arc::clone(&handoff));
         let mut windows = NoWindows { hidden: None };
@@ -1076,7 +1077,7 @@ mod tests {
     #[test]
     fn a_window_opened_again_by_a_size_is_visible() {
         let handoff = Arc::new(Handoff::new(test_name()));
-        let id = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
+        let id = WindowId::from_raw(handle_at(0));
         let entry = handoff.entry(id, &|| true);
         let mut line = PresentLine::new(Arc::clone(&handoff));
         let mut windows = NoWindows {

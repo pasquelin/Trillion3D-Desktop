@@ -323,7 +323,6 @@ impl NoticeRing {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     /// The window of slot `index`.

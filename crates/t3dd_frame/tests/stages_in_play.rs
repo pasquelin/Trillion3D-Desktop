@@ -15,9 +15,9 @@ mod l2_common;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::TEST_MODULE;
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held_while};
+use t3dd_base::test_support::{
+    Lift, TEST_INNER_WAIT_LIMIT, TEST_MODULE, TEST_WAIT_LIMIT, allocations_of, held_while,
+};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;

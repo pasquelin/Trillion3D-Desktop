@@ -4,7 +4,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::test_support::{allocations_of, name_key};
+use t3dd_base::test_support::{allocations_of, handle_at, name_key};
 use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat, TextureId};
 
 use crate::compile::{CompileInput, CompiledRenderGraph, CutsMode, OrderMode, compile};
@@ -96,7 +96,7 @@ fn scene(glow_optional: bool) -> Result<Scene, RenderGraphError> {
     let out = builder.import_texture(
         name_key("window"),
         ImportedTexture::Fixed {
-            texture: TextureId::from_raw(t3dd_base::test_support::handle_at(1)),
+            texture: TextureId::from_raw(handle_at(1)),
             version: output_version.clone(),
         },
         Use::Present,
@@ -413,8 +413,8 @@ fn a_kept_tape_of_a_case_is_taken_back_only_for_its_own_inputs() -> Result<(), R
     let out = builder.import_texture(
         name_key("window"),
         ImportedTexture::Varying(vec![
-            TextureId::from_raw(t3dd_base::test_support::handle_at(1)),
-            TextureId::from_raw(t3dd_base::test_support::handle_at(2)),
+            TextureId::from_raw(handle_at(1)),
+            TextureId::from_raw(handle_at(2)),
         ]),
         Use::Undefined,
         Use::Present,
@@ -465,7 +465,7 @@ fn a_switched_off_writer_of_a_lost_import_forgets_its_tapes() -> Result<(), Rend
     let out = builder.import_texture(
         name_key("window"),
         ImportedTexture::Fixed {
-            texture: TextureId::from_raw(t3dd_base::test_support::handle_at(1)),
+            texture: TextureId::from_raw(handle_at(1)),
             version: version.clone(),
         },
         Use::Present,

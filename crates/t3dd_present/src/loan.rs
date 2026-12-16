@@ -359,7 +359,6 @@ impl SurfaceLoan {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     fn case() -> SurfaceLoan {

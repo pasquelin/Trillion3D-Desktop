@@ -16,7 +16,7 @@ mod placement;
 #[path = "common/written.rs"]
 mod written;
 
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of, handle_at};
 
 use placement::Placement;
 use t3dd_base::{HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
@@ -114,7 +114,7 @@ struct Ends(RawHandle, RawHandle);
 
 impl Default for Ends {
     fn default() -> Self {
-        let none = t3dd_base::test_support::handle_at(0);
+        let none = handle_at(0);
         Self(none, none)
     }
 }
@@ -248,8 +248,6 @@ fn types() -> Result<FrozenTypes, EcsError> {
 fn reversed_types() -> Result<FrozenTypes, EcsError> {
     types_of(&[&EARLY_TYPES, &LATE_TYPES])
 }
-
-use t3dd_base::test_support::Outcome;
 
 /// The default of `scene.composition.max_depth`.
 fn max_depth() -> u32 {
@@ -414,7 +412,7 @@ impl EntityIds for Handles {
                 self.0.len() - 1
             }
         };
-        Some(t3dd_base::test_support::handle_at(u32::try_from(at).ok()?))
+        Some(handle_at(u32::try_from(at).ok()?))
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {

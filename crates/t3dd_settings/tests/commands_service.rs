@@ -371,7 +371,7 @@ fn pass_allocates_nothing_in_steady_state() {
         round(&mut service, value, &mut entries);
     }
     let counted = round(&mut service, 5, &mut entries);
-    assert_eq!(counted, 0);
+    assert_eq!(counted, 0, "a steady pass allocates");
 }
 
 #[test]

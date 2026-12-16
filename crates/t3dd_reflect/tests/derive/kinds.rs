@@ -1,6 +1,7 @@
 //! A derived type of each kind, each attribute in its descriptor, the starting values, and
 //! the attributes of the editor (docs/design/ecs.md §3.14, §3.22.7).
 
+use t3dd_base::test_support::handle_at;
 use t3dd_base::{
     AssetId, ColorSpace, NameKey, PhotometricUnit, Rate, RawHandle, StableId, Timecode,
     TimecodeFormat,
@@ -114,7 +115,7 @@ fn everything() -> Outcome<Everything> {
         lines: Vec::new(),
         name: intern("demo")?,
         stable: StableId::from_bits(0),
-        target: t3dd_base::test_support::handle_at(0),
+        target: handle_at(0),
         targets: Vec::new(),
         position: WorldPosition::default(),
         mesh: AssetId::from_bits(0),
@@ -309,7 +310,7 @@ fn derived_values_read_and_write_by_rank() -> Outcome {
 
     // Every kind goes through the walk and the reader, into another value.
     value.mode = Mode::BlinkFast { period_ms: 250 };
-    value.targets = vec![t3dd_base::test_support::handle_at(3)];
+    value.targets = vec![handle_at(3)];
     value.marks = vec![Timecode {
         hours: 1,
         minutes: 0,
@@ -338,11 +339,11 @@ fn derived_values_read_and_write_by_rank() -> Outcome {
         mode.select_variant(4),
         Err(ReflectError::NoDefault)
     ));
-    let handle = t3dd_base::test_support::handle_at(5);
+    let handle = handle_at(5);
     mode.select_variant_with(4, &handle)?;
     assert_eq!(mode, Mode::Aimed(handle));
-    mode.select_variant_with(4, &t3dd_base::test_support::handle_at(6))?;
-    assert_eq!(mode, Mode::Aimed(t3dd_base::test_support::handle_at(6)));
+    mode.select_variant_with(4, &handle_at(6))?;
+    assert_eq!(mode, Mode::Aimed(handle_at(6)));
     assert!(mode.field(0).is_some() && mode.field(1).is_none());
     Ok(())
 }
@@ -428,15 +429,15 @@ fn starting_values_from_default_or_from_every_field() -> Outcome {
     // None: a reference to an entity has no starting value.
     assert!(Pin::starting().is_none() && Pin::TYPE_DESC.default_value.is_none());
     let mut pin = Pin {
-        target: t3dd_base::test_support::handle_at(1),
+        target: handle_at(1),
     };
     transfer(
         &Pin {
-            target: t3dd_base::test_support::handle_at(2),
+            target: handle_at(2),
         },
         &mut pin,
     )?;
-    assert_eq!(pin.target, t3dd_base::test_support::handle_at(2));
+    assert_eq!(pin.target, handle_at(2));
     // A list of a derived type grows from the starting value of its item, unboxed.
     let mut list: Vec<Budget> = Vec::new();
     list.resize_items(2)?;

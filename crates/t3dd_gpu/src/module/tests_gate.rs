@@ -11,11 +11,10 @@ use core::time::Duration;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::{Outcome, TEST_PAUSE, allocations_of};
 
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of};
 use t3dd_ecs::World;
 use t3dd_module::{ChangeCause, ModuleHost, PresentModule, ServeReport, ServiceContext};
 use t3dd_settings::SettingSetValue;
