@@ -23,9 +23,10 @@ fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<Option<usize>
         Some(asked) => Err(CommandError::new(
             t3dd_command::codes::INVALID_ARGUMENTS,
             t3dd_base::message!(
-                "images {asked} is past the history of the device, {held} images (gpu.timing.range_history_bytes ÷ 56 ÷ gpu.timing.ranges_per_image)",
+                "images {asked} is past the history of the device, {held} images (gpu.timing.range_history_bytes ÷ {place} ÷ gpu.timing.ranges_per_image)",
                 asked = asked,
-                held = held;
+                held = held,
+                place = crate::timing::RANGE_PLACE_BYTES;
                 hint_command = "setting.get"
             ),
         )),
@@ -85,8 +86,7 @@ fn image_key(range: &TimedRange) -> Option<(u32, u64)> {
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use std::collections::{HashMap, HashSet};
-
+    use t3dd_collections::FastMap;
     use t3dd_command::{CommandError, ObserveCtx};
 
     use super::{LABELS_ARG_MAX, image_key, images_asked, labels_asked, line_of, named};
@@ -225,8 +225,9 @@ mod set {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
             // First the cut: the images the history holds, and the ranges outside an image.
+            // Each image key with its place in the order first seen, oldest first.
             let mut keys: Vec<(u32, u64)> = Vec::new();
-            let mut seen: HashSet<(u32, u64)> = HashSet::new();
+            let mut order: FastMap<(u32, u64), usize> = FastMap::default();
             let mut outside_count = 0_usize;
             device.read_timed_ranges(|range: TimedRange| {
                 if !named(&range, labels) {
@@ -234,7 +235,8 @@ mod set {
                 }
                 match image_key(&range) {
                     Some(key) => {
-                        if seen.insert(key) {
+                        let next = keys.len();
+                        if *order.entry(key).or_insert(next) == next {
                             keys.push(key);
                         }
                     }
@@ -243,11 +245,6 @@ mod set {
             });
             let kept_from = images.map_or(0, |images| keys.len().saturating_sub(images));
             let kept = keys.get(kept_from..).unwrap_or(&[]);
-            let place_of: HashMap<(u32, u64), usize> = kept
-                .iter()
-                .enumerate()
-                .map(|(place, key)| (*key, place))
-                .collect();
             let outside_most = images.map_or(usize::MAX, |images| {
                 images.saturating_mul(crate::retire::widen(device.timing.ranges_per_image()))
             });
@@ -275,7 +272,10 @@ mod set {
                     }
                     return;
                 };
-                let Some(image) = place_of.get(&key).and_then(|place| grouped.get_mut(*place))
+                let Some(image) = order
+                    .get(&key)
+                    .and_then(|place| place.checked_sub(kept_from))
+                    .and_then(|place| grouped.get_mut(place))
                 else {
                     return;
                 };

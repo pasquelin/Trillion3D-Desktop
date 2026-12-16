@@ -225,19 +225,19 @@ impl GpuTimingSettings {
         Ok(NonZeroU32::new(ranges).unwrap_or(NonZeroU32::MIN))
     }
 
-    /// The places of the history of the ranges: `gpu.timing.range_history_bytes` ÷ `place_bytes`,
-    /// checked against its range.
+    /// The places of the history of the ranges: `gpu.timing.range_history_bytes` ÷ the bytes of
+    /// a place, checked against its range.
     ///
     /// # Errors
     ///
     /// `gpu.setting_out_of_range` outside its range.
-    pub(crate) fn range_history_places(&self, place_bytes: usize) -> Result<usize, GpuError> {
+    pub(crate) fn range_history_places(&self) -> Result<usize, GpuError> {
         let bytes = within(
             Self::RANGE_HISTORY_BYTES,
             Self::RANGE_HISTORY_BYTES_RANGE,
             self.range_history_bytes,
         )?;
-        Ok(crate::retire::widen(bytes) / place_bytes.max(1))
+        Ok(crate::retire::widen(bytes) / crate::timing::RANGE_PLACE_BYTES)
     }
 
     /// The places of the outputs, `gpu.timing.outputs`, checked against its range.
