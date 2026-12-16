@@ -391,7 +391,7 @@ impl EditedDocument {
             Edit::CreateObjects {
                 parent,
                 after,
-                objects: &[ref object],
+                objects: [object],
             } => {
                 let place = Place { parent, after };
                 let renewed = self.create(object, place)?;
