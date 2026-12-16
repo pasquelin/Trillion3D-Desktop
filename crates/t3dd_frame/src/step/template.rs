@@ -212,7 +212,7 @@ pub struct StepSystem {
 
 impl StepSystem {
     /// A system of the core of the engine: no flag of presence (docs/design/frame.md amendment
-    /// 63).
+    /// 64).
     pub const fn core(decl: &'static SystemDecl) -> Self {
         Self {
             decl,

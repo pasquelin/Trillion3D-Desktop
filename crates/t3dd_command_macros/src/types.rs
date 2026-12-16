@@ -6,13 +6,13 @@
 //! starting value, which the reader fills (arguments) or the handler fills (result).
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::quote;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
 use crate::attrs::{REFUSED_KEYS, SKIP_KEY, reflect_keys};
 use crate::set::{MACRO_SUPPORT, reflect_crate};
-use t3dd_macro_support::Refusals;
+use t3dd_macro_support::{Refusals, check_at};
 
 /// What the type is to its command.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,28 +141,23 @@ pub(crate) fn command_type(
         }
     }
     refusals.finish()?;
-    let refusal = LitStr::new(
-        &format!(
-            "the {what} `{ident}` {have} no starting value, which {} fills: `#[reflect(default)]` \
-             with `Default`, or a `default` on each field",
-            match role {
-                Role::Args => "the reader",
-                Role::Result => "the handler",
-            }
-        ),
-        Span::call_site(),
+    let refusal = format!(
+        "the {what} `{ident}` {have} no starting value, which {} fills: `#[reflect(default)]` \
+         with `Default`, or a `default` on each field",
+        match role {
+            Role::Args => "the reader",
+            Role::Result => "the handler",
+        }
     );
     let r = reflect_crate();
     // The derivation names the reflection through this crate too (`ecs.md`, amendment 18
     // point 6): the crate of the type depends on `t3dd_command` alone.
     let path = LitStr::new(MACRO_SUPPORT, Span::call_site());
-    let check = quote_spanned! {ident.span() =>
-        ::core::assert!(
-            <#ident as #r::Reflected>::TYPE_DESC.default_value.is_some(),
-            "{}",
-            #refusal
-        );
-    };
+    let check = check_at(
+        ident.span(),
+        &quote!(<#ident as #r::Reflected>::TYPE_DESC.default_value.is_some()),
+        &refusal,
+    );
     Ok(quote! {
         #[derive(#r::Reflect)]
         #[reflect(crate = #path)]

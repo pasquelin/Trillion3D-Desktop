@@ -1,7 +1,7 @@
 //! The atomic words the lock-free structures of the crate are written over — the sequenced ring
 //! (`sequenced.rs`) and the stock of ranks (`rank_stock.rs`): the hardware's in the engine, the
-//! model checker's (`loom`) in their tests, which explore the engine's own code. One interface,
-//! implemented once for each kind of atomics.
+//! model checker's (`loom`) in their tests, which explore the engine's own code. One interface
+//! per width, each implemented once for each kind of atomics.
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
