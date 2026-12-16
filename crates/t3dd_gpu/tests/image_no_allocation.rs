@@ -6,7 +6,10 @@
 //! round of every batch case of the realization: the cases an image takes are those the images
 //! before it warmed (`docs/design/gpu.md` amendment 51). The counting allocator of t3dd_alloc
 //! sees every allocation of the process, the workers' too; one test in this program, so that no
-//! other test allocates while its window is open.
+//! other test allocates while its window is open. Each tape declares its access to the buffer and
+//! begins with the cut of the copies, the strict verifier on: the declared entry of each list is
+//! filled and judged inside the window (`docs/design/gpu.md` amendment 77, the test
+//! `verifier_allocates_nothing_once_warm`).
 
 #[path = "common/adapter.rs"]
 mod adapter;
@@ -20,9 +23,10 @@ use t3dd_collections::intern;
 use t3dd_gpu::reference::ReferenceBackend;
 use t3dd_gpu::test_images::TestImages;
 use t3dd_gpu::{
-    AdapterId, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage, DeviceOptions, GpuDevice,
-    GpuSystem, ImageTape, ImageTapes, MemoryKind, PassHeader, PassRegion, QueueRole, ReadOutcome,
-    ReadSource, ReadTicket, ReadbackRing, TimelinePoint,
+    AccessMask, AdapterId, BufferDesc, BufferId, BufferRange, BufferRef, BufferUsage,
+    DeclaredAccess, DeviceObject, DeviceOptions, GpuDevice, GpuSystem, ImageTape, ImageTapes,
+    MemoryKind, PassHeader, PassRegion, QueueRole, ReadOutcome, ReadSource, ReadTicket,
+    ReadbackRing, StageMask, SyncCut, TimelinePoint,
 };
 use t3dd_tasks::SchedulerConfig;
 use t3dd_topology::test_support::one_level_machine;
@@ -66,11 +70,27 @@ fn image(device: &GpuDevice, images: &mut TestImages, round: &mut Round) {
         .take()
         .unwrap_or_else(|| panic!("the tapes of the image"));
     let mut ticket: Option<ReadTicket> = None;
+    let copies = AccessMask::COPY_WRITE.with(AccessMask::COPY_READ);
+    let accesses = [DeclaredAccess {
+        resource: DeviceObject::Buffer(round.each),
+        stages: StageMask::COPY,
+        accesses: copies,
+        writes: true,
+    }];
     for rank in 0..TAPES {
-        let header = PassHeader::main(rank + 1, PassRegion::without());
+        let header = PassHeader {
+            accesses: &accesses,
+            ..PassHeader::main(rank + 1, PassRegion::without())
+        };
         let mut pass = device
             .begin_copy(&header)
             .unwrap_or_else(|error| panic!("a pass: {error}"));
+        pass.cuts(&[SyncCut::Stages {
+            before: StageMask::COPY,
+            after: StageMask::COPY,
+            before_access: copies,
+            after_access: copies,
+        }]);
         let word = BufferRange {
             buffer: BufferRef::Buffer(round.each),
             offset: u64::from(rank) * WORD_BYTES,
@@ -136,7 +156,8 @@ fn image_without_allocation() {
     let adapter = vulkan_adapter();
     let mut system = GpuSystem::new(Box::new(ReferenceBackend::new(vec![adapter])), None)
         .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
-    let options = DeviceOptions::default();
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
     let device = Arc::new(
         system
             .open(AdapterId(1), &options)
