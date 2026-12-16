@@ -14,6 +14,8 @@ use t3dd_engine::ServedBy;
 use t3dd_link::{Endpoint, EndpointHandle, HostDescription, LinkDoorbell, LinkSettings};
 use t3dd_reflect::value_as;
 
+use crate::engine_host::HostWake;
+
 /// The entry point open and served on its thread: stopped when it goes, the thread then ends and
 /// the host joins it with its other dedicated threads.
 pub(crate) struct LinkServing {
@@ -23,9 +25,10 @@ pub(crate) struct LinkServing {
 impl LinkServing {
     /// Opens the entry point of the host `served` and serves it on a dedicated thread: its doorbell
     /// installed in the registry, its private folder, its token, its socket and its announcement
-    /// made; the values of `link.*` the host holds now, and their changes followed. Off the images:
-    /// it touches files and starts a thread. Why it did not open, otherwise.
-    pub(crate) fn open(served: &ServedBy) -> Result<Self, String> {
+    /// made; the values of `link.*` the host holds now, and their changes followed; whether it
+    /// serves told to the window by `state`, which it wakes. Off the images: it touches files and
+    /// starts a thread. Why it did not open, otherwise.
+    pub(crate) fn open(served: &ServedBy, state: &Arc<HostWake>) -> Result<Self, String> {
         let registry = served.commands();
         let settings = served
             .resolved(LinkSettings::DECL)
@@ -57,6 +60,10 @@ impl LinkServing {
         );
         // The doorbell lives as long as the thread that serves: the loop it lent goes back to it.
         let kept = Arc::clone(&doorbell);
+        // Said open before its thread starts, said cut when its loop ends: a loop that ends at once
+        // never leaves the window saying it serves.
+        state.set_link_open(true);
+        let told = Arc::clone(state);
         served
             .spawn_dedicated(
                 t3dd_link::THREAD_NAME,
@@ -65,9 +72,13 @@ impl LinkServing {
                     if let Err(error) = endpoint.serve() {
                         eprintln!("t3dd-editor: the entry point of the host stopped: {error}");
                     }
+                    told.set_link_open(false);
                 }),
             )
-            .map_err(|error| format!("its thread: {}", t3dd_engine::error_text(&error)))?;
+            .map_err(|error| {
+                state.set_link_open(false);
+                format!("its thread: {}", t3dd_engine::error_text(&error))
+            })?;
         Ok(Self { handle })
     }
 }
@@ -196,9 +207,11 @@ mod tests {
     /// C-8): the window takes the main track of the host and the entry point opens; a terminal
     /// attached to it lists every command of the editor in the one catalogue, with `setting.set`,
     /// reads `editor.state.get` and opens a panel the session then shows open; the session calls
-    /// the registry of the host itself. Faults caught: the editor's own registry beside the host's
-    /// (a command of the editor unknown to the terminal, or a registry that is not the host's); the
-    /// entry point never opened; a call of the terminal never played by the window.
+    /// the registry of the host itself; the state the status bar shows is cut before the track is
+    /// held, open while the entry point serves, cut once it stopped. Faults caught: the editor's own
+    /// registry beside the host's (a command of the editor unknown to the terminal, or a registry
+    /// that is not the host's); the entry point never opened; a call of the terminal never played
+    /// by the window; a status bar that says the link open when it is not, or cut when it serves.
     #[test]
     fn a_terminal_reaches_the_editor_and_the_host_by_one_link() {
         let mut turn = crate::test_kit::host_turn();
@@ -228,6 +241,10 @@ mod tests {
             hz: RATE_HZ,
             follows_assumed: false,
         };
+        assert!(
+            !wake.link_open(),
+            "the status bar says the link cut until the window holds the track"
+        );
         let (mut host, mut session) = match Host::open(swarm, (rate, settings), Some(opener), &wake)
         {
             Ok(opened) => opened,
@@ -246,6 +263,10 @@ mod tests {
         let Some(announcement) = announced.filter(|_| seen) else {
             panic!("the entry point of the host announced itself");
         };
+        assert!(
+            crate::test_kit::until(|| wake.link_open()),
+            "the status bar says the link open while it serves"
+        );
         let terminal = std::thread::spawn(move || terminal_reads(&announcement));
         play_until(&mut host, &mut session, &|| terminal.is_finished());
         let read = match terminal.join() {
@@ -276,5 +297,9 @@ mod tests {
         );
         drop((host, session));
         link.stop();
+        assert!(
+            crate::test_kit::until(|| !wake.link_open()),
+            "the status bar says the link cut once its loop ended"
+        );
     }
 }

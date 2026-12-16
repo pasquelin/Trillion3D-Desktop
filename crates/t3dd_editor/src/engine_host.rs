@@ -169,6 +169,9 @@ pub(crate) struct HostWake {
     target: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// The thread that waits for a wake outside of the loop ([`Self::wait_raised`]), woken too.
     waiter: arc_swap::ArcSwapOption<std::thread::Thread>,
+    /// Whether the entry point of the host serves now: raised once it opens, lowered when its loop
+    /// ends, whatever way; what the status bar of the window says.
+    link_open: AtomicBool,
 }
 
 impl HostWake {
@@ -178,7 +181,21 @@ impl HostWake {
             raised: AtomicBool::new(false),
             target: OnceLock::new(),
             waiter: arc_swap::ArcSwapOption::empty(),
+            link_open: AtomicBool::new(false),
         })
+    }
+
+    /// Says whether the entry point of the host serves now (`open`), then wakes the loop, which
+    /// shows it.
+    pub(crate) fn set_link_open(&self, open: bool) {
+        // Release, before the wake: the loop woken reads the state given.
+        self.link_open.store(open, Ordering::Release);
+        self.wake();
+    }
+
+    /// Whether the entry point of the host serves now.
+    pub(crate) fn link_open(&self) -> bool {
+        self.link_open.load(Ordering::Acquire)
     }
 
     /// What a wake calls from now on, once.
@@ -245,10 +262,13 @@ impl ServiceWaker for WindowWaker {
     }
 }
 
-/// What the bridge is told by the window, on the channel whose end stops it.
+/// What the bridge is told by the window, on the channel whose last order, or end, stops it.
 enum BridgeOrder {
     /// The session of the window took the main track: the entry point of the host opens.
     TrackTaken,
+    /// The end of the host: the bridge stops, whether or not the window still holds an opener of
+    /// the track it never opened (a test, a launch that stops early).
+    Stop,
 }
 
 /// What opens the main track of the host for the window, when the editor holds it (core.md
@@ -388,8 +408,8 @@ pub(crate) struct Absent {
 /// joined. Its join waits at most `bound` ([`stop_bound`], and what is left of its start for a host
 /// not joined yet): a host that does not end in time is left to the end of the process, and said.
 pub(crate) struct HostEnd {
-    /// Dropped, it stops the bridge: the window holds the other end of its orders only until it
-    /// sent its one order.
+    /// What stops the bridge: its order sent, then dropped (the bridge stops too when every end of
+    /// its orders is gone).
     stop: Option<Sender<BridgeOrder>>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Disconnected when the body of the thread ends: what its end waits on, woken at once.
@@ -400,7 +420,10 @@ pub(crate) struct HostEnd {
 impl HostEnd {
     /// Tells the bridge to stop, without waiting: the host stops as soon as it serves.
     fn tell(&mut self) {
-        self.stop = None;
+        if let Some(stop) = self.stop.take() {
+            // A bridge already gone has nothing to stop.
+            let _ = stop.send(BridgeOrder::Stop);
+        }
     }
 
     /// Its end waited for within `bound` from now on.
@@ -533,12 +556,13 @@ impl HostStart {
                 };
                 let bridge = Box::new(move |served: ServedBy| {
                     serve_the_editor(&served, follow, (&woken, opens_link), &ready_given);
-                    // Until the editor closes, or drops its end: the entry point opened once the
+                    // Until the editor closes or drops its end (its order `Stop`), even while an
+                    // opener of the track is held and never opened: the entry point opened once the
                     // session holds the main track, and stopped with the bridge.
                     let mut entry = None;
                     while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
                         if entry.is_none() {
-                            entry = crate::link::LinkServing::open(&served)
+                            entry = crate::link::LinkServing::open(&served, &woken)
                                 .map_err(|why| {
                                     eprintln!(
                                         "t3dd-editor: the host of the engine opens no entry point: {why}"
@@ -1236,8 +1260,9 @@ mod tests {
 
     /// The thread of a host is always joined: a start dropped before its join (a launch that stops
     /// early), and one whose wait ran out, end before the next host starts, which the facade
-    /// refuses while another runs. Fault caught: a thread left to end alone, its host still running
-    /// when the next one starts.
+    /// refuses while another runs; a host stopped while the window holds the opener of its track,
+    /// never opened, ends too. Faults caught: a thread left to end alone, its host still running
+    /// when the next one starts; a bridge that waits for the opener to go before it stops.
     #[test]
     fn the_thread_of_a_host_is_always_joined() {
         let mut turn = host_turn();
@@ -1260,12 +1285,17 @@ mod tests {
         };
         drop(absent.end);
         // The next host starts: none runs any more.
-        let joined = start().join(TEST_WAIT_LIMIT);
+        let (link, served) = match start().join(TEST_WAIT_LIMIT) {
+            Ok(joined) => joined,
+            Err(absent) => panic!("{}", absent.why),
+        };
+        // Stopped while the window still holds the opener of the track it never opened: it ends.
+        assert!(served.track.is_some(), "the editor holds the main track");
         assert!(
-            joined.is_ok(),
-            "{:?}",
-            joined.err().map(|absent| absent.why)
+            link.stop_within(TEST_WAIT_LIMIT),
+            "a host ends while an opener of its track is held"
         );
+        drop(served);
     }
 
     /// The texts the command line gives reach the host whole: a font named like a number, a path

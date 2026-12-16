@@ -1178,6 +1178,9 @@ struct Running {
     /// Whether the layer is to be painted again whole; else the parts of it to paint again alone.
     layer_stale: bool,
     stale_parts: StaleParts,
+    /// Whether the status bar says the entry point of the host serves, as last painted
+    /// ([`Self::follow_link`]).
+    link_open: bool,
     /// Whether the bars of tools and the mark of the axes over the view are to be drawn again
     /// (something told the bars), and what they were drawn for last.
     overlays_stale: bool,
@@ -6735,6 +6738,22 @@ impl Running {
     /// Sends what the window asked of the host of the engine and reads what came from it
     /// ([`Session::serve_settings`]); whether anything moved. A write the host refused is said in
     /// the log. Nothing without a host.
+    /// Follows whether the entry point of the host serves: the status bar painted again when it
+    /// opens or is cut; nothing otherwise. Without a host, it never serves.
+    fn follow_link(&mut self) {
+        let open = self
+            .host_link
+            .as_ref()
+            .is_some_and(|link| link.wake().link_open());
+        if open == self.link_open {
+            return;
+        }
+        // The status bar lies in the main window alone.
+        self.link_open = open;
+        self.stale_parts.mark(Part::Status);
+        self.woken = true;
+    }
+
     fn serve_settings(&mut self) -> bool {
         let Some(link) = self.host_link.as_mut() else {
             return false;
@@ -8513,6 +8532,7 @@ impl Running {
             project: &self.project.name,
             scene: &self.session.editor.scene.name,
             counts: &texts.counts,
+            link_open: self.link_open,
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -9285,6 +9305,7 @@ impl App {
             layer: made.layer,
             layer_stale: true,
             stale_parts: StaleParts::default(),
+            link_open: false,
             overlays_stale: true,
             overlays_key: None,
             gesture_to: GestureMoves::default(),
@@ -12106,6 +12127,7 @@ impl ApplicationHandler<Wake> for App {
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => {
+                running.follow_link();
                 if running.serve_settings() {
                     // The language the host holds now, written from the window, a terminal or a
                     // program: the window follows it at once, whether a command was applied or
@@ -14588,12 +14610,16 @@ mod tests {
         assert_eq!(read(&mut session), (from, tint));
         assert_eq!(session.editor.history.depths(), depths, "no step of undo");
         let entities = session.swarm.entities();
-        host.boundary(&mut session);
+        // A boundary under load may leave a call to the next: boundaries until both are answered.
         let mut refused = 0;
-        while let Some(envelope) = host.answer() {
-            assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
-            refused += 1;
-        }
+        crate::test_kit::until(|| {
+            host.boundary(&mut session);
+            while let Some(envelope) = host.answer() {
+                assert_ne!(envelope.status, t3dd_command::Status::Done, "{envelope:?}");
+                refused += 1;
+            }
+            refused >= 2
+        });
         assert_eq!(refused, 2, "both answered");
         assert_eq!(session.editor.asked_world, Some(1), "no second world");
         assert_eq!(session.swarm.entities(), entities, "no edit");

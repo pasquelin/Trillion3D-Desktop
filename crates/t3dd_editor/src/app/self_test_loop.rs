@@ -1207,6 +1207,7 @@ mod tests {
             project: "sample-project",
             scene: "Main",
             counts: "",
+            link_open: false,
         };
         let mut paint = Paint {
             canvas: &mut canvas,

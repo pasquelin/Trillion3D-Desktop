@@ -259,7 +259,9 @@ hosts answer), says what the editor shows and holds now — the entity chosen, t
 in front, the readout, the window of settings and its page.
 `t3dd call command.list --args '{"domain": "editor"}'` lists the commands of the editor. A call
 from a terminal is played at the boundary of the next image of the window, as a key is: the window
-wakes for it, and draws nothing more when nothing changes.
+wakes for it, and draws nothing more when nothing changes. The status bar says whether that entry
+point serves: « AI: bridge on » while a terminal or an agent can reach the editor, « AI: bridge
+off » otherwise (no host, the host still starting, or its entry point stopped).
 
 Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
 of the windows, the layout read and applied, the history listed, a capture and the export of a

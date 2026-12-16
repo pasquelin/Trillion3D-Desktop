@@ -35,4 +35,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [025.md](025.md) | 12 | Amendement 25 (2026-12-14 ; Validé par la session des doublons le 2026-12-14, pendant l'absence du mainteneur (DEC-090, DEC-233) : relecture complète … |
 | [026.md](026.md) | 32 | Amendement 26 — la grille du sol sans bruit : un noyau doux, un seuil sans marche, une teinte moyenne au choix (2026-12-15, validé le 2026-12-15 par l'agent qui conduit, DEC-233) |
 | [027.md](027.md) | 61 | Amendement 27 — le document de scène avancé (DEC-321) : ouvrir, lister, éditer, enregistrer, l'état modifié, recharger, sur la vue provisoire (2026-12-15, validé par l'agent qui conduit, DEC-233) |
-| [028.md](028.md) | 74 | Amendement 28 — le pas 3 (le lien) : un registre dans le processus, la piste principale tenue par la fenêtre, ce qui reste (2026-12-16, brouillon) |
+| [028.md](028.md) | 83 | Amendement 28 — le pas 3 (le lien) : un registre dans le processus, la piste principale tenue par la fenêtre, ce qui reste (2026-12-16, brouillon) |
