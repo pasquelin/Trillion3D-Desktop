@@ -35,7 +35,7 @@ mod set {
     use super::super::control::{
         ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
     };
-    use crate::settings::FrameCommandSettings;
+    use crate::settings::{FrameCommandSettings, STEP_MAX_HIGHEST};
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
@@ -966,6 +966,7 @@ mod set {
     #[derive(Clone, Copy, Debug, Default, PartialEq)]
     pub struct StepArgs {
         /// The steps to play, from 1 to `frame.command.step_max`.
+        #[reflect(range(1..=STEP_MAX_HIGHEST))]
         pub steps: u64,
     }
 

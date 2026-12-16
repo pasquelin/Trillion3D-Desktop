@@ -24,7 +24,7 @@ pub use conductor::{
 pub use consumers::{CONSUMER_CHANNELS_MOST, FrameChannelSettings, FrameConsumerSettings};
 pub use history::{
     FAMILY_KEYS, FrameCommandSettings, FrameInterpolationBlendSettings, FrameWaitHelperSettings,
-    SETTING_SETS, declare_sets_to_show,
+    SETTING_SETS, STEP_MAX_HIGHEST, declare_sets_to_show,
 };
 pub use idle::FrameIdleSettings;
 pub use publish::{

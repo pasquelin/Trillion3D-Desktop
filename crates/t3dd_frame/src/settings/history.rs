@@ -140,6 +140,10 @@ pub struct FrameWaitHelperSettings {
     pub helper_threads: u32,
 }
 
+/// Fixed (limit): the highest bound of `frame.command.step_max` (2³², `frame.md` §9), and so of
+/// the argument `steps` of `frame.step`: within 2⁵³, the argument reads as a JSON number.
+pub const STEP_MAX_HIGHEST: u64 = 1 << 32;
+
 /// The settings `frame.command.*`: the guards of the commands of control of a track
 /// (`docs/design/frame.md` §9, amendment 17 point 160).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -148,7 +152,7 @@ pub struct FrameWaitHelperSettings {
 pub struct FrameCommandSettings {
     /// The most steps one `frame.step` plays: a longer call is refused, its range said. Read by
     /// the handler at the call, in the copy of the settings of the track at its boundary.
-    #[reflect(range(1..=4_294_967_296_u64), unit = "ticks")]
+    #[reflect(range(1..=STEP_MAX_HIGHEST), unit = "ticks")]
     #[setting(default = 100_000, machine = none,
               origin = "reasoning: a guard against a command that would hold the track near a quarter of an hour at 120 steps a second (half an hour at 60); a script that wants more chains its calls",
               sources = "project, session", writer = author,
