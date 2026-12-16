@@ -146,6 +146,21 @@ impl GpuTimeline {
             .map(|slot| GpuTimestampSlot { slot })
     }
 
+    /// Begins a zone named `name`, a name known only at run time (the label of a range of
+    /// timing of the card), and returns the slot of its starting instant.
+    ///
+    /// As [`begin_zone`](Self::begin_zone) otherwise. With instrumentation, the client copies
+    /// the name for each zone, in its own memory: a zone whose name is known when the program
+    /// is built takes [`begin_zone`](Self::begin_zone), which copies nothing. Without
+    /// instrumentation, it is nothing.
+    #[inline(always)]
+    #[must_use = "the GPU must sample its clock for the returned slot"]
+    pub fn begin_named_zone(&mut self, name: &str) -> Option<GpuTimestampSlot> {
+        self.timeline
+            .begin_named_zone(name)
+            .map(|slot| GpuTimestampSlot { slot })
+    }
+
     /// Ends the innermost open zone and returns the slot of its ending instant.
     ///
     /// `None` when the zone was not recorded, and when no zone is open.
@@ -243,6 +258,20 @@ mod tests {
                 timeline.resolve(end, 30),
                 Err(GpuTimelineError::TimestampOutOfOrder)
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_named_zone_is_recorded_exactly_when_instrumented() -> Result<(), GpuTimelineError> {
+        let mut timeline = GpuTimeline::new("test named", GpuApi::Metal, TEST_CLOCK)?;
+        let name = String::from("test pass named at run time");
+        let begin = timeline.begin_named_zone(&name);
+        let end = timeline.end_zone();
+        assert_eq!(begin.is_some(), INSTRUMENTED);
+        if let (Some(begin), Some(end)) = (begin, end) {
+            timeline.resolve(begin, 10)?;
+            timeline.resolve(end, 20)?;
         }
         Ok(())
     }

@@ -148,6 +148,14 @@ impl GpuTimeline {
     }
 
     #[inline]
+    pub fn begin_named_zone(&mut self, name: &str) -> Option<TimestampSlot> {
+        let slot = self.ring.begin_zone()?;
+        // A site made for this zone from its name alone: no function, file nor line.
+        self.context.begin_span_alloc(name, "", "", 0, slot);
+        Some(TimestampSlot(slot))
+    }
+
+    #[inline]
     pub fn end_zone(&mut self) -> Option<TimestampSlot> {
         let slot = self.ring.end_zone()?;
         self.context.end_span(slot);
