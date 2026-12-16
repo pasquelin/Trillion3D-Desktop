@@ -7,7 +7,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Scratch, git, write};
+use common::{Scratch, git, isolated_git, write};
 
 /// The variable through which the test below gives the repository to read to the copy of this
 /// test binary it runs.
@@ -57,12 +57,7 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         .ok_or_else(|| format!("{PROBED_REPOSITORY} names no repository to probe"))?;
     let folder = Path::new(&folder);
     // None of the configuration of whoever runs the test, as the repositories were made.
-    let output = conformity_check::git_command(folder)
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            folder.join(".git-absent-configuration"),
-        )
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    let output = isolated_git(folder)
         .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;

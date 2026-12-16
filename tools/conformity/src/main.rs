@@ -359,18 +359,16 @@ mod tests {
     /// refusal does (review of LT4, zone B, F5).
     #[test]
     fn a_check_that_cannot_run_answers_in_json() -> Result<(), String> {
-        let outside =
-            std::env::temp_dir().join(format!("t3dd-conformity-outside-{}", std::process::id()));
-        std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+        let outside = crate::test_common::Scratch::new("outside")?;
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let status = run(
             &words("--json"),
-            &Ok(outside.clone()),
+            &Ok(outside.0.clone()),
             &mut out,
             &mut errors,
         );
-        let _removed = std::fs::remove_dir_all(&outside).is_ok();
+        drop(outside);
         assert_eq!(status, EXIT_FAILED);
         let answer: Value = serde_json::from_slice(&out).map_err(|error| error.to_string())?;
         assert_eq!(answer["format"], FORMAT);

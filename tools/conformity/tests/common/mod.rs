@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// A folder that lasts as long as the value, under the temporary folder of the system.
 pub struct Scratch(pub PathBuf);
@@ -33,12 +34,19 @@ pub fn write(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// git, as the check runs it, in `root`, with none of the configuration of whoever runs the test:
+/// the one writing of that isolation for the tests.
+pub fn isolated_git(root: &Path) -> Command {
+    let mut command = conformity_check::git_command(root);
+    command
+        .env("GIT_CONFIG_GLOBAL", root.join(".git-absent-configuration"))
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
 /// Runs git in `root`, with none of the configuration or hooks of whoever runs the test.
 pub fn git(root: &Path, arguments: &[&str]) -> Result<(), String> {
-    let absent = root.join(".git-absent-configuration");
-    let output = conformity_check::git_command(root)
-        .env("GIT_CONFIG_GLOBAL", &absent)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    let output = isolated_git(root)
         .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])
         .args(arguments)
         .output()
