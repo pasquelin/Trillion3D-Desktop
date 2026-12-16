@@ -48,6 +48,7 @@ use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSour
 use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, StatusBoard, TouchedMarks, TrackCounts, count_of,
 };
+use crate::commands::{StepHold, apply_order, view_of};
 use crate::idle::{
     ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes, wakes_with_images,
 };
@@ -253,6 +254,12 @@ struct TrackEntry {
     /// The room of its graphs other than its graph of steps and of service, made when it is
     /// added: they leave in it when it is removed, nothing allocated then.
     leaving: Vec<BoundGraph>,
+    /// The steps of a `frame.step` it plays, alone (`frame.md` amendment 14 point 124): its lots
+    /// capped at their last step, its sleep held.
+    hold: Option<StepHold>,
+    /// Whether its cell of control holds ends of calls to give back: its next lot opens no step
+    /// (`frame.md` amendment 17 point 156 (c)). Counted in `finishes_due`.
+    finish_due: bool,
 }
 
 impl TrackEntry {
@@ -885,6 +892,9 @@ pub struct FrameConductor {
     /// The tracks and stages out whose lot left with its list of returns over half full
     /// (`left_over_half`): what holds the main service lot back, with a route that waits.
     out_over_half: u32,
+    /// The tracks whose cell of control holds ends to give back (`TrackEntry::finish_due`): at
+    /// zero, no launch looks at any (`frame.md` amendment 17 point 156 (c)).
+    finishes_due: u32,
     /// An input at home was lent out of the conductor (`track_lot`, `image_input`):
     /// `returns_over_half` is made again at the next cycle.
     returns_recount: bool,
@@ -1342,6 +1352,7 @@ impl FrameConductor {
             blocked: 0,
             returns_over_half: 0,
             out_over_half: 0,
+            finishes_due: 0,
             returns_recount: false,
             source: None,
             beat_image: None,
@@ -2226,6 +2237,8 @@ impl FrameConductor {
             run_read: None,
             removing: false,
             leaving: Vec::with_capacity(slots_more),
+            hold: None,
+            finish_due: false,
         };
         // The views already there wait for its first, complete, publication: kept for them.
         recount_runs(&mut entry, &self.ring_stages, self.ring_order);
@@ -4413,9 +4426,17 @@ impl FrameConductor {
         } else {
             None
         };
-        // A run ended with steps left to play ended inside an open step: paused as a failure.
+        // A run ended with steps left to play ended inside an open step: paused as a failure,
+        // unless node 1 cut it for an order of control, before it opened the step. The cell is
+        // read only from a lot that ended so (`frame.md` amendment 17 point 150).
+        let ended = matches!(back.outcome, RunOutcome::Ended { .. });
         let failed = matches!(back.outcome, RunOutcome::Failed { .. })
-            || (matches!(back.outcome, RunOutcome::Ended { .. }) && lot.plan.ticks > 0);
+            || (ended && lot.plan.ticks > 0 && !lot.control.was_cut());
+        let control_order = if ended {
+            lot.control.take_order()
+        } else {
+            None
+        };
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
             entry_in(&mut self.entries, track),
@@ -4497,6 +4518,9 @@ impl FrameConductor {
         let sleep = match core::mem::take(&mut lot.sleep) {
             SleepRequest::Awake => SleepRequest::Awake,
             _ if failed || sim.state != TrackState::Awake => SleepRequest::Awake,
+            // An order of control is applied below; a track that plays the steps of a
+            // `frame.step` never sleeps (`frame.md` amendment 14 point 123).
+            _ if control_order.is_some() || entry.hold.is_some() => SleepRequest::Awake,
             // A track that owes a stage what it lost plays until it is paid (amendment 38
             // point 2 (h)).
             _ if entry.carry.is_some() => {
@@ -4527,6 +4551,21 @@ impl FrameConductor {
         if failed {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause(self.last_now);
+        }
+        // The order of control the lot carried, and the steps of a `frame.step`: a test of two
+        // empty fields on an ordinary return.
+        if (control_order.is_some() || entry.hold.is_some())
+            && apply_order(
+                sim,
+                &mut entry.hold,
+                &mut lot.control,
+                (control_order, failed),
+                (track, now),
+            )
+            && !entry.finish_due
+        {
+            entry.finish_due = true;
+            self.finishes_due += 1;
         }
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
@@ -5982,6 +6021,9 @@ impl FrameConductor {
         if entry.waits_on.is_some() || entry.step_retired {
             return StepsLaunch::Nothing;
         }
+        // Ends of calls of control to give back: a lot of no step first, whatever the state of
+        // the track; read only while some track has some.
+        let finishing = self.finishes_due > 0 && entry.finish_due;
         // A ring reserved when a stage was added in lockstep: a move,
         // no allocation.
         if take_raised_ring(sim, entry) {
@@ -6001,6 +6043,10 @@ impl FrameConductor {
         let due = match sim.state {
             // Its mailbox holds buffers: `steps_rule` says `MailOnly` for no other.
             _ if mail_only => false,
+            _ if finishing => {
+                calls = true;
+                false
+            }
             TrackState::Paused { .. } if mail => false,
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
@@ -6094,6 +6140,10 @@ impl FrameConductor {
                     return StepsLaunch::Nothing;
                 }
             }
+        }
+        // The steps of a `frame.step`: the lot stops at its last one.
+        if let Some(stepping) = entry.hold {
+            cap = cap.min(stepping.left(first));
         }
         // The slot to be continued still counts its steps as pending, so that it never holds
         // more than its segment index.
@@ -6202,6 +6252,8 @@ impl FrameConductor {
             return StepsLaunch::Nothing;
         };
         lot.prepare(LotKind::Step, notify);
+        // What the handlers of control judge on, written only when it changed.
+        lot.control.set_view(view_of(sim, entry.hold));
         lot.plan = plan;
         lot.slot = slot;
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends
@@ -6253,6 +6305,11 @@ impl FrameConductor {
                 }
                 entry.lots[LotKind::Step.rank()] += 1;
                 entry.served_last = false;
+                // The ends left with this lot of no step, which node 1 gives back.
+                if finishing {
+                    entry.finish_due = false;
+                    self.finishes_due -= 1;
+                }
                 self.in_flight += 1;
                 self.port_flight += 1;
                 report.launched += 1;

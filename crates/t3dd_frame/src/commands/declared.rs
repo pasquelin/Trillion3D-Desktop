@@ -6,8 +6,9 @@ pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
     CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, SET,
-    SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
+    PauseResult, ResumeResult, SET, SourceEntry, StatusArgs, StepArgs, StepResult, TrackArgs,
+    TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 pub use set::markers;
@@ -25,7 +26,16 @@ mod set {
 
     use t3dd_base::TrackId;
     use t3dd_collections::NameId;
-    use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan, published};
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan, published,
+    };
+
+    use super::super::control::codes::{CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, NOT_PAUSED};
+    use super::super::control::errors as control_errors;
+    use super::super::control::{
+        ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
+    };
+    use crate::settings::FrameCommandSettings;
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
@@ -861,6 +871,231 @@ mod set {
     #[event_topic(name = "frame.late_overflow")]
     pub type LateOverflow;
 
+    /// The cell of control the loop lends the call, or why the call has none.
+    fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
+        ctx.owner_state()
+            .and_then(|state| state.downcast_mut::<TrackControl>())
+            .ok_or_else(control_errors::no_loop)
+    }
+
+    /// The view of the cell lent to the call, refused for a track of a group, which the
+    /// conductor judges, and for a boundary that already applied an order.
+    fn judged_view(ctx: &mut ControlCtx<'_>) -> Result<ControlView, CommandError> {
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let cell = cell_of(ctx)?;
+        let view = cell.view();
+        if view.grouped {
+            return Err(control_errors::grouped(track));
+        }
+        if cell.ordered() {
+            return Err(control_errors::in_progress(track, retry_after_ms));
+        }
+        Ok(view)
+    }
+
+    /// `frame.command.step_max` in the copy of the settings of the world of the call, its
+    /// default where the world holds no copy of it.
+    fn step_max_of(ctx: &mut ControlCtx<'_>) -> Result<u64, CommandError> {
+        let world = ctx.world()?;
+        let held = world
+            .as_any_mut()
+            .downcast_mut::<t3dd_ecs::World>()
+            .and_then(|world| {
+                crate::settings::read_copy(world, FrameCommandSettings::DECL, |copy| {
+                    copy.read(FrameCommandSettings::STEP_MAX.field)
+                        .as_unsigned()
+                })
+            });
+        Ok(held.unwrap_or_else(|| FrameCommandSettings::default().step_max))
+    }
+
+    /// What `frame.pause` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.pause_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct PauseResult {
+        /// The track.
+        pub track: u32,
+        /// The step it is paused at: it played up to the step before, and does not open this
+        /// one.
+        pub paused_at: u64,
+    }
+
+    /// Pause a track at the boundary of its next step.
+    ///
+    /// The step of the boundary is not opened: the track has played up to the step before. On
+    /// a track already paused, nothing changes and the step it is paused at is said. An asleep
+    /// track is woken by the call and pauses where an awake one would. A pause during the steps
+    /// of a `frame.step` stops them there; that call answers then, its steps cut short.
+    #[command(
+        name = "frame.pause",
+        effect = control,
+        errors(CONTROL_IN_PROGRESS),
+        example(args = "{}"),
+    )]
+    fn frame_pause(
+        _args: &NoArgs,
+        result: &mut PauseResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (track, tick) = (ctx.site().track(), ctx.site().tick());
+        let view = judged_view(ctx)?;
+        result.track = u32::from(track.to_raw());
+        if let ControlState::Paused { at } = view.state {
+            result.paused_at = at.0;
+            return Ok(Applied::Unchanged);
+        }
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Pause,
+            held: None,
+        });
+        result.paused_at = tick.0;
+        Ok(Applied::Done)
+    }
+
+    /// What `frame.pause` would do.
+    #[plan]
+    fn frame_pause_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan("would pause at the boundary of its next step"))
+    }
+
+    /// The arguments of `frame.step`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.step_args", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct StepArgs {
+        /// The steps to play, from 1 to `frame.command.step_max`.
+        pub steps: u64,
+    }
+
+    /// What `frame.step` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.step_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct StepResult {
+        /// The steps played.
+        pub steps_played: u64,
+        /// The last step played; none when none was.
+        pub last_tick: Option<u64>,
+        /// Whether a pause or a resume stopped the steps before the last one.
+        pub cut_short: bool,
+    }
+
+    /// Play a number of steps of a paused track, then pause it again.
+    ///
+    /// The steps follow the clock mode of the track: at their time in real time, as fast as
+    /// possible, with the images in lockstep, with the beats of an external source. The answer
+    /// comes once the track is paused again, with the steps played; a `frame.pause` or a
+    /// `frame.resume` stops the steps first, the answer saying so. Refused on a track that is
+    /// not paused, and while the steps of another call play.
+    #[command(
+        name = "frame.step",
+        effect = control,
+        errors(NOT_PAUSED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED),
+        example(args = "{\"steps\":1}"),
+    )]
+    fn frame_step(
+        args: StepArgs,
+        result: &mut StepResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let step_max = step_max_of(ctx)?;
+        if !(1..=step_max).contains(&args.steps) {
+            return Err(control_errors::steps_out_of_range(step_max));
+        }
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        match judged_view(ctx)?.state {
+            ControlState::Playing => return Err(control_errors::not_paused(track)),
+            ControlState::Stepping { .. } => {
+                return Err(control_errors::in_progress(track, retry_after_ms));
+            }
+            ControlState::Paused { .. } => {}
+        }
+        let held = ctx.site().hold_answer()?;
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Step { steps: args.steps },
+            held: Some(held),
+        });
+        *result = StepResult::default();
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.step` would do.
+    #[plan]
+    fn frame_step_plan(args: &StepArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan(&format!(
+            "would play {} steps from its pause, then pause again",
+            args.steps
+        )))
+    }
+
+    /// What `frame.resume` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.resume_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct ResumeResult {
+        /// The track.
+        pub track: u32,
+        /// The step it plays again from.
+        pub resumed_at: u64,
+    }
+
+    /// Resume a paused track, or stop the steps of a `frame.step`.
+    ///
+    /// The track plays again from the step it was paused at, its next step due at once, with
+    /// no burst of the steps the pause covered. During the steps of a `frame.step`, it goes on
+    /// playing from where it is; that call answers then, its steps cut short. On a track that
+    /// plays, nothing changes.
+    #[command(
+        name = "frame.resume",
+        effect = control,
+        errors(CONTROL_IN_PROGRESS),
+        example(args = "{}"),
+    )]
+    fn frame_resume(
+        _args: &NoArgs,
+        result: &mut ResumeResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (track, tick) = (ctx.site().track(), ctx.site().tick());
+        let view = judged_view(ctx)?;
+        result.track = u32::from(track.to_raw());
+        let at = match view.state {
+            ControlState::Playing => {
+                result.resumed_at = tick.0;
+                return Ok(Applied::Unchanged);
+            }
+            ControlState::Paused { at } => at,
+            ControlState::Stepping { .. } => tick,
+        };
+        cell_of(ctx)?.place(ControlOrder {
+            ask: ControlAsk::Resume,
+            held: None,
+        });
+        result.resumed_at = at.0;
+        Ok(Applied::Done)
+    }
+
+    /// What `frame.resume` would do.
+    #[plan]
+    fn frame_resume_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(control_plan("would play again from its pause"))
+    }
+
+    /// The plan of a command of control: judged at node 2, where the cell is not lent
+    /// (`commandes.md` amendment 111 point 1); what the call would do, without a promise: the
+    /// boundary judges it on the state of the track then.
+    fn control_plan(would: &str) -> Plan {
+        Plan {
+            summary: format!(
+                "the track {would}, as judged at its boundary; a track of a group is judged by the conductor"
+            ),
+            ..Plan::default()
+        }
+    }
+
     /// The arguments of `frame.status`.
     #[t3dd_command::command_args]
     #[reflect(name = "frame.status_args", default)]
@@ -1079,12 +1314,15 @@ mod set {
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 7] = [
+    const NAMES: [&str; 10] = [
         "frame.channel.list",
         "frame.consumer.list",
         "frame.output.activity.clear",
         "frame.output.activity.list",
+        "frame.pause",
+        "frame.resume",
         "frame.status",
+        "frame.step",
         "frame.track.describe",
         "frame.track.list",
     ];

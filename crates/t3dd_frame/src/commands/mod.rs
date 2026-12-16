@@ -10,6 +10,7 @@
 mod answers_tests;
 mod board;
 mod consumers;
+mod control;
 mod declared;
 
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
@@ -24,6 +25,13 @@ pub use consumers::{
     ConsumerStageEntry, WaitingLeaseEntry,
 };
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub use control::ControlReads;
+pub use control::{
+    ControlAsk, ControlEnd, ControlFinish, ControlOrder, ControlState, ControlView,
+    LOOP_HELD_PLACES, TrackControl, codes as control_codes,
+};
+pub(crate) use control::{StepHold, apply_order, view_of};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
 pub use declared::{
@@ -31,6 +39,6 @@ pub use declared::{
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
     CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
     OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
-    SET as FRAME_SET, SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry,
-    ViewRunEntry,
+    PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs, StepResult,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };

@@ -25,9 +25,14 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 use super::codes;
 use super::on_world::lot_of;
 use super::reads::ReadsKeys;
-use super::state::BoundaryCommands;
+use super::state::{BoundaryCommands, TrackBoundary};
 use super::variant::ActionSource;
+use t3dd_base::TickIndex;
+use t3dd_command::{HeldEnd, HeldOutcome, Registry};
+use t3dd_reflect::{Reflect, value_as_mut};
+
 use crate::clock::{LotPlan, SimClock};
+use crate::commands::{ControlEnd, ControlFinish, StepResult};
 use crate::family::FamilyReads;
 use crate::publish::PublishFeed;
 use crate::track::DatedItem;
@@ -95,7 +100,12 @@ impl ExclusiveTask for BoundaryNode {
                 .follow_settings(&lot.world, &on.reader, lot.plan.anchor.rate, opens_step);
             played = lot
                 .boundary
-                .play_sent(&on.registry, &mut lot.world, tick, track)
+                .play_sent(
+                    &on.registry,
+                    &mut lot.world,
+                    (tick, track),
+                    &mut lot.control,
+                )
                 .map_err(fault)?;
         }
         // Step (a′): the actions of a source the variant provides, only in a lot that opens
@@ -105,29 +115,48 @@ impl ExclusiveTask for BoundaryNode {
         if opens_step && let ActionSource::Provided(feed) = &self.actions {
             feed.feed(&mut lot.world, tick)?;
         }
+        // The ends of the calls of control the conductor posted, given back in a lot without a
+        // step only, at the rank of an end of work applied at the boundary, in the order they
+        // were posted (`frame.md` amendment 17 point 156 (c)): a lot that opens a step tests
+        // nothing more.
+        if !opens_step
+            && let Some(on) = &self.commands
+            && lot.control.has_finish()
+        {
+            for finish in lot.control.take_finish().as_mut_slice() {
+                give_end(&mut lot.boundary, &on.registry, tick, finish);
+            }
+        }
         // Step (b): the calls of the surfaces, after the commands of the systems in the same
         // order of ranks; a lot without a step gives the step still to open, so that the ranks
         // go on into the lot that opens it. Global commands accepted ask for the service lot of
         // the track.
         let mut reads_here = None;
         if let Some(on) = &self.commands
-            && let Some(report) =
-                lot.boundary
-                    .play_surfaces(&on.registry, &mut lot.world, tick, opens_step, track)
+            && let Some(report) = lot.boundary.play_surfaces(
+                &on.registry,
+                &mut lot.world,
+                (tick, opens_step, track),
+                &mut lot.control,
+            )
         {
             if report.global > 0 {
                 lot.wants_service = true;
             }
             played = played || report.applied > 0 || report.play_applied > 0;
             // The end of the budget of this boundary, for the reads node 2 plays; a lot without
-            // a step runs no node 2, and plays them itself once its settings are applied.
+            // a step runs no node 2, nor a lot cut below: either plays them itself once its
+            // settings are applied.
             if let Some(keys) = self.reads
                 && lot.boundary.hand_deadline(&mut lot.world, keys, &report)
-                && !opens_step
             {
                 reads_here = Some((keys, report.reads_deadline));
             }
         }
+        // An order of control left at this boundary cuts the lot at its step, whatever the
+        // order (`frame.md` amendment 17 point 150): tested only when the boundary played a
+        // command, on the flag the sleep reads already.
+        let cut = played && lot.control.cut_here(tick);
         lot.boundary.note_played(played);
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
@@ -170,7 +199,7 @@ impl ExclusiveTask for BoundaryNode {
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends, once the reads that wait are played. A lot
         // without a step publishes nothing: the settings of the publication wait for a step.
-        if !opens_step {
+        if !opens_step || cut {
             if let (Some(on), Some((keys, deadline))) = (&self.commands, reads_here) {
                 lot.boundary
                     .play_reads(&on.registry, &lot.world, keys, deadline);
@@ -225,6 +254,47 @@ impl ExclusiveTask for BoundaryNode {
         }
         Ok(ExclusiveOutcome::Continue)
     }
+}
+
+/// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
+/// written into the result its handler left, or its error.
+fn give_end(
+    boundary: &mut TrackBoundary,
+    registry: &Registry,
+    tick: TickIndex,
+    finish: &mut ControlFinish,
+) {
+    let held = finish.held;
+    let (outcome, ended) = match &finish.end {
+        ControlEnd::Stepped {
+            steps_played,
+            last_tick,
+            cut_short,
+        } => (
+            HeldOutcome::Done,
+            StepResult {
+                steps_played: *steps_played,
+                last_tick: last_tick.map(|tick| tick.0),
+                cut_short: *cut_short,
+            },
+        ),
+        ControlEnd::Failed(error) => (HeldOutcome::Failed(error.clone()), StepResult::default()),
+    };
+    // Called for an end done only: a failed one writes nothing.
+    let mut write = |out: &mut dyn Reflect| {
+        if let Some(result) = value_as_mut::<StepResult>(out) {
+            *result = ended.clone();
+        }
+    };
+    boundary.answer_held(
+        registry,
+        tick,
+        held,
+        HeldEnd {
+            outcome,
+            write: &mut write,
+        },
+    );
 }
 
 /// Writes the clock of the step, in a world that holds it (`STEP_RESOURCES`), by its key found

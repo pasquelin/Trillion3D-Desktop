@@ -54,6 +54,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameWaitHelperSettings::DECL,
     FrameConsumerSettings::DECL,
     FrameChannelSettings::DECL,
+    FrameCommandSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
@@ -137,6 +138,22 @@ pub struct FrameWaitHelperSettings {
               sources = "platform", writer = author,
               takes_effect = reload(host, reason = "the helpers are made when the host builds the wait"))]
     pub helper_threads: u32,
+}
+
+/// The settings `frame.command.*`: the guards of the commands of control of a track
+/// (`docs/design/frame.md` §9, amendment 17 point 160).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.command_settings", version = 1, default)]
+#[settings(domain = "frame.command", group = none)]
+pub struct FrameCommandSettings {
+    /// The most steps one `frame.step` plays: a longer call is refused, its range said. Read by
+    /// the handler at the call, in the copy of the settings of the track at its boundary.
+    #[reflect(range(1..=4_294_967_296_u64), unit = "ticks")]
+    #[setting(default = 100_000, machine = none,
+              origin = "reasoning: a guard against a command that would hold the track near a quarter of an hour at 120 steps a second (half an hour at 60); a script that wants more chains its calls",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub step_max: u64,
 }
 
 #[cfg(test)]

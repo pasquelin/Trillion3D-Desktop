@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::{
-    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, NoDocuments,
-    PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes, play_boundary_reads,
+    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, HeldCall, HeldEnd,
+    NoDocuments, PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes,
+    play_boundary_reads,
 };
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{EcsError, World};
@@ -19,6 +20,7 @@ use t3dd_settings::SettingSetDecl;
 use super::clock::read_clock;
 use super::errors;
 use super::reads::{BoundaryDeadline, ReadsKeys};
+use crate::commands::{LOOP_HELD_PLACES, TrackControl};
 use crate::conductor::{FrameConductor, TrackClockSettings};
 use crate::track::FrameError;
 
@@ -219,10 +221,11 @@ impl TrackBoundary {
         drop(source);
         let compared_at = world.version();
         let (budget, play_limits) = (reader.read)(world, rate);
-        // Refused, the registry changed nothing (`Registry::open_track` refuses before the
-        // place opens): the table before, if any, stays open.
+        // Refused, the registry changed nothing (`Registry::open_track_holding` refuses before
+        // the place opens): the table before, if any, stays open. Two answers held by the
+        // commands of control of the loop (`frame.md` amendment 17 point 156 (a)).
         let commands = registry
-            .open_track(track, &play_limits)
+            .open_track_holding(track, &play_limits, LOOP_HELD_PLACES)
             .map_err(|error| error.0)?;
         // A boundary opened again: its table before is closed for good now, its calls and the
         // reads still pending in the world answered, before the new table of reads takes their
@@ -413,20 +416,37 @@ impl TrackBoundary {
         &mut self,
         registry: &Registry,
         world: &mut World,
-        tick: TickIndex,
-        track: TrackId,
+        (tick, track): (TickIndex, TrackId),
+        control: &mut TrackControl,
     ) -> Result<bool, EcsError> {
         let Self { open, steps, .. } = self;
         let Some(open) = open.as_mut() else {
             return Ok(false);
         };
+        // The cell of control lent: a menu of pause of the game sends `frame.pause` too.
         world.drain_sent_commands(&mut open.commands.sent_calls(
             registry,
             tick,
             track,
             &mut **steps,
-            None,
+            Some(control),
         ))
+    }
+
+    /// Node 1 of a lot without a step: the end of a call of control the conductor posted, given
+    /// back at the rank of an end of work applied at the boundary (`TrackCommands::answer_held`).
+    /// A receipt its table no longer holds (the table opened again, which answered it) is
+    /// refused there; nothing else to do with it.
+    pub(super) fn answer_held(
+        &mut self,
+        registry: &Registry,
+        tick: TickIndex,
+        held: HeldCall,
+        end: HeldEnd<'_>,
+    ) {
+        if let Some(open) = self.open.as_mut() {
+            let _answered = open.commands.answer_held(registry, tick, held, end);
+        }
     }
 
     /// Step (b) of node 1: the envelopes left waiting, the game actions of the step and the
@@ -440,9 +460,8 @@ impl TrackBoundary {
         &mut self,
         registry: &Registry,
         world: &mut World,
-        tick: TickIndex,
-        opens_step: bool,
-        track: TrackId,
+        (tick, opens_step, track): (TickIndex, bool, TrackId),
+        control: &mut TrackControl,
     ) -> Option<BoundaryReport> {
         let Self {
             open, steps, hook, ..
@@ -463,7 +482,7 @@ impl TrackBoundary {
                     Some(hook) => Some(&mut **hook),
                     None => None,
                 },
-                owner_state: None,
+                owner_state: Some(control),
             },
         ))
     }
@@ -533,8 +552,14 @@ impl FrameConductor {
             .ok_or_else(|| errors::lot_not_home(track))?;
         let rate = lot.plan.anchor.rate;
         let crate::conductor::TrackLot {
-            world, boundary, ..
+            world,
+            boundary,
+            control,
+            ..
         } = lot;
-        boundary.open(track, world, rate)
+        boundary.open(track, world, rate)?;
+        // The table before, closed, answered the calls it held: no end of theirs is given back.
+        control.forget_receipts();
+        Ok(())
     }
 }

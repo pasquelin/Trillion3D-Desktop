@@ -27,7 +27,7 @@ use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{CatchupLimits, LotPlan, RateAnchor, SimClock, SimStep};
-use crate::commands::MainServiceCounts;
+use crate::commands::{MainServiceCounts, TrackControl};
 use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, PublishCursor};
@@ -115,6 +115,10 @@ pub struct TrackLot {
     /// Under `frame.idle.verify`, what wrote in that step without naming a system, by cause
     /// (`World::unnamed_writes_in`), read by node 10 with `writers`.
     pub(crate) unnamed: UnnamedWrites,
+    /// The cell of control of the track (`frame.md` amendment 14 point 121): what the conductor
+    /// tells the handlers of `frame.pause`, `frame.step` and `frame.resume`, the order they
+    /// leave, and the ends node 1 gives back. Node 1 lends it to the handlers of its boundary.
+    pub control: TrackControl,
 }
 
 impl TrackLot {
@@ -152,6 +156,7 @@ impl TrackLot {
             writers: NodeSet::default(),
             writers_room: 0,
             unnamed: UnnamedWrites::default(),
+            control: TrackControl::default(),
         }
     }
 
