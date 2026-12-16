@@ -22,14 +22,14 @@ use crate::commands::reads::{EntityFilter, KINDS, Page, Side, kind_text};
 use crate::commands::write::{seed_of, seed_text};
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
-use crate::entity::world::{WorldCells, index_of};
+use crate::entity::world::{ReloadOutlook, WorldCells, index_of};
 use crate::fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
 use crate::registry::decl::OnTargetDestroyed;
 use crate::registry::decl::{
     ComponentDecl, RelationDecl, RelationTargets, Role, Storage, Tracking,
 };
 use crate::registry::error::{BorrowNow, EcsError};
-use crate::registry::frozen::TypeRegistry;
+use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::spatial::{
     ChildPlace, DEEPEST, GlobalPlacement, HierarchyStatus, HierarchyTable, PARENT_LINK_NAME,
@@ -1047,17 +1047,46 @@ pub(crate) fn random_set_plan(
     })
 }
 
-/// The plan of `world.types.reload`.
+/// The plan of `world.types.reload`: the dry run, on the cells of the world, of the reload to
+/// `frozen` (docs/design/ecs.md amendment 52 point 10 (c)).
 pub(crate) fn types_reload_plan(
     cells: &WorldCells,
-    declared: &TypeRegistry,
+    frozen: &FrozenTypes,
 ) -> Result<Plan, CommandError> {
-    Ok(Plan {
-        summary: format!(
-            "the {} types, resources and events declared would be frozen again; the {} types of the world would take their new keys, or keep theirs when nothing changed",
-            declared.declared_count(),
-            cells.types.len()
+    let summary = match cells.reload_outlook(frozen).map_err(refused)? {
+        ReloadOutlook::Same => String::from(
+            "nothing would change: the declarations are those of the world, every type keeps its key",
         ),
+        ReloadOutlook::PairRunning => String::from(
+            "refused: the world is one side of a running pair (world.pair_running); stop the pair first",
+        ),
+        ReloadOutlook::Refused { ty, reason } => match ty {
+            Some(ty) => format!(
+                "refused, nothing would change: the type `{ty}` {}; {}",
+                reason.cause(),
+                reason.remedy()
+            ),
+            None => format!(
+                "refused, nothing would change: a type {}; {}",
+                reason.cause(),
+                reason.remedy()
+            ),
+        },
+        ReloadOutlook::Rekeys {
+            kept,
+            added,
+            scheduled,
+        } => format!(
+            "the {kept} types kept would take their new keys and {added} types would be added{}; the archetypes and the records of the log are counted by the reload",
+            if scheduled {
+                ", by the service of the running host, out of the frame"
+            } else {
+                ""
+            }
+        ),
+    };
+    Ok(Plan {
+        summary,
         ..Plan::default()
     })
 }

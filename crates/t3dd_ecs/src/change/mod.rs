@@ -29,6 +29,7 @@ pub(crate) mod log;
 pub(crate) mod marks;
 mod rows;
 pub(crate) mod step;
+pub(crate) mod told;
 
 pub use log::{LogRead, LogReaderId};
 pub use rows::{ChangedRows, ChangedRowsReport};

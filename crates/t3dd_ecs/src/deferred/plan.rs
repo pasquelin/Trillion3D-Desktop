@@ -42,8 +42,8 @@ use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::index_of;
 use crate::entity::world::{
-    World, WorldCells, arrive_adding, changes_bits, link_records, relocate_moved, replaces_held,
-    step_archetype, step_archetype_adding,
+    World, WorldCells, WorldTally, arrive_adding, changes_bits, link_records, relocate_moved,
+    replaces_held, step_archetype, step_archetype_adding,
 };
 use crate::event::EventKey;
 use crate::held::BYTE_BITS;
@@ -176,20 +176,34 @@ impl MovedEntities {
     }
 }
 
-/// The counters of the deferred changes a world keeps for `world.status`.
+/// What a plan refused, summed while it walks its writers and added to the tally of the world
+/// once, where the plan ends (docs/design/ecs.md amendment 52 point 2): a plan that refuses
+/// nothing writes nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) struct ApplyCounters {
-    pub(crate) refused: u64,
-    pub(crate) authority_refused: u64,
-    pub(crate) identities_refused: u64,
-    /// The records refused for a value whose reference lies deeper than a path can name
-    /// (`values_refused`, docs/design/ecs.md amendment 34 point 13).
-    pub(crate) values_refused: u64,
-    /// The records made while no row was said in a cut node, refused (`rows_unsaid`).
-    pub(crate) rows_unsaid: u64,
-    /// The stable name of the first system whose records were refused so
-    /// (`rows_unsaid_first`).
-    pub(crate) rows_unsaid_first: Option<&'static str>,
+pub(crate) struct PlanRefusals {
+    /// The deferred changes refused (`deferred_refused`).
+    refused: u64,
+    /// The records refused for a value whose reference lies deeper than a path can name.
+    values_refused: u64,
+    /// The changes of an entity of another machine refused.
+    authority_refused: u64,
+    /// The records made while no row was said in a cut node, refused.
+    rows_unsaid: u64,
+}
+
+impl PlanRefusals {
+    /// Adds what the plan refused to `tally`, then forgets it: one comparison when it refused
+    /// nothing.
+    pub(crate) fn flush(&mut self, tally: &WorldTally) {
+        if *self == Self::default() {
+            return;
+        }
+        WorldTally::add(&tally.deferred_refused, self.refused);
+        WorldTally::add(&tally.values_refused, self.values_refused);
+        WorldTally::add(&tally.authority_refused, self.authority_refused);
+        WorldTally::add(&tally.rows_unsaid, self.rows_unsaid);
+        *self = Self::default();
+    }
 }
 
 /// The queues of companions the plan filled in the lane of a block, and the count of those it
@@ -285,7 +299,8 @@ pub(crate) struct ApplyState {
     /// events ranged; an abandon keeps those nodes, and takes back the others (amendment 24
     /// points 17 and 20). `None` out of a step, or before the first plan of the step.
     pub(crate) point_in_step: Option<u64>,
-    pub(crate) counters: ApplyCounters,
+    /// What the plan running refused, for the tally of the world.
+    pub(crate) refusals: PlanRefusals,
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
     pub(crate) last: ApplyReport,
@@ -361,13 +376,14 @@ impl ApplyState {
         self.report = ApplyReport::default();
     }
 
-    /// Counts `n` changes refused, in the report of the application and in the counters.
+    /// Counts `n` changes refused, in the report of the application and in the refusals of
+    /// the plan, added to the tally where the plan ends.
     fn count_refused(&mut self, n: u64) {
         self.report.refused = self
             .report
             .refused
             .saturating_add(t3dd_base::saturated_u32_of(n));
-        self.counters.refused = self.counters.refused.saturating_add(n);
+        self.refusals.refused = self.refusals.refused.saturating_add(n);
     }
 
     /// The bytes it holds: every list it keeps between two applications.
@@ -635,6 +651,9 @@ struct Planner<'a> {
     /// reference deeper than a path can name): the record is refused when it is kept
     /// (`keeps`), after the check of the records.
     refusing: bool,
+    /// The stable name of the system of the writer being planned: what a refused identity
+    /// names as its author.
+    writer_name: &'static str,
 }
 
 impl World {
@@ -742,6 +761,7 @@ impl World {
             clearing: None,
             stores_found: false,
             refusing: false,
+            writer_name: "",
         };
         let planned = planner.plan_writers(&table);
         let first_not_reached = planner.first_not_reached;
@@ -750,6 +770,7 @@ impl World {
         // the layouts are moved in the columns too, by the nodes of the stores or by the end
         // of the application (amendment 23 point 1).
         let finished = planner.finish();
+        apply.refusals.flush(&cells.tally);
         if let Some(start) = step_start
             && apply.planned
         {
@@ -830,6 +851,7 @@ impl World {
         if skipped.load(Ordering::Acquire) > 0 {
             let skipped = skipped.swap(0, Ordering::AcqRel);
             self.apply.count_refused(skipped);
+            self.apply.refusals.flush(&self.cells.tally);
         }
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = t3dd_base::saturated_u32(records.len());
@@ -841,6 +863,7 @@ impl World {
         }
         records.clear();
         self.apply.records = records;
+        self.note_apply_held();
         Ok(self.apply.report)
     }
 }
@@ -981,6 +1004,7 @@ impl Planner<'_> {
                 close_open_before(table, at);
                 return Err(EcsError::Busy);
             };
+            self.writer_name = writer.name;
             let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
@@ -1025,11 +1049,12 @@ impl Planner<'_> {
                     self.refused_n(log.refused);
                 }
                 if log.rows_unsaid > 0 {
-                    let counters = &mut self.st.counters;
-                    counters.rows_unsaid = counters
+                    let refusals = &mut self.st.refusals;
+                    refusals.rows_unsaid = refusals
                         .rows_unsaid
                         .saturating_add(u64::from(log.rows_unsaid));
-                    counters.rows_unsaid_first.get_or_insert(writer.name);
+                    // Kept once: the first system whose records were refused so.
+                    let _first = self.cells.tally.rows_unsaid_first.set(writer.name);
                 }
             }
             // Applied even when the plan stopped in it: what was planned is never planned
@@ -1297,7 +1322,8 @@ impl Planner<'_> {
     /// (`values_refused`), said in the journal as a refused identity is.
     fn value_refused(&mut self) {
         self.refused();
-        self.st.counters.values_refused = self.st.counters.values_refused.saturating_add(1);
+        let refusals = &mut self.st.refusals;
+        refusals.values_refused = refusals.values_refused.saturating_add(1);
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
@@ -1375,8 +1401,8 @@ impl Planner<'_> {
             })?;
         let foreign = owner.is_some_and(|owner| owner != self.hooks.machine) && !predicted_here;
         if foreign {
-            self.st.counters.authority_refused =
-                self.st.counters.authority_refused.saturating_add(1);
+            let refusals = &mut self.st.refusals;
+            refusals.authority_refused = refusals.authority_refused.saturating_add(1);
             self.refused();
             t3dd_journal::journal!(
                 warn,
@@ -1724,7 +1750,7 @@ impl Planner<'_> {
         let mut identity = None;
         // A stable identity held already: counted and said with the creation, once nothing can
         // fail any more, so that a creation refused or failed says nothing of it.
-        let mut identity_held = false;
+        let mut identity_held = None;
         self.st.asking.clear();
         self.st.adding.clear();
         for item in items {
@@ -1741,13 +1767,13 @@ impl Planner<'_> {
                     return Ok(false);
                 }
                 let id = Self::identity_value(cx, item.key, item.index)?;
-                match id {
-                    Some(id) if self.index.find(id).is_some() => {
+                match id.map(|id| (id, self.index.find(id))) {
+                    Some((_, Some(holder))) => {
                         // The entity is born without it: the change refused is the identity.
-                        identity_held = true;
+                        identity_held = Some(holder);
                         continue;
                     }
-                    Some(id) => identity = Some(id),
+                    Some((id, None)) => identity = Some(id),
                     None => return Ok(false),
                 }
             }
@@ -1848,10 +1874,11 @@ impl Planner<'_> {
         }
         self.change.touch(self.graph.get(archetype)?.by_name());
         self.record(handle, None, StructureKind::Create);
-        if identity_held {
+        if let Some(holder) = identity_held {
             self.refused();
-            self.st.counters.identities_refused =
-                self.st.counters.identities_refused.saturating_add(1);
+            self.cells
+                .tally
+                .identities_refused(1, handle, Some(holder), self.writer_name);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -1998,9 +2025,10 @@ impl Planner<'_> {
                 self.refused();
                 return Ok(());
             };
-            if self.index.check_free(id, target).is_err() {
-                self.st.counters.identities_refused =
-                    self.st.counters.identities_refused.saturating_add(1);
+            if let Err(EcsError::IdentityTaken { existing }) = self.index.check_free(id, target) {
+                self.cells
+                    .tally
+                    .identities_refused(1, target, Some(existing), self.writer_name);
                 self.refused();
                 t3dd_journal::journal!(
                     warn,

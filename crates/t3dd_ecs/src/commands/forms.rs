@@ -639,4 +639,8 @@ pub struct TypesReloadResult {
     pub archetypes: u32,
     /// The records of the structure log written again at the new keys.
     pub log_records: u64,
+    /// Whether the reload was left to the service of a running host, which gives the new keys
+    /// out of the frame: `world.status` says it waiting, then its outcome, and the event
+    /// `world.types_reloaded` says it.
+    pub scheduled: bool,
 }

@@ -173,6 +173,13 @@ impl Bench {
         Ok(result_of(name, &envelope)?)
     }
 
+    /// The plan of a dry run of `name` with `args`, read on a share of the storage, as node 2
+    /// of a step reads.
+    pub fn plan_on_share(&mut self, name: &str, args: &str) -> Outcome<t3dd_command::Plan> {
+        let envelope = self.answer(CallRequest::json(name, args).dry_run(), true)?;
+        Ok(result_of(name, &envelope)?)
+    }
+
     /// The code the plan of `name` with `args` is refused with.
     pub fn plan_refusal(&mut self, name: &str, args: &str) -> Outcome<String> {
         let envelope = self.answer(CallRequest::json(name, args).dry_run(), false)?;

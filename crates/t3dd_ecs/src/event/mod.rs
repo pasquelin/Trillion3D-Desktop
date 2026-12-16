@@ -21,7 +21,7 @@ use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
-use crate::entity::world::{StorageShare, World};
+use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::registry::error::{EcsError, RekeyRefusal};
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
@@ -998,6 +998,17 @@ impl StorageShare {
     ) -> Result<EventInbox<'_, E>, EcsError> {
         event_inbox(&self.cells.events, reader)
     }
+
+    /// The readers of the type `event` and the lengths of its queues, as
+    /// `World::event_readers`: what `world.event.list` reads at node 2.
+    pub fn event_readers(
+        &self,
+        event: EventKey,
+        readers: &mut dyn FnMut(&'static str, u64),
+        lengths: &mut dyn FnMut(usize),
+    ) -> Result<(), EcsError> {
+        self.cells.event_readers(event, readers, lengths)
+    }
 }
 
 impl World {
@@ -1088,14 +1099,29 @@ impl World {
     }
 
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
-    /// the length of each queue kept, from the oldest (`world.event.list`).
+    /// the length of each queue kept, from the oldest (`world.event.list`): what the cells give
+    /// (`WorldCells::event_readers`), on the world as on a share.
     pub fn event_readers(
         &self,
         event: EventKey,
         readers: &mut dyn FnMut(&'static str, u64),
         lengths: &mut dyn FnMut(usize),
     ) -> Result<(), EcsError> {
-        let ring = self.cells.events.ring(event)?;
+        self.cells.event_readers(event, readers, lengths)
+    }
+}
+
+impl WorldCells {
+    /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
+    /// the length of each queue kept, from the oldest: read in shared mode, on the world and on
+    /// a share alike (docs/design/ecs.md amendment 52 point 2).
+    pub(crate) fn event_readers(
+        &self,
+        event: EventKey,
+        readers: &mut dyn FnMut(&'static str, u64),
+        lengths: &mut dyn FnMut(usize),
+    ) -> Result<(), EcsError> {
+        let ring = self.events.ring(event)?;
         ring.readers(readers);
         ring.lengths(lengths);
         Ok(())

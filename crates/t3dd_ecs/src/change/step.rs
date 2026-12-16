@@ -291,7 +291,10 @@ pub(crate) struct NodeRewind {
     registered: AtomicBool,
     /// The cell of the deadline, for a node that asks to be called back.
     deadline: Option<Arc<DeadlineCell>>,
-    /// The version of the last plan of a node with a deadline; `u64::MAX` before the first.
+    /// The version of the last plan of the node; `u64::MAX` before the first. Written at every
+    /// plan that runs the node: in `Release` with the deadline before it for a node with a
+    /// deadline, relaxed otherwise (`note_planned`); read by the view of the systems
+    /// (`SystemView::last_plan_version`, docs/design/ecs.md amendment 52 point 5).
     planned: AtomicU64,
     /// The deadline before that plan: the one copy, given back by the world or by the node.
     deadline_before: DeadlineCell,
@@ -336,6 +339,19 @@ impl NodeRewind {
     pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords) {
         self.deadline_before.store(before);
         self.planned.store(version, Ordering::Release);
+    }
+
+    /// A plan of a node without a deadline at `version`: one relaxed write on the line of the
+    /// rewind, which the node reads at each plan already; nothing is given back for it.
+    pub(crate) fn note_planned(&self, version: u64) {
+        self.planned.store(version, Ordering::Relaxed);
+    }
+
+    /// The version of the last plan of the node, `None` before the first. After an abandoned
+    /// step it may name the plan undone until the next plan of the node.
+    pub(crate) fn last_planned(&self) -> Option<u64> {
+        let planned = self.planned.load(Ordering::Relaxed);
+        (planned != u64::MAX).then_some(planned)
     }
 
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
@@ -830,7 +846,7 @@ impl World {
         let fragmented = empty >= least
             && t3dd_base::noise::real(empty) > fraction * t3dd_base::noise::real(tail.used);
         if fragmented && !self.tail_fragmented {
-            self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
+            crate::entity::world::WorldTally::add(&self.cells.tally.tail_fragmented_warnings, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,

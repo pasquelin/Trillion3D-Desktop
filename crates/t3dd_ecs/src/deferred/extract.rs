@@ -363,7 +363,7 @@ impl World {
         self.live_relations = relations;
         self.live_keyed = keyed;
         if matches!(outcome, Err(EcsError::Reflect(ReflectError::PathTooLong))) {
-            self.values_refused = self.values_refused.saturating_add(1);
+            crate::entity::world::WorldTally::add(&self.cells.tally.values_refused, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,

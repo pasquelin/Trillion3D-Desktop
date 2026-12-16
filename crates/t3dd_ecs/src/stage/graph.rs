@@ -9,6 +9,8 @@ use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
+use crate::change::WorldVersion;
+use crate::change::step::NodeRewind;
 use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::world::same_authority;
 use crate::entity::world::{World, WorldId};
@@ -17,8 +19,10 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
-use crate::stage::access::AccessKey;
-use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
+use crate::stage::access::{AccessKey, AccessList};
+use crate::stage::decl::{
+    Activation, BuiltSystem, PhaseName, SharedUse, SystemClasses, SystemDecl, SystemOrder,
+};
 use crate::stage::need::DeadlineCell;
 use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
@@ -46,6 +50,9 @@ struct GraphEntry {
     rank: NodeRank,
     /// The stable name of the system; empty for a node that is not one.
     name: &'static str,
+    /// What a system is, as the view of the systems reads it; `None` for a node that is not
+    /// one.
+    system: Option<SystemOfEntry>,
     classes: SystemClasses,
     shared: Vec<SharedUse>,
     writer: Option<WriterCell>,
@@ -53,6 +60,86 @@ struct GraphEntry {
     resources: Vec<ResourceKey>,
     readers: Vec<ReaderRequest>,
     deadline: Option<Arc<DeadlineCell>>,
+}
+
+/// What the view of the systems keeps of a system of the graph: its declaration, what its
+/// build said, and the rewind of its node, where each plan notes its version
+/// (docs/design/ecs.md amendment 52 point 5).
+struct SystemOfEntry {
+    decl: &'static SystemDecl,
+    rewind: Arc<NodeRewind>,
+    activation: Activation,
+    authority_only: bool,
+    accesses: AccessList,
+}
+
+/// One system of a graph, as `system.*` reads it (docs/design/ecs.md amendment 52 point 5): of
+/// its declaration, its name, module, phase, family, order and classes; of its build, its
+/// policy of activation, whether it is of the authority and its accesses; of `add`, its rank;
+/// of its node, the version of its last plan.
+#[derive(Clone, Copy)]
+pub struct SystemView<'a> {
+    rank: NodeRank,
+    system: &'a SystemOfEntry,
+}
+
+impl<'a> SystemView<'a> {
+    /// Its stable name (its declaration).
+    pub fn name(&self) -> &'static str {
+        self.system.decl.name
+    }
+
+    /// The module that owns it (its declaration).
+    pub fn module(&self) -> &'static str {
+        self.system.decl.module
+    }
+
+    /// The phase it runs in, `None` for the default of the template (its declaration).
+    pub fn phase(&self) -> Option<PhaseName> {
+        self.system.decl.phase
+    }
+
+    /// The family of systems it is a member of (its declaration).
+    pub fn family(&self) -> Option<&'static str> {
+        self.system.decl.family
+    }
+
+    /// Its constraints of order (its declaration).
+    pub fn order(&self) -> &'static [SystemOrder] {
+        self.system.decl.order
+    }
+
+    /// Its classes (its declaration).
+    pub fn classes(&self) -> SystemClasses {
+        self.system.decl.classes
+    }
+
+    /// How it is woken (its build).
+    pub fn activation(&self) -> Activation {
+        self.system.activation
+    }
+
+    /// Whether it is a system of the authority (its build).
+    pub fn authority_only(&self) -> bool {
+        self.system.authority_only
+    }
+
+    /// What it reads and writes (its build).
+    pub fn accesses(&self) -> &'a AccessList {
+        &self.system.accesses
+    }
+
+    /// Its rank in the graph (`GraphSystems::add`).
+    pub fn rank(&self) -> NodeRank {
+        self.rank
+    }
+
+    /// The version of the world its node last planned at, `None` before the first plan. After
+    /// an abandoned step it may name the plan undone until the next plan of the node: the
+    /// version of the last plan, not of the last run kept.
+    pub fn last_plan_version(&self) -> Option<WorldVersion> {
+        self.system.rewind.last_planned().map(WorldVersion)
+    }
 }
 
 /// The systems of one graph, gathered by its compiler without the world (`add` for each
@@ -147,6 +234,13 @@ impl GraphSystems {
         self.put(GraphEntry {
             rank,
             name: decl.name,
+            system: Some(SystemOfEntry {
+                decl,
+                rewind: Arc::clone(&built.rewind),
+                activation: built.activation,
+                authority_only: built.authority_only,
+                accesses: built.accesses.clone(),
+            }),
             classes: built.classes,
             shared: built.shared.clone(),
             writer: built.writer.clone(),
@@ -171,6 +265,7 @@ impl GraphSystems {
         self.put(GraphEntry {
             rank,
             name: "",
+            system: None,
             classes: SystemClasses::default(),
             shared: Vec::new(),
             writer: None,
@@ -229,6 +324,18 @@ impl GraphSystems {
     /// elsewhere.
     pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.left_out.iter().copied()
+    }
+
+    /// The systems placed in the graph, in the order they were added (a system placed again at
+    /// its rank keeps the place of the first): what `system.list` reads. The systems left out
+    /// are named by `left_out`.
+    pub fn systems(&self) -> impl Iterator<Item = SystemView<'_>> {
+        self.entries.iter().filter_map(|entry| {
+            entry.system.as_ref().map(|system| SystemView {
+                rank: entry.rank,
+                system,
+            })
+        })
     }
 
     /// The readers of events of every node.
@@ -392,6 +499,112 @@ impl World {
                 }
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use t3dd_reflect::Reflect;
+    use t3dd_tasks::NodeRank;
+
+    use super::{GraphSlot, GraphSystems};
+    use crate::World;
+    use crate::change::step::next_test_time;
+    use crate::change::{VersionRange, WorldVersion};
+    use crate::entity::ReflectedValues;
+    use crate::query::Query;
+    use crate::registry::decl::{Component, ComponentSet};
+    use crate::registry::error::EcsError;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::registry::rules::small_page_rules;
+    use crate::stage::node::StageNode;
+    use crate::stage::{Activation, SystemSetup};
+
+    /// A height.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "view.height")]
+    struct Height {
+        y: f32,
+    }
+
+    static VIEW: ComponentSet = crate::component_set!(view: Height);
+
+    /// Raises every height, predicted, in a family.
+    #[crate::system(module = "view", predicted, family = "view_rise")]
+    fn rise(mut heights: Query<'_, &mut Height>) -> Result<(), EcsError> {
+        heights.for_each(|mut height| height.y += 1.0)
+    }
+
+    /// An exclusive barrier that does nothing.
+    #[crate::system(module = "view", exclusive)]
+    fn settle(_world: &mut World) -> Result<(), EcsError> {
+        Ok(())
+    }
+
+    #[test]
+    fn system_view_says_where_each_field_comes_from() -> Result<(), EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&VIEW);
+        let types = registry.freeze()?;
+        let mut world = World::new(&types, &small_page_rules())?;
+        world.create_now(&mut ReflectedValues(&[(Height::DECL, &Height { y: 0.0 })]))?;
+        let rise = RISE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(3)))?;
+        let settle = SETTLE.build_for(&SystemSetup::new(world.id(), &types, NodeRank(5)))?;
+        let mut systems = GraphSystems::new(world.id(), &types);
+        systems.add(NodeRank(3), &RISE, &rise)?;
+        systems.add(NodeRank(5), &SETTLE, &settle)?;
+        systems.add_node_writes(NodeRank(7), &[], &[])?;
+        // A node that is no system is not in the view.
+        assert_eq!(systems.systems().count(), 2);
+        let expected = [(&RISE, &rise, 3), (&SETTLE, &settle, 5)];
+        for (view, (decl, built, rank)) in systems.systems().zip(expected) {
+            // Of the declaration.
+            assert_eq!(view.name(), decl.name);
+            assert_eq!(view.module(), decl.module);
+            assert_eq!(view.phase(), decl.phase);
+            assert_eq!(view.family(), decl.family);
+            assert_eq!(view.order(), decl.order);
+            assert_eq!(view.classes(), decl.classes);
+            // Of the build.
+            assert_eq!(view.activation(), built.activation);
+            assert_eq!(view.authority_only(), built.authority_only);
+            assert_eq!(view.accesses(), &built.accesses);
+            // Of `add`.
+            assert_eq!(view.rank(), NodeRank(rank));
+            // Of the node: nothing planned yet.
+            assert_eq!(view.last_plan_version(), None);
+        }
+        assert_eq!(
+            systems.systems().next().map(|view| view.family()),
+            Some(Some("view_rise"))
+        );
+        assert_eq!(
+            systems.systems().nth(1).map(|view| view.activation()),
+            Some(Activation::Always)
+        );
+        world.prepare_systems(GraphSlot(0), &systems)?;
+        let (StageNode::Parallel(mut task), StageNode::Exclusive(barrier)) =
+            (rise.node, settle.node)
+        else {
+            return Err(EcsError::WrongType);
+        };
+        let mut binding = world.storage_binding()?;
+        task.bind_to(&mut binding)?;
+        drop(binding);
+        let step = VersionRange::after(world.version(), 2);
+        let time = next_test_time(&world);
+        world.open_step(step, time)?;
+        // The version of the plan of each node, read through the view.
+        let blocks = task.plan_at(step.start).blocks;
+        task.run_blocks(0, 0..blocks)?;
+        let second = WorldVersion(step.start.0.saturating_add(1));
+        barrier.run_on(&mut world, second)?;
+        let planned: Vec<_> = systems
+            .systems()
+            .map(|view| view.last_plan_version())
+            .collect();
+        assert_eq!(planned, [Some(step.start), Some(second)]);
         Ok(())
     }
 }

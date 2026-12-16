@@ -16,8 +16,8 @@ use crate::held::{BYTE_BITS, bytes_of};
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, MemoryAccount, TrimReport, TrimScope, declare_account};
@@ -30,7 +30,7 @@ use crate::change::log::{LOG_ACCOUNT, LastRemoval, StructureLog, is_removal};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::AuthorityCheck;
-use crate::deferred::batch::{BatchCounters, batch_budget_of};
+use crate::deferred::batch::batch_budget_of;
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
@@ -217,9 +217,373 @@ pub(crate) struct WorldCells {
     /// nodes of the step `trim`, let down by the one after; the plan of each of them reads it
     /// first, and without it walks nothing.
     pub(crate) trim_requested: AtomicBool,
+    /// What `world.status` counts and says, written where it changes, read on the world and on
+    /// a share alike (docs/design/ecs.md amendment 52 point 2).
+    pub(crate) tally: WorldTally,
+    /// The bytes the lists of the applications of the deferred changes keep between two,
+    /// written by the world when an application ends, by a trim and by new keys, only when they
+    /// changed: what `resident_bytes` reads of them, on the world and on a share alike.
+    pub(crate) apply_held: AtomicU64,
+}
+
+/// Fixed (format): the word of the mode of authority that waits, in `WorldTally`: none.
+const AUTHORITY_WAITS_NONE: u8 = 0;
+/// Fixed (format): the mode `off` waits.
+const AUTHORITY_WAITS_OFF: u8 = 1;
+/// Fixed (format): the mode `remote` waits.
+const AUTHORITY_WAITS_REMOTE: u8 = 2;
+
+/// What the world counts and says without a walk (docs/design/ecs.md amendment 52 points 2, 3,
+/// 6 (a) and 10 (d)): counters of refusals, the rules and the mode of authority that wait, the
+/// mark of a running pair, the news its structure events say, and the reload of its types.
+/// Each is written where it is counted or where it changes, relaxed, never by a step that
+/// refuses nothing; read on the world and on a share of its storage by `WorldCells::status`.
+#[derive(Debug, Default)]
+pub(crate) struct WorldTally {
+    /// The stable identities refused since the world was made.
+    pub(crate) identities_refused: AtomicU64,
+    /// The changes refused for a value whose reference lies deeper than a path can name.
+    pub(crate) values_refused: AtomicU64,
+    /// The deferred changes refused.
+    pub(crate) deferred_refused: AtomicU64,
+    /// The changes of an entity of another machine refused in a world in `remote`.
+    pub(crate) authority_refused: AtomicU64,
+    /// The records refused for a row not said, and the first system that made one.
+    pub(crate) rows_unsaid: AtomicU64,
+    pub(crate) rows_unsaid_first: OnceLock<&'static str>,
+    /// The groups of creation batches applied alone, bigger than their bound.
+    pub(crate) oversized_groups: AtomicU64,
+    /// The applications of batches `World` or `Cell` past their part of the step.
+    pub(crate) world_batch_over_budget: AtomicU64,
+    /// The times the empty tails of the archetypes passed their bound, upward.
+    pub(crate) tail_fragmented_warnings: AtomicU64,
+    /// The bytes kept after the last trim where memory never returns to the system.
+    pub(crate) trim_kept_bytes: AtomicU64,
+    /// The fields of the rules given that wait (`RuleFields`, its bits).
+    rules_waiting: AtomicU32,
+    /// The mode of authority that waits (`AUTHORITY_WAITS_*`).
+    authority_waiting: AtomicU8,
+    /// Whether the chunk rule read the first-level cache: set at the creation and when rules
+    /// are taken.
+    chunk_rule_read_the_cache: AtomicBool,
+    /// The second trigger of the structure events (`World::tell_structure`): raised by one at
+    /// each thing to say that does not move the version of the world, a refused identity or
+    /// the outcome of a reload of the types.
+    pub(crate) news: AtomicU64,
+    /// The mark of a running pair (`World::set_pair_running`, `WorldCells::pair_running`).
+    pair_running: AtomicBool,
+    /// The count of identities refused the last `world.identity_refused` said: the first
+    /// refusal past it is kept in `identity_first`.
+    pub(crate) identity_told: AtomicU64,
+    /// The first identity refused since the last event: the entity refused, the entity that
+    /// holds the identity, the head of the name of the system that wrote it (0 for none).
+    pub(crate) identity_first: [AtomicU64; 3],
+    /// The reload of the types asked and its last outcome (`World::ask_rekey`,
+    /// `World::types_reloaded`): written at node 1 and by the service, out of a step.
+    pub(crate) types_reload: AtomicRefCell<TypesReloadState>,
+}
+
+/// The reload of the types a world was asked, and the outcome of the last one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TypesReloadState {
+    /// The call that asked the reload still waiting, if one does.
+    pub(crate) asked: Option<u64>,
+    /// The outcome of the last reload, refusal included.
+    pub(crate) last: Option<TypesReloadOutcome>,
+    /// The outcomes kept since the world was made: `world.types_reloaded` says each once.
+    pub(crate) outcomes: u64,
+}
+
+/// The outcome of a reload of the types of a world in a running host (docs/design/ecs.md
+/// amendment 52 point 10 (d)): the call that asked it, and what the new keys gave, or why they
+/// were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypesReloadOutcome {
+    /// The call that asked it.
+    pub invocation: u64,
+    /// What the new keys gave, or the refusal.
+    pub result: Result<RekeyReport, EcsError>,
+}
+
+impl TypesReloadOutcome {
+    /// The words of `world.types_reloaded`: the call, 1 when the world took new keys, the types
+    /// and the archetypes of the new keys, the records of the log written again, the head of
+    /// the code of the refusal or 0.
+    pub(crate) fn words(&self) -> [u64; 6] {
+        match self.result {
+            Ok(report) => [
+                self.invocation,
+                u64::from(report != RekeyReport::default()),
+                u64::from(report.types_kept.saturating_add(report.types_added)),
+                u64::from(report.archetypes),
+                report.log_records,
+                0,
+            ],
+            Err(error) => [
+                self.invocation,
+                0,
+                0,
+                0,
+                0,
+                t3dd_collections::name_head(error.code().as_str()),
+            ],
+        }
+    }
+}
+
+impl WorldTally {
+    /// The tally of a new world whose chunk rule read the cache or not.
+    fn new(read_the_cache: bool) -> Self {
+        let tally = Self::default();
+        tally
+            .chunk_rule_read_the_cache
+            .store(read_the_cache, Ordering::Relaxed);
+        tally
+    }
+
+    /// Adds `n` to `counter`: nothing written for none.
+    #[inline]
+    pub(crate) fn add(counter: &AtomicU64, n: u64) {
+        if n > 0 {
+            counter.fetch_add(n, Ordering::Relaxed);
+        }
+    }
+
+    /// Counts `n` identities refused, the first of them `entity` held by `holder`, written by
+    /// the system `system` (empty for none): the first refusal since the last
+    /// `world.identity_refused` keeps its three words; one more piece of news.
+    pub(crate) fn identities_refused(
+        &self,
+        n: u64,
+        entity: EntityHandle,
+        holder: Option<EntityHandle>,
+        system: &str,
+    ) {
+        if n == 0 {
+            return;
+        }
+        let before = self.identities_refused.fetch_add(n, Ordering::Relaxed);
+        if before == self.identity_told.load(Ordering::Relaxed) {
+            let [refused, held, author] = &self.identity_first;
+            refused.store(entity.raw().to_word(), Ordering::Relaxed);
+            held.store(
+                holder.map_or(0, |holder| holder.raw().to_word()),
+                Ordering::Relaxed,
+            );
+            author.store(
+                if system.is_empty() {
+                    0
+                } else {
+                    t3dd_collections::name_head(system)
+                },
+                Ordering::Relaxed,
+            );
+        }
+        self.news.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The fields of the rules and the mode of authority that wait are now these: written only
+    /// when they changed.
+    fn set_waiting(&self, fields: RuleFields, authority: Option<AuthorityCheck>) {
+        let word = match authority {
+            None => AUTHORITY_WAITS_NONE,
+            Some(AuthorityCheck::Off) => AUTHORITY_WAITS_OFF,
+            Some(AuthorityCheck::Remote) => AUTHORITY_WAITS_REMOTE,
+        };
+        if self.rules_waiting.load(Ordering::Relaxed) != fields.bits() {
+            self.rules_waiting.store(fields.bits(), Ordering::Relaxed);
+        }
+        if self.authority_waiting.load(Ordering::Relaxed) != word {
+            self.authority_waiting.store(word, Ordering::Relaxed);
+        }
+    }
+
+    /// The fields of the rules that wait.
+    fn rules_waiting(&self) -> RuleFields {
+        RuleFields::of_bits(self.rules_waiting.load(Ordering::Relaxed))
+    }
+
+    /// The mode of authority that waits.
+    fn authority_waiting(&self) -> Option<AuthorityCheck> {
+        match self.authority_waiting.load(Ordering::Relaxed) {
+            AUTHORITY_WAITS_OFF => Some(AuthorityCheck::Off),
+            AUTHORITY_WAITS_REMOTE => Some(AuthorityCheck::Remote),
+            _ => None,
+        }
+    }
+}
+
+/// What a reload of the types to a freeze would do, read on the cells without a table made
+/// (`WorldCells::reload_outlook`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReloadOutlook {
+    /// The declarations are the world's: nothing changes.
+    Same,
+    /// The world is one side of a running pair: refused.
+    PairRunning,
+    /// The reload would be refused for a type, named when the world knows it.
+    Refused {
+        ty: Option<&'static str>,
+        reason: RekeyRefusal,
+    },
+    /// The types kept and added; `scheduled` when the service of a running host gives them.
+    Rekeys {
+        kept: u32,
+        added: u32,
+        scheduled: bool,
+    },
 }
 
 impl WorldCells {
+    /// Whether a graph is bound to the world: a running host.
+    pub(crate) fn binding_open(&self) -> bool {
+        self.bindings.load(Ordering::Acquire) > 0
+    }
+
+    /// What a reload of the types to `frozen` would do, read in shared mode, without a table
+    /// made and without allocation: the comparison of the declarations, type by type
+    /// (`FrozenTypes::rekey_refusal`), and, for a type `frozen` forgets, whether the world
+    /// still holds it (an archetype, a keyed value, a link). The archetypes and the records of
+    /// the log are counted only by the reload itself.
+    pub(crate) fn reload_outlook(&self, frozen: &FrozenTypes) -> Result<ReloadOutlook, EcsError> {
+        let types = &self.types;
+        if types.same_declarations(frozen) {
+            return Ok(ReloadOutlook::Same);
+        }
+        if self.pair_running() {
+            return Ok(ReloadOutlook::PairRunning);
+        }
+        if let Some(reason) = types.rekey_refusal(frozen) {
+            return Ok(ReloadOutlook::Refused { ty: None, reason });
+        }
+        let archetypes = self.archetypes()?;
+        for key in types.keys() {
+            let name = types.name_of(key);
+            if frozen.type_by_name(name).is_ok() {
+                continue;
+            }
+            let in_archetype = archetypes.iter().any(|(_, archetype)| archetype.has(key));
+            let keyed = self
+                .keyed(key)
+                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
+            let linked = self
+                .pairs(key)
+                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
+            if in_archetype || keyed || linked {
+                return Ok(ReloadOutlook::Refused {
+                    ty: Some(name),
+                    reason: RekeyRefusal::TypeGone,
+                });
+            }
+        }
+        let kept = types.kept_in(frozen);
+        let added = t3dd_base::saturated_u32(frozen.len()).saturating_sub(kept);
+        Ok(ReloadOutlook::Rekeys {
+            kept,
+            added,
+            scheduled: self.binding_open(),
+        })
+    }
+
+    /// Whether the world carries the mark of a running pair: one read, on the world and on a
+    /// share alike (docs/design/ecs.md amendment 52 point 6 (a)). False until a loop of pairs
+    /// sets it (`World::set_pair_running`).
+    pub fn pair_running(&self) -> bool {
+        self.tally.pair_running.load(Ordering::Acquire)
+    }
+
+    /// Whether a reload of the types was asked and waits for the service
+    /// (`World::ask_rekey`). A cell borrowed elsewhere, which a read at the boundary never
+    /// meets, reads as waiting.
+    pub(crate) fn types_waiting(&self) -> bool {
+        self.tally
+            .types_reload
+            .try_borrow()
+            .map_or(true, |state| state.asked.is_some())
+    }
+
+    /// What `world.status` shows of the world: the counts of its cells, read in shared mode,
+    /// and its tally; the same on the world and on a share of its storage (docs/design/ecs.md
+    /// amendment 52 point 2). The current version is that of the boundary out of a step, the
+    /// first version of the step open in one.
+    pub(crate) fn status(&self) -> Result<WorldStatus, EcsError> {
+        let entities = self.entities()?;
+        let archetypes = self.archetypes()?;
+        let mut chunks = 0_u64;
+        for (id, _) in archetypes.iter() {
+            let count = u64::try_from(self.stores.chunk_count(id)?).unwrap_or(u64::MAX);
+            chunks = chunks.saturating_add(count);
+        }
+        let mut keyed_values = 0_u64;
+        for keyed in self.keyed.iter().flatten() {
+            let count = keyed.shared()?.len();
+            keyed_values = keyed_values.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+        let tail = self.stores.tail_bytes();
+        let mut links = 0_u64;
+        for pairs in self.pairs.iter().flatten() {
+            let count = pairs.shared()?.len();
+            links = links.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
+        }
+        let tally = &self.tally;
+        let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        let reload = *self.tally.types_reload.shared()?;
+        Ok(WorldStatus {
+            world: self.id,
+            entities: entities.live(),
+            reserved: entities.reserved(),
+            archetypes: t3dd_base::saturated_u32(archetypes.len()),
+            chunks,
+            resident_bytes: self.resident_bytes(),
+            chunk_target_bytes: archetypes.chunk_target(),
+            chunk_rule_read_the_cache: tally.chunk_rule_read_the_cache.load(Ordering::Relaxed),
+            identities: u64::try_from(self.index()?.len()).unwrap_or(u64::MAX),
+            identities_refused: read(&tally.identities_refused),
+            values_refused: read(&tally.values_refused),
+            storage_shares: self.shares_alive(),
+            storage_binding_open: self.bindings.load(Ordering::Relaxed).min(1),
+            trim_kept_bytes: read(&tally.trim_kept_bytes),
+            keyed_values,
+            links,
+            version: WorldVersion(self.run_versions.step_start()),
+            log_gaps: self.log_gaps.load(Ordering::Relaxed),
+            log_oversized_steps: self.log.shared()?.oversized(),
+            deferred_refused: read(&tally.deferred_refused),
+            authority_refused: read(&tally.authority_refused),
+            rows_unsaid: read(&tally.rows_unsaid),
+            rows_unsaid_first: tally.rows_unsaid_first.get().copied(),
+            oversized_groups: read(&tally.oversized_groups),
+            world_batch_over_budget: read(&tally.world_batch_over_budget),
+            events_lost: self.events.lost(),
+            tail_empty_bytes: tail.empty(),
+            chunk_used_bytes: tail.used,
+            tail_fragmented_warnings: read(&tally.tail_fragmented_warnings),
+            rules_waiting: tally.rules_waiting(),
+            authority_check_waiting: tally.authority_waiting(),
+            types_waiting: reload.asked.is_some(),
+            last_types_reload: reload.last,
+        })
+    }
+
+    /// The bytes the world holds: chunks, entities, keyed stores, links, index, log, lanes,
+    /// events, and the lists of the applications as their last end left them.
+    fn resident_bytes(&self) -> u64 {
+        let mut bytes = self.stores.resident_bytes();
+        bytes = bytes.saturating_add(self.entities().map_or(0, |entities| entities.bytes()));
+        bytes = bytes.saturating_add(self.index().map_or(0, |index| index.bytes()));
+        for keyed in self.keyed.iter().flatten() {
+            bytes = bytes.saturating_add(keyed.try_borrow().map_or(0, |keyed| keyed.bytes()));
+        }
+        for pairs in self.pairs.iter().flatten() {
+            bytes = bytes.saturating_add(pairs.try_borrow().map_or(0, |pairs| pairs.bytes()));
+        }
+        bytes
+            .saturating_add(self.log.try_borrow().map_or(0, |log| log.held()))
+            .saturating_add(self.deferred.held())
+            .saturating_add(self.events.held())
+            .saturating_add(self.apply_held.load(Ordering::Relaxed))
+    }
+
     /// The shares of the storage alive: those of the nodes of a graph and those of upkeep,
     /// every holder of the storage but the world and the binding.
     fn shares_alive(&self) -> u32 {
@@ -330,11 +694,6 @@ pub struct World {
     pub(crate) dropped_in_row: u32,
     /// The types each node of the graph of a step writes, for `written_in`.
     pub(crate) node_writes: NodeWrites,
-    identities_refused: u64,
-    /// The extractions refused for a value whose reference lies deeper than a path can name:
-    /// with those of the plan and of the batches, `WorldStatus::values_refused`.
-    pub(crate) values_refused: u64,
-    trim_kept_bytes: u64,
     /// The types met in the bundle being walked, to refuse one given twice.
     seen: BitSet,
     /// The types whose value a creation staged, to push them or to drop them.
@@ -370,16 +729,14 @@ pub struct World {
     pub(crate) hooks: Hooks,
     /// The resources each node of the graph writes, for the step's write summary.
     pub(crate) node_resources: NodeResources,
-    /// The counters of the creation batches.
-    pub(crate) batch_counters: BatchCounters,
     /// The rows of a creation batch its groups cover, while its first application checks
     /// them: empty between two batches, its room kept from one to the next.
     pub(crate) covered_rows: BitSet,
     /// Whether the rows left empty in the last chunks passed `ecs.archetype.warn_tail_fraction`
     /// when the last step closed: the warning is said when it goes from false to true.
     pub(crate) tail_fragmented: bool,
-    /// The times it went from false to true, each said once in the journal.
-    pub(crate) tail_fragmented_warnings: u64,
+    /// How far the structure events were said (`World::tell_structure`).
+    pub(crate) told: crate::change::told::Told,
 }
 
 /// An observer of the structure, with what it asked when it was registered.
@@ -489,6 +846,11 @@ pub struct WorldStatus {
     /// let go (`ecs.authority.check`); `None` when none waits. A host reads it to release the
     /// graph, set it (`World::set_authority_check`) and prepare the world again.
     pub authority_check_waiting: Option<AuthorityCheck>,
+    /// Whether a reload of the types was asked in a running host and waits for the service
+    /// (`world.types.reload`, docs/design/ecs.md amendment 52 point 10 (c)).
+    pub types_waiting: bool,
+    /// The outcome of the last reload of the types done by the service, refusal included.
+    pub last_types_reload: Option<TypesReloadOutcome>,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -639,6 +1001,8 @@ impl World {
             trimmed_by_nodes: AtomicU64::new(0),
             trims: AtomicU64::new(0),
             trim_requested: AtomicBool::new(false),
+            tally: WorldTally::new(rules.chunk_rule_read_the_cache()),
+            apply_held: AtomicU64::new(0),
         };
         let mut world = Self {
             cells: Arc::new(cells),
@@ -651,9 +1015,6 @@ impl World {
             version: 0,
             dropped_in_row: 0,
             node_writes: NodeWrites::default(),
-            identities_refused: 0,
-            values_refused: 0,
-            trim_kept_bytes: 0,
             seen: BitSet::with_capacity(types.len()),
             // A bundle stages each type once at most: room for all of them, made once.
             staged: Vec::with_capacity(types.len()),
@@ -671,10 +1032,9 @@ impl World {
             apply: ApplyState::default(),
             hooks: Hooks::default(),
             node_resources: NodeResources::default(),
-            batch_counters: BatchCounters::default(),
             covered_rows: BitSet::new(),
             tail_fragmented: false,
-            tail_fragmented_warnings: 0,
+            told: crate::change::told::Told::default(),
         };
         // The seed of the world, a resource of the foundation, made with it; the conductor
         // sets it from the seed of the session (`set_world_seed`).
@@ -1782,7 +2142,8 @@ impl World {
     /// the count of the trims (`trims`); one that fails does not.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
         let facts = self.rules.facts;
-        let resident = self.resident_bytes();
+        self.note_apply_held();
+        let resident = self.cells.resident_bytes();
         // What may be given back: everything where memory returns, only the bytes past the
         // budget where it never does.
         let mut limit = if facts.returns_to_system {
@@ -1828,11 +2189,16 @@ impl World {
                 log_given_back = log.trim();
             }
         }
-        self.trim_kept_bytes = if facts.returns_to_system {
+        self.note_apply_held();
+        let kept = if facts.returns_to_system {
             0
         } else {
-            self.resident_bytes()
+            self.cells.resident_bytes()
         };
+        let tally = &self.cells.tally;
+        if tally.trim_kept_bytes.load(Ordering::Relaxed) != kept {
+            tally.trim_kept_bytes.store(kept, Ordering::Relaxed);
+        }
         report.record(STORAGE_ACCOUNT, given_back);
         if log_given_back > 0 {
             report.record(LOG_ACCOUNT, log_given_back);
@@ -1886,22 +2252,83 @@ impl World {
     }
 
     /// The bytes the world holds.
-    fn resident_bytes(&self) -> u64 {
-        let cells: &WorldCells = &self.cells;
-        let mut bytes = cells.stores.resident_bytes();
-        bytes = bytes.saturating_add(cells.entities().map_or(0, |entities| entities.bytes()));
-        bytes = bytes.saturating_add(cells.index().map_or(0, |index| index.bytes()));
-        for keyed in cells.keyed.iter().flatten() {
-            bytes = bytes.saturating_add(keyed.try_borrow().map_or(0, |keyed| keyed.bytes()));
+    /// Writes the bytes the lists of the applications keep, read by `resident_bytes`: only
+    /// when they changed.
+    pub(crate) fn note_apply_held(&self) {
+        let held = self.apply.held();
+        if self.cells.apply_held.load(Ordering::Relaxed) != held {
+            self.cells.apply_held.store(held, Ordering::Relaxed);
         }
-        for pairs in cells.pairs.iter().flatten() {
-            bytes = bytes.saturating_add(pairs.try_borrow().map_or(0, |pairs| pairs.bytes()));
-        }
-        bytes
-            .saturating_add(cells.log.try_borrow().map_or(0, |log| log.held()))
-            .saturating_add(cells.deferred.held())
-            .saturating_add(cells.events.held())
-            .saturating_add(self.apply.held())
+    }
+
+    /// Writes the fields of the rules and the mode of authority that wait into the tally, read
+    /// by `world.status`: where the rules given or applied change.
+    pub(crate) fn note_rules_waiting(&self) {
+        self.cells.tally.set_waiting(
+            RulesApplied::between(&self.rules, &self.given).fields(),
+            self.authority_check_waiting(),
+        );
+    }
+
+    /// Sets or lets down the mark of a running pair: posed by the loop of the pairs while the
+    /// world is the reference of a running pair (docs/design/frame.md amendment 40 point 2
+    /// (c)); read by `entity.move`, `world.types.reload` and the switches of the systems, which
+    /// refuse `world.pair_running` while it is set.
+    pub fn set_pair_running(&mut self, running: bool) {
+        self.cells
+            .tally
+            .pair_running
+            .store(running, Ordering::Release);
+    }
+
+    /// Whether the world carries the mark of a running pair.
+    pub fn pair_running(&self) -> bool {
+        self.cells.pair_running()
+    }
+
+    /// Asks the service to give the world the keys of the types published, for the call
+    /// `invocation` (`world.types.reload` in a running host, docs/design/ecs.md amendment 52
+    /// point 10 (c)): the last asking wins; `types_waiting` says it until the service keeps the
+    /// outcome (`types_reloaded`). `Busy` while the cell is read elsewhere, which a command of
+    /// the boundary never meets.
+    pub fn ask_rekey(&mut self, invocation: u64) -> Result<(), EcsError> {
+        self.cells
+            .tally
+            .types_reload
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?
+            .asked = Some(invocation);
+        Ok(())
+    }
+
+    /// Whether a reload of the types was asked and waits for the service: what node S6 hands
+    /// the conductor, as `authority_check_waiting`.
+    pub fn types_waiting(&self) -> bool {
+        self.cells.types_waiting()
+    }
+
+    /// Keeps the outcome of the reload asked, done or refused, for `world.status` and for the
+    /// event `world.types_reloaded` of the next boundary (docs/design/ecs.md amendment 52 point
+    /// 10 (d)); the asking is answered and nothing waits any more. Returns the outcome kept,
+    /// under the call that asked it (0 for a reload no call asked). `Busy` while the cell is
+    /// read elsewhere.
+    pub fn types_reloaded(
+        &mut self,
+        result: Result<RekeyReport, EcsError>,
+    ) -> Result<TypesReloadOutcome, EcsError> {
+        let tally = &self.cells.tally;
+        let mut state = tally
+            .types_reload
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        let outcome = TypesReloadOutcome {
+            invocation: state.asked.take().unwrap_or(0),
+            result,
+        };
+        state.last = Some(outcome);
+        state.outcomes = state.outcomes.saturating_add(1);
+        tally.news.fetch_add(1, Ordering::Relaxed);
+        Ok(outcome)
     }
 
     /// A new version of the world's own settings, at the boundary (step 1c, no node running):
@@ -1962,6 +2389,7 @@ impl World {
         }
         self.given = *rules;
         self.take_rules(taken);
+        self.note_rules_waiting();
         Ok(applied)
     }
 
@@ -1985,6 +2413,7 @@ impl World {
         let applied = RulesApplied::between(&self.rules, &rules);
         self.given.facts = rules.facts;
         self.take_rules(rules);
+        self.note_rules_waiting();
         Ok(applied)
     }
 
@@ -2016,13 +2445,25 @@ impl World {
         self.cells
             .returns_to_system
             .store(rules.facts.returns_to_system, Ordering::Relaxed);
+        self.cells
+            .tally
+            .chunk_rule_read_the_cache
+            .store(rules.chunk_rule_read_the_cache(), Ordering::Relaxed);
     }
 
     /// The bounds of the batches of the game given while the world ran, taken when a step
     /// opens: two copies, the same values when none was given.
     pub(crate) fn take_batch_bounds(&mut self) {
-        self.rules.world_batch_rows_per_step = self.given.world_batch_rows_per_step;
-        self.rules.world_batch_bytes_per_step = self.given.world_batch_bytes_per_step;
+        let rows = self.given.world_batch_rows_per_step;
+        let bytes = self.given.world_batch_bytes_per_step;
+        if self.rules.world_batch_rows_per_step == rows
+            && self.rules.world_batch_bytes_per_step == bytes
+        {
+            return;
+        }
+        self.rules.world_batch_rows_per_step = rows;
+        self.rules.world_batch_bytes_per_step = bytes;
+        self.note_rules_waiting();
     }
 
     /// Whether a graph is bound to the world: a node of a graph holds a share of its storage,
@@ -2033,66 +2474,13 @@ impl World {
             || self.cells.bindings.load(Ordering::Acquire) > 0
     }
 
-    /// What `world.status` shows of the world.
+    /// What `world.status` shows of the world: what the cells it shares with a share of its
+    /// storage give (`WorldCells::status`), the current version its own (the version of the
+    /// node that runs, in a step).
     pub fn status(&self) -> Result<WorldStatus, EcsError> {
-        let cells: &WorldCells = &self.cells;
-        let entities = cells.entities()?;
-        let archetypes = cells.archetypes()?;
-        let mut chunks = 0_u64;
-        for (id, _) in archetypes.iter() {
-            let count = u64::try_from(cells.stores.chunk_count(id)?).unwrap_or(u64::MAX);
-            chunks = chunks.saturating_add(count);
-        }
-        let mut keyed_values = 0_u64;
-        for keyed in cells.keyed.iter().flatten() {
-            let count = keyed.shared()?.len();
-            keyed_values = keyed_values.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        }
-        let tail = cells.stores.tail_bytes();
-        let mut links = 0_u64;
-        for pairs in cells.pairs.iter().flatten() {
-            let count = pairs.shared()?.len();
-            links = links.saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        }
-        Ok(WorldStatus {
-            world: cells.id,
-            entities: entities.live(),
-            reserved: entities.reserved(),
-            archetypes: t3dd_base::saturated_u32(archetypes.len()),
-            chunks,
-            resident_bytes: self.resident_bytes(),
-            chunk_target_bytes: archetypes.chunk_target(),
-            chunk_rule_read_the_cache: self.rules.chunk_rule_read_the_cache(),
-            identities: u64::try_from(cells.index()?.len()).unwrap_or(u64::MAX),
-            identities_refused: self
-                .identities_refused
-                .saturating_add(self.apply.counters.identities_refused)
-                .saturating_add(self.batch_counters.identities_refused),
-            values_refused: self
-                .values_refused
-                .saturating_add(self.apply.counters.values_refused)
-                .saturating_add(self.batch_counters.values_refused),
-            storage_shares: cells.shares_alive(),
-            storage_binding_open: cells.bindings.load(Ordering::Relaxed).min(1),
-            trim_kept_bytes: self.trim_kept_bytes,
-            keyed_values,
-            links,
-            version: WorldVersion(self.version),
-            log_gaps: cells.log_gaps.load(Ordering::Relaxed),
-            log_oversized_steps: cells.log.shared()?.oversized(),
-            deferred_refused: self.apply.counters.refused,
-            authority_refused: self.apply.counters.authority_refused,
-            rows_unsaid: self.apply.counters.rows_unsaid,
-            rows_unsaid_first: self.apply.counters.rows_unsaid_first,
-            oversized_groups: self.batch_counters.oversized_groups,
-            world_batch_over_budget: self.batch_counters.over_budget,
-            events_lost: cells.events.lost(),
-            tail_empty_bytes: tail.empty(),
-            chunk_used_bytes: tail.used,
-            tail_fragmented_warnings: self.tail_fragmented_warnings,
-            rules_waiting: RulesApplied::between(&self.rules, &self.given).fields(),
-            authority_check_waiting: self.authority_check_waiting(),
-        })
+        let mut status = self.cells.status()?;
+        status.version = WorldVersion(self.version);
+        Ok(status)
     }
 }
 
@@ -3501,6 +3889,43 @@ fn pair_cell(decl: &ComponentDecl, page_bytes: u32, account: MemoryAccount) -> O
         .then(|| AtomicRefCell::new((decl.ops().pairs)(page_bytes, account)))
 }
 
+/// The new keys of a world prepared beside it (`World::prepare_rekey`), to give it by
+/// `World::apply_rekey`: every table at the new keys, and the point of the world they were made
+/// for.
+pub struct PreparedRekey {
+    at: RekeyPoint,
+    made: Option<(Box<Rekeyed>, KeyMap)>,
+}
+
+impl core::fmt::Debug for PreparedRekey {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PreparedRekey")
+            .field("at", &self.at)
+            .field("rekeys", &self.made.is_some())
+            .finish()
+    }
+}
+
+/// What a world is at for its new keys: its version, its freeze and its archetypes. The
+/// changes made at once at a boundary keep the version, never the archetypes they make.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct RekeyPoint {
+    version: u64,
+    types: u64,
+    archetypes: usize,
+}
+
+impl RekeyPoint {
+    /// Where `world` is now.
+    fn of(world: &World) -> Result<Self, EcsError> {
+        Ok(Self {
+            version: world.version,
+            types: world.cells.types.stamp(),
+            archetypes: world.cells.archetypes()?.len(),
+        })
+    }
+}
+
 /// The tables of a world at the new keys of its types, made beside it by the first phase of
 /// `World::rekey`, which changes nothing; the second phase takes them all, only by exchanges.
 struct Rekeyed {
@@ -3629,32 +4054,87 @@ impl World {
     /// (`DeclarationChanged`), or that `types` forgets while the world holds it (`TypeGone`).
     /// Out of a frame: linear in the types, the archetypes, the lanes and the records of the
     /// log, never in the entities. Given the freeze the world has already, it changes nothing
-    /// and gives an empty report.
+    /// and gives an empty report. The two phases are `prepare_rekey` and `apply_rekey`, which a
+    /// running host calls apart (docs/design/ecs.md amendment 52 point 10 (b)).
     pub fn rekey(&mut self, types: &FrozenTypes) -> Result<RekeyReport, EcsError> {
         // The freeze the world has already: nothing to give, nothing touched, the graphs
         // prepared for it kept.
         if types.stamp() == self.cells.types.stamp() {
             return Ok(RekeyReport::default());
         }
+        self.check_exchange()?;
+        let prepared = self.prepare_rekey(types)?;
+        self.apply_rekey(prepared)
+    }
+
+    /// The refusals of the exchange of the tables at new keys: a step open, a graph bound, a
+    /// share of the storage alive.
+    fn check_exchange(&mut self) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
         if self.cells.bindings.load(Ordering::Acquire) > 0 {
             return Err(EcsError::BindingOpen);
         }
-        let refused = |reason| EcsError::RekeyRefused { ty: None, reason };
         let shares = self.cells.shares_alive();
         if shares > 0 || Arc::get_mut(&mut self.cells).is_none() {
             // Every holder of the storage but the world is a share: the count says them.
             let held = Arc::strong_count(&self.cells).saturating_sub(1);
             let shares = shares.max(t3dd_base::saturated_u32(held));
-            return Err(refused(RekeyRefusal::SharesAlive { shares }));
+            return Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::SharesAlive { shares },
+            });
+        }
+        Ok(())
+    }
+
+    /// The first phase of `rekey`: every check, and every table at the keys of `types` made
+    /// beside the world, without touching it (docs/design/ecs.md amendment 52 point 10 (b)). It
+    /// reads the world only, so it is done while a graph is bound and a share lives too: the
+    /// refusals of `rekey` but `BindingOpen` and `SharesAlive`. Out of a frame: linear in the
+    /// types, the archetypes, the lanes and the records of the log.
+    pub fn prepare_rekey(&self, types: &FrozenTypes) -> Result<PreparedRekey, EcsError> {
+        let at = RekeyPoint::of(self)?;
+        if types.stamp() == self.cells.types.stamp() {
+            return Ok(PreparedRekey { at, made: None });
+        }
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
         }
         if self.apply.planned || self.cells.deferred.pending() {
-            return Err(refused(RekeyRefusal::DeferredPending));
+            return Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::DeferredPending,
+            });
         }
         let map = self.cells.types.key_map_to(types)?;
         let made = Rekeyed::made(self, types, &map)?;
+        Ok(PreparedRekey {
+            at,
+            made: Some((Box::new(made), map)),
+        })
+    }
+
+    /// The second phase of `rekey`: the tables `prepared` made exchanged with the world's,
+    /// nothing that can fail. Refused, the world as it was, with `ecs.rekey_refused`
+    /// (`ChangedSincePrepared`) when the world changed since the preparation (its version, its
+    /// types or its archetypes), and with the refusals of `rekey` while a step is open, a graph
+    /// bound, a share alive or a deferred change waits. Given a preparation of the freeze the
+    /// world has already, an empty report.
+    pub fn apply_rekey(&mut self, prepared: PreparedRekey) -> Result<RekeyReport, EcsError> {
+        let refused = |reason| EcsError::RekeyRefused { ty: None, reason };
+        if RekeyPoint::of(self)? != prepared.at {
+            return Err(refused(RekeyRefusal::ChangedSincePrepared));
+        }
+        let Some((made, map)) = prepared.made else {
+            return Ok(RekeyReport::default());
+        };
+        self.check_exchange()?;
+        if self.apply.planned || self.cells.deferred.pending() {
+            return Err(refused(RekeyRefusal::DeferredPending));
+        }
+        let made = *made;
         let Some(cells) = Arc::get_mut(&mut self.cells) else {
             return Err(refused(RekeyRefusal::SharesAlive { shares: 0 }));
         };
@@ -3707,6 +4187,7 @@ impl World {
         if let Some(room) = apply_room {
             self.apply.rekey(&map, room);
         }
+        self.note_apply_held();
         for registered in &mut self.observers {
             registered.observer.rekeyed(&map);
         }
@@ -3979,6 +4460,22 @@ impl StorageShare {
     /// The identity of the world of the share.
     pub fn world(&self) -> WorldId {
         self.cells.id
+    }
+
+    /// What `world.status` shows of the world of the share: the same as `World::status`, but
+    /// for the current version, that of the boundary out of a step and the first of the step
+    /// in one (docs/design/ecs.md amendment 52 point 2).
+    ///
+    /// # Errors
+    ///
+    /// `Busy` while a cell it reads is written.
+    pub fn status(&self) -> Result<WorldStatus, EcsError> {
+        self.cells.status()
+    }
+
+    /// Whether the world of the share carries the mark of a running pair.
+    pub fn pair_running(&self) -> bool {
+        self.cells.pair_running()
     }
 
     /// The store of the dense type `key`, borrowed in shared mode, without waiting: `Busy`

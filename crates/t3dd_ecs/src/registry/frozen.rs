@@ -167,18 +167,6 @@ impl TypeRegistry {
         }
     }
 
-    /// The types, the resources and the events declared, counted without a freeze: what the
-    /// plan of `world.types.reload` says.
-    pub(crate) fn declared_count(&self) -> usize {
-        let types: usize = self.sets.iter().map(|set| set.components.len()).sum();
-        let others: usize = self
-            .resource_sets
-            .iter()
-            .map(|set| set.resources.len() + set.events.len())
-            .sum();
-        types + others
-    }
-
     /// The resources and the events, frozen: each stable name in its module, keys in the
     /// order of the declarations.
     fn freeze_resources(&self) -> Result<(FrozenResources, FrozenEvents), EcsError> {
@@ -605,6 +593,41 @@ impl FrozenTypes {
             events.keys().map(|key| events.decl(key)),
             new_events.keys().map(|key| new_events.decl(key)),
         )
+    }
+
+    /// What new keys from `self` to `new` would give, read without a table made: the first
+    /// type of `self` (in the order of the keys) that `new` declares of another shape, version
+    /// or type of value (`LayoutChanged`) or otherwise (`DeclarationChanged`), each found in
+    /// `new` by its stable name or a former name there; else `None`. One read of the table of
+    /// the names per type, nothing allocated:
+    /// what the dry run of `world.types.reload` reads at node 2 (docs/design/ecs.md amendment 52
+    /// point 10 (c)). A type `new` forgets is judged by the world, which knows whether it holds
+    /// it (`TypeGone`); a former name claimed by two types is judged by the reload itself.
+    pub fn rekey_refusal(&self, new: &FrozenTypes) -> Option<RekeyRefusal> {
+        self.entries.iter().find_map(|old| {
+            let found = new.found(old)?;
+            match same_component(old, found) {
+                Err(EcsError::RekeyRefused { reason, .. }) => Some(reason),
+                _ => None,
+            }
+        })
+    }
+
+    /// The types of `self` that `new` holds, found as `rekey_refusal` finds them.
+    pub(crate) fn kept_in(&self, new: &FrozenTypes) -> u32 {
+        let kept = self
+            .entries
+            .iter()
+            .filter(|old| new.found(old).is_some())
+            .count();
+        t3dd_base::saturated_u32(kept)
+    }
+
+    /// The entry of `self` that holds the type `old` of another freeze, by its stable name or
+    /// a former name here.
+    fn found(&self, old: &TypeEntry) -> Option<&TypeEntry> {
+        let key = self.names.get(old.decl.desc.stable_name)?;
+        self.entries.get(key.index())
     }
 
     /// How the keys of `self` become those of `new` (`World::rekey`): each type of component,

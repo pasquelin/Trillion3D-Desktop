@@ -19,8 +19,8 @@ use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::{Reflect, ReflectError};
 use t3dd_settings::fact_names::{CPU_LEVELS, MEMORY_ALLOWED_BYTES, MEMORY_PAGE_BYTES};
 use t3dd_settings::{
-    CombinationError, FactView, FieldIndex, KindMismatch, SettingSetDecl, SettingSetValue,
-    SettingValue, Settings,
+    CombinationError, CpuLevel, FactView, FieldIndex, KindMismatch, SettingSetDecl,
+    SettingSetValue, SettingValue, Settings,
 };
 
 use crate::deferred::AuthorityCheck;
@@ -121,16 +121,30 @@ fn setting_float(view: &FactView<'_>, name: &str) -> Option<f64> {
     view.setting(name).and_then(SettingValue::as_float)
 }
 
-/// The first-level data cache of the level that carries the frame workers: the fastest level
-/// in use (`cpu.levels` lists them from the fastest, and where only the names of the levels
-/// are known the scheduler puts its frame workers on the fastest level in use alone,
-/// docs/design/ordonnanceur.md §3.3); `None` when the system does not say it.
+/// The first-level data cache a chunk is sized for: the smallest of the levels that carry frame
+/// workers (`CpuLevel::frame_workers` > 0, docs/design/ecs.md amendment 52 point 8), since a
+/// chunk is read by a worker of any of them; when no level says its frame workers (before the
+/// facade fills them, or a fact given by hand without them), the fastest level in use
+/// (`cpu.levels` lists them from the fastest, and the scheduler puts its frame workers there
+/// first, docs/design/ordonnanceur.md §3.3). `None` when the system does not say the cache.
 fn frame_level_l1d(view: &FactView<'_>) -> Option<u32> {
-    view.levels(CPU_LEVELS)
+    let levels = view.levels(CPU_LEVELS);
+    let cache = |level: &CpuLevel| {
+        u32::try_from(level.l1d_bytes)
+            .ok()
+            .filter(|bytes| *bytes > 0)
+    };
+    if levels.iter().any(|level| level.frame_workers > 0) {
+        return levels
+            .iter()
+            .filter(|level| level.frame_workers > 0)
+            .filter_map(cache)
+            .min();
+    }
+    levels
         .iter()
         .find(|level| level.units_in_use() > 0)
-        .and_then(|level| u32::try_from(level.l1d_bytes).ok())
-        .filter(|bytes| *bytes > 0)
+        .and_then(cache)
 }
 
 /// `ecs.chunk.target_bytes`: the rule of §3.5 on the facts and the two settings it reads.
@@ -757,6 +771,7 @@ mod tests {
             l1d_bytes,
             l2_bytes: 16 * MIB,
             cores_per_l2: 4,
+            frame_workers: 0,
         })
     }
 
@@ -923,6 +938,36 @@ mod tests {
             value(&registry(facts)?, EcsChunkSettings::TARGET_BYTES_NAME),
             Some(SettingValue::Unsigned(32 * KIB))
         );
+        Ok(())
+    }
+
+    /// The chunk rule takes the smallest first-level cache of the levels that carry frame
+    /// workers; with none said, the fastest level in use (docs/design/ecs.md amendment 52
+    /// point 8).
+    #[test]
+    fn chunk_rule_takes_the_smallest_cache_of_the_frame_levels() -> Outcome {
+        let target = |fast: u32, slow: u32| -> Outcome<Option<SettingValue>> {
+            let mut performance = level("performance", 8, 128 * KIB)?;
+            performance.frame_workers = fast;
+            let mut efficiency = level("efficiency", 4, 64 * KIB)?;
+            efficiency.frame_workers = slow;
+            let facts = FactSet::new().with(
+                CPU_LEVELS,
+                FactValue::Levels(Box::new([performance, efficiency])),
+            );
+            Ok(value(
+                &registry(facts)?,
+                EcsChunkSettings::TARGET_BYTES_NAME,
+            ))
+        };
+        // Workers on both levels: half of the smaller cache.
+        assert_eq!(target(6, 2)?, Some(SettingValue::Unsigned(32 * KIB)));
+        // On the fast level alone: half of its cache.
+        assert_eq!(target(6, 0)?, Some(SettingValue::Unsigned(64 * KIB)));
+        // On the slow level alone: half of its cache, though the fast one is in use.
+        assert_eq!(target(0, 2)?, Some(SettingValue::Unsigned(32 * KIB)));
+        // On none: the rule of before, the fastest level in use.
+        assert_eq!(target(0, 0)?, Some(SettingValue::Unsigned(64 * KIB)));
         Ok(())
     }
 

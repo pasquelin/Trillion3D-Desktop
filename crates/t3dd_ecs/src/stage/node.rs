@@ -427,6 +427,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
             self.rewind.planned_with_deadline(version.0, asked);
             cell.store(DeadlineWords::NONE);
+        } else {
+            self.rewind.note_planned(version.0);
         }
         state.seen = Seen {
             last: Some(version.0),
@@ -632,6 +634,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         .map(|request| Arc::clone(&request.kept))
         .collect();
     let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
+    let view_rewind = Arc::clone(&rewind);
     let node = SystemNode::<B> {
         world: setup.world,
         stamp: setup.types.stamp(),
@@ -683,6 +686,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         world: setup.world,
         stamp: setup.types.stamp(),
         writer,
+        rewind: view_rewind,
     })
 }
 
@@ -842,6 +846,8 @@ pub(crate) struct ExclusiveSystem {
     /// The mode of authority it was built for: a binding of a world of another mode is refused.
     authority: AuthorityCheck,
     run: ExclusiveRun,
+    /// Where its runs note their version: what the view of the systems reads.
+    rewind: Arc<NodeRewind>,
 }
 
 impl ExclusiveSystem {
@@ -854,6 +860,7 @@ impl ExclusiveSystem {
         if world.step().is_some() {
             world.enter_node(version)?;
         }
+        self.rewind.note_planned(version.0);
         (self.run)(world)
     }
 }
@@ -906,6 +913,9 @@ pub fn build_exclusive(
         keys_of(decl.destroys_with, setup.types)?,
     );
     let authority_only = !decl.classes.predicted;
+    // An exclusive node asks no deadline and reads no inbox: its rewind only keeps the version
+    // of its last run.
+    let rewind = Arc::new(NodeRewind::new(None, Box::new([])));
     Ok(BuiltSystem {
         name: decl.name,
         module: decl.module,
@@ -922,10 +932,12 @@ pub fn build_exclusive(
             stamp: setup.types.stamp(),
             authority: setup.authority,
             run,
+            rewind: Arc::clone(&rewind),
         }),
         readers: EventReaders::default(),
         world: setup.world,
         stamp: setup.types.stamp(),
         writer: None,
+        rewind,
     })
 }
