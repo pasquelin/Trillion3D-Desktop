@@ -16,7 +16,7 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_start};
+use t3dd_base::{RateAnchor, SimInstant, TickIndex, first_tick_from, tick_at, tick_start};
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::step::RunVersions;
@@ -87,6 +87,19 @@ pub trait SystemNeed {
     /// default: a parameter without a cadence never holds a deadline.
     fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         Self::gate(state, plan)
+    }
+
+    /// When its gate is shut by a cadence alone and the parameter knows when it reopens: the
+    /// instant of simulated time from which the end of a step reopens it — the first step that
+    /// ends at or after it is the first it opens at. Read once, when the gate of the node is
+    /// shut past a deadline its system asked for: the node keeps that step as the deadline the
+    /// end of the step reads (the step it falls on at a fixed step, the instant compared at a
+    /// variable one), so that its track sleeps until the gate opens. `None` by default: an
+    /// open gate, one shut for another reason, or one whose reopening is not known, whose
+    /// deadline is held to the next step (`open_or_on_cadence`).
+    fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let _ = (state, plan);
+        None
     }
 
     /// Whether the parameter asks its node to run at this plan although no type, resource nor
@@ -916,6 +929,23 @@ impl DeadlineCell {
         self.instant.fetch_min(at.0, Ordering::AcqRel);
         self.due
             .fetch_min(due_of_instant(at, mode), Ordering::AcqRel);
+    }
+
+    /// The gate of its node, shut by a cadence past its deadline, reopens at the first step
+    /// that ends at or after `at`: kept as the deadline the end of the step reads, never before
+    /// `next`. At a fixed step, that step itself — the one that holds the nanosecond before
+    /// `at`, one division —; at a variable one, the instant, compared at each step; in a world
+    /// no track stepped yet, the next step (`held`). Made by the plan of the node alone.
+    pub(crate) fn ask_reopen(&self, at: SimInstant, next: TickIndex, mode: Option<StepMode>) {
+        match mode {
+            Some(StepMode::Fixed(anchor)) => {
+                let ends_there = tick_at(anchor, SimInstant(at.0.saturating_sub(1)));
+                self.ask_tick(TickIndex(ends_there.0.max(next.0)));
+            }
+            Some(StepMode::Variable) => self.ask_instant(at, StepMode::Variable),
+            None => {}
+        }
+        self.set_held(mode.is_none());
     }
 
     /// Whether its deadline is reached at the step `now`, which the world holds: at a fixed

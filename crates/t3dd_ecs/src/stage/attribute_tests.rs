@@ -2,7 +2,7 @@
 //! shut and of a node whose queries keep the entities predicted, called one by one without a
 //! scheduler, so that their allocations are read exactly; the deadline a shut gate keeps.
 
-use t3dd_base::TickIndex;
+use t3dd_base::{SimInstant, TickIndex, tick_start};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
@@ -40,6 +40,9 @@ struct Lamp {
     /// Whether, shut, it is shut by a cadence, which the count of the steps reopens; otherwise
     /// as a quota of zero.
     on_cadence: bool,
+    /// Shut by its cadence, the instant from which the end of a step reopens it, in
+    /// nanoseconds of simulated time; 0 when it is not known.
+    reopens_ns: u64,
 }
 
 static GATE_RESOURCES: ResourceSet = ResourceSet {
@@ -76,6 +79,15 @@ impl SystemNeed for Door {
         plan.share()
             .resource_read::<Lamp>()
             .is_ok_and(|lamp| lamp.open || lamp.on_cadence)
+    }
+
+    fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let _ = state;
+        plan.share()
+            .resource_read::<Lamp>()
+            .ok()
+            .filter(|lamp| !lamp.open && lamp.on_cadence && lamp.reopens_ns > 0)
+            .map(|lamp| SimInstant(lamp.reopens_ns))
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
@@ -128,6 +140,7 @@ fn world(count: u32) -> Result<World, EcsError> {
     world.insert_resource(Lamp {
         open: false,
         on_cadence: true,
+        reopens_ns: 0,
     })?;
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     for at in 0..count {
@@ -173,6 +186,7 @@ fn shut(world: &mut World, on_cadence: bool) -> Result<(), EcsError> {
     *world.resource_mut::<Lamp>()? = Lamp {
         open: false,
         on_cadence,
+        reopens_ns: 0,
     };
     Ok(())
 }
@@ -251,6 +265,60 @@ fn a_shut_gate_holds_its_deadline_to_the_next_step() -> Result<(), EcsError> {
     );
     // Not yet due: nothing.
     assert_eq!(frame(&mut world)?, 0);
+    Ok(())
+}
+
+/// The steps between two openings of the cadence of the test of the reopening.
+const CADENCE_PERIOD: u64 = 4;
+
+/// Sets the lamp of `world` for its next step as a cadence of `CADENCE_PERIOD` steps does: open
+/// at each step of a multiple of it; shut otherwise, reopening at the next such step, the
+/// instant given one nanosecond into that step, which its end passes.
+fn on_cadence(world: &mut World) -> Result<(), EcsError> {
+    let tick = track_tick(world) + 1;
+    let reopens = tick.next_multiple_of(CADENCE_PERIOD);
+    let anchor = crate::change::step::test_time(0).anchor;
+    *world.resource_mut::<Lamp>()? = Lamp {
+        open: tick.is_multiple_of(CADENCE_PERIOD),
+        on_cadence: true,
+        reopens_ns: tick_start(anchor, TickIndex(reopens)).0 + 1,
+    };
+    Ok(())
+}
+
+#[test]
+fn a_gate_shut_by_a_cadence_gives_the_step_it_reopens_at() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let task = bound(&mut world, &DOZE, false)?;
+    let frame = |world: &mut World| -> Result<u32, EcsError> {
+        on_cadence(world)?;
+        let (step, version) = open(world)?;
+        let plan = task.plan_at(version).blocks;
+        task.run_blocks(0, 0..plan)?;
+        close_step(world, step);
+        Ok(plan)
+    };
+    // Its first run, at the first opening, asks to be called back two steps on, where the
+    // cadence is shut.
+    while frame(&mut world)? == 0 {}
+    let first = track_tick(&world);
+    assert!(first.is_multiple_of(CADENCE_PERIOD));
+    let reopens = first + CADENCE_PERIOD;
+    // From the step past its deadline, the end of the step reads the step the cadence reopens
+    // at, never the next one: a track would sleep until it.
+    for _ in 1..CADENCE_PERIOD {
+        assert_eq!(frame(&mut world)?, 0);
+        let now = track_tick(&world);
+        let deadline = if now < first + 2 { first + 2 } else { reopens };
+        assert_eq!(
+            world.next_deadline(GraphSlot(0)),
+            Some(TickIndex(deadline)),
+            "at {now}"
+        );
+    }
+    // There, it runs, and asks again.
+    assert_eq!(frame(&mut world)?, 1);
+    assert_eq!(track_tick(&world), reopens);
     Ok(())
 }
 

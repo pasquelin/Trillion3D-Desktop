@@ -11,7 +11,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, TickIndex};
+use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, SimInstant, TickIndex};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::AccessMode;
 use t3dd_ecs::{
@@ -699,6 +699,25 @@ impl QuotaNeed {
                 && step.share_of(place.slot) > 0
         })
     }
+
+    /// When its node, shut off the cadence of its family alone, reopens: the next instant of
+    /// the rate of the family, which the step that ends at or after it opens (`RateOpening`),
+    /// read as it is. `None` open, past the passes of the step, without a share of the quota,
+    /// or for a family without a rate of its own. A few reads, no allocation.
+    fn reopens_at(&self, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let steps = plan
+            .share()
+            .resource_read_at::<FamilySteps>(self.key)
+            .ok()?;
+        let place = steps.place(self.rank)?;
+        let step = steps.families.get(place.family)?;
+        let on_cadence_alone =
+            !step.open && self.pass < step.passes.get() && step.share_of(place.slot) > 0;
+        on_cadence_alone
+            .then_some(step.rate)
+            .flatten()
+            .map(|rate| SimInstant(rate.at_ns))
+    }
 }
 
 /// The parameter of a system of a family: the units its node may serve at this step, the
@@ -813,6 +832,10 @@ impl<'w> SystemNeed for StepQuota<'w> {
     /// its share of the quota there. A quota of zero holds no deadline.
     fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
         state.gate(plan, true)
+    }
+
+    fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        state.reopens_at(plan)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(

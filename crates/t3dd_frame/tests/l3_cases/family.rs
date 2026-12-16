@@ -9,17 +9,19 @@ use std::sync::Mutex;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
-use t3dd_base::{PERMILLE, TrackId};
+use t3dd_base::{PERMILLE, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, World, system,
+    AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, WakeAt, World,
+    system,
 };
+use t3dd_frame::clock::SimClock;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
     FAMILY_BUDGET_DEFAULT_PERMILLE, FAMILY_BUDGET_PERMILLE, Families, FamilyCadence, FamilyPasses,
     FamilySteps, StepQuota, SystemFamily, codes,
 };
 use t3dd_frame::settings::FrameFamilySettings;
-use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::step::{STEP_GRAPH, StepSystem, StepTemplate};
 use t3dd_frame::test_support::declare_test_family;
 use t3dd_settings::{SettingSetValue, SettingValue};
 
@@ -592,6 +594,62 @@ fn family_never_slows_the_step() {
                 );
             }
             assert_eq!(given.iter().map(|(_, _, share)| share).sum::<u32>(), quota);
+        }
+    });
+}
+
+/// The steps `reopen_asker` ran at.
+static REOPEN_CALLS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// The rate of the family of the test of the reopening: one step in four of a track at 120
+/// steps a second.
+const REOPEN_RATE_HZ: u32 = 30;
+
+/// The steps of the family of the test of the reopening between two of its openings.
+const REOPEN_PERIOD: u64 = 4;
+
+/// The steps the test of the reopening plays: three openings of the family.
+const REOPEN_STEPS: u64 = 3 * REOPEN_PERIOD;
+
+/// A member of a family at a rate of its own that asks, at each run, to be called back at the
+/// next step: a step its family is shut at.
+#[system(module = "trial", family = "trial_reopen")]
+fn reopen_asker(quota: StepQuota<'_>, mut wake: WakeAt<'_>) {
+    REOPEN_CALLS.locked().push(quota.tick().0);
+    wake.after(1);
+}
+
+#[test]
+fn a_deadline_its_family_shuts_waits_for_the_step_it_reopens_at() {
+    within(|| {
+        let rate = Rate::whole(REOPEN_RATE_HZ);
+        let declared = family("trial_reopen", FamilyCadence::Rate(rate), None);
+        let (mut rig, track) = track(&[core(&REOPEN_ASKER)], declared);
+        let start = rig.conductor.time();
+        // After each step: the step, and the deadline the end of the step reads.
+        let mut read = Vec::new();
+        for step in 0..REOPEN_STEPS {
+            play(&mut rig, start, step..step + 1);
+            let world = &rig.home_lot(track).world;
+            let tick = world
+                .resource::<SimClock>()
+                .map_or(u64::MAX, |clock| clock.tick.0);
+            read.push((tick, world.next_deadline(STEP_GRAPH)));
+        }
+        let calls = REOPEN_CALLS.locked().clone();
+        assert!(calls.len() >= 2, "{calls:?}");
+        let (first, second) = (calls[0], calls[1]);
+        // The family opens one step in four; the deadline it shut is the step it reopens at,
+        // never the next one, from the step past the deadline on.
+        assert_eq!(second - first, REOPEN_PERIOD, "{calls:?}");
+        for &(tick, deadline) in &read {
+            if tick > first && tick < second {
+                assert_eq!(
+                    deadline,
+                    Some(TickIndex(second)),
+                    "after step {tick}: {read:?}"
+                );
+            }
         }
     });
 }

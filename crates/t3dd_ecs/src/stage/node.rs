@@ -16,7 +16,7 @@ use core::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::HasErrorCode;
+use t3dd_base::{HasErrorCode, SimInstant, TickIndex};
 use t3dd_tasks::{
     BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, NodeKind, NodeRank, PlanInput, RunInput,
     TaskContext, TaskFault, WorkPlan,
@@ -75,6 +75,15 @@ pub trait SystemBody: Send + Sync + 'static {
     /// writes the answer of its parameters.
     fn open_or_on_cadence(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
         Self::gate(states, plan)
+    }
+
+    /// The instant from which the end of a step reopens a gate shut by cadences alone
+    /// (`SystemNeed::reopens_at`): the latest of those its shut parameters give, `None` when
+    /// one of them gives none. Read once, when the gate is shut past a deadline. None by
+    /// default; `#[system]` writes the answer of its parameters.
+    fn reopens_at(states: &Self::States, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let _ = (states, plan);
+        None
     }
 
     /// Whether a parameter asks the node to run at this plan although nothing it watches moved
@@ -385,10 +394,16 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
-                    // Shut by a cadence alone, which the steps reopen: still seen by the end of
-                    // the step, which keeps the track awake until the gate opens. Shut for
-                    // another reason, it waits in the node for the gate to open.
-                    cell.set_held(B::open_or_on_cadence(&state.states, &plan));
+                    // Shut by a cadence alone, which the steps reopen: the step it reopens at,
+                    // when known, is the deadline the end of the step reads, and the track
+                    // sleeps until it; otherwise the next step, which keeps the track awake
+                    // until the gate opens. Shut for another reason, it waits in the node for
+                    // the gate to open.
+                    let next = TickIndex(versions.tick().0.saturating_add(1));
+                    match B::reopens_at(&state.states, &plan) {
+                        Some(at) => cell.ask_reopen(at, next, versions.mode()),
+                        None => cell.set_held(B::open_or_on_cadence(&state.states, &plan)),
+                    }
                 }
             }
             return WorkPlan::default();
