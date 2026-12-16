@@ -586,32 +586,22 @@ struct FlightCounts {
     last_ns: u64,
 }
 
-/// Whether a demand of `first` is posted before one of `second`: `Interactive`, then `Normal`,
-/// then `Background`.
-const fn before(first: JobPriority, second: JobPriority) -> bool {
-    matches!(
-        (first, second),
-        (
-            JobPriority::Interactive,
-            JobPriority::Normal | JobPriority::Background
-        ) | (JobPriority::Normal, JobPriority::Background)
-    )
-}
-
-/// The order of posting of two priorities.
-const fn priority_order(first: JobPriority, second: JobPriority) -> core::cmp::Ordering {
-    if before(first, second) {
-        core::cmp::Ordering::Less
-    } else if before(second, first) {
-        core::cmp::Ordering::Greater
-    } else {
-        core::cmp::Ordering::Equal
+/// The rank of posting of a priority: `Interactive`, then `Normal`, then `Background`.
+const fn rank(priority: JobPriority) -> u8 {
+    match priority {
+        JobPriority::Interactive => 0,
+        JobPriority::Normal => 1,
+        JobPriority::Background => 2,
     }
 }
 
 /// The higher of two priorities: a person waits as soon as one of the causes says so.
 const fn higher(first: JobPriority, second: JobPriority) -> JobPriority {
-    if before(second, first) { second } else { first }
+    if rank(second) < rank(first) {
+        second
+    } else {
+        first
+    }
 }
 
 /// What the shape of an output asks at a point of service: its capacity, its cuts and scope,
@@ -758,7 +748,8 @@ impl RenderGraphs {
     pub fn new(
         module: ModuleName,
         settings: GraphSettings,
-        (queue, account): (NonZeroUsize, MemoryAccount),
+        queue: NonZeroUsize,
+        account: MemoryAccount,
         footprints: Arc<dyn FootprintSource + Send + Sync>,
         clock: MonotonicClock,
     ) -> Self {
@@ -829,42 +820,33 @@ impl RenderGraphs {
     /// `None` for an output not open.
     pub fn compilation(&self, id: RenderOutputId, now_ns: u64) -> Option<CompilationFacts> {
         let output = self.output(id).ok()?;
+        let flight = output.in_flight;
         let waiting = output.waiting;
-        let retry_in_ns = waiting
-            .and_then(|waiting| waiting.retry_at_ns)
-            .map_or(0, |at| at.saturating_sub(now_ns));
-        let refused = waiting.and_then(|waiting| waiting.refused);
-        Some(match (output.in_flight, waiting) {
-            (Some(flight), _) => CompilationFacts {
-                state: CompilationState::InFlight,
-                priority: Some(flight.priority),
-                age_ns: now_ns.saturating_sub(flight.posted_ns),
-                ticket: Some(flight.ticket),
-                cancel_asked: flight.cancel_asked,
-                waiting: waiting.map(|waiting| waiting.priority),
-                retry_in_ns,
-                refused,
-            },
-            (None, Some(waiting)) => CompilationFacts {
-                state: CompilationState::Waiting,
-                priority: Some(waiting.priority),
-                age_ns: now_ns.saturating_sub(waiting.since_ns),
-                ticket: None,
-                cancel_asked: false,
-                waiting: None,
-                retry_in_ns,
-                refused,
-            },
-            (None, None) => CompilationFacts {
-                state: CompilationState::Idle,
-                priority: None,
-                age_ns: 0,
-                ticket: None,
-                cancel_asked: false,
-                waiting: None,
-                retry_in_ns: 0,
-                refused: None,
-            },
+        let (state, priority, since_ns) = match (flight, waiting) {
+            (Some(flight), _) => (
+                CompilationState::InFlight,
+                Some(flight.priority),
+                flight.posted_ns,
+            ),
+            (None, Some(waiting)) => (
+                CompilationState::Waiting,
+                Some(waiting.priority),
+                waiting.since_ns,
+            ),
+            (None, None) => (CompilationState::Idle, None, now_ns),
+        };
+        Some(CompilationFacts {
+            state,
+            priority,
+            age_ns: now_ns.saturating_sub(since_ns),
+            ticket: flight.map(|flight| flight.ticket),
+            cancel_asked: flight.is_some_and(|flight| flight.cancel_asked),
+            // A demand newer than the work in flight, waiting for its end.
+            waiting: flight.and(waiting).map(|waiting| waiting.priority),
+            retry_in_ns: waiting
+                .and_then(|waiting| waiting.retry_at_ns)
+                .map_or(0, |at| at.saturating_sub(now_ns)),
+            refused: waiting.and_then(|waiting| waiting.refused),
         })
     }
 
@@ -1369,11 +1351,15 @@ impl RenderGraphs {
             })
             .map(|since| since.saturating_add(self.settings.unused_window_ns));
         // A post refused for the reserve, or for cases a life that ended holds, past its delay.
-        let retry = self
-            .outputs
+        // Every case taken by the works of the module, none is tried again before an end.
+        let waiting: &[Option<Output>] = if self.wait_for_end {
+            &[]
+        } else {
+            &self.outputs
+        };
+        let retry = waiting
             .iter()
             .flatten()
-            .filter(|_| !self.wait_for_end)
             .filter_map(|output| output.waiting.and_then(|waiting| waiting.retry_at_ns));
         shrink.chain(release).chain(unused).chain(retry).min()
     }
@@ -1637,7 +1623,8 @@ impl RenderGraphs {
                 ))
             })
             .min_by(|first, second| {
-                priority_order(first.1, second.1)
+                rank(first.1)
+                    .cmp(&rank(second.1))
                     .then(first.2.cmp(&second.2))
                     .then(first.0.cmp(&second.0))
             })
@@ -1655,12 +1642,9 @@ impl RenderGraphs {
             let Some((code, refusal)) = self.post(slot, poster, report) else {
                 continue;
             };
-            match refusal {
-                Refusal::Final => {}
-                Refusal::Busy | Refusal::TableFull => {
-                    self.hold_due(code, refusal);
-                    return;
-                }
+            if refusal != Refusal::Final {
+                self.hold_due(code, refusal);
+                return;
             }
         }
     }
@@ -1781,16 +1765,17 @@ impl RenderGraphs {
             // (`task.blocking_without_worker`): never asked again, the form kept.
             Refusal::Final
         };
-        if let Some(waiting) = output.waiting.as_mut() {
-            if waiting.refused.is_none() {
-                output.flights.refused_to_post += 1;
-            }
-            waiting.refused = Some(error.code);
-        }
         if refusal == Refusal::Final {
             // Its words are not posted again of themselves: only a contribution deposited, or
-            // other words, ask again.
-            output.waiting = None;
+            // other words, ask again. A refusal for the cases or the reserve is counted by
+            // `hold_due`, which follows.
+            if output
+                .waiting
+                .take()
+                .is_some_and(|waiting| waiting.refused.is_none())
+            {
+                output.flights.refused_to_post += 1;
+            }
             self.note_tried(slot, demand.words, true);
         }
         Some((error.code, refusal))

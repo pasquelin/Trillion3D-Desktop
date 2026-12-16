@@ -132,7 +132,8 @@ impl ModuleDefinition for RenderGraphModule {
         let mut graphs = RenderGraphs::new(
             MODULE_NAME,
             settings.graph_settings(),
-            (queue, account),
+            queue,
+            account,
             device_footprints(),
             clock,
         );

@@ -13,7 +13,7 @@ use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
 use crate::compile_work::CompileEnd;
-use crate::compile_work::fake::{self, FakePoster, serve_through};
+use crate::compile_work::fake::{FakePoster, serve_through};
 use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
@@ -101,11 +101,9 @@ pub(crate) fn graphs(places: usize) -> RenderGraphs {
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings(),
-        (
-            NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
-            t3dd_alloc::declare_account("render_graph.tests")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        ),
+        NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
         Arc::new(Generous),
         MonotonicClock::start(),
     )
@@ -775,11 +773,9 @@ fn an_arena_of_its_own_compiles_once() {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        (
-            NonZeroUsize::MIN.saturating_add(3),
-            t3dd_alloc::declare_account("render_graph.tests")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        ),
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
         Arc::new(Generous),
         MonotonicClock::start(),
     );
@@ -1241,11 +1237,9 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        (
-            NonZeroUsize::MIN.saturating_add(3),
-            t3dd_alloc::declare_account("render_graph.tests")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        ),
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
         Arc::new(Generous),
         MonotonicClock::start(),
     );
@@ -1588,11 +1582,9 @@ fn graphs_per_image() -> RenderGraphs {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        (
-            NonZeroUsize::MIN.saturating_add(3),
-            t3dd_alloc::declare_account("render_graph.tests")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        ),
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
         Arc::new(Generous),
         MonotonicClock::start(),
     )
@@ -2121,11 +2113,9 @@ fn graphs_with(footprints: Arc<dyn FootprintSource + Send + Sync>) -> RenderGrap
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings(),
-        (
-            NonZeroUsize::MIN.saturating_add(3),
-            t3dd_alloc::declare_account("render_graph.tests")
-                .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        ),
+        NonZeroUsize::MIN.saturating_add(3),
+        t3dd_alloc::declare_account("render_graph.tests")
+            .unwrap_or_else(|error| panic!("an account: {error:?}")),
         footprints,
         MonotonicClock::start(),
     )
@@ -2151,7 +2141,7 @@ fn end_of(
     let mut work = poster
         .take(ticket)
         .unwrap_or_else(|| panic!("the work of {ticket:?}"));
-    fake::run(&mut work, false);
+    work.run(false);
     graphs.compile_ended(ticket, CompileEnd::Finished(work), compiler, now)
 }
 
@@ -2216,7 +2206,7 @@ fn compilation_never_stalls_the_image() {
     let ticket = last_ticket(&poster);
     let mut work = poster.take(ticket).unwrap_or_else(|| panic!("the work"));
     let compiling = std::thread::spawn(move || {
-        fake::run(&mut work, false);
+        work.run(false);
         work
     });
     assert!(t3dd_base::test_support::until_within(
@@ -2374,7 +2364,7 @@ fn a_cancelled_compilation_gives_back_its_work_and_keeps_the_form() {
         .pop()
         .unwrap_or_else(|| panic!("the work cancelled"));
     // Even a result found in a work cancelled is never used.
-    fake::run(&mut work, false);
+    work.run(false);
     assert_eq!(
         Arc::strong_count(&footprints),
         3,

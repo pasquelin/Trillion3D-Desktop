@@ -25,14 +25,7 @@ const WORK_NAME: &str = "render_graph.compile";
 /// The compilation of the form of one output, posted by the module: what it reads, and, once it
 /// ran, the form or the refusal and how long it took.
 pub struct CompileWork {
-    sets: Vec<PassSet>,
-    input: CompileInput,
-    footprints: Arc<dyn FootprintSource + Send + Sync>,
-    words: [u64; SHAPE_WORDS],
-    capacity: [u32; t3dd_gpu::EXTENT_AXES],
-    scope: ArenaScope,
-    priority: JobPriority,
-    clock: MonotonicClock,
+    order: CompileOrder,
     form: Option<Result<CompiledRenderGraph, RenderGraphError>>,
     took_ns: u64,
 }
@@ -40,8 +33,8 @@ pub struct CompileWork {
 impl core::fmt::Debug for CompileWork {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CompileWork")
-            .field("sets", &self.sets.len())
-            .field("priority", &self.priority)
+            .field("sets", &self.order.sets.len())
+            .field("priority", &self.order.priority)
             .field("ran", &self.form.is_some())
             .finish_non_exhaustive()
     }
@@ -70,16 +63,9 @@ pub(crate) struct CompileResult {
 
 impl CompileWork {
     /// The work of `order`, not run yet.
-    pub(crate) fn new(order: CompileOrder) -> Self {
+    pub(crate) const fn new(order: CompileOrder) -> Self {
         Self {
-            sets: order.sets,
-            input: order.input,
-            footprints: order.footprints,
-            words: order.words,
-            capacity: order.capacity,
-            scope: order.scope,
-            priority: order.priority,
-            clock: order.clock,
+            order,
             form: None,
             took_ns: 0,
         }
@@ -87,9 +73,9 @@ impl CompileWork {
 
     /// The traits it is posted with (amendment 3 point 7): one indivisible calculation, which
     /// never blocks, and is not the creation of a pipeline.
-    pub(crate) fn traits(&self) -> JobTraits {
+    pub(crate) const fn traits(&self) -> JobTraits {
         JobTraits {
-            priority: self.priority,
+            priority: self.order.priority,
             blocking: false,
             indivisible: true,
             preparation: false,
@@ -102,22 +88,28 @@ impl CompileWork {
         CompileResult {
             form: self.form,
             took_ns: self.took_ns,
-            words: self.words,
-            capacity: self.capacity,
-            scope: self.scope,
+            words: self.order.words,
+            capacity: self.order.capacity,
+            scope: self.order.scope,
         }
     }
 
-    /// The work itself: cancelled, nothing is compiled; otherwise the form, or its refusal, and
-    /// how long it took on the clock of the engine.
-    fn run(&mut self, cancelled: bool) {
+    /// The work itself, as its step runs it and the fake poster of the tests: cancelled, nothing
+    /// is compiled; otherwise the form, or its refusal, and how long it took on the clock of the
+    /// engine.
+    pub(crate) fn run(&mut self, cancelled: bool) {
         if cancelled {
             return;
         }
         let _zone = t3dd_profiling::cpu_zone!("render_graph.compile");
-        let began = self.clock.now();
-        self.form = Some(compile(&self.sets, &self.input, self.footprints.as_ref()));
-        self.took_ns = self.clock.now().0.saturating_sub(began.0);
+        let order = &self.order;
+        let began = order.clock.now();
+        self.form = Some(compile(
+            &order.sets,
+            &order.input,
+            order.footprints.as_ref(),
+        ));
+        self.took_ns = order.clock.now().saturating_since(began).0;
     }
 }
 
@@ -291,11 +283,6 @@ pub(crate) mod fake {
         }
     }
 
-    /// Runs `work` as its step would, on the thread that calls: `cancelled` read at its head.
-    pub(crate) fn run(work: &mut CompileWork, cancelled: bool) {
-        work.run(cancelled);
-    }
-
     /// Serves `graphs` as the host would: the point of service, then every work it posted played
     /// and taken back, then the point of service again that each end calls; what was done, the
     /// reports together. For the tests that serve and take a form in one call.
@@ -317,7 +304,7 @@ pub(crate) mod fake {
     }
 
     /// Adds what `other` did to `report`.
-    pub(crate) fn add(report: &mut ServeReport, other: ServeReport) {
+    fn add(report: &mut ServeReport, other: ServeReport) {
         report.applied += other.applied;
         report.posted += other.posted;
         report.compiled += other.compiled;
@@ -337,8 +324,8 @@ mod tests {
     use t3dd_base::MonotonicClock;
     use t3dd_module::{BackgroundEnd, BackgroundStep, BackgroundWork, JobPriority};
 
-    use super::{CompileEnd, CompileOrder, CompileWork, fake};
-    use crate::compile::{CompileInput, CutsMode, Footprint, FootprintSource, OrderMode};
+    use super::{CompileEnd, CompileOrder, CompileWork};
+    use crate::compile::{CompileInput, Footprint, FootprintSource};
     use crate::graphs::SHAPE_WORDS;
     use crate::policy::ArenaScope;
 
@@ -386,20 +373,8 @@ mod tests {
         CompileWork::new(CompileOrder {
             sets: vec![set],
             input: CompileInput {
-                api: t3dd_gpu::ApiFamily::Vulkan,
-                order: OrderMode::Memory,
-                cuts: CutsMode::Precise,
-                alias: true,
-                arena: ArenaScope::Device,
                 capacity: [16, 16],
-                images_in_flight: 1,
-                regions: 1,
-                budget_bytes: u64::MAX,
-                warn_permille: 1_000,
-                limit_passes: 64,
-                limit_resources: 64,
-                max_units: 1,
-                block_align: 256,
+                ..crate::image_tests::small_input(t3dd_gpu::ApiFamily::Vulkan)
             },
             footprints: Arc::new(Counted(Arc::clone(calls))),
             words: [0; SHAPE_WORDS],
@@ -444,11 +419,11 @@ mod tests {
     fn a_cancelled_work_compiles_nothing() {
         let calls = Arc::new(AtomicU32::new(0));
         let mut cancelled = work(&calls);
-        fake::run(&mut cancelled, true);
+        cancelled.run(true);
         assert_eq!(calls.load(Ordering::Acquire), 0);
         assert!(cancelled.into_result().form.is_none());
         let mut ran = work(&calls);
-        fake::run(&mut ran, false);
+        ran.run(false);
         assert!(
             calls.load(Ordering::Acquire) > 0,
             "the work runs when not cancelled"
