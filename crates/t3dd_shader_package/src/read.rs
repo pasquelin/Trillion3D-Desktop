@@ -9,16 +9,19 @@ use std::path::Path;
 use rkyv::rancor;
 use rkyv::util::AlignedVec;
 use t3dd_base::{ErrorCode, HasErrorCode};
+use t3dd_collections::{CONTENT_HASH_BYTES, ContentHash};
 
 use crate::codes;
 use crate::format::{
-    AXIS_VALUE_BITS, ArchivedArtifact, ArchivedInterface, ArchivedPackage, ArchivedRecipe,
+    AXIS_VALUE_BITS, ArchivedArchiveKind, ArchivedArtifact, ArchivedAxis, ArchivedIndexField,
+    ArchivedInterface, ArchivedPackage, ArchivedPackageApi, ArchivedRecipe, INDEX_FIELD_STAGES,
     PackageApi, SIGNATURE_BYTES, STAGES_PER_PIPELINE,
 };
 
-/// Fixed (format): the version of the format of a package. A change of the archived types makes
-/// it rise; a package of another version is refused (`shader.package_version`).
-pub const PACKAGE_FORMAT_VERSION: u32 = 1;
+/// Fixed (format): the version of the format of a package, written in its fixed header. A change
+/// of the archived types makes it rise; a package of another version is refused
+/// (`shader.package_version`), whatever its archived form.
+const PACKAGE_FORMAT_VERSION: u32 = 1;
 
 /// Fixed (format): the extension of the file of a package, which the reading of a folder takes.
 pub const PACKAGE_EXTENSION: &str = "t3dshaders";
@@ -27,6 +30,30 @@ pub const PACKAGE_EXTENSION: &str = "t3dshaders";
 /// own buffers (`AlignedVec::ALIGNMENT`), enough for every archived type of the format.
 const PACKAGE_ALIGNMENT: usize = AlignedVec::<16>::ALIGNMENT;
 
+/// Fixed (format): the mark a file of a package starts with.
+const PACKAGE_MARK: [u8; 12] = *b"T3DD.SHADERS";
+
+/// Fixed (format): where the version ends in the fixed header (a word of 32 bits, little endian,
+/// after the mark).
+const VERSION_END: usize = PACKAGE_MARK.len() + 4;
+
+/// Fixed (format): the bytes of the fixed header: the mark, the version, then the BLAKE3 hash of
+/// the archived form that follows it.
+pub(crate) const HEADER_BYTES: usize = VERSION_END + CONTENT_HASH_BYTES;
+
+// The archived form starts right after the fixed header: still aligned for its reading in place.
+const _: () = assert!(HEADER_BYTES.is_multiple_of(PACKAGE_ALIGNMENT));
+
+/// The fixed header of `archived`, the archived form of a package.
+#[cfg(any(test, feature = "write"))]
+pub(crate) fn fixed_header(archived: &[u8]) -> [u8; HEADER_BYTES] {
+    let mut header = [0; HEADER_BYTES];
+    header[..PACKAGE_MARK.len()].copy_from_slice(&PACKAGE_MARK);
+    header[PACKAGE_MARK.len()..VERSION_END].copy_from_slice(&PACKAGE_FORMAT_VERSION.to_le_bytes());
+    header[VERSION_END..].copy_from_slice(&ContentHash::of(archived).0);
+    header
+}
+
 /// The bytes of a package, read whole, in a buffer aligned for the archived form. Owned: the module
 /// keeps them as long as the package lives, or gives them back after the gate (§3.10).
 pub struct PackageBytes {
@@ -34,23 +61,42 @@ pub struct PackageBytes {
 }
 
 impl PackageBytes {
-    /// Reads the file at `path` whole, in one buffer of its length. Blocking: a work of the
-    /// background calls it, never a step of an image.
+    /// Reads the file at `path` whole, in one buffer of its length, a file of at most `max_bytes`
+    /// (`shader.package.max_bytes`): its length read first, then that length read at most, so that
+    /// a file that grows meanwhile asks no more. Blocking: a work of the background calls it,
+    /// never a step of an image.
     ///
     /// # Errors
     ///
-    /// `shader.package_unreadable` when the file cannot be opened or read.
-    pub fn read_file(path: &Path) -> Result<Self, PackageError> {
+    /// `shader.package_unreadable` when the path is not a file, when the file is longer than
+    /// `max_bytes`, or when it cannot be opened or read whole.
+    pub fn read_file(path: &Path, max_bytes: u64) -> Result<Self, PackageError> {
         let unreadable = |error: io::Error| PackageError::Unreadable { kind: error.kind() };
-        let mut file = std::fs::File::open(path).map_err(unreadable)?;
-        let length = file.metadata().map_err(unreadable)?.len();
-        let capacity = usize::try_from(length).map_err(|_| PackageError::Unreadable {
-            kind: io::ErrorKind::FileTooLarge,
+        let file = std::fs::File::open(path).map_err(unreadable)?;
+        let metadata = file.metadata().map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(PackageError::NotAFile);
+        }
+        let length = metadata.len();
+        if length > max_bytes {
+            return Err(PackageError::TooLarge {
+                bytes: length,
+                max_bytes,
+            });
+        }
+        let capacity = usize::try_from(length).map_err(|_| PackageError::TooLarge {
+            bytes: length,
+            max_bytes,
         })?;
         let mut bytes = AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(capacity);
-        bytes
-            .extend_from_reader(&mut file.by_ref())
+        let read = bytes
+            .extend_from_reader(&mut file.take(length))
             .map_err(unreadable)?;
+        if read != capacity {
+            return Err(PackageError::Unreadable {
+                kind: io::ErrorKind::UnexpectedEof,
+            });
+        }
         Ok(Self { bytes })
     }
 
@@ -67,9 +113,14 @@ impl PackageBytes {
         self.bytes.as_slice()
     }
 
-    /// The bytes as the writer made them, already aligned.
+    /// The bytes of a file of a package whose archived form is `archived`: its fixed header, then
+    /// `archived`, in one buffer of their length.
     #[cfg(any(test, feature = "write"))]
-    pub(crate) fn from_aligned(bytes: AlignedVec<PACKAGE_ALIGNMENT>) -> Self {
+    pub(crate) fn of_archived(archived: &[u8]) -> Self {
+        let mut bytes =
+            AlignedVec::<PACKAGE_ALIGNMENT>::with_capacity(HEADER_BYTES + archived.len());
+        bytes.extend_from_slice(&fixed_header(archived));
+        bytes.extend_from_slice(archived);
         Self { bytes }
     }
 }
@@ -150,31 +201,38 @@ impl fmt::Debug for PackageView<'_> {
     }
 }
 
-/// Checks the bytes of a package once and gives the view that reads them in place: the byte check
-/// of `rkyv` (every pointer, length and enumeration of the archived form), the version of the
-/// format, and every rank of the format inside its list.
+/// Checks the bytes of a package once and gives the view that reads them in place: the fixed
+/// header (the mark, then the version of the format, read before anything of the archived form),
+/// the BLAKE3 hash of the archived form, the byte check of `rkyv` (every pointer, length and
+/// enumeration of the archived form), then every rank and every value of the format.
 ///
 /// # Errors
 ///
-/// `shader.package_malformed` for bytes that are not a package, or a rank past its list, naming
-/// the part; `shader.package_version` for another version of the format.
+/// `shader.package_version` for another version of the format; `shader.package_malformed` for
+/// bytes that are not a package, an archived form changed since its writing, or a rank or a value
+/// outside its list, naming the part and the rank of the faulty item.
 pub fn read_package(bytes: &PackageBytes) -> Result<PackageView<'_>, PackageError> {
-    #[cfg(test)]
-    tests::count_check();
-    let archived =
-        rkyv::access::<ArchivedPackage, rancor::Error>(bytes.as_slice()).map_err(|_| {
-            PackageError::Malformed {
-                part: "archived form",
-                rank: 0,
-            }
-        })?;
-    let version = archived.header.format_version.to_native();
+    let Some((head, archived)) = bytes.as_slice().split_first_chunk::<HEADER_BYTES>() else {
+        return Err(malformed("fixed header", 0, None));
+    };
+    if head[..PACKAGE_MARK.len()] != PACKAGE_MARK {
+        return Err(malformed("fixed header", 0, None));
+    }
+    let version =
+        <[u8; 4]>::try_from(&head[PACKAGE_MARK.len()..VERSION_END]).map_or(0, u32::from_le_bytes);
     if version != PACKAGE_FORMAT_VERSION {
         return Err(PackageError::Version {
             found: version,
             expected: PACKAGE_FORMAT_VERSION,
         });
     }
+    #[cfg(test)]
+    tests::count_check();
+    if head[VERSION_END..] != ContentHash::of(archived).0 {
+        return Err(malformed("content hash", 0, None));
+    }
+    let archived = rkyv::access::<ArchivedPackage, rancor::Error>(archived)
+        .map_err(|_| malformed("archived form", 0, None))?;
     check_ranks(archived)?;
     Ok(PackageView { archived })
 }
@@ -184,64 +242,147 @@ fn inside(rank: u32, len: usize) -> bool {
     usize::try_from(rank).is_ok_and(|rank| rank < len)
 }
 
-/// Every rank of the format inside its list, every axis inside the word of the values.
-fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
-    let malformed = |part: &'static str, rank: usize| PackageError::Malformed {
+/// A refusal of the part `part`, its faulty item at `rank` of its list, held by `owner`.
+fn malformed(
+    part: &'static str,
+    rank: usize,
+    owner: Option<(&'static str, usize)>,
+) -> PackageError {
+    PackageError::Malformed {
         part,
         rank: t3dd_base::saturated_u32(rank),
+        owner: owner.map(|(part, rank)| (part, t3dd_base::saturated_u32(rank))),
+    }
+}
+
+/// The bits of the values of `axis`, from the lowest; `None` for an axis of no bit or no value,
+/// past the word of the values, or whose bits cannot hold its values.
+fn axis_low_mask(axis: &ArchivedAxis) -> Option<u64> {
+    let first = u32::from(axis.first_bit);
+    let bits = u32::from(axis.bits);
+    let values = axis.values.to_native();
+    let fits = bits > 0 && first + bits <= AXIS_VALUE_BITS && values > 0;
+    let holds = bits >= u32::BITS || values <= 1_u32 << bits;
+    (fits && holds).then(|| u64::MAX >> (AXIS_VALUE_BITS - bits))
+}
+
+/// Whether `field` names a structure of its interface (or the pushed block) and stages that exist,
+/// read by a stage exactly when it is said read.
+fn field_holds(field: &ArchivedIndexField, structures: usize) -> bool {
+    let structure = field.structure.to_native();
+    let names = if field.in_push_block {
+        structure == 0
+    } else {
+        usize::from(structure) < structures
     };
+    names && field.stages & !INDEX_FIELD_STAGES == 0 && field.read == (field.stages != 0)
+}
+
+/// Every rank of the format inside its list, every field of an interface on a structure and on
+/// stages that exist, every recipe whole (`check_recipe`), every entry of the inventory a variant
+/// of its recipe, every archive of the sort of its API.
+fn check_ranks(package: &ArchivedPackage) -> Result<(), PackageError> {
     let artifacts = package.artifacts.len();
     let interfaces = package.interfaces.len();
     for (rank, artifact) in package.artifacts.iter().enumerate() {
         if !inside(artifact.interface.to_native(), interfaces) {
-            return Err(malformed("artifact interface", rank));
+            return Err(malformed("artifact interface", rank, None));
         }
     }
-    for (rank, recipe) in package.recipes.iter().enumerate() {
-        let mut taken = 0_u64;
-        for axis in recipe.axes.iter() {
-            let first = u32::from(axis.first_bit);
-            let bits = u32::from(axis.bits);
-            let end = first + bits;
-            let fits = bits > 0 && end <= AXIS_VALUE_BITS;
-            let mask = if fits {
-                (u64::MAX >> (AXIS_VALUE_BITS - bits)) << first
-            } else {
-                0
-            };
-            let holds_values =
-                fits && (bits >= u32::BITS || axis.values.to_native() <= 1_u32 << bits);
-            if !holds_values || taken & mask != 0 || axis.values.to_native() == 0 {
-                return Err(malformed("recipe axis", rank));
-            }
-            taken |= mask;
+    for (owner, interface) in package.interfaces.iter().enumerate() {
+        let structures = interface.structures.len();
+        if let Some(rank) = interface
+            .fields
+            .iter()
+            .position(|field| !field_holds(field, structures))
+        {
+            return Err(malformed("index field", rank, Some(("interface", owner))));
         }
-        if !inside(recipe.branching.to_native(), recipe.variants.len()) {
-            return Err(malformed("recipe branching variant", rank));
-        }
-        for variant in recipe.variants.iter() {
-            let stages_fit = !variant.stages.is_empty()
-                && variant.stages.len() <= STAGES_PER_PIPELINE
-                && variant
-                    .stages
-                    .iter()
-                    .all(|stage| inside(stage.artifact.to_native(), artifacts));
-            if !stages_fit || variant.values.to_native() & !taken != 0 {
-                return Err(malformed("recipe variant", rank));
-            }
-        }
+    }
+    for (owner, recipe) in package.recipes.iter().enumerate() {
+        check_recipe(recipe, artifacts, owner)?;
     }
     for (rank, entry) in package.inventory.entries.iter().enumerate() {
-        if !inside(entry.recipe.to_native(), package.recipes.len()) {
-            return Err(malformed("inventory recipe", rank));
+        let values = entry.values.to_native();
+        // The variants are in ascending order of their values, checked above: one binary search.
+        let names_variant = usize::try_from(entry.recipe.to_native())
+            .ok()
+            .and_then(|recipe| package.recipes.get(recipe))
+            .is_some_and(|recipe| {
+                recipe
+                    .variants
+                    .binary_search_by_key(&values, |variant| variant.values.to_native())
+                    .is_ok()
+            });
+        if !names_variant {
+            return Err(malformed("inventory entry", rank, None));
         }
     }
+    let api = &package.header.api;
     for (rank, archive) in package.archives.iter().enumerate() {
-        if let Some(artifact) = archive.artifact.as_ref()
-            && !inside(artifact.to_native(), artifacts)
-        {
-            return Err(malformed("archive artifact", rank));
+        let of_its_sort = match archive.kind {
+            ArchivedArchiveKind::MetalArchive => {
+                *api == ArchivedPackageApi::Metal
+                    && archive.name.is_empty()
+                    && archive
+                        .artifact
+                        .as_ref()
+                        .is_some_and(|artifact| inside(artifact.to_native(), artifacts))
+            }
+            ArchivedArchiveKind::StateDatabase => {
+                *api == ArchivedPackageApi::Direct3d12
+                    && !archive.name.is_empty()
+                    && archive.artifact.is_none()
+            }
+        };
+        if !of_its_sort {
+            return Err(malformed("archive", rank, None));
         }
+    }
+    Ok(())
+}
+
+/// The checks of the recipe at `owner` in the list of the recipes: every axis inside the word of
+/// the values without overlap, its variant with branches inside its list, every variant of at most
+/// the stages of a pipeline on artifacts of the package, each value of an axis below the values of
+/// that axis, the variants in strictly ascending order of their values (each values once).
+fn check_recipe(
+    recipe: &ArchivedRecipe,
+    artifacts: usize,
+    owner: usize,
+) -> Result<(), PackageError> {
+    let of_recipe = Some(("recipe", owner));
+    let mut taken = 0_u64;
+    for (rank, axis) in recipe.axes.iter().enumerate() {
+        match axis_low_mask(axis).map(|low| low << axis.first_bit) {
+            Some(mask) if taken & mask == 0 => taken |= mask,
+            _ => return Err(malformed("axis", rank, of_recipe)),
+        }
+    }
+    if !inside(recipe.branching.to_native(), recipe.variants.len()) {
+        return Err(malformed("branching variant", owner, None));
+    }
+    let mut before: Option<u64> = None;
+    for (rank, variant) in recipe.variants.iter().enumerate() {
+        let values = variant.values.to_native();
+        let stages_fit = !variant.stages.is_empty()
+            && variant.stages.len() <= STAGES_PER_PIPELINE
+            && variant
+                .stages
+                .iter()
+                .all(|stage| inside(stage.artifact.to_native(), artifacts));
+        // Every axis passed `axis_low_mask` above.
+        let values_fit = values & !taken == 0
+            && recipe.axes.iter().all(|axis| {
+                axis_low_mask(axis).is_some_and(|low| {
+                    (values >> axis.first_bit) & low < u64::from(axis.values.to_native())
+                })
+            });
+        let ascending = before.is_none_or(|before| before < values);
+        if !stages_fit || !values_fit || !ascending {
+            return Err(malformed("variant", rank, of_recipe));
+        }
+        before = Some(values);
     }
     Ok(())
 }
@@ -255,12 +396,24 @@ pub enum PackageError {
         /// What the system said.
         kind: io::ErrorKind,
     },
-    /// `shader.package_malformed`: not a package, or a rank past its list.
+    /// `shader.package_unreadable`: the path is not a file.
+    NotAFile,
+    /// `shader.package_unreadable`: the file is longer than `shader.package.max_bytes`.
+    TooLarge {
+        /// Its bytes.
+        bytes: u64,
+        /// The most `shader.package.max_bytes` takes.
+        max_bytes: u64,
+    },
+    /// `shader.package_malformed`: not a package, or a rank or a value outside its list.
     Malformed {
         /// The part of the format that is wrong.
         part: &'static str,
         /// The rank of the wrong item in its list.
         rank: u32,
+        /// The part and the rank of the item whose list holds it, for an item of a nested list
+        /// (an axis or a variant of a recipe, a field of an interface).
+        owner: Option<(&'static str, u32)>,
     },
     /// `shader.package_version`: another version of the format.
     Version {
@@ -274,7 +427,9 @@ pub enum PackageError {
 impl HasErrorCode for PackageError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::Unreadable { .. } => codes::PACKAGE_UNREADABLE,
+            Self::Unreadable { .. } | Self::NotAFile | Self::TooLarge { .. } => {
+                codes::PACKAGE_UNREADABLE
+            }
             Self::Malformed { .. } => codes::PACKAGE_MALFORMED,
             Self::Version { .. } => codes::PACKAGE_VERSION,
         }
@@ -285,8 +440,17 @@ impl fmt::Display for PackageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreadable { kind } => write!(f, "the package could not be read: {kind}"),
-            Self::Malformed { part, rank } => {
-                write!(f, "the package is malformed: {part} at rank {rank}")
+            Self::NotAFile => write!(f, "the path of the package is not a file"),
+            Self::TooLarge { bytes, max_bytes } => write!(
+                f,
+                "the package holds {bytes} bytes, past shader.package.max_bytes ({max_bytes})"
+            ),
+            Self::Malformed { part, rank, owner } => {
+                write!(f, "the package is malformed: {part} at rank {rank}")?;
+                match owner {
+                    Some((owner, at)) => write!(f, " of the {owner} at rank {at}"),
+                    None => Ok(()),
+                }
             }
             Self::Version { found, expected } => write!(
                 f,

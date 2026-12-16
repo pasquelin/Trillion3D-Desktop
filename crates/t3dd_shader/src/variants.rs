@@ -234,8 +234,9 @@ impl VariantTable {
         ListFill::Ready
     }
 
-    /// The specialized variants it holds.
-    pub fn variants(&self) -> usize {
+    /// The specialized variants it holds: what the tests count.
+    #[cfg(test)]
+    pub(crate) fn variants(&self) -> usize {
         self.snapshot.variants
     }
 

@@ -3,6 +3,11 @@
 //! module `shader`. No timestamp anywhere: the identity of a package is the hash of its content,
 //! and the same sources give the same bytes.
 //!
+//! A file of a package is a fixed header, then the archived form of [`Package`]. The fixed header
+//! never changes with the archived types: a mark, the version of the format, and the BLAKE3 hash of
+//! the archived form, so that a package of another version is said so before its archived form is
+//! read, and a package changed after its writing is refused before it is read at all.
+//!
 //! The format names no type of the layer of the GPU (§3.1): the fixed state of a recipe and the
 //! shape of its targets are records of their own, which the module `shader` turns into the
 //! description of the layer when it declares the recipe; the capabilities an artifact needs are
@@ -20,6 +25,10 @@ pub const AXIS_VALUE_BITS: u32 = u64::BITS;
 
 /// Fixed (format): the stages of a pipeline, the most a sort has (tasks, meshes, fragments).
 pub const STAGES_PER_PIPELINE: usize = 3;
+
+/// Fixed (format): the bits of `IndexField::stages`, one per stage: vertex, fragment, task, mesh,
+/// compute, tile.
+pub(crate) const INDEX_FIELD_STAGES: u8 = 0b11_1111;
 
 /// A whole package of shaders for one API.
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
@@ -40,11 +49,10 @@ pub struct Package {
     pub archives: Vec<ArchiveRef>,
 }
 
-/// The head of a package.
+/// The head of a package. The version of the format is in the fixed header of the file, before
+/// the archived form, where it can be read whatever the archived types of that version.
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
 pub struct Header {
-    /// The version of the format (`PACKAGE_FORMAT_VERSION`).
-    pub format_version: u32,
     /// The API its artifacts are for.
     pub api: PackageApi,
     /// The identity of the compiler that made its artifacts (its name and version).
@@ -161,14 +169,15 @@ impl ArchivedSharedStructure {
 pub struct IndexField {
     /// In the block of pushed data (`true`), or in a structure read by index.
     pub in_push_block: bool,
-    /// The rank of that structure in `Interface::structures` (0 in the pushed block).
+    /// The rank of that structure in `Interface::structures` (0 in the pushed block, and a rank
+    /// inside the list otherwise).
     pub structure: u16,
     /// Its rank in its block or its structure.
     pub field: u16,
-    /// Whether the shader reads it.
+    /// Whether the shader reads it: whether a stage reads it.
     pub read: bool,
     /// The stages that read it, one bit each from the lowest: vertex, fragment, task, mesh,
-    /// compute, tile.
+    /// compute, tile; no other bit.
     pub stages: u8,
 }
 
@@ -458,7 +467,8 @@ pub struct StageRecord {
     pub entry: String,
 }
 
-/// One variant of a recipe: its values and its stages.
+/// One variant of a recipe: its values and its stages. The value of each axis is below the values
+/// of that axis.
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
 pub struct Variant {
     /// The values of its axes, packed by their bit ranges.
@@ -493,7 +503,9 @@ pub struct Recipe {
     pub fixed: FixedStateRecord,
     /// The targets its pipelines write.
     pub targets: TargetShapeRecord,
-    /// Its variants: the specialized ones, and the one with branches.
+    /// Its variants: the specialized ones, and the one with branches; in the ascending order of
+    /// their values, each values once, so that a reading finds one by a binary search and a
+    /// package has one form only.
     pub variants: Vec<Variant>,
     /// The rank of its variant with branches in `variants`.
     pub branching: u32,
@@ -533,7 +545,7 @@ pub struct VariantStats {
 pub struct InventoryEntry {
     /// The rank of its recipe in `Package::recipes`.
     pub recipe: u32,
-    /// The values of its axes.
+    /// The values of its axes: those of a variant of its recipe.
     pub values: u64,
     /// Whether the shipped game reaches it.
     pub reach: Reach,
@@ -561,10 +573,13 @@ pub enum ArchiveKind {
 /// An archive of pipelines.
 #[derive(Archive, Serialize, Debug, Clone, PartialEq)]
 pub struct ArchiveRef {
-    /// Its sort.
+    /// Its sort: an archive of Metal in a package for Metal, a database of states in a package for
+    /// Direct3D 12.
     pub kind: ArchiveKind,
-    /// The rank of its sealed artifact in `Package::artifacts`, for an archive of Metal.
+    /// The rank of its sealed artifact in `Package::artifacts`, for an archive of Metal; none for a
+    /// database of states.
     pub artifact: Option<u32>,
-    /// The name of the database the store delivers, for a database of states.
+    /// The name of the database the store delivers, for a database of states; empty for an
+    /// archive of Metal.
     pub name: String,
 }

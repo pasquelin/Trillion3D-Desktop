@@ -18,7 +18,7 @@ use t3dd_module::test_support::{
 use t3dd_module::{ModuleHost, PresentModule, ServeLent, ServiceContext};
 use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_shader_package::format::*;
-use t3dd_shader_package::{PACKAGE_FORMAT_VERSION, write_package};
+use t3dd_shader_package::write_package;
 
 use super::TestShaders;
 use crate::order::PrepareOrder;
@@ -100,7 +100,6 @@ fn package_of(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
     };
     let package = Package {
         header: Header {
-            format_version: PACKAGE_FORMAT_VERSION,
             api: PackageApi::Metal,
             compiler: "slangc (test shaders)".to_owned(),
         },

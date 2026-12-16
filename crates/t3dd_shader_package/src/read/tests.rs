@@ -1,6 +1,7 @@
 use core::cell::Cell;
 
 use t3dd_base::HasErrorCode;
+use t3dd_collections::CONTENT_HASH_BYTES;
 
 use super::*;
 use crate::format::*;
@@ -61,7 +62,6 @@ fn two_stages() -> Vec<StageRecord> {
 pub(crate) fn sample() -> Package {
     Package {
         header: Header {
-            format_version: PACKAGE_FORMAT_VERSION,
             api: PackageApi::Metal,
             compiler: "slangc 2026.24".to_owned(),
         },
@@ -141,6 +141,40 @@ fn written(package: &Package) -> PackageBytes {
     bytes
 }
 
+/// The refusal of `package`, which must be refused.
+fn refusal_of(package: &Package) -> PackageError {
+    let Err(refused) = read_package(&written(package)) else {
+        panic!("the package is refused");
+    };
+    refused
+}
+
+/// A refusal of `part` at `rank`, held by `owner`.
+fn malformed(part: &'static str, rank: u32, owner: Option<(&'static str, u32)>) -> PackageError {
+    PackageError::Malformed { part, rank, owner }
+}
+
+/// A folder of a test, removed when the test ends, failed or not.
+struct TestFolder(std::path::PathBuf);
+
+impl TestFolder {
+    fn new(name: &str) -> Self {
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-package-{name}-{}", std::process::id()));
+        assert!(
+            std::fs::create_dir_all(&folder).is_ok(),
+            "a folder of the test"
+        );
+        Self(folder)
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn package_read_is_one_pass() {
     let bytes = written(&sample());
@@ -170,18 +204,26 @@ fn same_package_same_bytes() {
 
 #[test]
 fn bytes_that_are_no_package_are_refused() {
-    let bytes = PackageBytes::copy_of(&[0x5A; 40]);
-    let Err(refused) = read_package(&bytes) else {
+    let Err(refused) = read_package(&PackageBytes::copy_of(&[0x5A; 40])) else {
         panic!("noise is no package");
     };
+    assert_eq!(refused, malformed("fixed header", 0, None));
     assert_eq!(refused.code(), codes::PACKAGE_MALFORMED);
+    let Err(short) = read_package(&PackageBytes::copy_of(&PACKAGE_MARK)) else {
+        panic!("a mark alone is no package");
+    };
+    assert_eq!(short, malformed("fixed header", 0, None));
 }
 
+/// A package of another version is said so by its fixed header, whatever its archived form: here
+/// one this engine cannot read at all. Fault seen failing: the version read inside the archived
+/// form, after its byte check, which refused it as malformed.
 #[test]
 fn another_version_is_refused() {
-    let mut package = sample();
-    package.header.format_version = PACKAGE_FORMAT_VERSION + 1;
-    let Err(refused) = read_package(&written(&package)) else {
+    let mut bytes = PACKAGE_MARK.to_vec();
+    bytes.extend_from_slice(&(PACKAGE_FORMAT_VERSION + 1).to_le_bytes());
+    bytes.extend_from_slice(&[0x5A; CONTENT_HASH_BYTES + 64]);
+    let Err(refused) = read_package(&PackageBytes::copy_of(&bytes)) else {
         panic!("another version");
     };
     assert_eq!(
@@ -194,29 +236,35 @@ fn another_version_is_refused() {
     assert_eq!(refused.code(), codes::PACKAGE_VERSION);
 }
 
+/// A package changed after its writing is refused by the hash of its fixed header, before its
+/// archived form is read. Fault seen failing: no hash, the change read as a valid package.
+#[test]
+fn a_changed_package_is_refused_by_its_hash() {
+    let bytes = written(&sample());
+    let Some(at) = bytes.as_slice().windows(4).position(|run| run == [0xAB; 4]) else {
+        panic!("the bytes of the first artifact");
+    };
+    let mut changed = bytes.as_slice().to_vec();
+    changed[at] = 0xAC;
+    let Err(refused) = read_package(&PackageBytes::copy_of(&changed)) else {
+        panic!("a changed package");
+    };
+    assert_eq!(refused, malformed("content hash", 0, None));
+}
+
+/// Each rank past its list is refused, naming the faulty item and the item that holds it. Fault
+/// seen failing: the rank of the recipe given for a faulty variant.
 #[test]
 fn rank_past_its_list_is_refused() {
     let mut package = sample();
-    package.recipes[0].variants[0].stages[1].artifact = 2;
-    let Err(refused) = read_package(&written(&package)) else {
-        panic!("an artifact past the list");
-    };
+    package.recipes[0].variants[1].stages[1].artifact = 2;
     assert_eq!(
-        refused,
-        PackageError::Malformed {
-            part: "recipe variant",
-            rank: 0
-        }
+        refusal_of(&package),
+        malformed("variant", 1, Some(("recipe", 0)))
     );
     let mut package = sample();
     package.inventory.entries[0].recipe = 1;
-    assert!(matches!(
-        read_package(&written(&package)),
-        Err(PackageError::Malformed {
-            part: "inventory recipe",
-            ..
-        })
-    ));
+    assert_eq!(refusal_of(&package), malformed("inventory entry", 0, None));
 }
 
 #[test]
@@ -225,40 +273,189 @@ fn overlapping_axes_are_refused() {
     let mut second = package.recipes[0].axes[0].clone();
     second.name = "shadowed".to_owned();
     package.recipes[0].axes.push(second);
-    assert!(matches!(
-        read_package(&written(&package)),
-        Err(PackageError::Malformed {
-            part: "recipe axis",
-            ..
-        })
-    ));
+    assert_eq!(
+        refusal_of(&package),
+        malformed("axis", 1, Some(("recipe", 0)))
+    );
+}
+
+/// A field of an interface names a structure of its list (0 in the pushed block) and stages that
+/// exist, read exactly when a stage reads it. Fault seen failing: no check of the fields.
+#[test]
+fn index_fields_are_checked() {
+    let field = IndexField {
+        in_push_block: false,
+        structure: 0,
+        field: 2,
+        read: true,
+        stages: 0b11,
+    };
+    let mut package = sample();
+    package.interfaces[0].fields = vec![field];
+    assert!(read_package(&written(&package)).is_ok());
+    let faults = [
+        IndexField {
+            structure: 1,
+            ..field
+        },
+        IndexField {
+            in_push_block: true,
+            structure: 1,
+            ..field
+        },
+        IndexField {
+            stages: 0b100_0000,
+            ..field
+        },
+        IndexField {
+            read: false,
+            ..field
+        },
+    ];
+    for fault in faults {
+        let mut package = sample();
+        package.interfaces[0].fields = vec![field, fault];
+        assert_eq!(
+            refusal_of(&package),
+            malformed("index field", 1, Some(("interface", 0)))
+        );
+    }
+}
+
+/// The value of an axis is below its values; the variants of a recipe are in strictly ascending
+/// order of their values, each once; an entry of the inventory names a variant of its recipe.
+/// Fault seen failing: a value past its axis, a variant twice, an entry of no variant, read whole.
+#[test]
+fn values_and_variants_are_checked() {
+    let mut package = sample();
+    package.recipes[0].axes[0].values = 3;
+    package.recipes[0].axes[0].bits = 2;
+    package.recipes[0].variants[1].values = 3;
+    assert_eq!(
+        refusal_of(&package),
+        malformed("variant", 1, Some(("recipe", 0)))
+    );
+    let mut package = sample();
+    package.recipes[0].variants[1].values = 0;
+    assert_eq!(
+        refusal_of(&package),
+        malformed("variant", 1, Some(("recipe", 0)))
+    );
+    let mut package = sample();
+    package.recipes[0].variants.swap(0, 1);
+    assert_eq!(
+        refusal_of(&package),
+        malformed("variant", 1, Some(("recipe", 0)))
+    );
+    let mut package = sample();
+    package.recipes[0].axes[0].values = 3;
+    package.recipes[0].axes[0].bits = 2;
+    package.inventory.entries[0].values = 2;
+    assert_eq!(refusal_of(&package), malformed("inventory entry", 0, None));
+}
+
+/// An archive of Metal is an artifact of a package for Metal; a database of states is a name in a
+/// package for Direct3D 12. Fault seen failing: an archive of any sort taken in any package.
+#[test]
+fn archives_are_of_their_sort() {
+    let metal = ArchiveRef {
+        kind: ArchiveKind::MetalArchive,
+        artifact: Some(1),
+        name: String::new(),
+    };
+    let database = ArchiveRef {
+        kind: ArchiveKind::StateDatabase,
+        artifact: None,
+        name: "states".to_owned(),
+    };
+    let mut package = sample();
+    package.archives = vec![metal.clone()];
+    assert!(read_package(&written(&package)).is_ok());
+    package.header.api = PackageApi::Direct3d12;
+    package.archives = vec![database.clone()];
+    assert!(read_package(&written(&package)).is_ok());
+    let faults = [
+        (PackageApi::Metal, database.clone()),
+        (PackageApi::Direct3d12, metal.clone()),
+        (
+            PackageApi::Metal,
+            ArchiveRef {
+                artifact: None,
+                ..metal.clone()
+            },
+        ),
+        (
+            PackageApi::Metal,
+            ArchiveRef {
+                name: "states".to_owned(),
+                ..metal
+            },
+        ),
+        (
+            PackageApi::Direct3d12,
+            ArchiveRef {
+                artifact: Some(0),
+                ..database
+            },
+        ),
+    ];
+    for (api, fault) in faults {
+        let mut package = sample();
+        package.header.api = api;
+        package.archives = vec![fault];
+        assert_eq!(refusal_of(&package), malformed("archive", 0, None));
+    }
 }
 
 #[test]
 fn package_file_is_read_whole() {
     let bytes = written(&sample());
-    let folder = std::env::temp_dir().join(format!("t3dd-package-{}", std::process::id()));
-    assert!(
-        std::fs::create_dir_all(&folder).is_ok(),
-        "a folder of the test"
-    );
-    let path = folder.join("sample.package");
+    let folder = TestFolder::new("whole");
+    let path = folder.0.join(format!("sample.{PACKAGE_EXTENSION}"));
     assert!(
         std::fs::write(&path, bytes.as_slice()).is_ok(),
         "the package is written"
     );
-    let read = PackageBytes::read_file(&path);
-    assert!(
-        std::fs::remove_dir_all(&folder).is_ok(),
-        "the folder of the test is removed"
-    );
-    let Ok(read) = read else {
+    let Ok(read) = PackageBytes::read_file(&path, u64::MAX) else {
         panic!("the file is read");
     };
     assert_eq!(read.as_slice(), bytes.as_slice());
     assert!(read_package(&read).is_ok());
-    let Err(missing) = PackageBytes::read_file(&folder.join("missing.package")) else {
+    let Err(missing) = PackageBytes::read_file(
+        &folder.0.join(format!("missing.{PACKAGE_EXTENSION}")),
+        u64::MAX,
+    ) else {
         panic!("a missing file");
     };
     assert_eq!(missing.code(), codes::PACKAGE_UNREADABLE);
+}
+
+/// A path that is not a file, and a file longer than `shader.package.max_bytes`, are refused
+/// before a byte is read. Fault seen failing: a folder opened and read, a file of any length read.
+#[test]
+fn only_a_file_within_the_most_is_read() {
+    let bytes = written(&sample());
+    let folder = TestFolder::new("most");
+    let path = folder.0.join(format!("sample.{PACKAGE_EXTENSION}"));
+    assert!(
+        std::fs::write(&path, bytes.as_slice()).is_ok(),
+        "the package is written"
+    );
+    let length = u64::try_from(bytes.as_slice().len()).unwrap_or(u64::MAX);
+    assert!(PackageBytes::read_file(&path, length).is_ok());
+    let Err(long) = PackageBytes::read_file(&path, length - 1) else {
+        panic!("a file past the most");
+    };
+    assert_eq!(
+        long,
+        PackageError::TooLarge {
+            bytes: length,
+            max_bytes: length - 1
+        }
+    );
+    assert_eq!(long.code(), codes::PACKAGE_UNREADABLE);
+    let Err(not_file) = PackageBytes::read_file(&folder.0, u64::MAX) else {
+        panic!("a folder is no file");
+    };
+    assert_eq!(not_file, PackageError::NotAFile);
 }

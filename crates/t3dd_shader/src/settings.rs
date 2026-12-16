@@ -186,6 +186,15 @@ pub struct ShaderPrepareSettings {
               origin = "reasoning: (§9): 2,000 pipelines at 50 ms take about 6 s on sixteen workers; 10 s says an abnormal gate on an ordinary machine",
               sources = "project, user", writer = author)]
     pub warn_after_ms: u32,
+
+    /// How often the module reads the state of its creations in flight, while it has some: until
+    /// the layer wakes the module at the end of a creation (`gpu` amendment 78, lot
+    /// `gpu-pipelines-vie`), which makes it unneeded.
+    #[reflect(range(1..=1_000), unit = "ms")]
+    #[setting(default = 10, machine = none,
+              origin = "reasoning: (amendment 3 point 15): a creation takes from 1 to 50 ms; reading every 10 ms ends the gate at most 10 ms late, at the cost of one reading of a few counters",
+              sources = "project, user", writer = author)]
+    pub poll_ms: u32,
 }
 
 /// The settings `shader.inventory.*`.
@@ -221,6 +230,15 @@ pub struct ShaderPackageSettings {
               sources = "project, platform", writer = author,
               takes_effect = reload(module, reason = "taken at the opening of the module"))]
     pub keep_bytes: Option<KeepBytesChoice>,
+
+    /// The most bytes a file of a package may hold: a longer file is refused before it is read
+    /// (`shader.package_unreadable`), so that a path that names no package never asks the memory of
+    /// its length.
+    #[reflect(range(1_048_576..=68_719_476_736), unit = "bytes")]
+    #[setting(default = 1_073_741_824, machine = none,
+              origin = "reasoning: (§3.10): a game of 2,000 programs weighs 20 to 60 MiB per API; 1 GiB holds that many times over and still refuses a file that is no package",
+              sources = "project, platform", writer = author)]
+    pub max_bytes: u64,
 }
 
 /// The settings `shader.pieces.*`. Read from the lot `shader-morceaux`: until then every

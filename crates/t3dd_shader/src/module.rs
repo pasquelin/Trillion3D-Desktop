@@ -364,10 +364,12 @@ impl RunningModule for Running {
             return;
         };
         let layouts = state.system.layouts();
+        let max_bytes = state.settings.package.max_bytes;
         for path in core::mem::take(&mut state.asked) {
             let work = ReadWork {
                 path,
                 layouts,
+                max_bytes,
                 read: Vec::new(),
             };
             match self.opener.spawn_background(Box::new(work), traits(true)) {
@@ -424,6 +426,8 @@ impl RunningModule for Running {
 pub(crate) struct ReadWork {
     path: PathBuf,
     layouts: &'static [(&'static str, t3dd_collections::ContentHash)],
+    /// The most bytes of a file read (`shader.package.max_bytes`).
+    max_bytes: u64,
     pub(crate) read: Vec<(PathBuf, Result<PreparedPackage, ShaderError>)>,
 }
 
@@ -445,7 +449,7 @@ impl ReadWork {
             Err(_) => vec![self.path.clone()],
         };
         for file in files {
-            let prepared = PackageBytes::read_file(&file)
+            let prepared = PackageBytes::read_file(&file, self.max_bytes)
                 .map_err(ShaderError::from)
                 .and_then(|bytes| prepare_package(&file.to_string_lossy(), bytes, self.layouts));
             self.read.push((file, prepared));

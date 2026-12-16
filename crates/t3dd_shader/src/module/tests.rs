@@ -43,6 +43,7 @@ fn package_is_read_by_a_background_work() {
     let mut work = ReadWork {
         path: folder.clone(),
         layouts: system().layouts(),
+        max_bytes: u64::MAX,
         read: Vec::new(),
     };
     work.run();

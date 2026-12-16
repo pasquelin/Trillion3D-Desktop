@@ -8,7 +8,7 @@ use t3dd_base::HasErrorCode;
 use t3dd_base::test_support::handle_at;
 use t3dd_gpu::conformance::open_reference;
 use t3dd_shader_package::format::*;
-use t3dd_shader_package::{PACKAGE_FORMAT_VERSION, write_package};
+use t3dd_shader_package::write_package;
 
 use super::*;
 use crate::variants::UnforeseenQueue;
@@ -49,7 +49,6 @@ pub(crate) fn system() -> ShaderSystem {
 pub(crate) fn package(hash: [u8; 32]) -> PackageBytes {
     let package = Package {
         header: Header {
-            format_version: PACKAGE_FORMAT_VERSION,
             api: PackageApi::Metal,
             compiler: "test".to_owned(),
         },

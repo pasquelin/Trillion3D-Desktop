@@ -25,14 +25,15 @@ impl fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-/// Writes `package` in the archived form, in a buffer aligned for its reading.
+/// Writes `package`: its fixed header (mark, version, hash of the archived form), then its
+/// archived form, in a buffer aligned for its reading.
 ///
 /// # Errors
 ///
 /// What the archiver refuses (a length past the relative pointers of the format).
 pub fn write_package(package: &Package) -> Result<PackageBytes, WriteError> {
     rkyv::to_bytes::<rancor::Error>(package)
-        .map(PackageBytes::from_aligned)
+        .map(|archived| PackageBytes::of_archived(&archived))
         .map_err(|error| WriteError {
             reason: error.to_string(),
         })
