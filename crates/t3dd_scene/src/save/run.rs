@@ -412,13 +412,12 @@ impl SaveWork {
             .enumerate()
             .map(|(shard, &members)| ShardStamp {
                 members,
-                file: match files.iter().find(|file| {
-                    paths
-                        .iter()
-                        .any(|(at, path)| *at == shard && path == file.path)
-                }) {
-                    Some(file) => Some(ContentHash::of(file.bytes)),
-                    None => stamps.get(shard).and_then(|stamp| stamp.file),
+                file: if dirty.get(shard).copied().unwrap_or(false) {
+                    shards
+                        .get(shard)
+                        .map(|text| ContentHash::of(text.as_bytes()))
+                } else {
+                    stamps.get(shard).and_then(|stamp| stamp.file)
                 },
             })
             .collect();
