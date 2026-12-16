@@ -74,7 +74,9 @@ where an awake simulation plays its next step; a setting that wakes it between t
 applies at once, and its next step still waits for the image. While a simulation in lockstep
 or at a variable step sleeps until a step its systems asked for, the output keeps making its
 images for it, even an output that draws only when something changes: they are what wakes
-it. In every mode, the game is the same as if it never slept.
+it. The same holds awake, with the sleep on or off: at a variable step, a step asked for gets
+an image at each period of the output until it comes, and a time asked for gets one image
+when that time is reached, never one image per period. In every mode, the game is the same as if it never slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track

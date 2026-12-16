@@ -36,7 +36,7 @@ use t3dd_ecs::{
     Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputRedraw};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputRedraw, TrackClockSettings};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_frame::track::TrackState;
@@ -809,6 +809,90 @@ fn a_lone_track_asleep_until_a_deadline_is_woken_by_the_images() {
                     },
                     "{rule:?}, variable {variable}"
                 );
+            });
+        }
+    }
+}
+
+/// The cycles, a half image apart, of `a_deadline_at_a_variable_step_gets_its_images`: past the
+/// step asked and past the time asked, with room.
+const DEADLINE_CYCLES: u64 = 96;
+
+/// The longest variable step of `a_deadline_at_a_variable_step_gets_its_images`, in nominal steps
+/// (`frame.sim.variable.max_step_ticks`, its highest value): longer than the wait asked.
+const LONGEST_STEP_TICKS: u32 = 64;
+
+/// The most images a master on demand makes for a deadline in simulated time alone, a step
+/// long enough to cover the wait: the image at its time, and the one whose step starts at or
+/// after it.
+const IMAGES_FOR_AN_INSTANT: usize = 3;
+
+#[test]
+fn a_deadline_at_a_variable_step_gets_its_images() {
+    // A track alone at a variable step under a master that draws on demand, whose steps change
+    // nothing: its deadline, in steps or in simulated time, is reached at its step or its time,
+    // the sleep on or off; in simulated time with one image, not one per period.
+    for sleep in [true, false] {
+        for in_time in [false, true] {
+            within(move || {
+                // A variable step may cover the whole wait: one step reaches the time asked.
+                let settings = FrameSettings {
+                    track_clock: TrackClockSettings {
+                        max_step_ticks: Some(LONGEST_STEP_TICKS),
+                        ..FrameSettings::default().track_clock
+                    },
+                    ..FrameSettings::default()
+                };
+                let mut rig = Rig::new(2, &settings);
+                let start = rig.conductor.time();
+                let system = if in_time {
+                    &CALLED_AFTER_A_TIME
+                } else {
+                    &CALLED_AT_A_STEP
+                };
+                let track = add_track(&mut rig, "l5b.variable_deadline", &[core(system)], 0);
+                let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+                settings.born(&mut rig, track, "variable_deadline");
+                if !sleep {
+                    let name = FrameIdleSettings::SLEEP_NAME;
+                    settings.write(&mut rig, track, name, SettingValue::Bool(false));
+                }
+                rig.sim_mut(track)
+                    .clock
+                    .set_step_mode(StepMode::Variable, start);
+                // Its first step before the stage, one per cycle without one: it asks for its
+                // deadline there.
+                turn(&mut rig, start);
+                let images = Arc::new(ImageProbe::default());
+                let graph = image_graph(&rig.scheduler, &images);
+                let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+                stage.rule = OutputRedraw::OnDemand;
+                rig.add_stage(MAIN_OUTPUT, stage);
+                let mut now = start;
+                for _ in 0..DEADLINE_CYCLES {
+                    now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+                    turn(&mut rig, now);
+                }
+                wait_for("the track at home", || {
+                    if !rig.conductor.in_flight_of(track) {
+                        return true;
+                    }
+                    rig.cycle(now);
+                    false
+                });
+                let called = resource_of::<Called>(&mut rig, track);
+                let case = format!("sleep {sleep}, in time {in_time}");
+                assert_eq!(called.runs, 1, "{case}: never called back");
+                if in_time {
+                    assert!(called.at > 0, "{case}");
+                    assert!(
+                        images.images_count() <= IMAGES_FOR_AN_INSTANT,
+                        "{case}: {} images",
+                        images.images_count()
+                    );
+                } else {
+                    assert_eq!(called.at, CALLED_AT, "{case}");
+                }
             });
         }
     }

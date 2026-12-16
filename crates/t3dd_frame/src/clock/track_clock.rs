@@ -4,7 +4,7 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{NS_PER_SECOND, Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_SECOND, NanoDuration, Nanos, Rate, TickIndex};
 
 use super::anchor::{RateAnchor, SimInstant, SimStep, nearest_quotient, tick_at, tick_start};
 use super::catchup::{CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped};
@@ -481,21 +481,47 @@ impl TrackClock {
         dropped
     }
 
-    /// The duration of a variable step planned at `now`: the real time since the last one
-    /// at the track's speed in real time, the nominal step otherwise; within the bounds.
-    fn variable_duration(&self, now: Nanos) -> u64 {
+    /// The shortest and the longest durations of a variable step, in simulated nanoseconds:
+    /// the nominal step divided by `frame.sim.variable.min_step_fraction`, at least a
+    /// nanosecond (a step of no duration is not a step), and times
+    /// `frame.sim.variable.max_step_ticks`.
+    #[inline]
+    fn variable_span(&self) -> (u64, u64) {
         let nominal = self.step.duration_ns;
-        // At least a nanosecond: a step of no duration is not a step.
         let shortest = (nominal / u64::from(self.variable.min_step_fraction.get())).max(1);
         let longest = nominal
             .saturating_mul(u64::from(self.variable.max_step_ticks))
             .max(shortest);
+        (shortest, longest)
+    }
+
+    /// At a variable step in real time, the real instant the next step is to start at to reach
+    /// the simulated instant `sim`: the instant the time reaches it, or sooner, when one step
+    /// cannot cover it (`frame.sim.variable.max_step_ticks`), the instant the next step covers
+    /// its longest, so that the steps before it lose no time. What a deadline in simulated time
+    /// asks of the master's images; a few integer operations.
+    #[inline]
+    pub(crate) fn variable_reach(&self, sim: SimInstant) -> Nanos {
+        let (_, longest) = self.variable_span();
+        let furthest = self
+            .real
+            .real
+            .saturating_add(NanoDuration(self.real.speed.real_span(longest)));
+        self.real.real_at(sim).min(furthest)
+    }
+
+    /// The duration of a variable step planned at `now`: the real time since the last one
+    /// at the track's speed in real time, the nominal step otherwise; within the bounds.
+    fn variable_duration(&self, now: Nanos) -> u64 {
+        let (shortest, longest) = self.variable_span();
         let wanted = match self.mode {
             ClockMode::Realtime => self
                 .real
                 .speed
                 .sim_span(now.0.saturating_sub(self.real.real.0)),
-            ClockMode::AsFastAsPossible | ClockMode::External | ClockMode::Lockstep => nominal,
+            ClockMode::AsFastAsPossible | ClockMode::External | ClockMode::Lockstep => {
+                self.step.duration_ns
+            }
         };
         wanted.clamp(shortest, longest)
     }

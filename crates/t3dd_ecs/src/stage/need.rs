@@ -918,6 +918,27 @@ impl DeadlineCell {
         })
     }
 
+    /// The step it asked (`at`, `after`), or `next` while its node holds a deadline its shut
+    /// gate kept: a deadline counted in steps, which a track at a variable step reaches only by
+    /// playing them. `None` for an instant alone. Two reads.
+    pub(crate) fn asked_step(&self, next: TickIndex) -> Option<TickIndex> {
+        if self.held.load(Ordering::Acquire) {
+            return Some(next);
+        }
+        match self.tick.load(Ordering::Acquire) {
+            NO_DEADLINE => None,
+            tick => Some(TickIndex(tick)),
+        }
+    }
+
+    /// The instant it asked (`after_duration`), if it asked one. One read.
+    pub(crate) fn asked_instant(&self) -> Option<SimInstant> {
+        match self.instant.load(Ordering::Acquire) {
+            NO_DEADLINE => None,
+            instant => Some(SimInstant(instant)),
+        }
+    }
+
     /// The first step its node may run at to call back: `next` while it holds a deadline its
     /// shut gate kept, which it serves at the first step its gate opens — a step no cell knows —;
     /// otherwise `earliest_tick`. What `World::next_deadline` reads: two reads.

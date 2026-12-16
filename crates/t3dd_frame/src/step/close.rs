@@ -18,7 +18,7 @@ use super::boundary::fault;
 use super::codes;
 use super::on_world::lot_of;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
-use crate::idle::SleepRule;
+use crate::idle::{ImagesWanted, SleepRule};
 use crate::publish::PublishFeed;
 
 /// Node 10 of the graph of a step, which closes it: the nodes of the systems whose writes the
@@ -86,6 +86,15 @@ impl ExclusiveTask for ClosingNode {
                 .after_step(lot, wrote, lot.plan.ticks <= 1, graph)
             {
                 lot.sleep = sleep;
+            }
+            // At the end of the last step: at a variable step, what its deadlines need of the
+            // master's images, sleep on or off.
+            if lot.plan.ticks <= 1 {
+                lot.images_wanted = if lot.plan.variable_ns.is_some() {
+                    self.sleep.images_wanted(lot, graph)
+                } else {
+                    ImagesWanted::None
+                };
             }
             // The resume a lot carried is seen at its first step closed.
             lot.resumed = false;

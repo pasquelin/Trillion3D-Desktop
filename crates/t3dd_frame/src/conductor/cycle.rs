@@ -48,7 +48,9 @@ use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSour
 use crate::commands::{
     ConductorEvents, ConductorHolds, CycleTally, StatusBoard, TouchedMarks, TrackCounts, count_of,
 };
-use crate::idle::{Rest, due_to_wake, skip_turn, sleeps_until, source_wakes, wakes_with_images};
+use crate::idle::{
+    ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes, wakes_with_images,
+};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
@@ -168,6 +170,9 @@ struct TrackEntry {
     /// The sleeps it asked that the loop held awake: in lockstep before a step of its next
     /// turn, or while it owes a stage what it lost.
     sleeps_held: u64,
+    /// At a variable step, what its deadlines need of the images of the master, from its last
+    /// lot of steps (`TrackLot::images_wanted`).
+    images_wanted: ImagesWanted,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -695,14 +700,25 @@ impl LotRead {
 
 /// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
 /// in lockstep that plays, or that sleeps until a deadline its turns reach; the beats in
-/// `external`; otherwise its own schedule. `images`: a track at a variable step asleep until a
-/// deadline, which only the master's images wake: the master draws at its cadence for it, as
-/// it would for an awake track.
+/// `external`; otherwise its own schedule. At a variable step, where only the master's images
+/// play the steps, what the deadlines of the tracks need of them, asleep or awake, whatever
+/// the rule of drawing: `images`, a deadline in steps, each image at the master's cadence;
+/// `images_at`, a deadline in simulated time alone, an image once the real time reaches it,
+/// the earliest of them.
 #[derive(Clone, Copy)]
 struct Paced {
     lockstep: bool,
     beats: bool,
     images: bool,
+    images_at: Option<Nanos>,
+}
+
+impl Paced {
+    /// Whether the deadline of a track at a variable step asks the master an image at `now`.
+    #[inline]
+    fn wants_image(self, now: Nanos) -> bool {
+        self.images || self.images_at.is_some_and(|at| at <= now)
+    }
 }
 
 /// What leads the images of a pass, read once per pass: its instant, the image a host forces,
@@ -1975,8 +1991,9 @@ impl FrameConductor {
             lockstep: false,
             beats: false,
             images: false,
+            images_at: None,
         };
-        for (_, track) in self.tracks.iter() {
+        for (id, track) in self.tracks.iter() {
             let called_back = matches!(track.state, TrackState::Asleep { until: Some(_), .. });
             match track.clock.mode() {
                 ClockMode::Lockstep => {
@@ -1985,7 +2002,17 @@ impl FrameConductor {
                 ClockMode::External => paced.beats = true,
                 ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
             }
-            paced.images |= called_back && wakes_with_images(&track.clock);
+            if !wakes_with_images(&track.clock) || matches!(track.state, TrackState::Paused { .. })
+            {
+                continue;
+            }
+            match self.entry(id).map(|entry| entry.images_wanted) {
+                Some(ImagesWanted::Each) => paced.images = true,
+                Some(ImagesWanted::At(sim)) => {
+                    paced.images_at = earlier(paced.images_at, track.clock.variable_reach(sim));
+                }
+                Some(ImagesWanted::None) | None => {}
+            }
         }
         let beating = self
             .source
@@ -2162,6 +2189,7 @@ impl FrameConductor {
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
             sleeps_held: 0,
+            images_wanted: ImagesWanted::None,
             main_service,
             trim_nodes,
             trimming: false,
@@ -4448,6 +4476,9 @@ impl FrameConductor {
         if stepped && sim.clock.mode() == ClockMode::Lockstep {
             entry.lockstep_done = true;
         }
+        if stepped {
+            entry.images_wanted = lot.images_wanted;
+        }
         let before = sim.state;
         // A track paused meanwhile stays paused: only an awake track falls asleep, never by a
         // lot that failed (it is paused below); in lockstep, not until a step of its next turn,
@@ -6458,7 +6489,7 @@ impl FrameConductor {
             OutputRedraw::WhileAwake => (request.redraw
                 || input
                 || self.rest.any_awake()
-                || (is_master && paced.images)
+                || (is_master && paced.wants_image(now))
                 || self
                     .entries
                     .iter()
@@ -6502,9 +6533,9 @@ impl FrameConductor {
                     Some(ImageReason::Interpolating)
                 } else if self.board.activity_total(rank) > 0 {
                     Some(ImageReason::Activity)
-                } else if is_master && paced.images {
-                    // A track at a variable step asleep until a deadline: the master's image
-                    // is its next step, as for an awake track.
+                } else if is_master && paced.wants_image(now) {
+                    // A deadline of a track at a variable step: the master's image plays its
+                    // next step, which a master on demand would not draw without news.
                     Some(ImageReason::Awake)
                 } else {
                     None
@@ -6878,15 +6909,26 @@ impl FrameConductor {
                 Some(Retry::At(_)) | None => {
                     // At rest, its next due image waits for news, unless it holds a time of
                     // display (`frame.md` amendment 22 point 10 (a) (3)).
-                    // A track at a variable step asleep until a deadline keeps the master's
-                    // images: they wake it.
-                    let sleeps = stage.rested_at.is_some()
-                        && stage.dated.is_none()
-                        && !(paced.images && master == Some(rank));
+                    // A deadline of a track at a variable step keeps the master's images, which
+                    // play its steps: each due image for a deadline in steps, the first due once
+                    // the time of a deadline in simulated time is reached; never sooner, never
+                    // a wait at once that the stage would refuse.
+                    let rested = stage.rested_at.is_some() && stage.dated.is_none();
+                    let wanted = if master != Some(rank) {
+                        None
+                    } else if paced.images {
+                        Some(now)
+                    } else {
+                        paced.images_at
+                    };
                     if !paced_master
-                        && !sleeps
+                        && (!rested || wanted.is_some())
                         && let Some(next) = stage.stage.next_due()
                     {
+                        let next = match wanted {
+                            Some(at) if rested => next.max(at),
+                            _ => next,
+                        };
                         deadline = earlier(deadline, next.max(now));
                     }
                 }

@@ -562,6 +562,14 @@ impl RunVersions {
     }
 }
 
+/// The earlier of two values that may be missing.
+fn earlier_of<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Fixed (structure): no step of variable length opened yet: a step no track reaches.
 const NO_VARIABLE_STEP: u64 = u64::MAX;
 
@@ -601,6 +609,27 @@ impl World {
             .iter()
             .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
+    }
+
+    /// The deadlines of the systems of the graph `graph`, by their kind: the least step asked
+    /// (`at`, `after`, or the next step while a shut gate holds a deadline) and the least
+    /// instant of simulated time asked (`after_duration`). What a track at a variable step
+    /// reads at the end of its step: a step is reached only by playing the steps before it, an
+    /// instant by one step that covers the time up to it. Three reads per system that asks to
+    /// be called back, none for the others; nothing allocated.
+    pub fn next_deadlines(&self, graph: GraphSlot) -> (Option<TickIndex>, Option<SimInstant>) {
+        let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
+        let Some(slot) = self.node_writes.graphs.get(graph) else {
+            return (None, None);
+        };
+        slot.deadlines
+            .iter()
+            .fold((None, None), |(step, instant), (_, cell)| {
+                (
+                    earlier_of(step, cell.asked_step(next)),
+                    earlier_of(instant, cell.asked_instant()),
+                )
+            })
     }
 
     /// The versions of the step open, if one is.

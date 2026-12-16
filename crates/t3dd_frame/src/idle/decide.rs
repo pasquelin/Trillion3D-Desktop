@@ -3,7 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
-use t3dd_base::TickIndex;
+use t3dd_base::{SimInstant, TickIndex};
 use t3dd_ecs::{Activation, BuiltSystem, GraphSlot, World};
 use t3dd_settings::SettingValue;
 use t3dd_tasks::{ModulePresence, NodeRank};
@@ -66,6 +66,24 @@ impl AwakeSystems {
     fn any_present(&self) -> bool {
         self.core || self.modules.iter().any(|(_, flag)| flag.is_present())
     }
+}
+
+/// What a track at a variable step needs of the images of the phase master, read at the end of
+/// its last step: only those images play its steps, and a master that draws on demand makes
+/// none while nothing changes. A deadline counted in steps (`WakeAt::at`, `after`, a dated
+/// entry, a deadline a shut gate holds) is reached only by playing the steps before it: every
+/// image of the master, at its cadence. A deadline in simulated time alone
+/// (`after_duration`) is reached by one step that covers the time up to it: one image at the
+/// real instant the time reaches it. Asleep or awake, sleep on or off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum ImagesWanted {
+    /// No deadline: the images follow what changes.
+    #[default]
+    None,
+    /// A deadline in steps: each image of the master.
+    Each,
+    /// A deadline in simulated time alone: an image once the time reaches it.
+    At(SimInstant),
 }
 
 /// Fixed (structure): the version of settings of a rule that never read the copy of its
@@ -188,8 +206,8 @@ impl SleepRule {
                 (dated, called) => dated.or(called),
             };
             // At a variable step, the next image of the master wakes an asleep track for its
-            // next step: a deadline there still lets it sleep, so that the master draws for it
-            // as for any deadline, under every rule of drawing.
+            // next step, and its deadlines ask the master for that image
+            // (`images_wanted`): a deadline there still lets it sleep.
             let variable = lot.plan.variable_ns.is_some();
             match earliest {
                 Some(at) if at <= next && !variable => SleepRequest::Awake,
@@ -211,6 +229,21 @@ impl SleepRule {
         self.skipped_until.store(skipped_until, Ordering::Relaxed);
         self.queued.store(lot.queue.len(), Ordering::Relaxed);
         Some(SleepRequest::Awake)
+    }
+
+    /// At the end of the last step of `lot`, at a variable step: what the deadlines of the
+    /// systems of `graph` and its dated queue need of the images of the master. One read of the
+    /// queue and three per system called back; `ImagesWanted::None` for a variant that does not
+    /// decide the sleep. No allocation.
+    pub(crate) fn images_wanted(&self, lot: &TrackLot, graph: GraphSlot) -> ImagesWanted {
+        if !self.decides {
+            return ImagesWanted::None;
+        }
+        let (step, instant) = lot.world.next_deadlines(graph);
+        if step.is_some() || lot.queue.next_at().is_some() {
+            return ImagesWanted::Each;
+        }
+        instant.map_or(ImagesWanted::None, ImagesWanted::At)
     }
 
     /// Under `frame.idle.verify`, at the step `tick` of `lot`: a step the sleep would have
