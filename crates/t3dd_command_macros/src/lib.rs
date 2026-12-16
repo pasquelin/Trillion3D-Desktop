@@ -249,30 +249,6 @@ pub fn command_result(arguments: TokenStream, item: TokenStream) -> TokenStream 
         .into()
 }
 
-/// The refusals of an expansion, gathered so that one compilation names them all.
-#[derive(Default)]
-pub(crate) struct Refusals(Option<syn::Error>);
-
-impl Refusals {
-    /// Adds a refusal at `span`.
-    pub(crate) fn at(&mut self, span: proc_macro2::Span, text: impl core::fmt::Display) {
-        self.push(syn::Error::new(span, text));
-    }
-
-    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
-    pub(crate) fn push(&mut self, error: syn::Error) {
-        match &mut self.0 {
-            Some(all) => all.combine(error),
-            None => self.0 = Some(error),
-        }
-    }
-
-    /// The refusals, if any.
-    pub(crate) fn finish(self) -> syn::Result<()> {
-        self.0.map_or(Ok(()), Err)
-    }
-}
-
 /// The refusal of a mark used outside a set, the item kept so that nothing else fails with it.
 fn outside_set(mark: &str, item: TokenStream) -> TokenStream {
     let item = proc_macro2::TokenStream::from(item);

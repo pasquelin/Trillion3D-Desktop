@@ -10,8 +10,8 @@ use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Ident, LitStr, Path, Token, token};
 use t3dd_macro_support::{
-    GIVEN_TWICE, Words, doc_line, flag_at, known_word, pass_over, set_once, word_named, word_of,
-    word_value,
+    GIVEN_TWICE, Words, doc_line, flag_at, known_word, pass_over, set_once, text_value, word_named,
+    word_of, word_value,
 };
 
 /// The attribute of a set.
@@ -266,11 +266,6 @@ pub(crate) struct ReflectFieldAttrs {
     pub(crate) range: Option<BoundExprs>,
     /// The bounds of `length(…)`, likewise.
     pub(crate) length: Option<BoundExprs>,
-}
-
-/// Reads `= "…"`.
-fn text_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
-    meta.value()?.parse()
 }
 
 /// Reads `["…", "…"]`, possibly empty.

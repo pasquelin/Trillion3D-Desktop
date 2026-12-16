@@ -19,6 +19,7 @@ use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, PathArguments, Type};
+use t3dd_macro_support::{Refusals, check_at, local, optional};
 
 use crate::attrs::{
     BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReadAttr, ReflectFieldAttrs,
@@ -169,41 +170,6 @@ pub(crate) fn settings_crate() -> TokenStream {
 /// The path of the reflection, as the expansion names it.
 fn reflect_crate() -> TokenStream {
     quote!(::t3dd_reflect)
-}
-
-/// A local name of the expansion, invisible to the code of the crate that derives.
-pub(crate) fn local(name: &str) -> Ident {
-    Ident::new(name, Span::mixed_site())
-}
-
-/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
-fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
-    let text = LitStr::new(text, Span::call_site());
-    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
-}
-
-/// The refusals of a derivation, gathered so that one compilation names them all.
-#[derive(Default)]
-struct Refusals(Option<syn::Error>);
-
-impl Refusals {
-    /// Adds a refusal at `span`.
-    fn at(&mut self, span: Span, text: impl core::fmt::Display) {
-        self.push(syn::Error::new(span, text));
-    }
-
-    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
-    fn push(&mut self, error: syn::Error) {
-        match &mut self.0 {
-            Some(all) => all.combine(error),
-            None => self.0 = Some(error),
-        }
-    }
-
-    /// The refusals, if any.
-    fn finish(self) -> syn::Result<()> {
-        self.0.map_or(Ok(()), Err)
-    }
 }
 
 /// What a field holds, by the last segment of its type.
@@ -798,14 +764,6 @@ fn check_type(field: &SettingField, refusals: &mut Refusals) {
     };
     if let Some(refusal) = refusal {
         refusals.at(item.span(), format!("the setting `{name}`: {refusal}"));
-    }
-}
-
-/// `Option::Some(value)`, or `None`, by full paths.
-fn optional(value: Option<TokenStream>) -> TokenStream {
-    match value {
-        Some(value) => quote!(::core::option::Option::Some(#value)),
-        None => quote!(::core::option::Option::None),
     }
 }
 

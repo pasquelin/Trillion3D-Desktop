@@ -143,3 +143,39 @@ fn a_quoted_word_is_refused_as_a_bare_one() -> syn::Result<()> {
     assert_eq!(refused, Err("`up` is not `left` or `right`".to_owned()));
     Ok(())
 }
+
+/// A name is a text or a path; anything else, `=` missing included, is refused by its form.
+#[test]
+fn a_name_is_read_as_a_text_or_as_a_path_and_refused_otherwise() {
+    const FORM: &str = "`module` takes a text or a path";
+    let read = |list: &str| {
+        let mut seen = Vec::new();
+        let refused = refusals(list, |meta| {
+            seen.push(match text_or_path(&meta, FORM)? {
+                TextOrPath::Text(text) => text.value(),
+                TextOrPath::Declared(path) => path.to_token_stream().to_string(),
+            });
+            Ok(())
+        });
+        (seen, refused)
+    };
+    assert_eq!(read("module = \"window\"").0, ["window"]);
+    assert_eq!(read("module = crate::NAME").0, ["crate :: NAME"]);
+    for list in ["module = name()", "module = A + B", "module", "module(\"window\")"] {
+        assert_eq!(read(list).1, [FORM], "{list}");
+    }
+}
+
+/// The refusals gathered are named all at once, in their order.
+#[test]
+fn the_refusals_are_named_all_at_once() {
+    assert!(Refusals::default().finish().is_ok());
+    let mut refusals = Refusals::default();
+    refusals.at(Span::call_site(), "the first");
+    refusals.push(syn::Error::new(Span::call_site(), "the second"));
+    let messages: Vec<String> = match refusals.finish() {
+        Ok(()) => Vec::new(),
+        Err(error) => error.into_iter().map(|one| one.to_string()).collect(),
+    };
+    assert_eq!(messages, ["the first", "the second"]);
+}

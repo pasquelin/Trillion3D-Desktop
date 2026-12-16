@@ -10,9 +10,9 @@ use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, LitStr};
 
-use crate::Refusals;
 use crate::attrs::{REFUSED_KEYS, SKIP_KEY, reflect_keys};
 use crate::set::{MACRO_SUPPORT, reflect_crate};
+use t3dd_macro_support::Refusals;
 
 /// What the type is to its command.
 #[derive(Clone, Copy, PartialEq, Eq)]

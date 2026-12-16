@@ -17,7 +17,7 @@
 //! own names.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
-use quote::{ToTokens, format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
@@ -27,12 +27,12 @@ use syn::{
     LitStr, Path, PathArguments, ReturnType, Token, Type,
 };
 
-use crate::Refusals;
 use crate::attrs::{
-    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, NameAttr,
-    PhaseWord, PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord,
-    Words, check_plan_attribute, word_named, word_of,
+    CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, PhaseWord,
+    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
+    check_plan_attribute, word_named, word_of,
 };
+use t3dd_macro_support::{Refusals, TextOrPath, check_at, local, optional};
 
 /// The name of the static list of a set.
 const SET_STATIC: &str = "SET";
@@ -54,17 +54,6 @@ pub(crate) const MACRO_SUPPORT: &str = "::t3dd_command::__macro_support";
 /// The path `MACRO_SUPPORT`, as the expansion names it (a test checks that they say the same).
 pub(crate) fn reflect_crate() -> TokenStream {
     quote!(::t3dd_command::__macro_support)
-}
-
-/// A local name of the expansion, invisible to the code of the module.
-fn local(name: &str) -> Ident {
-    Ident::new(name, Span::mixed_site())
-}
-
-/// A check at compile time, placed at `span`: `condition`, or a refusal that says `text`.
-fn check_at(span: Span, condition: &TokenStream, text: &str) -> TokenStream {
-    let text = LitStr::new(text, Span::call_site());
-    quote_spanned!(span => ::core::assert!(#condition, "{}", #text);)
 }
 
 /// The attributes a set reads on its items.
@@ -484,7 +473,7 @@ struct Topic {
     alias: Ident,
     /// The static it makes, its alias in `SCREAMING_SNAKE_CASE`.
     static_name: Ident,
-    name: NameAttr,
+    name: TextOrPath,
     /// The text of the name, read once; the path of its constant, as written, for a name
     /// declared elsewhere.
     text: String,
@@ -1190,8 +1179,8 @@ fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
     earlier
         .iter()
         .filter(|other| {
-            matches!(topic.name, NameAttr::Declared(_))
-                || matches!(other.name, NameAttr::Declared(_))
+            matches!(topic.name, TextOrPath::Declared(_))
+                || matches!(other.name, TextOrPath::Declared(_))
         })
         .map(|other| {
             let other_name = &other.name;
@@ -1228,8 +1217,8 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
         return None;
     };
     let text = match &name {
-        NameAttr::Text(name) => name.value(),
-        NameAttr::Declared(path) => path_text(path),
+        TextOrPath::Text(name) => name.value(),
+        TextOrPath::Declared(path) => path_text(path),
     };
     if !alias.generics.params.is_empty() {
         refusals.at(
@@ -1254,14 +1243,6 @@ fn read_topic(alias: &ItemType, attr: &Attribute, refusals: &mut Refusals) -> Op
         summary: description.summary,
         vis: alias.vis.clone(),
     })
-}
-
-/// `Option::Some(value)`, or `None`, by full paths.
-fn optional(value: Option<TokenStream>) -> TokenStream {
-    match value {
-        Some(value) => quote!(::core::option::Option::Some(#value)),
-        None => quote!(::core::option::Option::None),
-    }
 }
 
 /// What ends the name of the type of a command: its function alone in `UpperCamelCase` would
@@ -2024,12 +2005,12 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         let (alias, vis) = (&topic.alias, &topic.vis);
         let summary = LitStr::new(&topic.summary, alias.span());
         let (name, doc, mut checks) = match &topic.name {
-            NameAttr::Text(name) => (
+            TextOrPath::Text(name) => (
                 quote!(#name),
                 format!("The topic `{}`: {}", topic.text, topic.summary),
                 name_checks(name, &topic.text, "topic", false),
             ),
-            NameAttr::Declared(path) => (
+            TextOrPath::Declared(path) => (
                 // The constant itself, checked at compile time by the rule the registry applies
                 // when it freezes: the same grammar as a name written here.
                 quote!(#path),
@@ -2081,7 +2062,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         });
     }
     let (module, set_doc) = match &set.module {
-        Some(NameAttr::Text(module)) => {
+        Some(TextOrPath::Text(module)) => {
             let check = segment_check(
                 module,
                 &format!(
@@ -2099,7 +2080,7 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 ),
             )
         }
-        Some(NameAttr::Declared(path)) => {
+        Some(TextOrPath::Declared(path)) => {
             // The name is the declaration's, read where it is written: the set checks it as it
             // would a name written here, and its documentation names the constant.
             let shown = path_text(path);
