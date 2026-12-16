@@ -142,6 +142,8 @@ struct Snapshot {
     recipes: Box<[RecipeRow]>,
     /// The fallback chosen.
     fallback: UnforeseenFallback,
+    /// Whether a combination it does not hold is deposited (`shader.inventory.capture`).
+    capture: bool,
     /// The specialized variants it holds.
     variants: usize,
 }
@@ -184,7 +186,8 @@ pub enum ListFill {
 impl VariantTable {
     /// The pipeline to draw `values` of `recipe` with, by the chain of fallback; `None` when
     /// nothing is ready (or the recipe is gone): the pass is skipped with its group. A
-    /// combination the table does not hold is deposited as unforeseen. No allocation, no lock.
+    /// combination the table does not hold is deposited as unforeseen while the capture is on.
+    /// No allocation, no lock.
     pub fn get(&self, recipe: RecipeId, values: AxisValues) -> Option<Resolved> {
         let snapshot = &*self.snapshot;
         let raw = recipe.raw();
@@ -198,7 +201,7 @@ impl VariantTable {
         {
             return Some(resolved);
         }
-        if found.is_none() {
+        if found.is_none() && snapshot.capture {
             self.unforeseen.deposit(Unforeseen { recipe, values });
         }
         let branching = || {
@@ -311,10 +314,12 @@ impl VariantTableBuilder {
     }
 
     /// The table, its slots twice its variants at least, every variant placed once (the last
-    /// declared of a key wins), sharing `unforeseen` with the tables before it.
+    /// declared of a key wins), sharing `unforeseen` with the tables before it, into which it
+    /// deposits the combinations it does not hold when `capture` is on.
     pub fn build(
         self,
         fallback: UnforeseenFallback,
+        capture: bool,
         unforeseen: &Arc<UnforeseenQueue>,
     ) -> VariantTable {
         let count = self
@@ -351,6 +356,7 @@ impl VariantTableBuilder {
                 slots,
                 recipes: self.recipes.into_boxed_slice(),
                 fallback,
+                capture,
                 variants,
             }),
             unforeseen: Arc::clone(unforeseen),

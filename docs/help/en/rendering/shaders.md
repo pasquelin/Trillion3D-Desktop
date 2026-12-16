@@ -53,12 +53,13 @@ module `gpu`.
 | `shader.fallback.list` | the unforeseen cases captured, with their uses in fallback |
 | `shader.package.list` | the packages loaded, their API and the bytes they hold |
 | `shader.package.load` | reads a package, or every package of a folder, in the background |
-| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner |
+| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds |
 | `shader.stats.read` | the counters of the module |
 | `shader.trim` | counts the pipelines no content asks |
 
-Events: `shader.package_loaded`, `shader.package_refused`, `shader.unforeseen`,
-`shader.pipeline_ready`.
+Events: `shader.package_loaded`, `shader.package_refused`, `shader.unforeseen` (new cases,
+captured or not), `shader.pipeline_ready`, `shader.gate_late` (the gate closed past
+`shader.prepare.warn_after_ms`, once per closing; the loading goes on).
 
 ## Settings
 
@@ -71,10 +72,12 @@ Events: `shader.package_loaded`, `shader.package_refused`, `shader.unforeseen`,
 | `shader.unforeseen.distinct_slots` | 4,096 | the distinct cases captured |
 | `shader.prepare.order` | `longest_first` | the order of the creations of the gate: `longest_first`, `first_use`, `declared` |
 | `shader.prepare.in_flight` | empty: twice the allowed cores | the creations handed to the layer at once |
-| `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said |
+| `shader.prepare.warn_after_ms` | 10,000 | how long the gate may stay closed before it is said (`shader.gate_late`) |
+| `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
 | `shader.package.dir` | empty | the folder the packages are read from at the opening |
-| `shader.package.keep_bytes` | empty: kept in development, given back in a shipped game | whether the bytes of the artifacts stay after the gate |
+| `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, policy `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background |
+| `shader.package.max_bytes` | 1 GiB | the most bytes a file of a package may hold; a longer file is refused unread |
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
 | `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty, `auto` | the reloading of shaders (read by a later lot) |
 | `shader.check.branching_tolerance`, `shader.check.branching_tolerance_relative` | 1, 2⁻¹⁰ | how far the variant with branches may differ (read by a later lot) |
@@ -92,7 +95,11 @@ Events: `shader.package_loaded`, `shader.package_refused`, `shader.unforeseen`,
 - Only the scope `build` of `shader.prepare.run` is written.
 - The layer destroys no pipeline yet: `shader.trim` counts, it gives nothing back.
 - `fast_link` behaves as `never` until the pieces by API exist.
-- The ends of the creations are read by the point of service while one is in flight.
+- The ends of the creations are read by the point of service while one is in flight, every
+  `shader.prepare.poll_ms`.
+- A file of a package starts with a fixed header (a mark, the version of the format, the BLAKE3
+  hash of what follows): a package of another version is said so, a package changed since its
+  writing is refused before it is read. The name of a recipe is one word, without a blank.
 
 ## For the developers of the engine
 

@@ -411,10 +411,16 @@ impl ShaderSettings {
             },
             capture: self.inventory.capture.unwrap_or(rules.development),
             development: rules.development,
+            // The rule (§3.10, §9): given back only when nothing can create after the gate: a
+            // policy that creates, a reloading, or a host of development keeps them.
             keep_bytes: match self.package.keep_bytes {
                 Some(KeepBytesChoice::Keep) => true,
                 Some(KeepBytesChoice::ReleaseAfterLoad) => false,
-                None => rules.development,
+                None => {
+                    rules.development
+                        || self.after_load.policy != PolicyChoice::Never
+                        || self.reload.enabled == Some(true)
+                }
             },
             distinct_slots: self.unforeseen.distinct_slots,
         }
@@ -452,5 +458,23 @@ mod tests {
             }
         );
         assert!(settings.config(rules).capture);
+    }
+
+    /// The bytes are kept in a shipped game as soon as a creation may come after the gate.
+    /// Fault seen failing: a rule read of the host alone, which gave the bytes back under
+    /// `background`, so that a creation after the gate found nothing to create from.
+    #[test]
+    fn the_bytes_follow_the_policy() {
+        let shipped = HostRules {
+            development: false,
+            allowed_units: 8,
+        };
+        let mut settings = ShaderSettings::default();
+        assert!(!settings.config(shipped).keep_bytes);
+        settings.after_load.policy = PolicyChoice::Background;
+        assert!(settings.config(shipped).keep_bytes);
+        settings.after_load.policy = PolicyChoice::Never;
+        settings.reload.enabled = Some(true);
+        assert!(settings.config(shipped).keep_bytes);
     }
 }

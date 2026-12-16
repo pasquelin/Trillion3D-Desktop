@@ -35,7 +35,7 @@ static GPU: PresentModule = PresentModule::new(
 );
 
 /// The fixed state of the recipes of the test: triangles, nothing tested, one target written whole.
-fn fixed() -> FixedStateRecord {
+pub(super) fn fixed() -> FixedStateRecord {
     FixedStateRecord {
         cull: CullRecord::None,
         front_clockwise: false,
@@ -57,7 +57,7 @@ fn fixed() -> FixedStateRecord {
 }
 
 /// The variant `values` of the triangle: its two stages in the one artifact of the triangle.
-fn triangle_variant(shaders: &TestShaders, values: u64) -> Variant {
+pub(super) fn triangle_variant(shaders: &TestShaders, values: u64) -> Variant {
     let artifact = shaders.rank("triangle");
     Variant {
         values,
@@ -78,7 +78,7 @@ fn triangle_variant(shaders: &TestShaders, values: u64) -> Variant {
 }
 
 /// An entry of the inventory reachable by the shipped game, of `creation_micros` measured.
-fn shipped(recipe: u32, values: u64, creation_micros: u64) -> InventoryEntry {
+pub(super) fn shipped(recipe: u32, values: u64, creation_micros: u64) -> InventoryEntry {
     InventoryEntry {
         recipe,
         values,
@@ -93,7 +93,75 @@ fn shipped(recipe: u32, values: u64, creation_micros: u64) -> InventoryEntry {
 /// The package of the engine made of the test shaders: a triangle of two variants on one axis
 /// with branches (the variant with branches is the value 0), and a kernel; the three in the
 /// inventory, the kernel measured the longest.
-fn package_of(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+pub(super) fn package_of(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
+    package_with(
+        shaders,
+        test_recipes(shaders),
+        vec![shipped(0, 0, 10), shipped(0, 1, 20), shipped(1, 0, 900)],
+    )
+}
+
+/// The recipes of [`package_of`]: the triangle, then the kernel.
+pub(super) fn test_recipes(shaders: &TestShaders) -> Vec<Recipe> {
+    vec![
+        Recipe {
+            name: "test.triangle".to_owned(),
+            sort: PipelineSortRecord::Render,
+            group: [0; 3],
+            axes: vec![Axis {
+                name: "tint".to_owned(),
+                values: 2,
+                kind: AxisKindRecord::Program,
+                first_bit: 0,
+                bits: 1,
+                changes_interface: false,
+            }],
+            fixed: fixed(),
+            targets: TargetShapeRecord {
+                flexible: false,
+                colors: vec!["rgba8_unorm".to_owned()],
+                depth: None,
+            },
+            variants: vec![triangle_variant(shaders, 0), triangle_variant(shaders, 1)],
+            branching: 0,
+            slot: None,
+            neutral: false,
+            engine: false,
+        },
+        Recipe {
+            name: "test.kernel".to_owned(),
+            sort: PipelineSortRecord::Compute,
+            group: [1, 1, 1],
+            axes: Vec::new(),
+            fixed: fixed(),
+            targets: TargetShapeRecord {
+                flexible: false,
+                colors: Vec::new(),
+                depth: None,
+            },
+            variants: vec![Variant {
+                values: 0,
+                stages: vec![StageRecord {
+                    artifact: shaders.rank("write_args"),
+                    stage: Stage::Compute,
+                    entry: "write_args".to_owned(),
+                }],
+                constants: Vec::new(),
+            }],
+            branching: 0,
+            slot: None,
+            neutral: false,
+            engine: false,
+        },
+    ]
+}
+
+/// A package of the test shaders that declares `recipes` and the entries `inventory`.
+pub(super) fn package_with(
+    shaders: &TestShaders,
+    recipes: Vec<Recipe>,
+    inventory: Vec<InventoryEntry>,
+) -> t3dd_shader_package::PackageBytes {
     let interface_of = |name: &str| match name {
         "write_args" => 1,
         _ => 0,
@@ -127,60 +195,8 @@ fn package_of(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
                 fields: Vec::new(),
             },
         ],
-        recipes: vec![
-            Recipe {
-                name: "test.triangle".to_owned(),
-                sort: PipelineSortRecord::Render,
-                group: [0; 3],
-                axes: vec![Axis {
-                    name: "tint".to_owned(),
-                    values: 2,
-                    kind: AxisKindRecord::Program,
-                    first_bit: 0,
-                    bits: 1,
-                    changes_interface: false,
-                }],
-                fixed: fixed(),
-                targets: TargetShapeRecord {
-                    flexible: false,
-                    colors: vec!["rgba8_unorm".to_owned()],
-                    depth: None,
-                },
-                variants: vec![triangle_variant(shaders, 0), triangle_variant(shaders, 1)],
-                branching: 0,
-                slot: None,
-                neutral: false,
-                engine: false,
-            },
-            Recipe {
-                name: "test.kernel".to_owned(),
-                sort: PipelineSortRecord::Compute,
-                group: [1, 1, 1],
-                axes: Vec::new(),
-                fixed: fixed(),
-                targets: TargetShapeRecord {
-                    flexible: false,
-                    colors: Vec::new(),
-                    depth: None,
-                },
-                variants: vec![Variant {
-                    values: 0,
-                    stages: vec![StageRecord {
-                        artifact: shaders.rank("write_args"),
-                        stage: Stage::Compute,
-                        entry: "write_args".to_owned(),
-                    }],
-                    constants: Vec::new(),
-                }],
-                branching: 0,
-                slot: None,
-                neutral: false,
-                engine: false,
-            },
-        ],
-        inventory: Inventory {
-            entries: vec![shipped(0, 0, 10), shipped(0, 1, 20), shipped(1, 0, 900)],
-        },
+        recipes,
+        inventory: Inventory { entries: inventory },
         archives: Vec::new(),
     };
     let Ok(bytes) = write_package(&package) else {
@@ -190,7 +206,7 @@ fn package_of(shaders: &TestShaders) -> t3dd_shader_package::PackageBytes {
 }
 
 /// A host of the module `gpu` on the reference backend, prepared on `scheduler`.
-fn gpu_host(scheduler: &t3dd_tasks::Scheduler) -> ModuleHost {
+pub(super) fn gpu_host(scheduler: &t3dd_tasks::Scheduler) -> ModuleHost {
     let clock = MonotonicClock::start();
     let Ok(mut host) = ModuleHost::declare(
         &[&GPU],
@@ -233,7 +249,7 @@ fn gpu_host(scheduler: &t3dd_tasks::Scheduler) -> ModuleHost {
 }
 
 /// One point of service of the host, as the facade makes it.
-fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) {
+pub(super) fn serve(host: &mut ModuleHost, ctx: &mut ServiceContext<'_>) {
     let wanted = host.board().wanted_generation();
     host.graphs_in_force(wanted);
     let _ = host.serve(
@@ -350,8 +366,8 @@ fn prepared_at_load_then_drawn_without_creation() {
     assert_eq!(drained.new_cases, 1);
 
     // The table built from what was made gives the specialized triangle, ready.
-    let (builder, fallback_rule) = system.table_builder();
-    let table = builder.build(fallback_rule, system.unforeseen_queue());
+    let (builder, fallback_rule, capture) = system.table_builder();
+    let table = builder.build(fallback_rule, capture, system.unforeseen_queue());
     assert_eq!(table.get(triangle, AxisValues(1)), Some(resolved));
     drop(host);
     scheduler.stop();

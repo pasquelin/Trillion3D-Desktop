@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use t3dd_collections::NameId;
+
 use crate::recipe::{AxisValues, RecipeId};
 use crate::variants::{Unforeseen, UnforeseenQueue};
 
@@ -17,35 +19,53 @@ pub struct Drained {
     pub not_captured: u32,
 }
 
-/// The known cases, with their uses in fallback.
+/// The known cases, each with the name of its recipe and its uses in fallback.
 #[derive(Debug)]
 pub struct KnownCases {
-    cases: HashMap<(RecipeId, AxisValues), u64>,
+    cases: HashMap<(RecipeId, AxisValues), (NameId, u64)>,
     room: usize,
     not_captured: u64,
 }
 
 impl KnownCases {
-    /// A set of `room` distinct cases, all reserved now.
-    pub fn new(room: usize) -> Self {
-        Self {
-            cases: HashMap::with_capacity(room),
+    /// A set of `room` distinct cases, reserved now when the capture is on (`capture`), at its
+    /// first turning on otherwise: a shipped game that captures nothing reserves nothing.
+    pub fn new(room: usize, capture: bool) -> Self {
+        let mut known = Self {
+            cases: HashMap::new(),
             room,
             not_captured: 0,
+        };
+        if capture {
+            known.reserve();
         }
+        known
     }
 
-    /// Empties `queue` into the set: at the point of service.
-    pub fn drain(&mut self, queue: &UnforeseenQueue) -> Drained {
+    /// Reserves the room of the capture, once: at the point of service that turns it on.
+    pub fn reserve(&mut self) {
+        self.cases
+            .reserve(self.room.saturating_sub(self.cases.len()));
+    }
+
+    /// Empties `queue` into the set: at the point of service. `name_of` names the recipe of a case;
+    /// a case whose recipe was unloaded meanwhile is let go.
+    pub fn drain(
+        &mut self,
+        queue: &UnforeseenQueue,
+        name_of: impl Fn(RecipeId) -> Option<NameId>,
+    ) -> Drained {
         let mut drained = Drained::default();
         while let Some(Unforeseen { recipe, values }) = queue.take() {
             let key = (recipe, values);
-            if let Some(uses) = self.cases.get_mut(&key) {
+            if let Some((_, uses)) = self.cases.get_mut(&key) {
                 *uses = uses.saturating_add(1);
-            } else if self.cases.len() < self.room {
-                self.cases.insert(key, 1);
+            } else if let Some(name) = name_of(recipe)
+                && self.cases.len() < self.room
+            {
+                self.cases.insert(key, (name, 1));
                 drained.new_cases = drained.new_cases.saturating_add(1);
-            } else {
+            } else if self.cases.len() >= self.room {
                 self.not_captured = self.not_captured.saturating_add(1);
                 drained.not_captured = drained.not_captured.saturating_add(1);
             }
@@ -58,11 +78,12 @@ impl KnownCases {
         self.cases.len()
     }
 
-    /// The cases captured, each with its uses in fallback (`shader.fallback.list`).
-    pub fn cases(&self) -> impl Iterator<Item = (RecipeId, AxisValues, u64)> + '_ {
+    /// The cases captured, each with the name its recipe had and its uses in fallback
+    /// (`shader.fallback.list`, `shader.inventory.export`).
+    pub fn cases(&self) -> impl Iterator<Item = (RecipeId, NameId, AxisValues, u64)> + '_ {
         self.cases
             .iter()
-            .map(|((recipe, values), uses)| (*recipe, *values, *uses))
+            .map(|((recipe, values), (name, uses))| (*recipe, *name, *values, *uses))
     }
 
     /// The new cases counted and not captured, for lack of room.
@@ -94,8 +115,13 @@ mod tests {
     fn uses(known: &KnownCases, values: AxisValues) -> u64 {
         known
             .cases()
-            .find(|(_, case, _)| *case == values)
-            .map_or(0, |(_, _, uses)| uses)
+            .find(|(_, _, case, _)| *case == values)
+            .map_or(0, |(_, _, _, uses)| uses)
+    }
+
+    /// The name of every recipe of the tests.
+    fn named(_: RecipeId) -> Option<NameId> {
+        t3dd_collections::intern("draw").ok()
     }
 
     /// `unforeseen_counted_once`, its part without a card: a case drawn many times is one case,
@@ -105,14 +131,14 @@ mod tests {
         let queue = UnforeseenQueue::new(NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN));
         let mut builder = VariantTableBuilder::new();
         builder.recipe(recipe(), None, None);
-        let table = builder.build(UnforeseenFallback::Branching, &queue);
-        let mut known = KnownCases::new(2);
+        let table = builder.build(UnforeseenFallback::Branching, true, &queue);
+        let mut known = KnownCases::new(2, true);
         for _ in 0..5 {
             let _ = table.get(recipe(), AxisValues(1));
         }
         let _ = table.get(recipe(), AxisValues(2));
         let _ = table.get(recipe(), AxisValues(3));
-        let drained = known.drain(&queue);
+        let drained = known.drain(&queue, named);
         assert_eq!(
             drained,
             Drained {
@@ -125,7 +151,7 @@ mod tests {
         assert_eq!(uses(&known, AxisValues(3)), 0);
         assert_eq!(known.not_captured(), 1);
         let _ = table.get(recipe(), AxisValues(1));
-        assert_eq!(known.drain(&queue), Drained::default());
+        assert_eq!(known.drain(&queue, named), Drained::default());
         assert_eq!(uses(&known, AxisValues(1)), 6);
         known.clear();
         assert_eq!(known.distinct(), 0);

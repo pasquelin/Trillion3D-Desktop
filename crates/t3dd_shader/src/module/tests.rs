@@ -19,10 +19,22 @@ fn the_module_declares_itself() {
     assert!(MODULE.declare().is_ok());
 }
 
+/// A reading of `path` as the module posts it.
+fn reading(path: PathBuf) -> ReadWork {
+    ReadWork {
+        path,
+        restore: None,
+        layouts: system().layouts(),
+        max_bytes: u64::MAX,
+        outcome: None,
+    }
+}
+
 /// `package_is_read_by_a_background_work`: the reading of a folder is the work's, never the point
 /// of service's: it takes the packages of the folder by their extension, in the order of their
-/// names, each read and checked once, a refusal kept with its path; another file is not read.
-/// Fault seen failing: a folder whose files are all read, or a refusal that stops the others.
+/// names, each then read and checked once by a reading of its own, so that a reading holds one
+/// package; a refusal stays with its file; another file is not read. Fault seen failing: a folder
+/// read whole by one work, which held all its packages at once.
 #[test]
 fn package_is_read_by_a_background_work() {
     let folder = std::env::temp_dir().join(format!("t3dd_shader_read_{}", std::process::id()));
@@ -40,19 +52,139 @@ fn package_is_read_by_a_background_work() {
     );
     write(&format!("a.{PACKAGE_EXTENSION}"), b"no package");
     write("notes.txt", b"not read");
-    let mut work = ReadWork {
-        path: folder.clone(),
-        layouts: system().layouts(),
-        max_bytes: u64::MAX,
-        read: Vec::new(),
-    };
+    let mut work = reading(folder.clone());
     work.run();
+    let Some(ReadOutcome::Listed(files)) = work.outcome.take() else {
+        let _ = std::fs::remove_dir_all(&folder);
+        panic!("a folder is listed, not read");
+    };
+    let outcomes: Vec<Option<ReadOutcome>> = files
+        .iter()
+        .map(|file| {
+            let mut work = reading(file.clone());
+            work.run();
+            work.outcome
+        })
+        .collect();
     let _ = std::fs::remove_dir_all(&folder);
-    assert_eq!(work.read.len(), 2);
-    assert!(work.read[0].0.ends_with(format!("a.{PACKAGE_EXTENSION}")));
-    assert!(matches!(work.read[0].1, Err(ShaderError::Package(_))));
-    assert!(work.read[1].1.is_ok());
+    assert_eq!(files.len(), 2);
+    assert!(files[0].ends_with(format!("a.{PACKAGE_EXTENSION}")));
+    assert!(matches!(
+        outcomes[0],
+        Some(ReadOutcome::Read(Err(ShaderError::Package(_))))
+    ));
+    assert!(matches!(outcomes[1], Some(ReadOutcome::Read(Ok(_)))));
     assert_eq!(work.name(), "shader.read_packages");
+}
+
+/// The pace of a module of the default settings, its period 10 ms, its warning 10 s.
+fn pacing() -> Pacing<u32> {
+    Pacing::new(&ShaderSettings::default())
+}
+
+/// Fixed (format): a moment of the clock of the tests, far from its start.
+const NOW: u64 = 7_000_000_000;
+
+/// The due of service is a moment of the clock: now plus the period while a creation is in flight,
+/// none at rest. Fault seen failing: a constant due, 10 ms after the start of the clock, always
+/// past, which served the module at every image.
+#[test]
+fn the_due_follows_the_clock() {
+    let mut pacing = pacing();
+    let _ = pacing.end_of_service(NOW, true, true, true);
+    assert_eq!(pacing.due, Some(NOW + 10 * NANOS_PER_MS));
+    let _ = pacing.end_of_service(NOW, true, false, true);
+    assert_eq!(pacing.due, None);
+}
+
+/// The loading ends without any package asked, once the gate is open; with a reading in flight or
+/// a package asked, not before. Fault seen failing: no `shader.package.dir`, no end of the
+/// loading ever, and the policy `never` creating during the game.
+#[test]
+fn the_loading_ends_without_a_package() {
+    let mut pacing = pacing();
+    assert!(!pacing.end_of_service(NOW, false, false, true).loading_done);
+    pacing.reading = Some(1);
+    assert!(!pacing.end_of_service(NOW, true, false, true).loading_done);
+    let _ = pacing.ended(1, true);
+    assert!(!pacing.end_of_service(NOW, true, false, false).loading_done);
+    assert!(pacing.end_of_service(NOW, true, false, true).loading_done);
+    assert!(!pacing.end_of_service(NOW, true, false, true).loading_done);
+}
+
+/// A building of the table that could not be posted, or that was lost, is owed and posted again:
+/// the module wants a point of service for it. Fault seen failing: the change taken at the failed
+/// post and never built.
+#[test]
+fn a_lost_table_is_built_again() {
+    let mut pacing = pacing();
+    assert!(pacing.table_wanted(true));
+    pacing.table_posted(None);
+    let _ = pacing.end_of_service(NOW, true, false, true);
+    assert_eq!(pacing.due, Some(NOW + 10 * NANOS_PER_MS));
+    assert!(pacing.table_wanted(false));
+    pacing.table_posted(Some(4));
+    assert!(!pacing.table_wanted(true));
+    assert_eq!(pacing.ended(4, false), Ended::Table { finished: false });
+    assert!(pacing.table_wanted(false));
+    pacing.table_posted(Some(5));
+    assert_eq!(pacing.ended(5, true), Ended::Table { finished: true });
+    assert!(!pacing.table_wanted(false));
+}
+
+/// A reading cancelled or interrupted is said lost, for the module to count it refused and say
+/// it. Fault seen failing: a reading lost forgotten in silence.
+#[test]
+fn a_lost_reading_is_said() {
+    let mut pacing = pacing();
+    pacing.reading = Some(2);
+    assert_eq!(pacing.ended(2, false), Ended::Read { lost: true });
+    assert_eq!(pacing.reading, None);
+    assert_eq!(pacing.ended(9, true), Ended::Other);
+}
+
+/// A gate closed past `shader.prepare.warn_after_ms` is said once per closing, the module served
+/// at that moment. Fault seen failing: the setting read nowhere.
+#[test]
+fn a_gate_closed_too_long_is_said() {
+    let mut pacing = pacing();
+    let warn = 10_000 * NANOS_PER_MS;
+    assert_eq!(pacing.end_of_service(NOW, true, false, false).late_ms, None);
+    assert_eq!(pacing.due, Some(NOW + warn));
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + warn, true, false, false)
+            .late_ms,
+        Some(10_000)
+    );
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + 2 * warn, true, false, false)
+            .late_ms,
+        None
+    );
+    let _ = pacing.end_of_service(NOW + 2 * warn, true, false, true);
+    let _ = pacing.end_of_service(NOW + 3 * warn, true, false, false);
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + 4 * warn, true, false, false)
+            .late_ms,
+        Some(10_000)
+    );
+}
+
+/// A case seen with no room left is said too. Fault seen failing: `shader.unforeseen` said only
+/// for the cases captured.
+#[test]
+fn unforeseen_said_when_not_captured() {
+    assert_eq!(unforeseen_words(Drained::default()), None);
+    assert_eq!(
+        unforeseen_words(Drained {
+            new_cases: 0,
+            not_captured: 2
+        }),
+        Some([0, 2, 0, 0, 0, 0])
+    );
 }
 
 /// `variant_table_rebuilt_off_the_service_point`: the table is built by its work from what the
@@ -64,7 +196,7 @@ fn variant_table_rebuilt_off_the_service_point() {
     let queue = UnforeseenQueue::new(NonZeroUsize::MIN);
     let recipe = RecipeId::from_raw(handle_at(0));
     let pipeline = PipelineId::from_raw(handle_at(3));
-    let before = VariantTableBuilder::new().build(UnforeseenFallback::Branching, &queue);
+    let before = VariantTableBuilder::new().build(UnforeseenFallback::Branching, true, &queue);
     let mut builder = VariantTableBuilder::new();
     builder.recipe(recipe, None, None);
     builder.variant(
@@ -78,6 +210,7 @@ fn variant_table_rebuilt_off_the_service_point() {
     let mut work = TableWork {
         builder: Some(builder),
         fallback: UnforeseenFallback::Branching,
+        capture: true,
         queue: Arc::clone(&queue),
         built: None,
     };

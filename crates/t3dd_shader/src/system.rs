@@ -142,11 +142,17 @@ struct RecipeDecl {
 /// A package loaded.
 struct LoadedPackage {
     id: PackageId,
+    /// The number of its loading, in the order of the loadings: the head of the rank of its
+    /// entries in the queue of the gate.
+    load: u32,
     path: String,
     api: PackageApi,
     compiler: String,
     /// Its bytes; `None` once given back after the gate (`release_after_load`).
     bytes: Option<PackageBytes>,
+    /// Its signed table and its signature, kept to know it when its bytes are read again.
+    table: Vec<u8>,
+    signature: [u8; t3dd_gpu::SIGNATURE_BYTES],
     held_bytes: u64,
     verified: VerifiedPackage,
     /// The span of each artifact in its bytes.
@@ -298,8 +304,19 @@ pub struct ShaderSystem {
     queue: PrepareQueue,
     queued: HashSet<u64>,
     in_flight: Vec<usize>,
+    /// The neutral matter of each slot (family, pass), kept with the declarations and the
+    /// unloadings: a creation finds it without walking the recipes.
+    neutrals: HashMap<(String, String), RecipeId>,
+    /// The loadings made: the number of the next one.
+    loads: u32,
     gate: LoadGate,
     loading_done: bool,
+    /// The bytes of the artifacts are due back once the queue and the creations in flight are
+    /// empty (`release_after_load`).
+    release_due: bool,
+    /// The packages whose bytes were given back and that a creation needs again: read again by a
+    /// work of the background (§3.10).
+    reread: Vec<PackageId>,
     paused: bool,
     unforeseen: std::sync::Arc<UnforeseenQueue>,
     known: KnownCases,
@@ -348,6 +365,15 @@ fn free_slot<T>(slots: &mut Vec<Option<T>>, generations: &mut Vec<u32>) -> usize
     })
 }
 
+/// The declaration of the live `recipe` in `recipes`.
+fn recipe_in(recipes: &[Option<RecipeDecl>], recipe: RecipeId) -> Option<&RecipeDecl> {
+    let index = usize::try_from(recipe.raw().index()).ok()?;
+    recipes
+        .get(index)?
+        .as_ref()
+        .filter(|decl| decl.id == recipe)
+}
+
 /// The key of a creation waiting in the queue of the gate.
 fn queue_key(recipe: RecipeId, variant: usize) -> u64 {
     t3dd_base::word_of_halves(
@@ -368,8 +394,15 @@ impl ShaderSystem {
         unforeseen: std::sync::Arc<UnforeseenQueue>,
     ) -> Self {
         let room = usize::try_from(config.distinct_slots).unwrap_or(usize::MAX);
+        // Every output is real time until an output off line exists: `wait_offline` is refused
+        // from the start, as `configure` refuses it, and `never` taken.
+        let policy = if config.policy == AfterLoadPolicy::WaitOffline {
+            AfterLoadPolicy::Never
+        } else {
+            config.policy
+        };
         Self {
-            config,
+            config: ShaderConfig { policy, ..config },
             layouts,
             account,
             packages: Vec::new(),
@@ -383,11 +416,15 @@ impl ShaderSystem {
             queue: PrepareQueue::default(),
             queued: HashSet::new(),
             in_flight: Vec::new(),
+            neutrals: HashMap::new(),
+            loads: 0,
             gate: LoadGate::new(),
             loading_done: false,
+            release_due: false,
+            reread: Vec::new(),
             paused: false,
             unforeseen,
-            known: KnownCases::new(room),
+            known: KnownCases::new(room, config.capture),
             changed: true,
             counts: ShaderCounts::default(),
         }
@@ -400,19 +437,26 @@ impl ShaderSystem {
     /// `shader.wait_offline_refused` for `wait_offline` under a clock of real time: the policy
     /// before is kept.
     pub fn configure(&mut self, config: ShaderConfig, real_time: bool) -> Result<(), ShaderError> {
-        let policy = if config.policy == AfterLoadPolicy::WaitOffline && real_time {
+        let refused = config.policy == AfterLoadPolicy::WaitOffline && real_time;
+        let policy = if refused {
             self.config.policy
         } else {
             config.policy
         };
-        if config.fallback != self.config.fallback {
+        if config.fallback != self.config.fallback || config.capture != self.config.capture {
             self.changed = true;
         }
+        if config.capture {
+            self.known.reserve();
+        }
+        if self.loading_done && !config.keep_bytes {
+            self.release_due = true;
+        }
         self.config = ShaderConfig { policy, ..config };
-        if policy == config.policy {
-            Ok(())
-        } else {
+        if refused {
             Err(ShaderError::WaitOfflineRefused)
+        } else {
+            Ok(())
         }
     }
 
@@ -446,8 +490,10 @@ impl ShaderSystem {
         &self.known
     }
 
-    /// Forgets the capture of the session (`shader.inventory.clear`).
+    /// Forgets the capture of the session (`shader.inventory.clear`), the cases deposited and not
+    /// yet taken included.
     pub fn clear_capture(&mut self) {
+        while self.unforeseen.take().is_some() {}
         self.known.clear();
     }
 
@@ -490,14 +536,21 @@ impl ShaderSystem {
         let verified = device
             .verify_package(table, &prepared.signature)
             .map_err(|_| refused("seal"))?;
+        let table = table.to_vec();
         let package_index = free_slot(&mut self.packages, &mut self.package_generations);
         let generation = self.package_generations[package_index] + 1;
         let package = PackageId::from_raw(
             handle(package_index, generation).ok_or(refused("count of packages"))?,
         );
+        let load = self.loads;
+        self.loads = self
+            .loads
+            .checked_add(1)
+            .ok_or(refused("count of loadings"))?;
         let PreparedPackage {
             path,
             bytes,
+            signature,
             api,
             compiler,
             held_bytes,
@@ -516,17 +569,23 @@ impl ShaderSystem {
                 handle(index, self.recipe_generations[index]).ok_or(refused("count of recipes"))?,
             );
             ids.push(decl.id);
+            if decl.neutral
+                && let Some(slot) = &decl.slot
+            {
+                self.neutrals.insert(slot.clone(), decl.id);
+            }
             self.recipes[index] = Some(decl);
         }
         let inventory = inventory_records
             .into_iter()
             .filter_map(|(recipe, values, shipped, creation_micros, first_image)| {
                 let id = *ids.get(recipe)?;
+                // The variants are in ascending order of their values (checked by the format).
                 let variant = self
                     .recipe(id)?
                     .variants
-                    .iter()
-                    .position(|variant| variant.values.0 == values)?;
+                    .binary_search_by_key(&values, |variant| variant.values.0)
+                    .ok()?;
                 Some(InventoryLine {
                     recipe: id,
                     variant,
@@ -539,10 +598,13 @@ impl ShaderSystem {
         self.package_generations[package_index] = generation;
         self.packages[package_index] = Some(LoadedPackage {
             id: package,
+            load,
             path,
             api,
             compiler,
             bytes: Some(bytes),
+            table,
+            signature,
             held_bytes,
             verified,
             artifacts,
@@ -553,30 +615,51 @@ impl ShaderSystem {
         Ok(package)
     }
 
-    /// Unloads `package`: refused while one of its pipelines has an owner
-    /// (`shader.package_in_use`). Its pipelines are forgotten by the module; the layer keeps them
-    /// until its device closes, as it destroys no pipeline yet.
+    /// Unloads `package`: refused while one of its pipelines has an owner, or while a recipe of
+    /// another package draws with a neutral matter it holds (each such recipe counted as an owner,
+    /// `shader.package_in_use`): its fallback would go with it. Its creations waiting in the queue of
+    /// the gate leave it, as ended without failure. Its pipelines are forgotten by the module; the
+    /// layer keeps them until its device closes, as it destroys no pipeline yet.
     ///
     /// # Errors
     ///
     /// `shader.unknown_package`, `shader.package_in_use`.
     pub fn unload_package(&mut self, package: PackageId) -> Result<(), ShaderError> {
         let index = self.package_slot(package)?;
-        let recipes = self.packages[index]
+        let gone: HashSet<RecipeId> = self.packages[index]
             .as_ref()
-            .map(|loaded| loaded.recipes.clone())
+            .map(|loaded| loaded.recipes.iter().copied().collect())
             .unwrap_or_default();
-        let owners: u32 = self
+        let held_neutrals: HashSet<&(String, String)> = self
+            .neutrals
+            .iter()
+            .filter(|(_, recipe)| gone.contains(recipe))
+            .map(|(slot, _)| slot)
+            .collect();
+        let drawn_with = self
+            .recipes
+            .iter()
+            .flatten()
+            .filter(|decl| {
+                !gone.contains(&decl.id)
+                    && !decl.neutral
+                    && decl
+                        .slot
+                        .as_ref()
+                        .is_some_and(|slot| held_neutrals.contains(slot))
+            })
+            .count();
+        let owners = self
             .made
             .iter()
-            .filter(|made| recipes.contains(&made.recipe) && made.owners > 0)
-            .map(|made| made.owners)
-            .sum();
+            .filter(|made| gone.contains(&made.recipe))
+            .fold(0_u32, |owners, made| owners.saturating_add(made.owners))
+            .saturating_add(t3dd_base::saturated_u32(drawn_with));
         if owners > 0 {
             return Err(ShaderError::PackageInUse { owners });
         }
         self.packages[index] = None;
-        for recipe in &recipes {
+        for recipe in &gone {
             if let Some(slot) = usize::try_from(recipe.raw().index())
                 .ok()
                 .and_then(|slot| self.recipes.get_mut(slot))
@@ -584,22 +667,34 @@ impl ShaderSystem {
                 *slot = None;
             }
         }
-        self.forget_made(|made| recipes.contains(&made.recipe));
+        self.neutrals.retain(|_, recipe| !gone.contains(recipe));
+        self.reread.retain(|reread| *reread != package);
+        let queued = &mut self.queued;
+        let gate = &self.gate;
+        let _ = self.queue.retain(|item| {
+            let keep = !gone.contains(&item.recipe);
+            if !keep {
+                queued.remove(&item.key);
+                gate.leave(false);
+            }
+            keep
+        });
+        self.forget_made(|made| gone.contains(&made.recipe));
         self.changed = true;
         Ok(())
     }
 
-    /// Forgets the pipelines `gone` selects, and every index to them.
+    /// Forgets the pipelines `gone` selects, and every index to them; one still pending leaves the
+    /// gate as ended without failure.
     fn forget_made(&mut self, gone: impl Fn(&Made) -> bool) {
-        let mut kept = Vec::with_capacity(self.made.len());
-        for made in self.made.drain(..) {
-            if !gone(&made) {
-                kept.push(made);
-            } else if made.in_gate && made.state == MadeState::Pending {
-                self.gate.leave(true);
+        let gate = &self.gate;
+        self.made.retain(|made| {
+            let forgotten = gone(made);
+            if forgotten && made.in_gate && made.state == MadeState::Pending {
+                gate.leave(false);
             }
-        }
-        self.made = kept;
+            !forgotten
+        });
         self.reindex();
     }
 
@@ -636,11 +731,7 @@ impl ShaderSystem {
 
     /// The declaration of a live recipe.
     fn recipe(&self, recipe: RecipeId) -> Option<&RecipeDecl> {
-        let index = usize::try_from(recipe.raw().index()).ok()?;
-        self.recipes
-            .get(index)?
-            .as_ref()
-            .filter(|decl| decl.id == recipe)
+        recipe_in(&self.recipes, recipe)
     }
 
     /// The recipe of `name`, if a loaded package declares it.
@@ -655,6 +746,26 @@ impl ShaderSystem {
     /// The name of a live recipe.
     pub(crate) fn recipe_name(&self, recipe: RecipeId) -> Option<&str> {
         self.recipe(recipe).map(|decl| decl.name.as_str())
+    }
+
+    /// The loaded packages, counted without a line.
+    pub(crate) fn package_count(&self) -> usize {
+        self.packages.iter().flatten().count()
+    }
+
+    /// Whether `package` is loaded.
+    pub(crate) fn has_package(&self, package: PackageId) -> bool {
+        self.package_slot(package).is_ok()
+    }
+
+    /// The declared recipes, counted without a line.
+    pub(crate) fn recipe_count(&self) -> usize {
+        self.recipes.iter().flatten().count()
+    }
+
+    /// The line of the live `recipe`, read in its slot.
+    pub(crate) fn recipe_line(&self, recipe: RecipeId) -> Option<RecipeLine> {
+        self.recipe(recipe).map(line_of)
     }
 
     /// The loaded packages.
@@ -680,42 +791,34 @@ impl ShaderSystem {
 
     /// The declared recipes.
     pub fn recipes(&self) -> Vec<RecipeLine> {
-        self.recipes
-            .iter()
-            .flatten()
-            .map(|decl| RecipeLine {
-                id: decl.id,
-                name: decl.name.clone(),
-                package: decl.package,
-                axes: decl.axes.clone(),
-                variants: t3dd_base::saturated_u32(decl.variants.len()),
-                branching: decl
-                    .variants
-                    .get(decl.branching)
-                    .map_or(AxisValues(0), |variant| variant.values),
-                neutral: decl.neutral,
-                engine: decl.engine,
-            })
-            .collect()
+        self.recipes.iter().flatten().map(line_of).collect()
     }
 
-    /// The pipelines made, with what only the module knows of each.
-    pub fn pipelines(&self) -> Vec<PipelineLine> {
-        self.made
-            .iter()
-            .map(|made| PipelineLine {
-                pipeline: made.pipeline,
-                recipe: made.recipe,
-                values: self
-                    .recipe(made.recipe)
-                    .and_then(|decl| decl.variants.get(made.variant))
-                    .map_or(AxisValues(0), |variant| variant.values),
-                quality: made.quality,
-                need: made.need,
-                owners: made.owners,
-                state: made.state,
-            })
-            .collect()
+    /// The pipelines made, with what only the module knows of each, one line at a time.
+    pub fn pipelines(&self) -> impl Iterator<Item = PipelineLine> + '_ {
+        self.made.iter().map(|made| self.line_of_made(made))
+    }
+
+    /// The line of `pipeline`, read by its index.
+    pub(crate) fn pipeline_line(&self, pipeline: PipelineId) -> Option<PipelineLine> {
+        let rank = *self.by_pipeline.get(&pipeline)?;
+        Some(self.line_of_made(self.made.get(rank)?))
+    }
+
+    /// The line of a pipeline made.
+    fn line_of_made(&self, made: &Made) -> PipelineLine {
+        PipelineLine {
+            pipeline: made.pipeline,
+            recipe: made.recipe,
+            values: self
+                .recipe(made.recipe)
+                .and_then(|decl| decl.variants.get(made.variant))
+                .map_or(AxisValues(0), |variant| variant.values),
+            quality: made.quality,
+            need: made.need,
+            owners: made.owners,
+            state: made.state,
+        }
     }
 
     /// The entries of the inventory, per API: (API, entries reachable by the shipped game,
@@ -745,7 +848,13 @@ impl ShaderSystem {
     /// the gate until its creation ends. What is made already, or queued, is not queued again.
     pub fn prepare_inventory(&mut self) -> u32 {
         let mut items = Vec::new();
-        for loaded in self.packages.iter().flatten() {
+        // A package whose bytes were given back has nothing to create from: not queued.
+        for loaded in self
+            .packages
+            .iter()
+            .flatten()
+            .filter(|loaded| loaded.bytes.is_some())
+        {
             for (rank, line) in loaded.inventory.iter().enumerate() {
                 let key = queue_key(line.recipe, line.variant);
                 if (!line.shipped && !self.config.development)
@@ -769,11 +878,15 @@ impl ShaderSystem {
                 });
                 items.push(PrepareItem {
                     key,
+                    recipe: line.recipe,
                     engine: decl.engine,
                     measured_micros: line.creation_micros,
                     artifact_bytes,
                     first_image: line.first_image,
-                    declared: t3dd_base::saturated_u32(rank),
+                    declared: t3dd_base::word_of_halves(
+                        t3dd_base::saturated_u32(rank),
+                        loaded.load,
+                    ),
                 });
             }
         }
@@ -782,23 +895,77 @@ impl ShaderSystem {
             self.queued.insert(item.key);
             self.gate.enter();
         }
-        let mut waiting: Vec<PrepareItem> = Vec::with_capacity(self.queue.len() + items.len());
-        while let Some(item) = self.queue.take_next() {
-            waiting.push(item);
-        }
-        waiting.extend(items);
-        self.queue = PrepareQueue::new(waiting, self.config.order);
+        self.queue.extend(items, self.config.order);
         added
     }
 
     /// Says the loading done: from now on a request creates nothing but what its policy allows.
     pub fn mark_loading_done(&mut self) {
         self.loading_done = true;
-        if !self.config.keep_bytes && self.queue.is_empty() && self.in_flight.is_empty() {
+        self.release_due = !self.config.keep_bytes;
+        self.release_if_due();
+    }
+
+    /// Gives the bytes of the artifacts back when they are due and nothing waits to be created
+    /// from them: at the end of the loading, or at the point of service that empties the queue.
+    fn release_if_due(&mut self) {
+        if self.release_due && self.queue.is_empty() && self.in_flight.is_empty() {
+            self.release_due = false;
             for loaded in self.packages.iter_mut().flatten() {
                 loaded.bytes = None;
             }
         }
+    }
+
+    /// The package whose bytes `recipe` would be created from, when they were given back.
+    fn bytes_given_back(&self, recipe: RecipeId) -> Option<PackageId> {
+        let decl = self.recipe(recipe)?;
+        let index = usize::try_from(decl.package.raw().index()).ok()?;
+        let loaded = self.packages.get(index)?.as_ref()?;
+        loaded.bytes.is_none().then_some(loaded.id)
+    }
+
+    /// The packages to read again for a creation, with their paths, taken once.
+    pub(crate) fn take_reread(&mut self) -> Vec<(PackageId, String)> {
+        let packages = &self.packages;
+        self.reread
+            .drain(..)
+            .filter_map(|package| {
+                let loaded = packages.get(usize::try_from(package.raw().index()).ok()?)?;
+                let loaded = loaded.as_ref().filter(|loaded| loaded.id == package)?;
+                Some((package, loaded.path.clone()))
+            })
+            .collect()
+    }
+
+    /// Gives `package` its bytes again, read again from its file: the same package, its signed
+    /// table and its signature unchanged, every artifact at the same place. The next request
+    /// creates from them.
+    ///
+    /// # Errors
+    ///
+    /// `shader.unknown_package` for a package unloaded meanwhile; `shader.package_refused` for a
+    /// file that changed since its loading.
+    pub(crate) fn restore_bytes(
+        &mut self,
+        package: PackageId,
+        prepared: PreparedPackage,
+    ) -> Result<(), ShaderError> {
+        let index = self.package_slot(package)?;
+        let Some(loaded) = self.packages[index].as_mut() else {
+            return Err(ShaderError::UnknownPackage);
+        };
+        let same = prepared.artifacts == loaded.artifacts
+            && prepared.signature == loaded.signature
+            && prepared.bytes.as_slice().get(prepared.table.clone())
+                == Some(loaded.table.as_slice());
+        if !same {
+            return Err(ShaderError::PackageRefused {
+                part: "package changed since its loading",
+            });
+        }
+        loaded.bytes = Some(prepared.bytes);
+        Ok(())
     }
 
     /// Suspends the creations handed from the queue (`shader.prepare.pause`).
@@ -854,8 +1021,17 @@ impl ShaderSystem {
                 self.config.policy,
                 AfterLoadPolicy::Background | AfterLoadPolicy::WaitOffline
             );
-        if !creates {
-            self.counts.refused_after_load += 1;
+        let given_back = self.bytes_given_back(recipe);
+        if !creates || given_back.is_some() {
+            if let Some(package) = given_back {
+                // Its bytes were given back after the gate: read again in the background, the
+                // next request creates from them.
+                if !self.reread.contains(&package) {
+                    self.reread.push(package);
+                }
+            } else {
+                self.counts.refused_after_load += 1;
+            }
             return match self.by_key.get(&(recipe, branching)).copied() {
                 Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Branching)),
                 None => Err(ShaderError::NotPrepared),
@@ -863,8 +1039,25 @@ impl ShaderSystem {
         }
         let queued = self.take_queued(recipe, variant);
         let gate = GateEntry::of(queued, need == Need::ForLoad);
-        let rank = self.create(device, recipe, variant, need, gate)?;
+        let rank = self.create_counted(device, recipe, variant, need, gate)?;
         Ok(self.own(rank, owner, quality))
+    }
+
+    /// `create`, and the place in the gate of a creation taken out of the queue given back as
+    /// failed when it cannot be asked: no one else would end it.
+    fn create_counted(
+        &mut self,
+        device: &GpuDevice,
+        recipe: RecipeId,
+        variant: usize,
+        need: Need,
+        gate: GateEntry,
+    ) -> Result<usize, ShaderError> {
+        let created = self.create(device, recipe, variant, need, gate);
+        if created.is_err() && gate == GateEntry::Counted {
+            self.gate.leave(true);
+        }
+        created
     }
 
     /// Takes the creation of `variant` of `recipe` out of the queue of the gate, if it waits there:
@@ -872,19 +1065,16 @@ impl ShaderSystem {
     fn take_queued(&mut self, recipe: RecipeId, variant: usize) -> bool {
         let key = queue_key(recipe, variant);
         let queued = self.queued.remove(&key);
-        if queued {
-            let _ = self.queue.escalate(key);
+        if queued && self.queue.escalate(key) {
             let _ = self.queue.take_next();
         }
         queued
     }
 
-    /// The neutral matter of `slot` (its family and pass), if a loaded package declares one.
+    /// The neutral matter of `slot` (its family and pass), if a loaded package declares one: read
+    /// in the index of the neutral matters.
     fn neutral_in(&self, slot: &(String, String)) -> Option<&RecipeDecl> {
-        self.recipes
-            .iter()
-            .flatten()
-            .find(|other| other.neutral && other.slot.as_ref() == Some(slot))
+        self.recipe(*self.neutrals.get(slot)?)
     }
 
     /// Adds `owner` to the pipeline of `rank`.
@@ -973,7 +1163,7 @@ impl ShaderSystem {
             return Ok(self.made[rank].pipeline);
         }
         let queued = self.take_queued(recipe, variant);
-        let rank = self.create(
+        let rank = self.create_counted(
             device,
             recipe,
             variant,
@@ -1107,67 +1297,72 @@ impl ShaderSystem {
     /// again.
     pub fn serve(&mut self, device: &GpuDevice) -> (bool, Drained) {
         let _zone = t3dd_profiling::cpu_zone!("shader.serve");
-        let mut still = Vec::with_capacity(self.in_flight.len());
-        for rank in core::mem::take(&mut self.in_flight) {
-            let Some(made) = self.made.get_mut(rank) else {
-                continue;
+        // In place: no buffer per point of service.
+        let made = &mut self.made;
+        let counts = &mut self.counts;
+        let gate = &self.gate;
+        let changed = &mut self.changed;
+        self.in_flight.retain(|rank| {
+            let Some(made) = made.get_mut(*rank) else {
+                return false;
             };
             let state = match device.pipeline_state(made.pipeline) {
-                PipelineState::Pending => {
-                    still.push(rank);
-                    continue;
-                }
+                PipelineState::Pending => return true,
                 PipelineState::Ready => {
-                    self.counts.ready += 1;
+                    counts.ready += 1;
                     MadeState::Ready
                 }
                 PipelineState::Failed { .. } => {
-                    self.counts.failed += 1;
+                    counts.failed += 1;
                     MadeState::Failed
                 }
             };
             made.state = state;
             if made.in_gate {
-                self.gate.leave(state == MadeState::Failed);
+                gate.leave(state == MadeState::Failed);
             }
-            self.changed = true;
-        }
-        self.in_flight = still;
+            *changed = true;
+            false
+        });
         let limit = usize::try_from(self.config.in_flight).unwrap_or(usize::MAX);
         while !self.paused && self.in_flight.len() < limit {
             let Some(item) = self.queue.take_next() else {
                 break;
             };
             self.queued.remove(&item.key);
-            let recipe = self
-                .recipes
-                .get(usize::try_from(t3dd_base::low_half(item.key)).unwrap_or(usize::MAX))
-                .and_then(Option::as_ref)
-                .map(|decl| decl.id);
             let variant = usize::try_from(t3dd_base::high_half(item.key)).unwrap_or(usize::MAX);
-            let created = match recipe {
-                Some(recipe) if !self.by_key.contains_key(&(recipe, variant)) => self
-                    .create(device, recipe, variant, Need::ForLoad, GateEntry::Counted)
-                    .is_ok(),
-                Some(_) => {
-                    // Made meanwhile by a request: its place in the gate is given back.
-                    self.gate.leave(false);
-                    true
-                }
-                None => false,
-            };
-            if !created {
+            // Its recipe of the same generation: a slot used again by another recipe is not it.
+            let live = self.recipe(item.recipe).is_some();
+            if !live {
+                self.gate.leave(false);
+            } else if self.by_key.contains_key(&(item.recipe, variant)) {
+                // Made meanwhile by a request: its place in the gate is given back.
+                self.gate.leave(false);
+            } else if self
+                .create(
+                    device,
+                    item.recipe,
+                    variant,
+                    Need::ForLoad,
+                    GateEntry::Counted,
+                )
+                .is_err()
+            {
                 self.gate.leave(true);
             }
         }
-        let drained = self.known.drain(&self.unforeseen);
+        self.release_if_due();
+        let recipes = &self.recipes;
+        let drained = self.known.drain(&self.unforeseen, |recipe| {
+            recipe_in(recipes, recipe).map(|decl| decl.name_id)
+        });
         (core::mem::take(&mut self.changed), drained)
     }
 
     /// What the table of the variants is built from now: each recipe with its fallbacks, each
     /// variant made with whether it is ready. Built by a work of the background, published at the
     /// next point of service.
-    pub fn table_builder(&mut self) -> (VariantTableBuilder, UnforeseenFallback) {
+    pub fn table_builder(&mut self) -> (VariantTableBuilder, UnforeseenFallback, bool) {
         self.counts.tables_built += 1;
         let candidate = |made: &Made| Candidate {
             pipeline: made.pipeline,
@@ -1196,12 +1391,19 @@ impl ShaderSystem {
                 builder.variant(made.recipe, variant.values, candidate(made));
             }
         }
-        (builder, self.config.fallback)
+        (builder, self.config.fallback, self.config.capture)
     }
 
     /// The queue the tables deposit their unforeseen cases in.
     pub fn unforeseen_queue(&self) -> &std::sync::Arc<UnforeseenQueue> {
         &self.unforeseen
+    }
+
+    /// The recipes of the creations waiting in the queue of the gate, in their order: what the
+    /// tests read.
+    #[cfg(test)]
+    pub(crate) fn queued_recipes(&self) -> Vec<RecipeId> {
+        self.queue.items().map(|item| item.recipe).collect()
     }
 
     /// The creations still waiting in the queue of the gate, and those in flight.
@@ -1210,6 +1412,23 @@ impl ShaderSystem {
             t3dd_base::saturated_u32(self.queue.len()),
             t3dd_base::saturated_u32(self.in_flight.len()),
         )
+    }
+}
+
+/// The line of `decl`, as `shader.recipe.list` says it.
+fn line_of(decl: &RecipeDecl) -> RecipeLine {
+    RecipeLine {
+        id: decl.id,
+        name: decl.name.clone(),
+        package: decl.package,
+        axes: decl.axes.clone(),
+        variants: t3dd_base::saturated_u32(decl.variants.len()),
+        branching: decl
+            .variants
+            .get(decl.branching)
+            .map_or(AxisValues(0), |variant| variant.values),
+        neutral: decl.neutral,
+        engine: decl.engine,
     }
 }
 
@@ -1333,8 +1552,11 @@ pub fn prepare_package(
             id: RecipeId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
             package: PackageId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN)),
             name: record.name.as_str().to_owned(),
-            name_id: t3dd_collections::intern(record.name.as_str())
-                .map_err(|_| refused("name of a recipe"))?,
+            name_id: Some(record.name.as_str())
+                // A name is one word: the lines of a capture separate their fields by blanks.
+                .filter(|name| !name.is_empty() && !name.contains(char::is_whitespace))
+                .and_then(|name| t3dd_collections::intern(name).ok())
+                .ok_or(refused("name of a recipe"))?,
             sort,
             axes: record
                 .axes

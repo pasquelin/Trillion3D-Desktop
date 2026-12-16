@@ -137,6 +137,12 @@ fn wait_offline_refused_on_real_time_clock() {
     assert_eq!(system.config().policy, AfterLoadPolicy::Never);
     assert_eq!(system.configure(asked, false), Ok(()));
     assert_eq!(system.config().policy, AfterLoadPolicy::WaitOffline);
+    // Asked again under a clock of real time, it is refused even when it is the policy in force.
+    // Fault seen failing: a refusal said only when the policy changed.
+    assert_eq!(
+        system.configure(asked, true),
+        Err(ShaderError::WaitOfflineRefused)
+    );
 }
 
 /// A recipe no package declares is refused; an unknown package is refused at its unloading.
@@ -184,31 +190,39 @@ fn stages_follow_the_sort() {
     );
 }
 
-/// `clear_forgets_the_capture` (`shader.inventory.clear`): the cases captured at a point of
-/// service are forgotten, the room kept; a case seen again after is new again.
+/// `clear_forgets_the_capture` (`shader.inventory.clear`): the cases deposited and not yet
+/// taken are forgotten with the capture (the forgetting of the cases captured is
+/// `unforeseen_case_counted_once`). Fault seen failing: a deposit left in the queue, captured at
+/// the next point of service after the clearing.
 #[test]
 fn clear_forgets_the_capture() {
-    let Ok(device) = open_reference() else {
-        panic!("the reference device");
-    };
     let mut system = system();
-    let recipe = RecipeId::from_raw(handle_at(0));
     system
         .unforeseen_queue()
         .deposit(crate::variants::Unforeseen {
-            recipe,
+            recipe: RecipeId::from_raw(handle_at(0)),
             values: AxisValues(5),
         });
-    let (_, drained) = system.serve(&device);
-    assert_eq!(drained.new_cases, 1);
-    assert_eq!(system.known_cases().distinct(), 1);
     system.clear_capture();
     assert_eq!(system.known_cases().distinct(), 0);
-    system
-        .unforeseen_queue()
-        .deposit(crate::variants::Unforeseen {
-            recipe,
-            values: AxisValues(5),
-        });
-    assert_eq!(system.serve(&device).1.new_cases, 1);
+    assert_eq!(system.unforeseen_queue().take(), None);
+}
+
+/// `wait_offline` given at the start is refused as by `configure`: every output is real time.
+/// Fault seen failing: a system made with `wait_offline` that kept it.
+#[test]
+fn wait_offline_refused_from_the_start() {
+    let Ok(account) = t3dd_alloc::declare_account("shader.test") else {
+        panic!("an account of the tests");
+    };
+    let system = ShaderSystem::new(
+        ShaderConfig {
+            policy: AfterLoadPolicy::WaitOffline,
+            ..config()
+        },
+        &LAYOUTS,
+        account,
+        UnforeseenQueue::new(NonZeroUsize::MIN),
+    );
+    assert_eq!(system.config().policy, AfterLoadPolicy::Never);
 }

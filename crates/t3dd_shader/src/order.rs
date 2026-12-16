@@ -7,10 +7,17 @@
 //! the best end. The length of a creation is its measured time in the statistics of the inventory;
 //! one never measured is estimated from the bytes of its artifacts, at the time per byte of the
 //! measured ones of the same package (the bytes alone when none is measured), so that measured and
-//! estimated lengths compare in one unit. The programs of the engine always come first: without
+//! estimated lengths compare in one unit (the measured ones of every package when its own has none;
+//! the bytes alone when nothing is measured at all). The programs of the engine always come first: without
 //! them, no image.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+
+use crate::recipe::RecipeId;
+
+/// Fixed (format): the bits below the unit of an estimated length, so that a time per byte below
+/// one microsecond keeps its precision.
+const LENGTH_FRACTION_BITS: u32 = 20;
 
 /// The order the creations of the gate are launched in.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
@@ -27,8 +34,10 @@ pub enum PrepareOrder {
 /// One creation waiting in the queue of the gate.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PrepareItem {
-    /// What the module knows it by (the rank of its entry in the inventory).
+    /// What the module knows it by: the slot of its recipe and the rank of its variant.
     pub key: u64,
+    /// Its recipe, generation included: a recipe unloaded meanwhile is not the one of its slot.
+    pub recipe: RecipeId,
     /// Whether it is a program of the engine.
     pub engine: bool,
     /// Its measured time of creation in microseconds, 0 if never measured.
@@ -37,31 +46,47 @@ pub struct PrepareItem {
     pub artifact_bytes: u64,
     /// The first image it was used in, 0 if never seen.
     pub first_image: u64,
-    /// The rank of its declaration.
-    pub declared: u32,
+    /// The rank of its declaration across the packages: the number of the loading of its package
+    /// in the high half, the rank of its entry in the inventory of that package in the low half.
+    pub declared: u64,
 }
 
-/// The estimated length of each item, in one unit: measured microseconds, or bytes at the
-/// measured time per byte; the bytes alone when nothing is measured.
+impl PrepareItem {
+    /// The number of the loading of its package.
+    fn package(&self) -> u32 {
+        t3dd_base::high_half(self.declared)
+    }
+}
+
+/// The estimated length of each item, in microseconds shifted by [`LENGTH_FRACTION_BITS`]: the
+/// measured time, or the bytes of its artifacts at the measured time per byte of its package (of
+/// every package when its own measured none); the bytes alone when nothing is measured at all.
 fn lengths(items: &[PrepareItem]) -> impl Fn(&PrepareItem) -> u128 + use<> {
-    let (micros, bytes) = items.iter().filter(|item| item.measured_micros > 0).fold(
-        (0_u128, 0_u128),
-        |(micros, bytes), item| {
-            (
-                micros + u128::from(item.measured_micros),
-                bytes + u128::from(item.artifact_bytes),
-            )
-        },
-    );
+    let mut per_package: HashMap<u32, (u128, u128)> = HashMap::new();
+    let mut all = (0_u128, 0_u128);
+    for item in items.iter().filter(|item| item.measured_micros > 0) {
+        let micros = u128::from(item.measured_micros);
+        let bytes = u128::from(item.artifact_bytes);
+        let package = per_package.entry(item.package()).or_default();
+        package.0 += micros;
+        package.1 += bytes;
+        all.0 += micros;
+        all.1 += bytes;
+    }
     move |item: &PrepareItem| {
-        if micros == 0 || bytes == 0 {
-            // Nothing measured: the bytes, scaled as the measured would be, keep their order.
-            u128::from(item.artifact_bytes)
-        } else if item.measured_micros > 0 {
-            u128::from(item.measured_micros) * bytes
-        } else {
-            u128::from(item.artifact_bytes) * micros
+        if item.measured_micros > 0 {
+            return u128::from(item.measured_micros) << LENGTH_FRACTION_BITS;
         }
+        let bytes = u128::from(item.artifact_bytes) << LENGTH_FRACTION_BITS;
+        let (micros, measured_bytes) = per_package
+            .get(&item.package())
+            .copied()
+            .filter(|(_, measured_bytes)| *measured_bytes > 0)
+            .unwrap_or(all);
+        // Nothing measured (no byte measured): the bytes alone keep their order.
+        (bytes * micros)
+            .checked_div(measured_bytes)
+            .unwrap_or(bytes)
     }
 }
 
@@ -116,6 +141,26 @@ impl PrepareQueue {
         true
     }
 
+    /// Keeps only the creations `keep` selects: the count of those taken out.
+    pub fn retain(&mut self, mut keep: impl FnMut(&PrepareItem) -> bool) -> usize {
+        let before = self.items.len();
+        self.items.retain(|item| keep(item));
+        before - self.items.len()
+    }
+
+    /// Adds `items` to those waiting, the whole queue put in `order` again.
+    pub fn extend(&mut self, items: Vec<PrepareItem>, order: PrepareOrder) {
+        let mut all: Vec<PrepareItem> = core::mem::take(&mut self.items).into();
+        all.extend(items);
+        *self = Self::new(all, order);
+    }
+
+    /// The creations waiting, in their order: what the tests read.
+    #[cfg(test)]
+    pub(crate) fn items(&self) -> impl Iterator<Item = &PrepareItem> {
+        self.items.iter()
+    }
+
     /// The creations still waiting.
     pub fn len(&self) -> usize {
         self.items.len()
@@ -129,16 +174,19 @@ impl PrepareQueue {
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::test_support::handle_at;
+
     use super::*;
 
     fn item(key: u64, engine: bool, measured_micros: u64, artifact_bytes: u64) -> PrepareItem {
         PrepareItem {
             key,
+            recipe: RecipeId::from_raw(handle_at(0)),
             engine,
             measured_micros,
             artifact_bytes,
             first_image: key,
-            declared: u32::try_from(key).unwrap_or(u32::MAX),
+            declared: key,
         }
     }
 
@@ -172,6 +220,28 @@ mod tests {
         assert_eq!(
             keys(PrepareQueue::new(unseen, PrepareOrder::FirstUse)),
             vec![3, 2, 4, 5, 1]
+        );
+    }
+
+    /// A length never measured is estimated at the time per byte of its own package: here 10 µs
+    /// per byte in the first package, 1 µs in the second, whose unmeasured item of 200 bytes lasts
+    /// 200 µs. Fault seen failing: one time per byte for every package, about 9 µs, which put that
+    /// item first.
+    #[test]
+    fn each_package_has_its_time_per_byte() {
+        let of_package = |package: u32, key: u64, micros: u64, bytes: u64| PrepareItem {
+            declared: t3dd_base::word_of_halves(t3dd_base::low_half(key), package),
+            ..item(key, false, micros, bytes)
+        };
+        let items = vec![
+            of_package(1, 1, 1_000, 100),
+            of_package(1, 2, 500, 50),
+            of_package(2, 3, 10, 10),
+            of_package(2, 4, 0, 200),
+        ];
+        assert_eq!(
+            keys(PrepareQueue::new(items, PrepareOrder::LongestFirst)),
+            vec![1, 2, 4, 3]
         );
     }
 

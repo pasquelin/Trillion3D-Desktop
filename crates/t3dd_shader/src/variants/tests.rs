@@ -50,7 +50,7 @@ fn table(fallback: UnforeseenFallback, unforeseen: &Arc<UnforeseenQueue>) -> Var
             ready: false,
         },
     );
-    builder.build(fallback, unforeseen)
+    builder.build(fallback, true, unforeseen)
 }
 
 #[test]
@@ -125,6 +125,23 @@ fn a_full_queue_loses_the_deposit_counted() {
     assert_eq!(unforeseen.take(), None);
 }
 
+/// A table built with the capture off deposits nothing, and still falls back. Fault seen failing:
+/// `shader.inventory.capture = false` that kept every unforeseen case flowing into the capture.
+#[test]
+fn no_deposit_while_the_capture_is_off() {
+    let unforeseen = queue(8);
+    let mut builder = VariantTableBuilder::new();
+    builder.recipe(recipe(0), ready(10), None);
+    let table = builder.build(UnforeseenFallback::Branching, false, &unforeseen);
+    assert_eq!(
+        table
+            .get(recipe(0), AxisValues(5))
+            .map(|resolved| resolved.quality),
+        Some(PipelineQuality::Branching)
+    );
+    assert_eq!(unforeseen.take(), None);
+}
+
 /// `gpu_chosen_list_slot_falls_back_without_waiting`, its part without a card: every slot the
 /// best ready pipeline at its own index; a slot with none makes the list not ready.
 #[test]
@@ -168,7 +185,7 @@ fn many_variants_are_all_found() {
             );
         }
     }
-    let table = builder.build(UnforeseenFallback::Branching, &unforeseen);
+    let table = builder.build(UnforeseenFallback::Branching, true, &unforeseen);
     assert_eq!(table.variants(), 2000);
     for value in 0..1000_u32 {
         for owner in [0, 3] {

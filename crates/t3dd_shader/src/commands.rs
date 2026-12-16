@@ -82,7 +82,33 @@ fn package_of(text: &str) -> Result<PackageId, CommandError> {
         .ok_or_else(unknown_package)
 }
 
-pub(crate) use set::{PACKAGE_LOADED, PACKAGE_REFUSED, PIPELINE_READY, SET, UNFORESEEN};
+pub(crate) use set::{GATE_LATE, PACKAGE_LOADED, PACKAGE_REFUSED, PIPELINE_READY, SET, UNFORESEEN};
+
+/// Fixed (format): the words of a quality of a pipeline, as `shader.pipeline.list` takes them.
+const QUALITY_WORDS: [&str; 3] = ["specialized", "branching", "neutral"];
+
+/// Fixed (format): the words of a need, as `shader.pipeline.list` takes them.
+const NEED_WORDS: [&str; 4] = ["for_load", "ahead", "reconfigure", "on_demand"];
+
+/// `word`, refused when it is none of `known` (`command.invalid_arguments`, naming `field`).
+fn known_word<'w>(
+    field: &'static str,
+    word: Option<&'w str>,
+    known: &[&str],
+) -> Result<Option<&'w str>, CommandError> {
+    match word {
+        Some(word) if !known.contains(&word) => Err(CommandError::new(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_base::message!(
+                "{field} takes one of {known}, not {word}",
+                field = field,
+                known = known.join(", "),
+                word = word
+            ),
+        )),
+        word => Ok(word),
+    }
+}
 
 #[t3dd_command::command_set(module = "shader")]
 mod set {
@@ -92,7 +118,8 @@ mod set {
     };
 
     use super::{
-        ID_BYTES, NAME_BYTES, PATH_BYTES, id_text, package_of, recipe_of, refusal, unknown_package,
+        ID_BYTES, NAME_BYTES, NEED_WORDS, PATH_BYTES, QUALITY_WORDS, id_text, known_word,
+        package_of, raw_of, recipe_of, refusal, unknown_package,
     };
     use crate::codes::{
         FILE_EXISTS, PACKAGE_IN_USE, SCOPE_BLOCKED, UNKNOWN_PACKAGE, UNKNOWN_PIPELINE,
@@ -225,15 +252,14 @@ mod set {
     fn shader_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<StatusResult, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let system = &state.system;
-            let pipelines = system.pipelines();
             let count = |keep: &dyn Fn(&crate::system::PipelineLine) -> bool| {
-                t3dd_base::saturated_u32(pipelines.iter().filter(|line| keep(line)).count())
+                t3dd_base::saturated_u32(system.pipelines().filter(|line| keep(line)).count())
             };
             let gate = system.load_gate();
             let config = system.config();
             StatusResult {
-                packages: t3dd_base::saturated_u32(system.packages().len()),
-                recipes: t3dd_base::saturated_u32(system.recipes().len()),
+                packages: t3dd_base::saturated_u32(system.package_count()),
+                recipes: t3dd_base::saturated_u32(system.recipe_count()),
                 specialized: count(&|line| {
                     line.quality == crate::recipe::PipelineQuality::Specialized
                 }),
@@ -306,21 +332,17 @@ mod set {
         args: &PipelineListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PipelineList, CommandError> {
+        let quality = known_word("quality", args.quality.as_deref(), &QUALITY_WORDS)?;
+        let need = known_word("need", args.need.as_deref(), &NEED_WORDS)?;
         ctx.with_module_state::<ShaderState, _>(|state| PipelineList {
             pipelines: state
                 .system
                 .pipelines()
-                .iter()
                 .filter(|line| {
-                    args.quality
-                        .as_deref()
-                        .is_none_or(|quality| quality == line.quality.as_str())
-                        && args
-                            .need
-                            .as_deref()
-                            .is_none_or(|need| need == line.need.as_str())
+                    quality.is_none_or(|quality| quality == line.quality.as_str())
+                        && need.is_none_or(|need| need == line.need.as_str())
                 })
-                .map(|line| entry_of(state, line))
+                .map(|line| entry_of(state, &line))
                 .collect(),
         })
     }
@@ -342,11 +364,10 @@ mod set {
         args: &PipelineArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<PipelineDetail, CommandError> {
+        let pipeline = raw_of(&args.pipeline).map(t3dd_gpu::PipelineId::from_raw);
         ctx.with_module_state::<ShaderState, _>(|state| {
-            let lines = state.system.pipelines();
-            let line = lines
-                .iter()
-                .find(|line| id_text(line.pipeline.raw()) == args.pipeline)
+            let line = pipeline
+                .and_then(|pipeline| state.system.pipeline_line(pipeline))
                 .ok_or_else(|| {
                     CommandError::new(
                         UNKNOWN_PIPELINE,
@@ -357,7 +378,7 @@ mod set {
                     )
                 })?;
             Ok(PipelineDetail {
-                entry: entry_of(state, line),
+                entry: entry_of(state, &line),
                 state: line.state.as_str().to_owned(),
             })
         })?
@@ -443,15 +464,20 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<RecipeList, CommandError> {
         let source = args.source.as_deref().map(package_of).transpose()?;
-        ctx.with_module_state::<ShaderState, _>(|state| RecipeList {
-            recipes: state
-                .system
-                .recipes()
-                .iter()
-                .filter(|line| source.is_none_or(|package| package == line.package))
-                .map(recipe_entry)
-                .collect(),
-        })
+        ctx.with_module_state::<ShaderState, _>(|state| {
+            if source.is_some_and(|package| !state.system.has_package(package)) {
+                return Err(unknown_package());
+            }
+            Ok(RecipeList {
+                recipes: state
+                    .system
+                    .recipes()
+                    .iter()
+                    .filter(|line| source.is_none_or(|package| package == line.package))
+                    .map(recipe_entry)
+                    .collect(),
+            })
+        })?
     }
 
     /// One recipe and its pipelines made.
@@ -475,26 +501,24 @@ mod set {
     ) -> Result<RecipeDetail, CommandError> {
         ctx.with_module_state::<ShaderState, _>(|state| {
             let id = recipe_of(state, &args.recipe)?;
-            let recipes = state.system.recipes();
-            let line = recipes
-                .iter()
-                .find(|line| line.id == id)
+            let line = state
+                .system
+                .recipe_line(id)
                 .ok_or_else(super::unknown_recipe)?;
             Ok(RecipeDetail {
-                recipe: recipe_entry(line),
+                recipe: recipe_entry(&line),
                 pipelines: state
                     .system
                     .pipelines()
-                    .iter()
                     .filter(|pipeline| pipeline.recipe == id)
-                    .map(|pipeline| entry_of(state, pipeline))
+                    .map(|pipeline| entry_of(state, &pipeline))
                     .collect(),
                 fallback_uses: state
                     .system
                     .known_cases()
                     .cases()
-                    .filter(|(recipe, _, _)| *recipe == id)
-                    .map(|(_, _, uses)| uses)
+                    .filter(|(recipe, _, _, _)| *recipe == id)
+                    .map(|(_, _, _, uses)| uses)
                     .sum(),
             })
         })?
@@ -725,14 +749,6 @@ mod set {
         pub(crate) cases: u32,
     }
 
-    /// The name of the recipe of a captured case, or its identifier once its package is gone.
-    fn case_recipe(state: &ShaderState, recipe: crate::recipe::RecipeId) -> String {
-        state
-            .system
-            .recipe_name(recipe)
-            .map_or_else(|| id_text(recipe.raw()), str::to_owned)
-    }
-
     /// The path `text` names.
     fn export_path(text: &str) -> Result<StoragePath, CommandError> {
         StoragePath::parse(text)
@@ -808,7 +824,9 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .map(|(recipe, values, uses)| (case_recipe(state, recipe), values.0, uses)),
+                    .map(|(_, name, values, uses)| {
+                        (t3dd_collections::name_text(name), values.0, uses)
+                    }),
             )
         })?;
         Ok(Prepared::Job(Box::new(capture)))
@@ -817,13 +835,18 @@ mod set {
     /// Fixed (format): the first line of a file of captured cases, which names its form.
     pub(crate) const CAPTURE_FORMAT: &str = "t3dd.shader.capture v1";
 
-    /// The text of `cases`, sorted, so that one capture always writes the same bytes.
-    pub(crate) fn capture_text(cases: impl Iterator<Item = (String, u64, u64)>) -> Capture {
-        let mut lines: Vec<(String, u64, u64)> = cases.collect();
-        lines.sort();
-        let mut text = format!("{CAPTURE_FORMAT}\n");
+    /// The text of `cases`, sorted, so that one capture always writes the same bytes. The name
+    /// of a recipe is one word (a package whose recipe names hold a blank is refused at its
+    /// preparation), kept with its case when its package is unloaded since.
+    pub(crate) fn capture_text<'n>(cases: impl Iterator<Item = (&'n str, u64, u64)>) -> Capture {
+        use core::fmt::Write as _;
+        let mut lines: Vec<(&str, u64, u64)> = cases.collect();
+        lines.sort_unstable();
+        let mut text = String::from(CAPTURE_FORMAT);
+        text.push('\n');
         for (recipe, values, uses) in &lines {
-            text.push_str(&format!("{recipe} {values} {uses}\n"));
+            // Writing into a `String` does not fail.
+            let _ = writeln!(text, "{recipe} {values} {uses}");
         }
         Capture {
             text,
@@ -925,8 +948,8 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .map(|(recipe, values, uses)| FallbackEntry {
-                        recipe: case_recipe(state, recipe),
+                    .map(|(_, name, values, uses)| FallbackEntry {
+                        recipe: t3dd_collections::name_text(name).to_owned(),
                         values: values.0,
                         level: level.to_owned(),
                         uses,
@@ -1044,9 +1067,7 @@ mod set {
         ctx.with_module_state::<ShaderState, _>(|state| {
             state
                 .system
-                .packages()
-                .iter()
-                .any(|line| line.id == package)
+                .has_package(package)
                 .then_some(())
                 .ok_or_else(unknown_package)
         })??;
@@ -1158,6 +1179,15 @@ mod set {
     #[event_topic(name = "shader.unforeseen")]
     pub(crate) type Unforeseen;
 
+    /// The gate of loading stayed closed past `shader.prepare.warn_after_ms`.
+    ///
+    /// Said once per closing of the gate; the loading goes on.
+    ///
+    /// Its words: the creations the gate still waits for, those still in its queue, and the
+    /// milliseconds it has been closed.
+    #[event_topic(name = "shader.gate_late")]
+    pub(crate) type GateLate;
+
     /// Pipelines became ready since the last point of service.
     ///
     /// Its words: their count.
@@ -1174,11 +1204,7 @@ mod tests {
     /// same bytes. Fault seen failing: the order of the map of the cases written as it comes.
     #[test]
     fn capture_text_is_sorted_and_named() {
-        let cases = [
-            ("draw".to_owned(), 3_u64, 2_u64),
-            ("blur".to_owned(), 1, 9),
-            ("draw".to_owned(), 1, 1),
-        ];
+        let cases = [("draw", 3_u64, 2_u64), ("blur", 1, 9), ("draw", 1, 1)];
         let capture = capture_text(cases.into_iter());
         assert_eq!(capture.cases, 3);
         assert_eq!(
