@@ -1124,9 +1124,9 @@ impl crate::registry::Registry {
     /// `received_by`, `answered_by` out of the group, or a track twice in it
     /// (`command.invalid_arguments`); `at` before the step a track of the group has still to
     /// open, the one the gate gives an action without a date (`command.invalid_state`); a track
-    /// whose changes in flight take every place (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
-    /// per track of the group: two atomic reads, an exchange, a push in a bounded queue; no
-    /// allocation, no lock.
+    /// whose changes in flight take every place (`play.too_many_pending`, worth retrying). A
+    /// change deposited is never taken back. Cost, per track of the group: two atomic reads, an
+    /// exchange, a push in a bounded queue; no allocation, no lock.
     pub fn date_player_change(
         &self,
         received_by: TrackId,
