@@ -28,8 +28,8 @@ use crate::document::store::{
     Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag, id_text, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
-use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
+use crate::format::syntax::{SourceTree, shard_of};
 use crate::settings::SceneSaveSettings;
 
 /// The snapshot of a document for a save: its copy, filled page by page.
@@ -225,6 +225,22 @@ impl Document {
         let mut head = SourceTree::new();
         copy_head_tree(&self.head, Some(id), &mut head);
         self.head = head;
+    }
+
+    /// Keeps, in this owned copy, only the objects of the shards `keep` marks, of `count`: the
+    /// others leave the objects the writer walks, so that a save serializes only its dirty
+    /// shards. Their records stay, so that a parent is still named by its identity.
+    pub(crate) fn keep_only_shards(&mut self, count: u32, keep: &[bool]) {
+        for record in &mut self.records {
+            if record.has(flag::LIVE)
+                && !keep
+                    .get(shard_of(record.id, count) as usize)
+                    .copied()
+                    .unwrap_or(true)
+            {
+                record.flags &= !flag::LIVE;
+            }
+        }
     }
 }
 

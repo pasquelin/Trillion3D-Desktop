@@ -25,6 +25,7 @@ use crate::document::{Document, DocumentKey, SaveSnapshot};
 use crate::save::error::SaveError;
 use crate::save::files::{SaveFile, check_unchanged};
 use crate::save::serialize::{SaveLimits, SaveSerializer};
+use crate::save::shards::{ShardStamp, dirty_shards, shard_count_of, shard_members, shard_path};
 use crate::settings::SceneSaveSettings;
 
 /// The share of the nominal step `nominal_step` the snapshot of a save takes at the boundary
@@ -53,8 +54,11 @@ pub struct SavedState {
     revision: Option<Revision>,
     /// Its file, or where it is to go (`scene.create {path}`).
     path: Option<StoragePath>,
-    /// The hash of the file as read or written last; `None` before the file exists.
+    /// The hash of the file as read or written last; `None` before the file exists. For a
+    /// document in shards, the file of its header.
     hash: Option<ContentHash>,
+    /// For a document in shards, each shard as read or written last.
+    shards: Vec<ShardStamp>,
 }
 
 impl SavedState {
@@ -64,6 +68,33 @@ impl SavedState {
             revision: Some(revision),
             path: Some(file.path),
             hash: Some(file.hash),
+            shards: Vec::new(),
+        }
+    }
+
+    /// A document in shards opened from the header `header` at `revision`: the hash of each
+    /// shard file read (`None` for a shard without a file), with the members `document` holds.
+    pub fn opened_in_shards(
+        header: FileStamp,
+        files: &[Option<ContentHash>],
+        document: &Document,
+    ) -> Self {
+        let mut members = Vec::new();
+        if let Some(count) = shard_count_of(document) {
+            shard_members(document, count, &mut members);
+        }
+        Self {
+            revision: Some(document.revision()),
+            path: Some(header.path),
+            hash: Some(header.hash),
+            shards: members
+                .into_iter()
+                .enumerate()
+                .map(|(shard, members)| ShardStamp {
+                    members,
+                    file: files.get(shard).copied().flatten(),
+                })
+                .collect(),
         }
     }
 
@@ -73,6 +104,7 @@ impl SavedState {
             revision: None,
             path,
             hash: None,
+            shards: Vec::new(),
         }
     }
 
@@ -86,14 +118,6 @@ impl SavedState {
         self.path.as_ref()
     }
 
-    /// The file of the document and its hash, when it has been read or written.
-    pub fn stamp(&self) -> Option<FileStamp> {
-        Some(FileStamp {
-            path: self.path.clone()?,
-            hash: self.hash?,
-        })
-    }
-
     /// Applies the end of a save at the boundary: the revision saved, the file and its hash.
     /// Whether `document` is now clean (no edit came in between). A save under another path
     /// that leaves the session on the old file (`switch: false`) changes nothing here.
@@ -102,6 +126,7 @@ impl SavedState {
             self.revision = Some(saved.revision);
             self.path = Some(saved.file.path.clone());
             self.hash = Some(saved.file.hash);
+            self.shards.clone_from(&saved.shards);
         }
         self.is_clean(document)
     }
@@ -166,6 +191,8 @@ pub fn begin_save(
             key,
             path,
             known,
+            saved: saved.revision,
+            shards: saved.shards.clone(),
             options,
         }),
     })))
@@ -176,6 +203,9 @@ struct WorkPlan {
     key: Option<DocumentKey>,
     path: StoragePath,
     known: Option<ContentHash>,
+    /// The revision saved last, and the shards as saved: what tells a dirty shard.
+    saved: Option<Revision>,
+    shards: Vec<ShardStamp>,
     options: SaveOptions,
 }
 
@@ -284,6 +314,9 @@ impl SaveWork {
             }
             None => true,
         };
+        if let Some(count) = shard_count_of(&self.copy) {
+            return self.run_in_shards(limits, storage, count, followed);
+        }
         let (text, _) = self.serializer.serialize(&self.copy, limits)?;
         let file = SaveFile {
             path: &self.plan.path,
@@ -301,11 +334,103 @@ impl SaveWork {
             bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
             file: FileStamp {
                 path: self.plan.path.clone(),
-                hash: written
-                    .files
-                    .first()
-                    .map_or_else(|| ContentHash::of(text.as_bytes()), |file| file.hash),
+                hash: ContentHash::of(text.as_bytes()),
             },
+            shards: Vec::new(),
+            written,
+            followed,
+        })
+    }
+
+    /// The save of a document in `count` shards: only its dirty shards serialized and written,
+    /// and its header when its text changed; the header last, in the same batch.
+    fn run_in_shards(
+        &mut self,
+        limits: SaveLimits,
+        storage: &mut dyn SaveStorage,
+        count: u32,
+        followed: bool,
+    ) -> Result<Saved, SaveError> {
+        let mut members = Vec::new();
+        shard_members(&self.copy, count, &mut members);
+        // A save under another path writes every shard: none of its files exists yet.
+        let saved = self
+            .plan
+            .saved
+            .filter(|_| self.plan.options.save_as.is_none());
+        let stamps: &[ShardStamp] = if saved.is_some() {
+            &self.plan.shards
+        } else {
+            &[]
+        };
+        let mut dirty = Vec::new();
+        dirty_shards(&self.copy, count, saved, (&members, stamps), &mut dirty);
+        let (header, shards) =
+            self.serializer
+                .serialize_shards(&mut self.copy, limits, count, &dirty)?;
+        let mut paths = Vec::new();
+        for (shard, _) in dirty.iter().enumerate().filter(|(_, dirty)| **dirty) {
+            let at = u32::try_from(shard).unwrap_or(u32::MAX);
+            paths.push((
+                shard,
+                shard_path(&self.plan.path, at, count).ok_or(SaveError::NoPath)?,
+            ));
+        }
+        let header_hash = ContentHash::of(header.as_bytes());
+        let header_changed = self.plan.known != Some(header_hash);
+        let mut files = Vec::with_capacity(paths.len() + 1);
+        for (shard, path) in &paths {
+            files.push(SaveFile {
+                path,
+                known: stamps.get(*shard).and_then(|stamp| stamp.file),
+                bytes: shards.get(*shard).map_or(&[][..], String::as_bytes),
+            });
+        }
+        if header_changed {
+            files.push(SaveFile {
+                path: &self.plan.path,
+                known: self.plan.known,
+                bytes: header.as_bytes(),
+            });
+        }
+        check_unchanged(&mut storage.files()?, &files, self.plan.options.overwrite)?;
+        let writes: Vec<FileWrite<'_>> = files
+            .iter()
+            .map(|file| FileWrite {
+                path: file.path,
+                bytes: file.bytes,
+            })
+            .collect();
+        let written = if writes.is_empty() {
+            WrittenFiles::default()
+        } else {
+            storage.replace_files(&writes)?
+        };
+        let bytes = files.iter().map(|file| file.bytes.len()).sum::<usize>();
+        let new_stamps = members
+            .iter()
+            .enumerate()
+            .map(|(shard, &members)| ShardStamp {
+                members,
+                file: match files.iter().find(|file| {
+                    paths
+                        .iter()
+                        .any(|(at, path)| *at == shard && path == file.path)
+                }) {
+                    Some(file) => Some(ContentHash::of(file.bytes)),
+                    None => stamps.get(shard).and_then(|stamp| stamp.file),
+                },
+            })
+            .collect();
+        Ok(Saved {
+            document: self.plan.key,
+            revision: self.revision,
+            bytes: u64::try_from(bytes).unwrap_or(u64::MAX),
+            file: FileStamp {
+                path: self.plan.path.clone(),
+                hash: header_hash,
+            },
+            shards: new_stamps,
             written,
             followed,
         })
@@ -321,8 +446,10 @@ pub struct Saved {
     pub revision: Revision,
     /// The bytes written.
     pub bytes: u64,
-    /// The file written and its hash.
+    /// The file written and its hash: for a document in shards, its header.
     pub file: FileStamp,
+    /// For a document in shards, each shard as the save leaves it.
+    pub shards: Vec<ShardStamp>,
     /// What the write did: the copies kept, the interrupted writes resumed on the way.
     pub written: WrittenFiles,
     /// Whether the session follows the file written (always, but a save under another path with

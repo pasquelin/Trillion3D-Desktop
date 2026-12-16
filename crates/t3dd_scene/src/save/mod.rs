@@ -18,6 +18,7 @@ mod error;
 mod files;
 mod run;
 mod serialize;
+mod shards;
 
 pub use crate::document::SaveSnapshot;
 pub use error::{SaveError, codes};
@@ -27,3 +28,4 @@ pub use run::{
     begin_save, snapshot_budget,
 };
 pub use serialize::{SaveLimits, SaveSerializer};
+pub use shards::{ShardStamp, shard_count_of, shard_path};

@@ -7,6 +7,7 @@ use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc};
 
 use crate::document::{Document, DocumentWriter, DocumentWritten};
+use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
 use crate::settings::SceneSaveSettingSets;
 
@@ -33,6 +34,9 @@ pub struct SaveSerializer {
     writer: DocumentWriter,
     text: String,
     lists: ListBound,
+    tree: SourceTree,
+    trees: TreeWriter,
+    shards: Vec<String>,
 }
 
 impl SaveSerializer {
@@ -53,6 +57,28 @@ impl SaveSerializer {
         self.text.clear();
         let written = self.writer.write_text(document, &mut self.text)?;
         Ok((&self.text, written))
+    }
+
+    /// Writes `document`, laid out in `count` shards, keeping only the objects of the shards
+    /// `dirty` marks: the header text, then the text of each shard (that of a clean shard
+    /// empty, and not to be written). Refused as `serialize` is.
+    pub fn serialize_shards(
+        &mut self,
+        document: &mut Document,
+        limits: SaveLimits,
+        count: u32,
+        dirty: &[bool],
+    ) -> Result<(&str, &[String]), SaveError> {
+        document.keep_only_shards(count, dirty);
+        self.refuse_heavy_inline(document, limits)?;
+        self.writer.write_tree(document, &mut self.tree)?;
+        self.text.clear();
+        self.trees.write_head(&self.tree, &mut self.text);
+        self.trees.write_end(&self.tree, &mut self.text);
+        self.shards.resize_with(count as usize, String::new);
+        self.shards.iter_mut().for_each(String::clear);
+        self.trees.write_shards(&self.tree, &mut self.shards)?;
+        Ok((&self.text, &self.shards))
     }
 
     /// The first list of a component longer than the bound, as a refusal.

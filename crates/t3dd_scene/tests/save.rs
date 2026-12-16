@@ -25,12 +25,13 @@ use t3dd_command::persist::{
 use t3dd_command::{CommandError, PersistSync};
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
-use t3dd_scene::document::{Document, DocumentKey, Replaced};
+use t3dd_scene::document::{Document, DocumentKey, DocumentWriter, Replaced};
+use t3dd_scene::format::syntax::{SourceTree, TreeWriter, shard_of};
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::save::{
     FileStamp, SaveAs, SaveBegin, SaveError, SaveFile, SaveLimits, SaveOptions, SaveSerializer,
     SaveSnapshot, SaveStorage, Saved, SavedState, begin_save, check_unchanged, codes,
-    play_snapshot_path, read_scene_file, snapshot_budget,
+    play_snapshot_path, read_scene_file, shard_count_of, shard_path, snapshot_budget,
 };
 use t3dd_scene::settings::{SceneSaveSettingSets, SceneSaveSettings};
 use written::written;
@@ -545,8 +546,8 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
         label: "changed".to_owned(),
         ..Crate::default()
     };
-    document.set_component(first, &types, &changed, &mut Replaced::default())?;
     let revision = document.advance_revision();
+    document.set_component(first, &types, &changed, &mut Replaced::default())?;
     assert!(!state.is_clean(&document));
     let saved =
         save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
@@ -563,8 +564,8 @@ fn save_records_its_revision_and_cleans_the_document() -> Outcome {
         None
     );
     // An edit lands between the snapshot and the end of the save.
-    document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
     document.advance_revision();
+    document.set_component(first, &types, &Crate::default(), &mut Replaced::default())?;
     let saved =
         save_all(&document, &state, SaveOptions::default(), &storage, &types)?.ok_or("a save")?;
     document.advance_revision();
@@ -659,5 +660,73 @@ fn save_as_leaves_original_untouched() -> Outcome {
         3
     );
     assert!(!copy_text.contains("1f2c4a1b7e3d5f60-"));
+    Ok(())
+}
+
+/// A scene of `count` crates laid out in `shards` shards.
+fn crates_in_shards(count: u32, shards: u32) -> String {
+    crates(count).replacen(
+        "id = \"0aa0aa0aa0aa0aa0-0000000000000001\"\n",
+        &format!("id = \"0aa0aa0aa0aa0aa0-0000000000000001\"\nshards = {shards}\n"),
+        1,
+    )
+}
+
+/// A document in shards: its first save writes every shard and its header; then a change of one
+/// object writes its shard alone, the header untouched; a clean document writes nothing. What a
+/// shard holds is what the writer gives that shard for the whole document.
+#[test]
+fn save_writes_only_dirty_shards() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let shards = 4;
+    let mut document = open(&crates_in_shards(40, shards), &types)?;
+    assert_eq!(shard_count_of(&document), Some(shards));
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
+        .ok_or("a first save")?;
+    assert_eq!(saved.written.files.len(), 1 + shards as usize);
+    assert_eq!(
+        saved.written.files.last().map(|file| &file.path),
+        Some(&header)
+    );
+    assert!(state.record(&saved, &document));
+    // One object changed: its shard alone.
+    let last = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000028")?)
+        .ok_or("the last crate")?;
+    document.advance_revision();
+    let changed = Crate {
+        label: "changed".to_owned(),
+        ..Crate::default()
+    };
+    document.set_component(last, &types, &changed, &mut Replaced::default())?;
+    let saved = save_all(&document, &state, SaveOptions::default(), &storage, &types)?
+        .ok_or("a second save")?;
+    let shard = shard_of(
+        StableId::parse("1f2c4a1b7e3d5f60-0000000000000028")?,
+        shards,
+    );
+    let shard_file = shard_path(&header, shard, shards).ok_or("a shard path")?;
+    let paths: Vec<&StoragePath> = saved.written.files.iter().map(|file| &file.path).collect();
+    assert_eq!(paths, vec![&shard_file]);
+    assert!(state.record(&saved, &document));
+    // The shard holds what the writer gives it for the whole document.
+    let mut tree = SourceTree::new();
+    DocumentWriter::new().write_tree(&document, &mut tree)?;
+    let mut outs = vec![String::new(); shards as usize];
+    TreeWriter::new().write_shards(&tree, &mut outs)?;
+    let expected = outs.get(shard as usize).ok_or("the shard")?;
+    assert_eq!(bytes_at(&storage, &shard_file)?, expected.as_bytes());
+    assert_eq!(
+        save_all(&document, &state, SaveOptions::default(), &storage, &types)?,
+        None
+    );
+    assert_eq!(
+        shard_file.relative,
+        format!("scenes/city.scene/objects/{shard:02x}.toml")
+    );
     Ok(())
 }
