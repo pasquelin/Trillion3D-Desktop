@@ -457,7 +457,7 @@ mod set {
     ) -> Result<TypesReloadResult, CommandError> {
         let freeze = write::declared_freeze(ctx.registry())?;
         let invocation = ctx.site().invocation().number();
-        write::types_reload(write_world(ctx.world()?)?, freeze.types(), invocation)
+        write::types_reload(write_world(ctx.world()?)?, &freeze, invocation)
     }
 
     /// What `world.types.reload` would give new keys to: nothing to change, the refusal of a
@@ -466,7 +466,7 @@ mod set {
     #[plan]
     fn world_types_reload_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let freeze = write::declared_freeze(ctx.registry())?;
-        observe::types_reload_plan(read_cells(ctx.world())?, freeze.types())
+        observe::types_reload_plan(read_cells(ctx.world())?, &freeze)
     }
 
     // ----- topics of the structure ------------------------------------------------------------

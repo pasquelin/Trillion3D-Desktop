@@ -43,6 +43,14 @@ const TOPIC_DECLS: [&TopicDecl; TOPICS] = [
 const TOPICS: usize = 8;
 /// Fixed (format): the topics said from the records of the log, the first four.
 const LOG_TOPICS: usize = 4;
+/// Fixed (format): the rank of `entity.created`.
+const RANK_CREATED: usize = 0;
+/// Fixed (format): the rank of `entity.destroyed`.
+const RANK_DESTROYED: usize = 1;
+/// Fixed (format): the rank of `entity.related`.
+const RANK_RELATED: usize = 2;
+/// Fixed (format): the rank of `entity.unrelated`.
+const RANK_UNRELATED: usize = 3;
 /// Fixed (format): the rank of `entity.reparented`.
 const RANK_REPARENTED: usize = 4;
 /// Fixed (format): the rank of `component.changed`.
@@ -123,10 +131,10 @@ impl KindTally {
 /// The rank among the topics of the log of a record of kind `kind`, if one says it.
 fn log_topic(kind: StructureKind) -> Option<usize> {
     match kind {
-        StructureKind::Create => Some(0),
-        StructureKind::Destroy => Some(1),
-        StructureKind::Relate => Some(2),
-        StructureKind::Unrelate => Some(3),
+        StructureKind::Create => Some(RANK_CREATED),
+        StructureKind::Destroy => Some(RANK_DESTROYED),
+        StructureKind::Relate => Some(RANK_RELATED),
+        StructureKind::Unrelate => Some(RANK_UNRELATED),
         StructureKind::Add
         | StructureKind::Remove
         | StructureKind::LinkTarget

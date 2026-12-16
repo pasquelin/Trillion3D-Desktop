@@ -4,6 +4,8 @@
 //! replaced, so that calling it again with that puts the world back (docs/design/ecs.md
 //! amendment 32).
 
+use std::borrow::Cow;
+
 use t3dd_command::grammar::cited_below;
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
@@ -259,31 +261,14 @@ pub(crate) fn random_set(
 }
 
 /// The freeze a reload gives the world: the one the host publishes with its declarations,
-/// made once out of the frame, when it publishes one; else the declarations frozen now.
-pub(crate) fn declared_freeze(registry: &Registry) -> Result<Freeze<'_>, CommandError> {
+/// made once out of the frame, when it publishes one, borrowed; else the declarations frozen
+/// now.
+pub(crate) fn declared_freeze(registry: &Registry) -> Result<Cow<'_, FrozenTypes>, CommandError> {
     if let Some(frozen) = published::<FrozenTypes>(registry) {
-        return Ok(Freeze::Published(frozen));
+        return Ok(Cow::Borrowed(frozen));
     }
     let frozen = declared_types(registry)?.freeze().map_err(refused)?;
-    Ok(Freeze::Made(frozen))
-}
-
-/// A freeze of the declarations: published by the host, or made by the call.
-pub(crate) enum Freeze<'r> {
-    /// The freeze the host published.
-    Published(&'r FrozenTypes),
-    /// A freeze made now, from the declarations published.
-    Made(FrozenTypes),
-}
-
-impl Freeze<'_> {
-    /// The types frozen.
-    pub(crate) fn types(&self) -> &FrozenTypes {
-        match self {
-            Self::Published(frozen) => frozen,
-            Self::Made(frozen) => frozen,
-        }
-    }
+    Ok(Cow::Owned(frozen))
 }
 
 /// The types the modules of the host declared, which the host publishes with the registry of

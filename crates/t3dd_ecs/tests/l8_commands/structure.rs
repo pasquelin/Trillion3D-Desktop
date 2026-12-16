@@ -141,24 +141,19 @@ fn world_event_list_reads_on_a_share() -> Outcome {
         .events()
         .key_of::<Ping>()
         .ok_or(EcsError::UnknownType)?;
-    let read = |of: &dyn Fn(
-        &mut dyn FnMut(&'static str, u64),
-        &mut dyn FnMut(usize),
-    ) -> Result<(), EcsError>|
-     -> Outcome<(Vec<(&'static str, u64)>, Vec<usize>)> {
-        let mut readers = Vec::new();
-        let mut lengths = Vec::new();
-        of(
-            &mut |name, lost| readers.push((name, lost)),
-            &mut |length| {
-                lengths.push(length);
-            },
-        )?;
-        Ok((readers, lengths))
-    };
-    let on_world = read(&|readers, lengths| world.event_readers(key, readers, lengths))?;
+    let mut on_world = (Vec::new(), Vec::new());
+    world.event_readers(
+        key,
+        &mut |name, lost| on_world.0.push((name, lost)),
+        &mut |length| on_world.1.push(length),
+    )?;
     let share = world.storage_binding()?.share();
-    let on_share = read(&|readers, lengths| share.event_readers(key, readers, lengths))?;
+    let mut on_share = (Vec::new(), Vec::new());
+    share.event_readers(
+        key,
+        &mut |name, lost| on_share.0.push((name, lost)),
+        &mut |length| on_share.1.push(length),
+    )?;
     assert_eq!(on_world, on_share);
     assert_eq!(on_world.0, vec![("told.reader", 0)]);
     Ok(())

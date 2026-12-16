@@ -226,6 +226,9 @@ pub(crate) struct WorldCells {
     pub(crate) apply_held: AtomicU64,
 }
 
+/// Fixed (format): the words of the first identity refused, in `WorldTally`: the entity, its
+/// holder, the head of the name of its system.
+const IDENTITY_FIRST_WORDS: usize = 3;
 /// Fixed (format): the word of the mode of authority that waits, in `WorldTally`: none.
 const AUTHORITY_WAITS_NONE: u8 = 0;
 /// Fixed (format): the mode `off` waits.
@@ -277,7 +280,7 @@ pub(crate) struct WorldTally {
     pub(crate) identity_told: AtomicU64,
     /// The first identity refused since the last event: the entity refused, the entity that
     /// holds the identity, the head of the name of the system that wrote it (0 for none).
-    pub(crate) identity_first: [AtomicU64; 3],
+    pub(crate) identity_first: [AtomicU64; IDENTITY_FIRST_WORDS],
     /// The reload of the types asked and its last outcome (`World::ask_rekey`,
     /// `World::types_reloaded`): written at node 1 and by the service, out of a step.
     pub(crate) types_reload: AtomicRefCell<TypesReloadState>,
@@ -309,7 +312,7 @@ impl TypesReloadOutcome {
     /// The words of `world.types_reloaded`: the call, 1 when the world took new keys, the types
     /// and the archetypes of the new keys, the records of the log written again, the head of
     /// the code of the refusal or 0.
-    pub(crate) fn words(&self) -> [u64; 6] {
+    pub(crate) fn words(&self) -> t3dd_command::EventPayload {
         match self.result {
             Ok(report) => [
                 self.invocation,
