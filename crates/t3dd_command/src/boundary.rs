@@ -1507,7 +1507,7 @@ impl Registry {
         let TrackCommands {
             track,
             generation,
-            mut waiting,
+            waiting,
             deferred,
             again,
             dated,
@@ -1522,24 +1522,22 @@ impl Registry {
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
         // closed (`commandes.md` amendment 43 point 41 (b)).
-        if let Some(inbound) = self.close_in_generation(track, generation) {
+        let inbound = self.close_in_generation(track, generation);
+        if let Some(inbound) = inbound {
             #[cfg(test)]
             test_pause(&BEFORE_EMPTYING);
             self.answer_left(inbound, &crate::gate::track_closed(track));
-            // The answers that waited for room go first: a `pending` marked that its answer
-            // follows, or the `pending` of a call gone on as a job, is never passed by an end of
-            // a job, a read finished or a cancel.
-            for envelope in waiting.drain(..) {
-                self.send_out(envelope);
-            }
-            // The jobs whose end waited for room in its queue take up again: the track closed,
-            // their end is answered that no track is open.
-            self.wake_every_end_waiting_room(inbound);
         }
-        // A table closed before in its generation: what waited goes all the same, before the
-        // reads and the calls held.
+        // The answers that waited for room go first, whatever became of the table: a `pending`
+        // marked that its answer follows, or the `pending` of a call gone on as a job, is never
+        // passed by an end of a job, a read finished or a cancel.
         for envelope in waiting {
             self.send_out(envelope);
+        }
+        // The jobs whose end waited for room in its queue take up again: the track closed, their
+        // end is answered that no track is open.
+        if let Some(inbound) = inbound {
+            self.wake_every_end_waiting_room(inbound);
         }
         if let Some(reads) = reads {
             while let Some(read) = reads.pending.pop() {
