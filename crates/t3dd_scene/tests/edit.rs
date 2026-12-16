@@ -28,7 +28,9 @@ use t3dd_command::{
 };
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Role};
-use t3dd_scene::document::{Document, OverrideAddress, OverrideEdit, codes as document_codes};
+use t3dd_scene::document::{
+    Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit, codes as document_codes,
+};
 use t3dd_scene::edit::{Applied, ChangeKind, ChangeSet, Edit, EditedDocument, NewObject, codes};
 use t3dd_scene::settings::SceneEditSettings;
 
@@ -872,16 +874,7 @@ const PLAIN: StableId = StableId::from_parts(0x1f2d_0000_0000_0000, 0x20);
 
 #[test]
 fn override_edits_undo_and_redo() -> Outcome {
-    let types = Arc::new(types()?);
-    let (document, _) = open_document(HALL, &types, &MigrationRegistry::new())?;
-    let mut bench = Bench::of(
-        document,
-        types,
-        HistoryBounds {
-            max_steps: 1_000,
-            max_bytes: 64 << 20,
-        },
-    )?;
+    let mut bench = hall()?;
     let set = Edit::SetOverride {
         object: FURNITURE,
         target: "5a5a000000000000-0000000000000010",
@@ -1019,5 +1012,131 @@ fn several_new_objects_are_one_step_in_their_order() -> Outcome {
         Err(t3dd_command::codes::ID_CONFLICT)
     );
     assert_eq!(bench.text()?, before);
+    Ok(())
+}
+
+/// The hall, open for edition.
+fn hall() -> Outcome<Bench> {
+    let types = Arc::new(types()?);
+    let (document, _) = open_document(HALL, &types, &MigrationRegistry::new())?;
+    Bench::of(
+        document,
+        types,
+        HistoryBounds {
+            max_steps: 1_000,
+            max_bytes: 64 << 20,
+        },
+    )
+}
+
+#[test]
+fn instance_edits_undo_and_redo() -> Outcome {
+    let mut bench = hall()?;
+    let lamp = Placement {
+        position: [1.0, 2.0, 3.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    let components: [&dyn t3dd_reflect::Reflect; 1] = [&lamp];
+    let source = InstanceLink {
+        document: DocumentKey(StableId::from_parts(0x5a5a_0000_0000_0000, 1)),
+        hint: Some("furniture.t3dd"),
+    };
+    let other = InstanceLink {
+        document: DocumentKey(StableId::from_parts(0x5c5c_0000_0000_0000, 1)),
+        hint: None,
+    };
+    let made = StableId::from_parts(0x1f2d_0000_0000_0000, 0x30);
+    let edits = [
+        Edit::CreateInstance {
+            parent: None,
+            after: Some(PLAIN),
+            object: NewObject {
+                id: made,
+                name: Some("More furniture"),
+                components: &components,
+            },
+            source,
+            variant: Some("night"),
+        },
+        Edit::SetInstance {
+            object: FURNITURE,
+            source: None,
+            variant: Some(Some("day")),
+        },
+        Edit::SetInstance {
+            object: made,
+            source: Some(other),
+            variant: None,
+        },
+        Edit::SetInstance {
+            object: made,
+            source: None,
+            variant: Some(None),
+        },
+    ];
+    let mut texts = vec![bench.text()?];
+    for edit in &edits {
+        assert!(bench.call(edit, StepGroup::Call)?);
+        texts.push(bench.text()?);
+    }
+    assert!(
+        texts[1].contains(
+            "instance_of = { document = \"5a5a000000000000-0000000000000001\", path = \"furniture.t3dd\" }\nvariant = \"night\""
+        ),
+        "{}",
+        texts[1]
+    );
+    // The variant changes, the source and the overrides stay.
+    assert!(texts[2].contains("variant = \"day\""), "{}", texts[2]);
+    assert!(texts[2].contains("parent = \"5a5a000000000000-0000000000000012\""));
+    // The source changes, the variant stays; then the variant goes.
+    assert!(
+        texts[3].contains(
+            "instance_of = { document = \"5c5c000000000000-0000000000000001\" }\nvariant = \"night\""
+        ),
+        "{}",
+        texts[3]
+    );
+    assert!(!texts[4].contains("variant = \"night\""), "{}", texts[4]);
+    for at in (0..edits.len()).rev() {
+        bench.undo()?;
+        assert_eq!(bench.text()?, texts[at], "undo of edit {at}");
+    }
+    for (at, text) in texts.iter().enumerate().skip(1) {
+        bench.redo()?;
+        assert_eq!(&bench.text()?, text, "redo of edit {}", at - 1);
+    }
+    // Refused: an object that is no instance; an instance of the document itself.
+    let itself = InstanceLink {
+        document: DocumentKey(StableId::from_parts(0x1f2d_0000_0000_0000, 1)),
+        hint: None,
+    };
+    let refused = [
+        (
+            Edit::SetInstance {
+                object: PLAIN,
+                source: None,
+                variant: Some(None),
+            },
+            t3dd_scene::compose::codes::NOT_AN_INSTANCE,
+        ),
+        (
+            Edit::SetInstance {
+                object: FURNITURE,
+                source: Some(itself),
+                variant: None,
+            },
+            t3dd_scene::compose::codes::COMPOSITION_CYCLE,
+        ),
+    ];
+    for (edit, code) in refused {
+        let (edited, ids, changes) = bench.edited_with_ids()?;
+        let answer = edited
+            .apply(&edit, "scene.test", None, ids, changes)
+            .map(drop);
+        assert_eq!(answer.map_err(|error| error.code()), Err(code));
+    }
+    assert_eq!(bench.text()?, texts[edits.len()]);
     Ok(())
 }

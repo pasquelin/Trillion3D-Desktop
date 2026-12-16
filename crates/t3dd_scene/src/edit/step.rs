@@ -15,8 +15,8 @@ use t3dd_command::{ChangeKey, CommandError, DocumentAccess, UndoCtx, UndoEntry, 
 use t3dd_ecs::ComponentKey;
 
 use crate::document::{
-    Document, DocumentError, KeysReplaced, ObjectSlot, OrderKeys, OverrideAddress, OverrideEdit,
-    Removed, Replaced,
+    Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, ObjectSlot, OrderKeys,
+    OverrideAddress, OverrideEdit, Removed, Replaced,
 };
 use crate::edit::changes::Edit;
 use crate::edit::document::EditedDocument;
@@ -71,29 +71,72 @@ pub(crate) enum Before {
         place: Place,
         renewed: OrderKeys,
     },
-    /// The overrides of an instance: its keys as they were, whole, and the change, for the
-    /// redo.
-    Overrides {
+    /// The keys of composition of an instance (its source, its variant, its overrides) as they
+    /// were, whole, and the change, for the redo.
+    Keys {
         object: StableId,
         keys: Box<KeysReplaced>,
-        redo: Box<OverrideRedo>,
+        redo: Box<KeysRedo>,
     },
 }
 
-/// An override change, kept for its redo: the texts of the edit, owned.
-pub(crate) enum OverrideRedo {
+/// A change of the keys of composition of an instance, kept for its redo: the texts of the
+/// edit, owned.
+pub(crate) enum KeysRedo {
+    /// An override set.
     Set {
         target: Box<str>,
         component: Option<Box<str>>,
         field: Option<Box<str>>,
         change: OwnedOverride,
     },
-    /// `None`: every override of the instance.
+    /// Overrides taken away; a target `None`: every override of the instance.
     Remove {
         target: Option<Box<str>>,
         component: Option<Box<str>>,
         field: Option<Box<str>>,
     },
+    /// The source and the variant of an instance; `None`: kept.
+    Instance {
+        source: Option<(DocumentKey, Option<Box<str>>)>,
+        variant: Option<Option<Box<str>>>,
+    },
+}
+
+/// Makes `slot` of `document` an instance of `source`, choosing `variant`; `None` keeps
+/// what it has. Its keys of before go into `keys`.
+pub(crate) fn set_instance(
+    document: &mut Document,
+    slot: ObjectSlot,
+    source: Option<InstanceLink<'_>>,
+    variant: Option<Option<&str>>,
+    keys: &mut KeysReplaced,
+) -> Result<(), DocumentError> {
+    // What it keeps is read before the writing takes its keys away.
+    let mut kept_hint = String::new();
+    let mut kept_variant = String::new();
+    let current = document.instance_of(slot);
+    let link = match source {
+        Some(source) => source,
+        None => {
+            let current = current.ok_or(DocumentError::Unwritable)?;
+            if let Some(hint) = current.hint {
+                kept_hint.push_str(hint);
+            }
+            InstanceLink {
+                document: current.document,
+                hint: current.hint.map(|_| kept_hint.as_str()),
+            }
+        }
+    };
+    let variant = match variant {
+        Some(variant) => variant,
+        None => document.variant(slot).map(|current| {
+            kept_variant.push_str(current);
+            kept_variant.as_str()
+        }),
+    };
+    document.set_instance(slot, Some(link), variant, keys)
 }
 
 /// What an override set changes, owned.
@@ -104,8 +147,8 @@ pub(crate) enum OwnedOverride {
     Parent(Box<str>),
 }
 
-impl OverrideRedo {
-    /// Keeps `edit`, an override edit, for its redo; `None` for any other edit.
+impl KeysRedo {
+    /// Keeps `edit`, an edit of the keys of an instance, for its redo; `None` for any other.
     pub(crate) fn of(edit: &Edit<'_>) -> Option<Self> {
         let text = |text: Option<&str>| text.map(Box::from);
         match *edit {
@@ -125,6 +168,12 @@ impl OverrideRedo {
                     OverrideEdit::Remove => OwnedOverride::Remove,
                     OverrideEdit::Parent(chain) => OwnedOverride::Parent(Box::from(chain)),
                 },
+            }),
+            Edit::SetInstance {
+                source, variant, ..
+            } => Some(Self::Instance {
+                source: source.map(|source| (source.document, text(source.hint))),
+                variant: variant.map(text),
             }),
             Edit::RemoveOverride { selector, .. } => Some(match selector {
                 OverrideAddress::All => Self::Remove {
@@ -190,6 +239,14 @@ impl OverrideRedo {
                 };
                 document.remove_override(slot, selector, keys)
             }
+            Self::Instance { source, variant } => {
+                let source = source.as_ref().map(|(document, hint)| InstanceLink {
+                    document: *document,
+                    hint: hint.as_deref(),
+                });
+                let variant = variant.as_ref().map(|variant| variant.as_deref());
+                set_instance(document, slot, source, variant, keys)
+            }
         }
     }
 
@@ -216,6 +273,9 @@ impl OverrideRedo {
                 component,
                 field,
             } => text(target) + text(component) + text(field),
+            Self::Instance { source, variant } => {
+                source.as_ref().map_or(0, |(_, hint)| text(hint)) + variant.as_ref().map_or(0, text)
+            }
         }
     }
 }
@@ -274,8 +334,8 @@ impl Before {
             Self::Removed { removed } => {
                 size_of::<Removed>() + removed.len() * size_of::<StableId>()
             }
-            Self::Overrides { keys, redo, .. } => {
-                size_of::<KeysReplaced>() + keys.bytes() + size_of::<OverrideRedo>() + redo.bytes()
+            Self::Keys { keys, redo, .. } => {
+                size_of::<KeysReplaced>() + keys.bytes() + size_of::<KeysRedo>() + redo.bytes()
             }
         }
     }

@@ -21,7 +21,9 @@ use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, writable};
 use crate::edit::projection::{Mark, Projection};
-use crate::edit::step::{Before, GestureGoesOn, OneOrMore, OverrideRedo, Place, SceneStep};
+use crate::edit::step::{
+    Before, GestureGoesOn, KeysRedo, OneOrMore, Place, SceneStep, set_instance,
+};
 use crate::settings::SceneEditSettings;
 
 /// What the redo of one change needs: the state of the document when its step was undone.
@@ -443,6 +445,45 @@ impl EditedDocument {
                     renewed: tops.1,
                 }))
             }
+            Edit::CreateInstance {
+                parent,
+                after,
+                ref object,
+                source,
+                variant,
+            } => {
+                let place = Place { parent, after };
+                let renewed = self.create(object, place)?;
+                let made = writable(&self.document, object.id).and_then(|slot| {
+                    let mut keys = KeysReplaced::default();
+                    Ok(self
+                        .document
+                        .set_instance(slot, Some(source), variant, &mut keys)?)
+                });
+                if let Err(error) = made {
+                    self.take_away(&[object.id], &renewed)?;
+                    return Err(error);
+                }
+                Ok(Some(Before::Created {
+                    object: object.id,
+                    place,
+                    renewed,
+                }))
+            }
+            Edit::SetInstance {
+                object,
+                source,
+                variant,
+            } => {
+                let slot = writable(&self.document, object)?;
+                let mut keys = Box::<KeysReplaced>::default();
+                set_instance(&mut self.document, slot, source, variant, &mut keys)?;
+                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
+                    object,
+                    keys,
+                    redo: Box::new(redo),
+                }))
+            }
             Edit::SetOverride {
                 object,
                 target,
@@ -454,7 +495,7 @@ impl EditedDocument {
                 let mut keys = Box::<KeysReplaced>::default();
                 self.document
                     .set_override(slot, target, component, field, change, &mut keys)?;
-                Ok(OverrideRedo::of(edit).map(|redo| Before::Overrides {
+                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
                     object,
                     keys,
                     redo: Box::new(redo),
@@ -468,7 +509,7 @@ impl EditedDocument {
                     // Nothing named: nothing changed, no step.
                     return Ok(None);
                 }
-                Ok(OverrideRedo::of(edit).map(|redo| Before::Overrides {
+                Ok(KeysRedo::of(edit).map(|redo| Before::Keys {
                     object,
                     keys,
                     redo: Box::new(redo),
@@ -714,7 +755,7 @@ impl EditedDocument {
             },
             Before::Name { object, .. } => Mark::Name(*object),
             Before::Place { object, .. } => Mark::Parent(*object),
-            Before::Overrides { object, .. } => Mark::Composition(*object),
+            Before::Keys { object, .. } => Mark::Composition(*object),
             Before::Created { object, .. } if undone => Mark::Removed(*object),
             Before::Created { object, .. } => Mark::Created(*object),
             Before::Removed { removed } => {
@@ -893,7 +934,7 @@ impl EditedDocument {
                 self.document.restore_subtree(removed, after, &self.types)?;
                 Ok(None)
             }
-            Before::Overrides { object, keys, .. } => {
+            Before::Keys { object, keys, .. } => {
                 let slot = writable(&self.document, *object)?;
                 self.document.restore_keys(slot, keys)?;
                 Ok(None)
@@ -969,7 +1010,7 @@ impl EditedDocument {
                         .restore_subtree(&removed, after, &self.types)?;
                 }
             }
-            Before::Overrides { object, redo, .. } => {
+            Before::Keys { object, redo, .. } => {
                 let slot = writable(&self.document, *object)?;
                 redo.apply(&mut self.document, slot, &mut self.work.keys)?;
             }

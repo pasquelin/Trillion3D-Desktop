@@ -6,7 +6,7 @@ use t3dd_command::ChangeKey;
 use t3dd_ecs::ComponentKey;
 use t3dd_reflect::Reflect;
 
-use crate::document::{OverrideAddress, OverrideEdit};
+use crate::document::{InstanceLink, OverrideAddress, OverrideEdit};
 
 /// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
 /// identity: the command resolves the reference it receives (an identity, a path, a handle)
@@ -83,6 +83,31 @@ pub enum Edit<'a> {
         /// The object.
         object: StableId,
     },
+    /// Adds `object` under `parent`, right after `after`, an instance of `source` choosing
+    /// `variant` (`scene.instance.create`; its placement among its components).
+    CreateInstance {
+        /// Its parent.
+        parent: Option<StableId>,
+        /// The sibling it comes after.
+        after: Option<StableId>,
+        /// The object.
+        object: NewObject<'a>,
+        /// The document it is an instance of.
+        source: InstanceLink<'a>,
+        /// The variant it chooses.
+        variant: Option<&'a str>,
+    },
+    /// Changes what the instance `object` is an instance of (`source`), or the variant it
+    /// chooses (`variant`: `Some(None)`, none); `None` keeps it (`scene.instance.set`). Its
+    /// overrides stay.
+    SetInstance {
+        /// The instance.
+        object: StableId,
+        /// Its new source.
+        source: Option<InstanceLink<'a>>,
+        /// Its new variant.
+        variant: Option<Option<&'a str>>,
+    },
     /// Gives the instance `object` the override of `target`, `component` and `field` that
     /// `change` says, in place of the one of the same three it had (`scene.override.set`). The
     /// texts are canonical TOML, as the document writes them.
@@ -143,10 +168,12 @@ pub enum ChangeKind {
     OverrideSet,
     /// Overrides of an instance taken away.
     OverrideRemoved,
+    /// What an instance is an instance of, or its variant, changed.
+    InstanceSet,
 }
 
 /// The count of kinds of change, the length of `ChangeCounts`.
-const KINDS: usize = 10;
+const KINDS: usize = 11;
 
 impl ChangeKind {
     /// Its rank among the kinds.
@@ -162,6 +189,7 @@ impl ChangeKind {
             Self::ObjectRemoved => 7,
             Self::OverrideSet => 8,
             Self::OverrideRemoved => 9,
+            Self::InstanceSet => 10,
         }
     }
 }

@@ -165,6 +165,36 @@ pub fn plan(
                 }
             }
         }
+        Edit::CreateInstance {
+            parent,
+            after,
+            object,
+            source,
+            ..
+        } => {
+            if document.find(object.id).is_some() {
+                return Err(DocumentError::IdTaken(object.id).into());
+            }
+            // A document holds no instance of itself.
+            if document.key() == Some(source.document) {
+                return Err(EditError::CompositionCycle(object.id));
+            }
+            let parent = parent
+                .map(|parent| writable(document, parent))
+                .transpose()?;
+            sibling_of(document, after, parent)?;
+            for value in object.components {
+                types.type_by_name(value.type_desc().stable_name)?;
+            }
+            changes.push(object_change(ChangeKind::ObjectCreated, object.id, 1));
+        }
+        Edit::SetInstance { object, source, .. } => {
+            instance(document, object)?;
+            if source.is_some_and(|source| document.key() == Some(source.document)) {
+                return Err(EditError::CompositionCycle(object));
+            }
+            changes.push(object_change(ChangeKind::InstanceSet, object, 0));
+        }
         Edit::SetOverride { object, .. } => {
             instance(document, object)?;
             changes.push(object_change(ChangeKind::OverrideSet, object, 0));

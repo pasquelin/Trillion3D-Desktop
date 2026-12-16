@@ -74,6 +74,8 @@ pub enum EditError {
     WrongTrack,
     /// `scene.not_an_instance`: an override edit names an object that is no instance.
     NotAnInstance(StableId),
+    /// `scene.composition_cycle`: the object would be an instance of its own document.
+    CompositionCycle(StableId),
     /// A refusal of the document, with its own code.
     Document(DocumentError),
 }
@@ -107,6 +109,7 @@ impl HasErrorCode for EditError {
             Self::IdentitiesUsedUp => codes::IDENTITIES_USED_UP,
             Self::WrongTrack => crate::project::codes::WRONG_TRACK,
             Self::NotAnInstance(_) => crate::compose::codes::NOT_AN_INSTANCE,
+            Self::CompositionCycle(_) => crate::compose::codes::COMPOSITION_CYCLE,
             Self::Document(error) => error.code(),
         }
     }
@@ -144,6 +147,10 @@ impl EditError {
                 "the object {id} is no instance: it takes no override", id = id;
                 hint_command = "scene.object.get"
             ),
+            Self::CompositionCycle(id) => t3dd_base::message!(
+                "the object {id} would be an instance of its own document", id = id;
+                hint_command = "scene.instance.get"
+            ),
             Self::Document(_) => t3dd_base::message!("the document refused the change"),
         };
         CommandError::new(code, message)
@@ -170,6 +177,12 @@ impl fmt::Display for EditError {
             }
             Self::WrongTrack => f.write_str("the document is not edited in this track"),
             Self::NotAnInstance(id) => write!(f, "the object {id} is no instance"),
+            Self::CompositionCycle(id) => {
+                write!(
+                    f,
+                    "the object {id} would be an instance of its own document"
+                )
+            }
             Self::Document(error) => write!(f, "{error}"),
         }
     }
