@@ -2711,8 +2711,9 @@ impl Registry {
     /// in a table that waits for room; the end of the job goes by the same way, after it.
     /// Refused by the runner, the job, known since its `pending`, is closed as any job the
     /// runner refuses (`close_refused`): it ends failed, or cancelled when the engine stops,
-    /// its end recorded and sent; off the frame, by the service, the table of refusals holding
-    /// a place per job. Off the frame's usual path: only a call that reached files comes here.
+    /// its end recorded and sent; off the frame, by the pass of node S2 the table of refusals
+    /// asks for (`spawn_or_refuse`), that table holding a place per job. Off the frame's usual
+    /// path: only a call that reached files comes here.
     pub(crate) fn send_then_launch(&self, pending: Box<Envelope>, job: ContinuedJob) {
         self.send_out(pending);
         #[cfg(test)]
@@ -2726,9 +2727,7 @@ impl Registry {
             self.send_out(end);
             return;
         };
-        if self.spawn_or_refuse(slot, task) {
-            self.wake_service_now();
-        }
+        self.spawn_or_refuse(slot, task);
     }
 
     /// What a call takes before it goes on as a job: a fresh result, no warning, and, for a call
@@ -4075,7 +4074,9 @@ impl Registry {
     }
 
     /// Gives a job known as running to the runner. Refused, the job goes to the table of
-    /// refusals, which the service ends off the frame (`close_refused`); whether it went there.
+    /// refusals, which the pass of node S2 ends off the frame (`close_refused`), asked for by the
+    /// mark of the global work (`wake_service`; `global_work` sees the table): whether it went
+    /// there. Closed on the spot instead (no runner; that table full, which never is): `false`.
     fn spawn_or_refuse(&self, slot: &JobSlot, task: JobTask) -> bool {
         // A job exists only once a runner is set (`start_job`), and a runner is never taken
         // back: the type alone asks for this branch, which never loses a job.
@@ -4092,7 +4093,9 @@ impl Registry {
             // The table holds a place per job: never full; ended at once if it were.
             let SpawnRefused { task, error } = *refused;
             self.close_refused(slot, task, error);
+            return false;
         }
+        self.wake_service();
         true
     }
 

@@ -2836,7 +2836,7 @@ impl Registry {
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
     /// gathers (a track never opened).
-    pub(crate) fn wake_service_now(&self) {
+    fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
         }
@@ -2885,7 +2885,7 @@ impl Registry {
         self.room_groups
             .raise(room_group_bit(word), Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
-        !self.outbound.is_full() && cell.lower(bit, Ordering::Relaxed)
+        self.has_out_room() && cell.lower(bit, Ordering::Relaxed)
     }
 
     /// The track of `inbound` closes or opens again: its answers that waited for room went
@@ -3032,6 +3032,16 @@ impl Registry {
                 true
             }
             None => false,
+        }
+    }
+
+    /// The reads node 2 finished for `track` no longer wait for room: the boundary or node 2
+    /// took them out of its table (`TrackInbound::reads_wait_room`). One read when none waited.
+    pub(crate) fn reads_no_longer_wait(&self, track: TrackId) {
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw()))
+            && inbound.reads_wait_room.load(Ordering::Relaxed)
+        {
+            inbound.reads_wait_room.store(false, Ordering::Relaxed);
         }
     }
 
@@ -3203,7 +3213,8 @@ impl Registry {
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: a wait of an end gone whose module is still to be told, room made for what
-    /// waits for it, a start held whose `pending` now finds room; and, only while the waiting
+    /// waits for it, a job the runner refused to close (`refused`), a start held whose `pending`
+    /// now finds room (`has_out_room`); and, only while the waiting
     /// table of node S2 has a place for their answers (`global_waiting`), commands or ends of
     /// jobs in the global queue, ends applied in several slices going on, preparations due
     /// again past the last deadline, and the stop of the host released in its place, deposited
@@ -3214,7 +3225,8 @@ impl Registry {
     pub fn global_work(&self) -> bool {
         self.endings_owed.owes()
             || self.room_made.load(Ordering::Acquire)
-            || (!self.held_starts.is_empty() && !self.outbound.is_full())
+            || !self.refused.is_empty()
+            || (!self.held_starts.is_empty() && self.has_out_room())
             || ((!self.global_queue.is_empty()
                 || !self.global_front.is_empty()
                 || !self.poses.is_empty()

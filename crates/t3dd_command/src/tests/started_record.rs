@@ -2146,30 +2146,59 @@ fn a_job_end_never_passes_the_pending_of_its_call() -> Outcome {
     Ok(())
 }
 
-/// An end of a job applied at a boundary while the overflow of the outbound queue holds the
-/// `pending` of its call, room made in the queue meanwhile: the end goes behind the overflow,
-/// never into the queue ahead of it. The client receives `[Pending, Done]`.
+/// A slow endpoint leaves the overflow of the outbound queue holding the `pending` of a call,
+/// room made in the queue meanwhile: the frames still find no room, so that they never pass
+/// it. Their answers wait in the table of the track, never in the overflow: no frame takes its
+/// lock; the table fills, and admission answers `busy`. Once the endpoint empties the overflow,
+/// the room comes back, and the end of the job follows its `pending`: `[Pending, Done]`.
 #[test]
-fn an_end_applied_at_a_boundary_goes_behind_the_overflow() -> Outcome {
+fn a_slow_endpoint_keeps_the_frames_bounded_and_in_order() -> Outcome {
     let mut values = settings();
     values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     let mut session = Session::with(&values)?;
-    let pending = session.start(
-        &mut interface(),
-        CallRequest::json("gi.generate", &value(4)),
-    )?;
+    let mut source = interface();
+    let pending = session.start(&mut source, CallRequest::json("gi.generate", &value(4)))?;
     let invocation = pending.invocation;
-    // The queue full, the `pending` sent past it, into the overflow.
+    // The queue full, the `pending` sent past it, off the frame, into the overflow.
     for _ in 0..values.outbound_capacity {
         session.registry.send_out(crate::tests::filler());
     }
     session.registry.send_out(pending);
     // The endpoint takes one: room in the queue, the overflow still holding the `pending`.
     let mut received = vec![session.registry.take_outbound().ok_or("an answer")?];
-    // The job ends; its end is applied at the boundary of its track.
+    // The job ends; its end waits for the boundary of its track.
     session.jobs.finish(&session.registry);
-    session.step();
-    received.extend(KeptAnswers::default().take_all(&session.registry));
+    let locks = crate::probe::counted(crate::probe::Probe::OverflowLock);
+    let mut busy = false;
+    for round in 0..8 * values.inbound_capacity {
+        if let CallTicket::Ready(refused) = session.registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &value(i64::from(round))),
+        ) {
+            assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
+            busy = true;
+            break;
+        }
+        session.step();
+    }
+    assert!(busy, "admission answers busy once the table is full");
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::OverflowLock),
+        locks,
+        "a frame took the lock of the overflow"
+    );
+    // The endpoint takes everything, lot after lot.
+    for _ in 0..8 * values.inbound_capacity {
+        received.extend(KeptAnswers::default().take_all(&session.registry));
+        if received
+            .iter()
+            .any(|envelope| envelope.invocation == invocation && envelope.status == Status::Done)
+        {
+            break;
+        }
+        session.step();
+    }
     let statuses: Vec<_> = received
         .iter()
         .filter(|envelope| envelope.invocation == invocation)
@@ -2209,7 +2238,8 @@ fn a_job_is_known_once_its_pending_is_out() -> Outcome {
 }
 
 /// The job of a call gone on as a job at a boundary that the runner refuses once its `pending`
-/// is out: the job named by that `pending` stays known, ended failed, or cancelled when the
+/// is out: the conductor runs the pass of node S2 that closes it; the job named by that
+/// `pending` stays known, ended failed, or cancelled when the
 /// engine stops, and its end, naming it, follows its `pending`.
 #[test]
 fn a_job_refused_after_its_pending_stays_known() -> Outcome {
@@ -2224,13 +2254,21 @@ fn a_job_refused_after_its_pending_stays_known() -> Outcome {
         runner
             .stops
             .store(stops, core::sync::atomic::Ordering::Relaxed);
+        let _wakes = super::count_service_wakes(&session.registry);
         let invocation = super::global_service::queued(
             session
                 .registry
                 .call(&mut interface(), CallRequest::json("gi.import", "{}")),
         )?;
-        session.step();
-        session.rest_lot();
+        // Its boundary sends its `pending`, then the runner refuses its job: the conductor
+        // learns of the work of node S2 by its mark alone, and runs the pass that closes it.
+        let played = TickIndex(session.main.tick);
+        session.main.step(&session.registry);
+        assert!(
+            session.registry.global_wake_taken(),
+            "the refusal asks for no pass of node S2"
+        );
+        session.service(played);
         let answers: Vec<_> = KeptAnswers::default()
             .take_all(&session.registry)
             .into_iter()

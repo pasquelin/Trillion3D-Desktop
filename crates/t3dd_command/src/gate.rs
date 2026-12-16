@@ -1407,45 +1407,62 @@ impl Registry {
             .ok_or_else(|| built(codes::NOT_FOUND, format!("no confirmation {token:x} waits")))
     }
 
-    /// The one place an answer is sent from, in constant time (docs/design/commandes.md,
-    /// amendment 82 point 11): to the queue of its local source, by the number of the source;
-    /// any other answer, an answer of a replay first, to the outbound queue, or past it, its
-    /// overflow, read after it, never lost; the endpoint is woken. Off the frame: the overflow is
-    /// under a lock. While the overflow holds anything, an answer goes behind it, never into
-    /// the queue ahead of it: the endpoint reads them in the order they were sent (one atomic
-    /// read). A boundary and node 2 put out through `send_local` then their own table.
+    /// The one place an answer is sent from off the frame, in constant time
+    /// (docs/design/commandes.md, amendment 82 point 11): to the queue of its local source, by
+    /// the number of the source; any other answer, an answer of a replay first, to the outbound
+    /// queue, or past it, its overflow, read after it, never lost; the endpoint is woken. Off the
+    /// frame: the overflow is under a lock. While the overflow holds anything, an answer goes
+    /// behind it, never into the queue ahead of it: the endpoint reads them in the order they
+    /// were sent (one atomic read). A boundary, node 2 and node S2 put out through `send_local`
+    /// then `push_out`, their own table keeping what finds no room; the one frame path that
+    /// comes here is the rare `pending` of a call gone on as a job (`send_then_launch`).
     pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
         let Err(envelope) = self.send_local(envelope) else {
             return;
         };
-        if let Err(envelope) = self.push_out(envelope) {
+        let queued = if self.overflowed.load(Ordering::Acquire) > 0 {
+            Err(envelope)
+        } else {
+            self.outbound.push(envelope)
+        };
+        if let Err(envelope) = queued {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             self.push_overflow(envelope);
         }
         self.wake();
     }
 
-    /// Puts an answer that is not a local source's in the outbound queue, the way every path
-    /// does, so that none passes another: while the overflow holds anything, behind it, under
-    /// its lock (`Ok`); otherwise in the queue, lock-free, given back when it is full. A
-    /// boundary and node S2 keep what comes back in their table, which waits for room. The
-    /// lock is taken only while the overflow holds an answer: a slow endpoint left some while a
-    /// queue full sent an answer off the frame, a rare path, which the frame then follows to
-    /// keep the order. The endpoint is not woken here.
+    /// Puts an answer of a frame that is not a local source's in the outbound queue, lock-free:
+    /// given back when the queue is full, or while its overflow holds anything, as if it were
+    /// full, so that none passes what went there. A boundary, node 2 and node S2 keep what comes
+    /// back in their table, which waits for room (`has_out_room`): the back-pressure stays
+    /// bounded (`command.outbound_capacity`, then the full table of a track and `busy` at
+    /// admission), and the frame never takes the lock of the overflow. The endpoint is not
+    /// woken here.
     pub(crate) fn push_out(&self, envelope: Box<Envelope>) -> Result<(), Box<Envelope>> {
         if self.overflowed.load(Ordering::Acquire) > 0 {
-            self.push_overflow(envelope);
-            return Ok(());
+            return Err(envelope);
         }
         self.outbound.push(envelope)
     }
 
-    /// Puts an answer at the end of the overflow, read after the queue, never lost.
+    /// Whether an answer of a frame finds room out (`push_out`): the outbound queue not full,
+    /// and its overflow empty. Two atomic reads.
+    pub(crate) fn has_out_room(&self) -> bool {
+        !self.outbound.is_full() && self.overflowed.load(Ordering::Acquire) == 0
+    }
+
+    /// Puts an answer at the end of the overflow, read after the queue, never lost: off the
+    /// frame only.
     fn push_overflow(&self, envelope: Box<Envelope>) {
-        if let Ok(mut overflow) = self.overflow.lock() {
-            overflow.push_back(envelope);
-            self.overflowed.fetch_add(1, Ordering::AcqRel);
-        }
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::OverflowLock);
+        let mut overflow = self
+            .overflow
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        overflow.push_back(envelope);
+        self.overflowed.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Sends `envelope` to the queue of its local source, when it is the answer of one: the
