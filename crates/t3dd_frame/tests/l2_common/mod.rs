@@ -19,7 +19,7 @@ use t3dd_base::test_support::{TEST_MODULE, TEST_WAIT_LIMIT, held_while};
 use t3dd_tasks::test_support::exclusive_node;
 
 use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
-use t3dd_base::{NameKey, Nanos, Rate, TickIndex, TrackId};
+use t3dd_base::{NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
 use t3dd_command::{Registry, ServiceWaker};
 use t3dd_ecs::{EcsRules, TypeRegistry, World};
@@ -156,7 +156,7 @@ pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
     let mut config = SchedulerConfig::for_tests(frame, 1);
     config.throttle.probe = probe_ms.is_some();
     if let Some(interval) = probe_ms {
-        config.throttle.interval = t3dd_base::NanoDuration(interval * MS);
+        config.throttle.interval = NanoDuration(interval * MS);
     }
     config
 }
@@ -721,11 +721,7 @@ impl Rig {
     pub fn with(config: &SchedulerConfig, settings: &FrameSettings, drive: ConductorDrive) -> Self {
         let window = wakes(settings.wait_precision_window);
         Self::with_waiter(config, settings, drive, |scheduler| {
-            Box::new(ParkWaiter::new(
-                scheduler.clock(),
-                t3dd_base::NanoDuration(0),
-                window,
-            ))
+            Box::new(ParkWaiter::new(scheduler.clock(), NanoDuration(0), window))
         })
     }
 
@@ -824,7 +820,23 @@ impl Rig {
     /// from `start`: each step due is played and taken back before the next.
     pub fn play_steps(&mut self, start: Nanos, from: u64, steps: u64) {
         for step in from..from + steps {
-            self.settle(start.saturating_add(t3dd_base::NanoDuration(step * STEP_120)));
+            self.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+        }
+    }
+
+    /// Cycles at the instant of each step from `from`, `steps` of them, at 120 steps a second
+    /// from `start`, asking for the service of `track` before each: each lot of service and
+    /// each step due is played and taken back before the next.
+    pub fn play_steps_asking_service(
+        &mut self,
+        track: TrackId,
+        start: Nanos,
+        from: u64,
+        steps: u64,
+    ) {
+        for step in from..from + steps {
+            self.ask_service(track);
+            self.settle(start.saturating_add(NanoDuration(step * STEP_120)));
         }
     }
 

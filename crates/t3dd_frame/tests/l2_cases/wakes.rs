@@ -22,7 +22,7 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
+    ImageProbe, LotSeen, MS, Probe, Rig, ServiceScript, TestStage, config, idle_service,
     image_graph, images_made, main_service, spec, wait_for, within, within_alone,
 };
 
@@ -299,10 +299,7 @@ fn held_service_sleeps_instead_of_spinning() {
             dues.push_back(Some(Nanos(1)));
         }
         let start = rig.conductor.time();
-        for step in 1..=6 {
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 1, 6);
         assert_eq!(script.lots.locked().len(), 3);
         if let Some(lot) = rig.conductor.track_lot(main) {
             lot.wants_service = false;

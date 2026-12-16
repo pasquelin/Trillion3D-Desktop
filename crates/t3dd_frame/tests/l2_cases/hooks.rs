@@ -302,9 +302,9 @@ fn conductor_end_hook_costs_nothing() {
         );
         let allocations = allocations_of!(|| {
             for step in 1..100 {
-                rig.sim_mut(track)
-                    .resume(start.saturating_add(NanoDuration(step * STEP_120)));
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+                let now = start.saturating_add(NanoDuration(step * STEP_120));
+                rig.sim_mut(track).resume(now);
+                rig.settle(now);
             }
         });
         assert_eq!(allocations, 0);

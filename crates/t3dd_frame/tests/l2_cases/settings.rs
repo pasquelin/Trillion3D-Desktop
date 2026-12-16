@@ -224,12 +224,7 @@ fn full_mailbox_holds_back_the_main_service() {
             script.write("trial.track.weight@held", value);
         }
         let start = rig.conductor.time();
-        let mut step = 0;
-        for _ in 0..10 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 1, 10);
         // Two versions fill the held track's mailbox, the third waits on the route: no lot of
         // service of the main track leaves while it waits, and it is counted.
         assert_eq!(
@@ -246,11 +241,7 @@ fn full_mailbox_holds_back_the_main_service() {
         assert!(held_probe.steps_of(held).is_empty());
         // The track plays again: it takes its mailbox, the route empties, the service goes on.
         holding.store(false, Ordering::Release);
-        for _ in 0..10 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps_asking_service(main, start, 11, 10);
         assert!(script.lots.locked().len() >= 6);
         let applied: Vec<u64> = held_probe
             .applied
@@ -574,12 +565,8 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         for value in 1..=3 {
             script.write("trial.track.weight@held", value);
         }
-        let mut step = 0;
-        for _ in 0..6 {
-            step += 1;
-            rig.ask_service(main);
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        let mut step = 6;
+        rig.play_steps_asking_service(main, start, 1, step);
         assert_eq!(script.lots.locked().len(), 3);
         // The main track asks for its service: neither the passage of the fixed steps nor the
         // one after the master's image lets it play, though images leave.
