@@ -7,6 +7,7 @@ use serde_json::Value;
 use t3dd_base::test_support::Outcome;
 
 use super::*;
+use crate::CONFIRMATION_LIST;
 use crate::decl::Effect;
 use crate::endpoint::Grants;
 use crate::envelope::Status;
@@ -52,7 +53,7 @@ fn asked_by(
 
 /// The tokens `confirmation.list` gives.
 fn listed(registry: &Registry, person: &mut CallSource) -> Outcome<Vec<String>> {
-    let list = asked_by(registry, person, "confirmation.list", "{}")?;
+    let list = asked_by(registry, person, CONFIRMATION_LIST, "{}")?;
     Ok(list["result"]["confirmations"]
         .as_array()
         .ok_or_else(|| format!("a list: {list}"))?

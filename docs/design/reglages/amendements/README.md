@@ -78,3 +78,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [065.md](065.md) | 11 | Amendement 65, « Le canal du journal des réglages nommé une fois » — Validé par la session des doublons le 2026-12-15, pendant l'absence du … |
 | [066.md](066.md) | 23 | Amendement 66, « Les messages répétés des réglages écrits une fois » — à valider par le mainteneur (questionnaire). (2026-12-15 ; écrit par l'implémenteur de … |
 | [067.md](067.md) | 13 | Amendement 67, « Les libérations comptées par une mesure des essais, écrites une fois » — à valider par le mainteneur … |
+| [068.md](068.md) | 9 | Amendement 68, « Les commandes `setting.*` nommées par leur déclaration » — à valider par le mainteneur (questionnaire). … |

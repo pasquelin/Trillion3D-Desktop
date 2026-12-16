@@ -11,6 +11,10 @@ use t3dd_settings::commands::forms::{UserList, UserSaved};
 use t3dd_base::NS_PER_MS;
 
 use crate::host::{Host, Start, queued, value};
+use t3dd_settings::commands::commands::{
+    ClearCommand, FileMigrateCommand, FileReloadCommand, GetCommand, SaveCommand, SetCommand,
+    UserCreateCommand, UserListCommand, UserRemoveCommand, UserSaveCommand, UserSetCommand,
+};
 
 /// The file of the player the host publishes.
 fn player_file() -> Outcome<StoragePath> {
@@ -42,7 +46,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
     // A slider dragged: three values, each posed at once.
     for value in ["1", "2", "3"] {
         let envelope = host.run(
-            "setting.user.set",
+            UserSetCommand::NAME,
             &format!(r#"{{"name":"calls.count","value":"{value}"}}"#),
         );
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");
@@ -51,12 +55,12 @@ fn user_file_written_once_after_the_delay() -> Outcome {
     assert_eq!(value(&mut host, "calls.count")?, "3");
     // Before the delay after the last change, nothing is written.
     host.settle();
-    assert_eq!(host.spawned("setting.user.save"), 0);
+    assert_eq!(host.spawned(UserSaveCommand::NAME), 0);
     assert!(host.file(&player_file()?).is_none());
     // Past it, one write.
     host.now = host.now.saturating_add(NanoDuration(delay));
     host.settle();
-    assert_eq!(host.spawned("setting.user.save"), 1);
+    assert_eq!(host.spawned(UserSaveCommand::NAME), 1);
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 3"), "{text}");
     assert!(host.lent.0.user_saves().is_empty(), "nothing waits");
@@ -72,7 +76,7 @@ fn replayed_user_writes_write_no_file() -> Outcome {
     let mut replay = host.replay_source();
     let write = queued(host.call_from(
         &mut replay,
-        "setting.user.set",
+        UserSetCommand::NAME,
         r#"{"name":"calls.count","value":"9"}"#,
     ));
     host.settle();
@@ -80,15 +84,18 @@ fn replayed_user_writes_write_no_file() -> Outcome {
     // The value is posed; no file of the player is marked to write.
     assert!(host.lent.0.user_saves().is_empty());
     // A write of the file asked by a replayed call answers « not written », without a job.
-    let save = queued(host.call_from(&mut replay, "setting.user.save", "{}"));
+    let save = queued(host.call_from(&mut replay, UserSaveCommand::NAME, "{}"));
     host.settle();
     let envelope = host.answer(save);
     let saved = envelope.result_as::<UserSaved>().ok_or("the answer")?;
     assert!(!saved.written, "{envelope:?}");
-    assert_eq!(host.spawned("setting.user.save"), 0);
+    assert_eq!(host.spawned(UserSaveCommand::NAME), 0);
     assert!(host.file(&player_file()?).is_none());
     // A live write during the replay is saved as ever.
-    let live = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    let live = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"5"}"#,
+    );
     assert_eq!(live.status, Status::Done);
     assert_eq!(host.lent.0.user_saves().len(), 1);
     Ok(())
@@ -149,9 +156,9 @@ fn guest_written() -> Outcome<(Host, StoragePath)> {
         user_place: true,
         ..Start::default()
     });
-    let created = host.run("setting.user.create", r#"{"profile":"guest"}"#);
+    let created = host.run(UserCreateCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(created.status, Status::Done, "{created:?}");
-    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    let saved = host.run(UserSaveCommand::NAME, r#"{"profile":"guest"}"#);
     let written = saved.result_as::<UserSaved>().ok_or("the file written")?;
     let path = StoragePath::parse(&written.path).ok_or("a path")?;
     assert!(host.file(&path).is_some(), "{saved:?}");
@@ -160,7 +167,7 @@ fn guest_written() -> Outcome<(Host, StoragePath)> {
 
 /// Whether the registry holds the user profile `guest`.
 fn guest_alive(host: &mut Host) -> Outcome<bool> {
-    let list = host.run("setting.user.list", "{}");
+    let list = host.run(UserListCommand::NAME, "{}");
     Ok(list
         .result_as::<UserList>()
         .ok_or("the profiles")?
@@ -185,20 +192,20 @@ fn a_profile_never_written_keeps_its_values_on_a_reading() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let created = host.run("setting.user.create", r#"{"profile":"guest"}"#);
+    let created = host.run(UserCreateCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(created.status, Status::Done, "{created:?}");
     let chosen = other(&guest_follows(&mut host)?);
     let set = host.run(
-        "setting.user.set",
+        UserSetCommand::NAME,
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{chosen}"}}"#),
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     // Read again before its first write: the profile has no file, nothing to read.
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(guest_follows(&mut host)?, chosen);
     // The write due makes the file, with the value.
-    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    let saved = host.run(UserSaveCommand::NAME, r#"{"profile":"guest"}"#);
     let written = saved.result_as::<UserSaved>().ok_or("the file written")?;
     let path = StoragePath::parse(&written.path).ok_or("a path")?;
     let text = host.file(&path).ok_or("the file of the profile")?;
@@ -218,7 +225,7 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
         .write(&path, b"{\"format\":\"t3dd.settings.v1\",\"values\":{}}")
         .map_err(|_| "the file is written")?;
     let read = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &format!(r#"{{"path":"{}"}}"#, path.to_text()),
     );
     assert_eq!(read.status, Status::Done, "{read:?}");
@@ -228,7 +235,7 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
     // per user profile.) The answer says the value did not change; the profile is marked all
     // the same, and nothing else is due.
     let set = host.run(
-        "setting.user.set",
+        UserSetCommand::NAME,
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{platform}"}}"#),
     );
     assert_eq!(set.status, Status::Unchanged, "{set:?}");
@@ -239,11 +246,11 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
     );
     // The reading prepared with that change due, then a change of the same profile before its
     // end is applied: the other value, which the file, taken in, would not give.
-    let reload = queued(host.call("setting.file.reload", "{}"));
+    let reload = queued(host.call(FileReloadCommand::NAME, "{}"));
     host.lot();
     let second = other(&platform);
     let again = queued(host.call(
-        "setting.user.set",
+        UserSetCommand::NAME,
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{second}"}}"#),
     ));
     host.lot();
@@ -275,14 +282,14 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
         .write(&path, text.as_bytes())
         .map_err(|_| "the file is written")?;
     let reload = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &format!(r#"{{"path":"{}"}}"#, path.to_text()),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(guest_follows(&mut host)?, held);
     // A change not written yet, then the file migrated: the registry takes what the file says.
     let set = host.run(
-        "setting.user.set",
+        UserSetCommand::NAME,
         &format!(
             r#"{{"name":"setting.user.follow_platform@user:guest","value":"{}"}}"#,
             other(held)
@@ -290,7 +297,7 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let migrate = host.run(
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         &format!(r#"{{"path":"{}"}}"#, path.to_text()),
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
@@ -309,7 +316,7 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
 fn user_remove_takes_the_file_then_the_profile() -> Outcome {
     let (mut host, path) = guest_written()?;
     let before = host.file(&path).ok_or("the file")?;
-    let removed = host.run("setting.user.remove", r#"{"profile":"guest"}"#);
+    let removed = host.run(UserRemoveCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(removed.status, Status::Done, "{removed:?}");
     assert!(host.file(&path).is_none());
     assert!(!guest_alive(&mut host)?);
@@ -325,7 +332,7 @@ fn user_remove_that_fails_keeps_the_profile() -> Outcome {
     let (mut host, path) = guest_written()?;
     // The storage refuses to remove the file of the profile.
     host.storage.fail_removes_ending(Some("guest.json"));
-    let removed = host.run("setting.user.remove", r#"{"profile":"guest"}"#);
+    let removed = host.run(UserRemoveCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(removed.status, Status::Failed, "{removed:?}");
     // The profile stays, with its file: nothing would bring back a profile that left.
     assert!(guest_alive(&mut host)?);
@@ -333,7 +340,7 @@ fn user_remove_that_fails_keeps_the_profile() -> Outcome {
     // The file is let go: a later write of the profile runs (it would wait otherwise), and
     // finds the file saying what it would write: kept as it is.
     host.storage.fail_removes_ending(None);
-    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    let saved = host.run(UserSaveCommand::NAME, r#"{"profile":"guest"}"#);
     assert_eq!(saved.status, Status::Done, "{saved:?}");
     assert!(!saved.result_as::<UserSaved>().ok_or("the answer")?.written);
     Ok(())
@@ -342,15 +349,15 @@ fn user_remove_that_fails_keeps_the_profile() -> Outcome {
 #[test]
 fn a_save_of_any_caller_holds_the_file_from_a_removal() -> Outcome {
     let (mut host, path) = guest_written()?;
-    let saves = host.spawned("setting.user.save");
+    let saves = host.spawned(UserSaveCommand::NAME);
     // A save asked by a caller, not by the service: prepared, its job not run yet.
-    let save = queued(host.call("setting.user.save", r#"{"profile":"guest"}"#));
+    let save = queued(host.call(UserSaveCommand::NAME, r#"{"profile":"guest"}"#));
     host.lot();
-    assert_eq!(host.spawned("setting.user.save"), saves + 1);
+    assert_eq!(host.spawned(UserSaveCommand::NAME), saves + 1);
     // The removal waits for the write that holds the file: no job of its own meanwhile.
-    let remove = queued(host.call("setting.user.remove", r#"{"profile":"guest"}"#));
+    let remove = queued(host.call(UserRemoveCommand::NAME, r#"{"profile":"guest"}"#));
     host.lot();
-    assert_eq!(host.spawned("setting.user.remove"), 0);
+    assert_eq!(host.spawned(UserRemoveCommand::NAME), 0);
     host.settle();
     assert_eq!(host.answer(save).status, Status::Done);
     assert_eq!(host.answer(remove).status, Status::Done);
@@ -364,8 +371,11 @@ fn a_save_of_any_caller_holds_the_file_from_a_removal() -> Outcome {
 fn a_replayed_removal_removes_nothing() -> Outcome {
     let (mut host, path) = guest_written()?;
     let mut replay = host.replay_source();
-    let remove =
-        queued(host.call_from(&mut replay, "setting.user.remove", r#"{"profile":"guest"}"#));
+    let remove = queued(host.call_from(
+        &mut replay,
+        UserRemoveCommand::NAME,
+        r#"{"profile":"guest"}"#,
+    ));
     host.settle();
     let envelope = host.answer(remove);
     assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
@@ -375,7 +385,7 @@ fn a_replayed_removal_removes_nothing() -> Outcome {
             .ok_or("the answer")?
             .written
     );
-    assert_eq!(host.spawned("setting.user.remove"), 0);
+    assert_eq!(host.spawned(UserRemoveCommand::NAME), 0);
     assert!(host.file(&path).is_some());
     assert!(guest_alive(&mut host)?);
     Ok(())
@@ -395,9 +405,12 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
     {
         return Err("the file is written".into());
     }
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"5"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 5"), "{text}");
@@ -423,14 +436,14 @@ fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let count = host.run("setting.set", r#"{"name":"calls.count","value":"9"}"#);
+    let count = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"9"}"#);
     assert_eq!(count.status, Status::Done, "{count:?}");
-    let title = host.run("setting.set", r#"{"name":"calls.title","value":"kept"}"#);
+    let title = host.run(SetCommand::NAME, r#"{"name":"calls.title","value":"kept"}"#);
     assert_eq!(title.status, Status::Done, "{title:?}");
     // The user source does not admit the title: nothing is saved, the count stays in the
     // session.
     let save = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.count","calls.title"],"to":"user"}"#,
     );
     assert_eq!(
@@ -439,7 +452,7 @@ fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
         "{save:?}"
     );
     assert!(host.lent.0.user_saves().is_empty());
-    let count = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let count = host.run(GetCommand::NAME, r#"{"names":["calls.count"]}"#);
     let count = count
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;
@@ -450,14 +463,14 @@ fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
     );
     // A clear of a name and of a world that does not live: nothing is cleared.
     let clear = host.run(
-        "setting.clear",
+        ClearCommand::NAME,
         r#"{"names":["calls.count","calls.steps@99"]}"#,
     );
     assert_eq!(clear.status, Status::Failed, "{clear:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
     // A save names common values: an address is refused.
     let addressed = host.run(
-        "setting.save",
+        SaveCommand::NAME,
         r#"{"names":["calls.count@user:guest"],"to":"user"}"#,
     );
     assert_eq!(
@@ -474,7 +487,10 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     // the next change.
     let mut host = Host::new(Start::default());
     let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"5"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
     t3dd_journal::drain();
     let before = t3dd_journal::newest_sequence();
@@ -490,7 +506,10 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     let stopped = "the files of the player are not written, and not tried again until they \
                    change: the place of the files of the player is not published";
     assert_eq!(said_after(before, stopped), 1);
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
     host.now = host.now.saturating_add(NanoDuration(delay));
     host.settle();
@@ -530,14 +549,14 @@ const JOURNAL_WAIT: std::time::Duration = std::time::Duration::from_millis(5);
 #[test]
 fn a_clear_of_all_with_an_unknown_name_clears_nothing() -> Outcome {
     let mut host = Host::new(Start::default());
-    let set = host.run("setting.set", r#"{"name":"calls.count","value":"9"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"9"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     for args in [
         r#"{"all":true,"names":["calls.nope"]}"#,
         r#"{"prefix":"calls.","names":["calls.nope"]}"#,
         r#"{"prefix":"calls.","names":["calls.steps@99"]}"#,
     ] {
-        let clear = host.run("setting.clear", args);
+        let clear = host.run(ClearCommand::NAME, args);
         assert_eq!(clear.status, Status::Failed, "{args}: {clear:?}");
         assert_eq!(value(&mut host, "calls.count")?, "9", "{args}");
     }
@@ -548,11 +567,11 @@ fn a_clear_of_all_with_an_unknown_name_clears_nothing() -> Outcome {
 fn a_clear_counts_an_entry_once() -> Outcome {
     let mut host = Host::new(Start::default());
     host.main_world_born();
-    let set = host.run("setting.set", r#"{"name":"calls.steps@0","value":"3"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"calls.steps@0","value":"3"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     // The world 0 named, and the prefix that covers it: one entry.
     let dry = host.run_dry(
-        "setting.clear",
+        ClearCommand::NAME,
         r#"{"names":["calls.steps@0"],"prefix":"calls."}"#,
     );
     let plan = dry.result_as::<t3dd_command::Plan>().ok_or("the plan")?;
@@ -566,13 +585,16 @@ fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let first = host.run("setting.user.save", "{}");
+    let first = host.run(UserSaveCommand::NAME, "{}");
     assert!(first.result_as::<UserSaved>().ok_or("the answer")?.written);
     let before = host.kept_copies();
     // Nothing changed: not written again, no copy kept.
-    let again = host.run("setting.user.save", "{}");
+    let again = host.run(UserSaveCommand::NAME, "{}");
     assert!(
         !again.result_as::<UserSaved>().ok_or("the answer")?.written,
         "{again:?}"
@@ -587,16 +609,22 @@ fn a_save_to_the_player_moves_a_value_out_of_the_session() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let session = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+    let session = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"6"}"#);
     assert_eq!(session.status, Status::Done, "{session:?}");
     // The person chose the same value for the player: an entry under the session's.
-    let user = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let user = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_ne!(user.status, Status::Failed, "{user:?}");
     // The user source holds the value already: the session gives up its entry, and the value
     // comes from the user source. (A guard: a write under the session answers `Done`.)
-    let save = host.run("setting.save", r#"{"names":["calls.count"],"to":"user"}"#);
+    let save = host.run(
+        SaveCommand::NAME,
+        r#"{"names":["calls.count"],"to":"user"}"#,
+    );
     assert_eq!(save.status, Status::Done, "{save:?}");
-    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let get = host.run(GetCommand::NAME, r#"{"names":["calls.count"]}"#);
     let get = get
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;
@@ -611,7 +639,7 @@ fn a_save_to_the_player_moves_a_value_out_of_the_session() -> Outcome {
 #[test]
 fn a_dry_removal_plans_the_file_it_removes() -> Outcome {
     let (mut host, path) = guest_written()?;
-    let dry = host.run_dry("setting.user.remove", r#"{"profile":"guest"}"#);
+    let dry = host.run_dry(UserRemoveCommand::NAME, r#"{"profile":"guest"}"#);
     let plan = dry.result_as::<t3dd_command::Plan>().ok_or("the plan")?;
     assert!(
         plan.changes

@@ -14,6 +14,7 @@ pub(crate) mod surface;
 use std::sync::Arc;
 
 use t3dd_base::{EncodeArg, ErrorCode, ErrorMessage, MessageArgs, MessageTemplate};
+use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::{CommandError, Registry};
 use t3dd_module::{ModuleBoard, ModuleState};
 
@@ -22,7 +23,13 @@ use crate::module::GPU_CHANNEL;
 
 #[cfg(test)]
 pub(crate) use set::RereadResult;
-pub(crate) use set::SET;
+#[cfg(test)]
+pub(crate) use set::{
+    GpuAdapterListCommand, GpuAdapterRereadCommand, GpuCapabilityGetCommand,
+    GpuCapabilityListCommand,
+};
+
+pub(crate) use set::{GpuStatusCommand, SET};
 
 /// The status of a module that has no state in the world: blocked, as the board of the modules
 /// says, missing what it names, and where the verdict of each adapter is read; else the
@@ -35,15 +42,12 @@ fn status_without_state(
         Some(ModuleState::Blocked { capability }) => Ok(GpuStatus {
             state: STATE_BLOCKED.to_owned(),
             detail: capability.to_owned(),
-            hint_command: READ_THE_JOURNAL.to_owned(),
+            hint_command: JOURNAL_READ.to_owned(),
             ..GpuStatus::default()
         }),
         state => Err(refusal_for(state, missing)),
     }
 }
-
-/// Fixed (format): the command that reads the journal, as the answers without a state advise it.
-pub(crate) const READ_THE_JOURNAL: &str = "journal.read";
 
 /// What a command that reads the adapters answers while the module is blocked: where the
 /// verdict of each adapter is, and how to read them again.
@@ -51,7 +55,7 @@ static BLOCKED_ANSWER: MessageTemplate = MessageTemplate::checked(
     "the module {module} is blocked, no adapter it may open: the verdict of each adapter is in the journal, channel {channel}; to read the adapters again, turn the module off and on",
     &["module", "channel"],
     None,
-    Some(READ_THE_JOURNAL),
+    Some(JOURNAL_READ),
 );
 
 /// The refusal of a command that reads the state of the module when it has none, by the state
@@ -90,7 +94,7 @@ static OFF_ANSWER: MessageTemplate = MessageTemplate::checked(
     ),
     &["module"],
     None,
-    Some(READ_THE_JOURNAL),
+    Some(JOURNAL_READ),
 );
 
 /// A refusal of `code` whose text is `template`, with `values`: encoded in place, never
@@ -118,7 +122,7 @@ fn unknown_capability(name: &str) -> CommandError {
         t3dd_base::message!(
             "the table of paths has no capability {name}",
             name = name;
-            hint_command = "gpu.capability.list"
+            hint_command = set::GpuCapabilityListCommand::NAME
         ),
     )
 }
@@ -155,7 +159,10 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn gpu_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GpuStatus, CommandError> {
+    pub(crate) fn gpu_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<GpuStatus, CommandError> {
         match ctx.with_module_state::<GpuState, _>(|state| state.status_now()) {
             Ok(status) => Ok(status),
             Err(missing) => status_without_state(ctx.registry(), missing),
@@ -177,7 +184,10 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_adapter_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<AdapterList, CommandError> {
+    pub(crate) fn gpu_adapter_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<AdapterList, CommandError> {
         ctx.with_module_state::<GpuState, _>(|state| state.adapters.clone())
             .map_err(|missing| refusal_without_state(ctx.registry(), missing))
     }
@@ -209,7 +219,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_adapter_reread(
+    pub(crate) fn gpu_adapter_reread(
         _args: &NoArgs,
         result: &mut RereadResult,
         ctx: &mut ControlCtx<'_>,
@@ -263,7 +273,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"filter\":\"blocked\"}"),
     )]
-    fn gpu_capability_list(
+    pub(crate) fn gpu_capability_list(
         args: &CapabilityListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CapabilityList, CommandError> {
@@ -305,7 +315,7 @@ mod set {
         requires(gpu),
         example(args = "{\"name\":\"binding\"}"),
     )]
-    fn gpu_capability_get(
+    pub(crate) fn gpu_capability_get(
         args: &CapabilityGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CapabilityEntry, CommandError> {
@@ -321,5 +331,31 @@ mod set {
         })
         .map_err(|missing| refusal_without_state(ctx.registry(), missing))?
         .ok_or_else(|| unknown_capability(&args.name))
+    }
+}
+
+/// The public names of the commands of the device of the module `gpu` declared here, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 5] = [
+        "gpu.adapter.list",
+        "gpu.adapter.reread",
+        "gpu.capability.get",
+        "gpu.capability.list",
+        "gpu.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
     }
 }

@@ -17,6 +17,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos};
 use t3dd_frame::conductor::LotBudget;
 use t3dd_module::commands::HostStatus;
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleDemand, ModuleHost, ModuleState, PrepareContext,
     PreparedModule, PresentModule, RunningModule, ServiceContext,
@@ -188,7 +189,7 @@ fn an_overlong_unit_is_said_and_counted() -> Outcome {
     };
     let report = serve_in(&mut host, &mut ctx, lot);
     assert_eq!((report.served, report.overran), (1, 1), "{report:?}");
-    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(status.service_overran, 1);
     host.stop_all(&mut ctx, ChangeCause::HostStop);
     scheduler.stop();

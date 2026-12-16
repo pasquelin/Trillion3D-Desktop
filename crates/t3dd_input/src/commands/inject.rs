@@ -77,14 +77,14 @@ fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
         InputError::UnknownCode => t3dd_base::message!(
             "the event {at} of the call is refused: its element is past what a device slot holds",
             at = at;
-            hint_command = "input.device.list"
+            hint_command = super::InputDeviceListCommand::NAME
         ),
         // A device the event names is refused by `unknown_named_device`, which names it: here,
         // the door has no injected device to give an event that names none.
         InputError::UnknownDevice => t3dd_base::message!(
             "the event {at} of the call is refused: the door of the injection holds no injected device",
             at = at;
-            hint_command = "input.device.list"
+            hint_command = super::InputDeviceListCommand::NAME
         ),
         InputError::KindNotInjectable => t3dd_base::message!(
             t3dd_base::joined_text!(
@@ -93,7 +93,7 @@ fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
                 ")"
             ),
             at = at;
-            hint_command = "input.device.list"
+            hint_command = super::InputDeviceListCommand::NAME
         ),
         InputError::MissingArgument => t3dd_base::message!(
             "the event {at} of the call is refused: the kind touch needs phase, the kind text needs a non-empty text",
@@ -110,7 +110,7 @@ fn refused(error: InputError, at: usize, now: Nanos) -> CommandError {
         InputError::DeviceTableFull => t3dd_base::message!(
             "the event {at} of the call is refused: the table of the devices is full",
             at = at;
-            hint_command = "input.device.list"
+            hint_command = super::InputDeviceListCommand::NAME
         ),
         InputError::TimeOutOfRange => t3dd_base::message!(
             t3dd_base::joined_text!(
@@ -142,7 +142,7 @@ fn unknown_named_device(id: &str, at: usize) -> CommandError {
             "the event {at} of the call is refused: the device {id} no longer exists, or is not an injected device",
             at = at,
             id = id;
-            hint_command = "input.device.list"
+            hint_command = super::InputDeviceListCommand::NAME
         ),
     )
 }

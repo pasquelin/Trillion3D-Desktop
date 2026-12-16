@@ -29,6 +29,9 @@ use super::common::{
     present, rest, result, said_host, scheduler, scheduler_of_two_services, serve, serve_in,
     serve_until, switch_of, until, values, world,
 };
+use t3dd_module::commands::{
+    ModuleBackgroundCancelCommand, ModuleBackgroundListCommand, ModuleStatusCommand,
+};
 
 /// What a module of the tests that posts works of the background sees: the opener of its last
 /// preparation, its preparations, and the ends it was handed — finished, cancelled,
@@ -270,7 +273,7 @@ fn host_with(
 
 /// What `module.status` says of the host of `commands`.
 fn status(commands: &Registry) -> Outcome<HostStatus> {
-    Ok(result(commands, "module.status", "{}")?)
+    Ok(result(commands, ModuleStatusCommand::NAME, "{}")?)
 }
 
 /// The ends of the module `name` not taken yet, as `module.status` says them.
@@ -757,7 +760,7 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
         let lister = scope.spawn(|| {
             while !listed.load(Ordering::Acquire) {
                 let _: Result<BackgroundList, _> =
-                    result(&commands, "module.background.list", "{}");
+                    result(&commands, ModuleBackgroundListCommand::NAME, "{}");
             }
         });
         let lifted = Lift::releasing(&listed);
@@ -1117,7 +1120,7 @@ fn background_list_names_each_work() -> Outcome {
             ..indivisible()
         },
     )?;
-    let list: BackgroundList = result(&commands, "module.background.list", "{}")?;
+    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
     assert_eq!(list.works.len(), 2, "{list:?}");
     for work in &list.works {
         assert_eq!(work.module, "bg_listed");
@@ -1136,7 +1139,7 @@ fn background_list_names_each_work() -> Outcome {
     assert_ne!(list.works[0].sequence, list.works[1].sequence);
     let named: BackgroundList = result(
         &commands,
-        "module.background.list",
+        ModuleBackgroundListCommand::NAME,
         r#"{"module":"bg_listed"}"#,
     )?;
     // The two lists are read one after the other: the age of a work may have grown between.
@@ -1154,7 +1157,10 @@ fn background_list_names_each_work() -> Outcome {
     }
     let unknown = call(
         &commands,
-        CallRequest::json("module.background.list", r#"{"module":"bg_nobody"}"#),
+        CallRequest::json(
+            ModuleBackgroundListCommand::NAME,
+            r#"{"module":"bg_nobody"}"#,
+        ),
     )?;
     assert_eq!(unknown.error_code(), Some(t3dd_module::codes::UNKNOWN));
     drop(let_go);
@@ -1162,7 +1168,7 @@ fn background_list_names_each_work() -> Outcome {
         serve(&mut host, &mut ctx);
         LISTED_SEEN.handed() == 2
     }));
-    let list: BackgroundList = result(&commands, "module.background.list", "{}")?;
+    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
     assert!(list.works.is_empty(), "{list:?}");
     drop((opener, commands));
     assert!(end_of_test(host, &mut ctx, scheduler, &[&LISTED_SEEN]));
@@ -1193,13 +1199,14 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
         }),
         giving_way(JobPriority::Normal),
     )?;
-    let list: BackgroundList = result(&commands, "module.background.list", "{}")?;
+    let list: BackgroundList = result(&commands, ModuleBackgroundListCommand::NAME, "{}")?;
     let work = list.works.first().ok_or("the work is listed")?;
     let args = format!(
         r#"{{"module":"bg_cancelled","case":{},"sequence":{}}}"#,
         work.case, work.sequence
     );
-    let answer: BackgroundCancelled = result(&commands, "module.background.cancel", &args)?;
+    let answer: BackgroundCancelled =
+        result(&commands, ModuleBackgroundCancelCommand::NAME, &args)?;
     assert!(answer.cancelled);
     assert_eq!(in_flight(&commands, "bg_cancelled"), 1);
     assert!(until(|| {
@@ -1210,7 +1217,7 @@ fn background_cancel_by_command_gives_cancelled() -> Outcome {
     assert_eq!(CANCELLED_SEEN.value.load(Ordering::Acquire), 2);
     let again = call(
         &commands,
-        CallRequest::json("module.background.cancel", &args),
+        CallRequest::json(ModuleBackgroundCancelCommand::NAME, &args),
     )?;
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
     assert_eq!(

@@ -19,6 +19,7 @@ use t3dd_engine::test_support::user_config_folder;
 
 use common::Project;
 use t3dd_reflect::Reflect;
+use t3dd_settings::commands::commands::GetCommand;
 use t3dd_settings::file::PLAYER_FILE_NAME;
 use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
@@ -50,7 +51,7 @@ const NOTES: usize = 1_500;
 fn items_of(host: &mut RunningHost, name: &str) -> usize {
     let mut person = interface_person();
     let args = format!(r#"{{"names":["{name}"]}}"#);
-    let request = CallRequest::json("setting.get", &args);
+    let request = CallRequest::json(GetCommand::NAME, &args);
     let commands = std::sync::Arc::clone(host.commands());
     let envelope = match commands.call(&mut person, request) {
         CallTicket::Ready(envelope) => envelope,

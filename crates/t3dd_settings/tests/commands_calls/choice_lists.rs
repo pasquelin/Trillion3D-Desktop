@@ -10,6 +10,13 @@ use t3dd_base::TrackId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::{Envelope, Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
+use t3dd_settings::commands::commands::{
+    ClearCommand, ExportCommand, GetCommand, ImportCommand, SetCommand,
+};
+#[cfg(feature = "author-files")]
+use t3dd_settings::commands::commands::{
+    DiffCommand, FileCheckCommand, FileReloadCommand, UserSaveCommand, UserSetCommand,
+};
 use t3dd_settings::commands::forms::{ExportResult, GetResult, ImportResult};
 
 use crate::host::{Host, Start};
@@ -35,14 +42,14 @@ fn host() -> Host {
 /// `setting.set` of `name` to `value`, written as on the command line.
 fn set(host: &mut Host, name: &str, value: &str) -> Envelope {
     host.run(
-        "setting.set",
+        SetCommand::NAME,
         &json!({ "name": name, "value": value }).to_string(),
     )
 }
 
 /// The value and the position of `name`, as `setting.get` reads them back.
 fn state(host: &mut Host, name: &str) -> Result<(String, String), String> {
-    let envelope = host.run("setting.get", &json!({ "names": [name] }).to_string());
+    let envelope = host.run(GetCommand::NAME, &json!({ "names": [name] }).to_string());
     let read = envelope
         .result_as::<GetResult>()
         .ok_or(format!("the states: {envelope:?}"))?;
@@ -139,7 +146,7 @@ fn a_list_of_choices_exports_and_imports_back() -> Outcome {
         state(&mut host, FIRST)?,
     ];
     // The values the export gives, imported back after a clear.
-    let exported = host.run("setting.export", r#"{"include":"explicit"}"#);
+    let exported = host.run(ExportCommand::NAME, r#"{"include":"explicit"}"#);
     let values: Vec<_> = exported
         .result_as::<ExportResult>()
         .ok_or("the values")?
@@ -149,10 +156,13 @@ fn a_list_of_choices_exports_and_imports_back() -> Outcome {
         .map(|value| json!({ "name": value.name, "value": value.value }))
         .collect();
     assert_eq!(values.len(), 3, "{values:?}");
-    let cleared = host.run("setting.clear", r#"{"all":true}"#);
+    let cleared = host.run(ClearCommand::NAME, r#"{"all":true}"#);
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
     assert_eq!(state(&mut host, CHOICES)?.0, "[]");
-    let imported = host.run("setting.import", &json!({ "values": values }).to_string());
+    let imported = host.run(
+        ImportCommand::NAME,
+        &json!({ "values": values }).to_string(),
+    );
     assert_eq!(imported.status, Status::Done, "{imported:?}");
     let result = imported
         .result_as::<ImportResult>()
@@ -166,17 +176,17 @@ fn a_list_of_choices_exports_and_imports_back() -> Outcome {
     assert_eq!(after, before);
     // The same through a file the export writes, in the form of the player's file.
     let written = host.run(
-        "setting.export",
+        ExportCommand::NAME,
         r#"{"path":"project:exports/choices.json","include":"explicit"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
     let path = StoragePath::new(StorageRoot::Project, "exports/choices.json").ok_or("a path")?;
     let text = host.file(&path).ok_or("the export")?;
     assert!(text.contains("\"pick.choices\""), "{text}");
-    let cleared = host.run("setting.clear", r#"{"all":true}"#);
+    let cleared = host.run(ClearCommand::NAME, r#"{"all":true}"#);
     assert_eq!(cleared.status, Status::Done, "{cleared:?}");
     let imported = host.run(
-        "setting.import",
+        ImportCommand::NAME,
         r#"{"path":"project:exports/choices.json"}"#,
     );
     assert_eq!(imported.status, Status::Done, "{imported:?}");
@@ -223,7 +233,7 @@ fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
     );
     host.put(&project_path(PROJECT_FILE), &text);
     let file = format!("project:{PROJECT_FILE}");
-    let check = host.run("setting.file.check", &json!({ "path": file }).to_string());
+    let check = host.run(FileCheckCommand::NAME, &json!({ "path": file }).to_string());
     let findings = &check
         .result_as::<CheckResult>()
         .ok_or(format!("the findings: {check:?}"))?
@@ -241,7 +251,7 @@ fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
     );
     // Compared, the list is an entry refused under the same code, in no side.
     let diff = host.run(
-        "setting.diff",
+        DiffCommand::NAME,
         &json!({ "a": { "file": file }, "b": { "source": "session" } }).to_string(),
     );
     let diff = diff
@@ -262,7 +272,7 @@ fn file_check_reports_a_list_past_the_cap_it_would_have() -> Outcome {
     );
     // A file of the project that raises the cap is judged at the cap it brings: nothing found.
     host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
-    let check = host.run("setting.file.check", &json!({ "path": file }).to_string());
+    let check = host.run(FileCheckCommand::NAME, &json!({ "path": file }).to_string());
     let findings = &check
         .result_as::<CheckResult>()
         .ok_or(format!("the findings: {check:?}"))?
@@ -293,7 +303,7 @@ fn a_reload_of_a_project_file_that_raises_the_cap_keeps_its_long_list() -> Outco
     // The file of the project, written again outside the commands, raises the cap after a
     // list longer than the cap in force: read again, the list stays.
     host.put(&project_path(PROJECT_FILE), &raising_project(1_500, 2_048));
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(
         value(
@@ -352,7 +362,7 @@ fn load_player_notes(host: &mut Host, count: usize) -> Outcome {
     let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
     host.put(&path, &player_with_notes(count));
     let reload = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &json!({ "path": PLAYER_FILE }).to_string(),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");
@@ -426,14 +436,14 @@ fn a_reload_that_lowers_the_cap_refuses_the_longer_lists_of_every_layer() -> Out
     // it, the session is given a list of 800.
     host.put(&project_path(PROJECT_FILE), &capping_project(512));
     let reload = queued(host.call(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
     ));
     host.lot();
     host.run_jobs();
     let after = queued(
         host.call(
-            "setting.set",
+            SetCommand::NAME,
             &json!({ "name": NOTES, "value": t3dd_settings::test_support::notes_json(800) })
                 .to_string(),
         ),
@@ -476,7 +486,7 @@ fn reload_project(host: &mut Host, text: &str) -> Outcome {
     use t3dd_settings::PROJECT_FILE;
     host.put(&project_path(PROJECT_FILE), text);
     let reload = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");
@@ -503,7 +513,7 @@ fn a_raised_cap_brings_a_refused_list_back_at_its_next_loading() -> Outcome {
     // Its file read again, unchanged, is its next loading: the list is kept, as a launch with
     // the same files would keep it.
     let reload = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &json!({ "path": PLAYER_FILE }).to_string(),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");
@@ -523,11 +533,11 @@ fn a_players_list_refused_for_the_cap_survives_the_next_save() -> Outcome {
     let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
     let saved_holds_the_list = |host: &mut Host, count: &str| -> Outcome {
         let set = host.run(
-            "setting.user.set",
+            UserSetCommand::NAME,
             &json!({ "name": "calls.count", "value": count }).to_string(),
         );
         assert_eq!(set.status, Status::Done, "{set:?}");
-        let save = host.run("setting.user.save", "{}");
+        let save = host.run(UserSaveCommand::NAME, "{}");
         assert_eq!(save.status, Status::Done, "{save:?}");
         let text = host.file(&path).ok_or("the file of the player")?;
         assert!(
@@ -570,7 +580,7 @@ fn a_reload_of_every_file_that_raises_the_cap_keeps_the_players_list() -> Outcom
     let path = StoragePath::parse(PLAYER_FILE).ok_or("a path")?;
     host.put(&path, &player_with_notes(1_500));
     // One reload of every file keeps the list, as a launch with the same files would.
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(refusals(&reload).is_empty(), "{reload:?}");
     assert_eq!(
@@ -597,7 +607,7 @@ fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
     for import in imports {
         let path = StoragePath::parse(import).ok_or("a path")?;
         host.put(&path, &player_with_notes(800));
-        let imported = host.run("setting.import", &json!({ "path": import }).to_string());
+        let imported = host.run(ImportCommand::NAME, &json!({ "path": import }).to_string());
         assert_eq!(imported.status, Status::Done, "{imported:?}");
     }
     assert_eq!(count_of(&mut host, NOTES)?, 800);
@@ -605,7 +615,7 @@ fn a_lowered_cap_names_the_last_file_that_imported_a_list() -> Outcome {
     // last, and in no other.
     host.put(&project_path(PROJECT_FILE), &capping_project(512));
     let reload = host.run(
-        "setting.file.reload",
+        FileReloadCommand::NAME,
         &json!({ "path": format!("project:{PROJECT_FILE}") }).to_string(),
     );
     assert_eq!(reload.status, Status::Done, "{reload:?}");

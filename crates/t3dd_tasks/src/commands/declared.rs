@@ -7,9 +7,9 @@ pub(crate) use set::{
     BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, PRIMING_FAILED, PRIMING_PLAYED,
     RUN_FAILED, STEP_OVERRAN, SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKER_PANICKED, WORKERS_CHANGED,
 };
-pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
+pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED, markers};
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use t3dd_base::HasErrorCode;
     use t3dd_command::{
@@ -440,7 +440,7 @@ mod set {
         if found.is_empty() {
             return Err(CommandError::new(
                 SYSTEM_NOT_SUSPENDED,
-                t3dd_base::message!("no system of that name is suspended"; hint_command = "task.status"),
+                t3dd_base::message!("no system of that name is suspended"; hint_command = TaskStatusCommand::NAME),
             ));
         }
         Ok(found)
@@ -717,4 +717,40 @@ mod set {
     /// last one's words.
     #[event_topic(name = "task.worker_panicked")]
     pub type WorkerPanicked;
+}
+
+/// The public names of the commands `task.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 15] = [
+        "task.counter.clear",
+        "task.graph.get",
+        "task.graph.list",
+        "task.lane.list",
+        "task.preparation.status",
+        "task.priming.list",
+        "task.probe.status",
+        "task.status",
+        "task.system.resume",
+        "task.thread.list",
+        "task.timer.list",
+        "task.topology.get",
+        "task.topology.reread",
+        "task.topology.simulate",
+        "task.worker.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
+    }
 }

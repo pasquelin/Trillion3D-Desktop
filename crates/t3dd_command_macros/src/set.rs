@@ -17,7 +17,7 @@
 //! own names.
 
 use proc_macro2::{Span, TokenStream, TokenTree};
-use quote::{format_ident, quote, quote_spanned};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
@@ -610,6 +610,15 @@ pub(crate) fn command_set(arguments: TokenStream, item: TokenStream) -> syn::Res
             );
         }
     }
+    if let Some(span) = set.as_ref().and_then(|set| set.markers)
+        && commands.is_empty()
+    {
+        refusals.at(
+            span,
+            "`markers` gathers the markers of the commands of the set, and it has none: remove \
+             the key, or declare a command",
+        );
+    }
     let mut read_topics = Vec::with_capacity(topics.len());
     for (rank, attr) in &topics {
         let Some(Item::Type(alias)) = kept.get(*rank) else {
@@ -1177,11 +1186,7 @@ fn check_topic(topic: &Topic, earlier: &[Topic], refusals: &mut Refusals) {
 /// cannot compare them.
 fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
     let c = command_crate();
-    let value = |topic: &Topic| match &topic.name {
-        NameAttr::Text(name) => quote!(#name),
-        NameAttr::Declared(path) => quote!(#path),
-    };
-    let name = value(topic);
+    let name = &topic.name;
     earlier
         .iter()
         .filter(|other| {
@@ -1189,7 +1194,7 @@ fn same_name_checks(topic: &Topic, earlier: &[Topic]) -> TokenStream {
                 || matches!(other.name, NameAttr::Declared(_))
         })
         .map(|other| {
-            let other_name = value(other);
+            let other_name = &other.name;
             check_at(
                 topic.name.span(),
                 &quote!(!#c::grammar::same_text(#name.as_bytes(), #other_name.as_bytes())),
@@ -1951,10 +1956,21 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
         let name = &command.name;
         let args_ty = &command.params.args;
         let result_ty = &command.params.result;
-        let vis = &command.vis;
+        // The visibility of the marker: the set's when it gathers its markers, else the
+        // function's.
+        let vis = if set.markers.is_some() {
+            quote!(pub)
+        } else {
+            command.vis.to_token_stream()
+        };
         let doc = format!(
             "The command `{}`: {}",
             command.text, command.description.summary
+        );
+        let name_doc = format!(
+            "The name of the command, `{}`, written once in its declaration: what a message, a \
+             surface or a test that names the command takes.",
+            command.text
         );
         let ref_doc = format!(
             "The reference of the interface to `{}`, resolved by its name at each generation of \
@@ -1988,8 +2004,11 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
             }
 
             impl #marker {
+                #[doc = #name_doc]
+                pub const NAME: &'static str = #name;
+
                 #[doc = #ref_doc]
-                pub const REF: #c::CommandRef = #c::CommandRef::new(#name);
+                pub const REF: #c::CommandRef = #c::CommandRef::new(Self::NAME);
             }
 
             #sendable
@@ -2108,6 +2127,15 @@ fn write_set(set: &SetAttrs, commands: &[Command], topics: &[Topic]) -> TokenStr
                 .to_owned(),
         ),
     };
+    if set.markers.is_some() {
+        written.extend(quote! {
+            /// The marker of each command of the set, public: its name (`NAME`) and its
+            /// reference (`REF`), which the crate re-exports once (`pub use …::markers::*`).
+            pub mod markers {
+                pub use super::{#(#markers),*};
+            }
+        });
+    }
     let set_static = format_ident!("{SET_STATIC}");
     written.extend(quote! {
         #[doc = #set_doc]

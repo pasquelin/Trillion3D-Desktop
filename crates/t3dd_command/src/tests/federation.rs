@@ -17,12 +17,14 @@ use crate::federation::{
     FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
     ProviderReply, ProviderTransport,
 };
+use crate::federation::{ProviderDisableCommand, ProviderEnableCommand};
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{InvocationId, JobId};
 use crate::registry::ServiceWaker;
 use crate::test_support::{
     Heard, HeldJobs, KeptAnswers, answered_now, envelope_json, local_person,
 };
+use crate::{CALL_BY_NAME, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, RUN_BATCH};
 
 // --- The stand-in of the transport ----------------------------------------------------------
 
@@ -309,7 +311,7 @@ fn enable_with(
     script: &Script,
     outcome: ProviderOutcome,
 ) -> Outcome<Box<Envelope>> {
-    let pending = call_as_person(registry, "command.provider.enable", DEV_PROVIDER)?;
+    let pending = call_as_person(registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     jobs.run_once(registry);
     assert!(script.answer_reading(outcome), "no reading asked");
@@ -387,13 +389,13 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
     // On every surface: the list, the search, the description, the catalogue.
     let list = crate::test_support::result_now::<crate::commands::ListResult>(
         &registry,
-        "command.list",
+        COMMAND_LIST,
         "{\"domain\":\"dev\"}",
     )?;
     assert_eq!(list.commands.len(), 2, "{list:?}");
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
-        "command.search",
+        COMMAND_SEARCH,
         "{\"query\":\"check run\"}",
     )?;
     assert!(
@@ -409,7 +411,7 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
         .iter()
         .filter_map(|command| command["name"].as_str())
         .collect();
-    assert!(names.contains(&"dev.check.run") && names.contains(&"command.list"));
+    assert!(names.contains(&"dev.check.run") && names.contains(&COMMAND_LIST));
     let catalog = crate::test_support::result_now::<crate::commands::CatalogResult>(
         &registry,
         "command.get_catalog",
@@ -453,7 +455,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
     let described: Value = serde_json::from_slice(&registry.describe("dev.check.run")?)?;
     let search = crate::test_support::result_now::<crate::commands::SearchResult>(
         &registry,
-        "command.search",
+        COMMAND_SEARCH,
         "{\"query\":\"plays the tooling again\"}",
     )?;
     let found = search
@@ -490,7 +492,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         // finds no command of the provider.
         let first = crate::test_support::result_now::<crate::commands::SearchResult>(
             &registry,
-            "command.search",
+            COMMAND_SEARCH,
             "{\"query\":\"tooling\"}",
         )?;
         assert!(
@@ -506,18 +508,18 @@ fn a_name_outside_the_provider_s_domains_is_skipped() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
     let read = catalogue(&[
-        entry("command.list", "observe", "a name of the host"),
+        entry(COMMAND_LIST, "observe", "a name of the host"),
         entry("cli.run", "control", "a name of the tool"),
         entry("dev.check.run", "observe", "how many steps"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
     let result = result_json(&registry, &answer);
     assert_eq!(result["commands"], json!(["dev.check.run"]));
-    assert_eq!(result["skipped"], json!(["command.list", "cli.run"]));
+    assert_eq!(result["skipped"], json!([COMMAND_LIST, "cli.run"]));
     // `command.list` stays the command of the host.
-    let described: Value = serde_json::from_slice(&registry.describe("command.list")?)?;
+    let described: Value = serde_json::from_slice(&registry.describe(COMMAND_LIST)?)?;
     assert_eq!(described["phase"], "immediate");
-    let list = call_as_person(&registry, "command.list", "{\"domain\":\"command\"}")?;
+    let list = call_as_person(&registry, COMMAND_LIST, "{\"domain\":\"command\"}")?;
     assert_eq!(list.status, Status::Done, "{list:?}");
     assert!(registry.describe("cli.run").is_err());
     Ok(())
@@ -1063,7 +1065,7 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
     )?;
     script.start(job_of(&first)?);
     let generation = registry.generation();
-    let answer = call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
+    let answer = call_as_person(&registry, ProviderDisableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     let result = result_json(&registry, &answer);
     assert_eq!(result["withdrawn"], 2);
@@ -1084,7 +1086,7 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
         assert_eq!(answer.error_code(), Some(codes::CANCELLED), "{answer:?}");
     }
     // Withdrawn already: nothing more.
-    let again = call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
+    let again = call_as_person(&registry, ProviderDisableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
     Ok(())
 }
@@ -1093,7 +1095,7 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
 
 /// `source` sees the catalogue as it stands: its first call.
 fn sees_the_catalogue(registry: &Registry, source: &mut CallSource) -> Outcome {
-    let seen = answered_now(registry, source, CallRequest::json("command.list", "{}"))?;
+    let seen = answered_now(registry, source, CallRequest::json(COMMAND_LIST, "{}"))?;
     assert_eq!(seen.status, Status::Done, "{seen:?}");
     Ok(())
 }
@@ -1151,7 +1153,7 @@ fn a_name_back_with_the_same_entry_keeps_its_rank_and_its_generation() -> Outcom
         CallRequest::json("dev.check.run", "{}"),
     )?;
     let id = first.command;
-    call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
+    call_as_person(&registry, ProviderDisableCommand::NAME, DEV_PROVIDER)?;
     enable(&registry, &jobs, &script, tooling())?;
     // Back with the same entry: its rank, its generation, no approval asked.
     let back = call_federated(
@@ -1267,7 +1269,7 @@ fn typed_arguments_to_a_federated_command_are_refused() -> Outcome {
 
 /// The entry of `dev` in `command.provider.list`.
 fn listed(registry: &Registry) -> Outcome<Value> {
-    let list = call_as_person(registry, "command.provider.list", "{}")?;
+    let list = call_as_person(registry, crate::commands::PROVIDER_LIST, "{}")?;
     Ok(result_json(registry, &list)["providers"][0].clone())
 }
 
@@ -1303,10 +1305,10 @@ fn a_failed_reread_keeps_the_commands_inscribed() -> Outcome {
 fn a_second_enable_while_reading_is_refused_with_its_job() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
-    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let reading = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     let job = job_of(&reading)?;
     jobs.run_once(&registry);
-    let second = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let second = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(
         second.error_code(),
         Some(codes::INVALID_STATE),
@@ -1361,7 +1363,7 @@ fn provider_list_says_state_generation_and_last_error() -> Outcome {
     assert_eq!(entry["name"], "dev");
     assert_eq!(entry["domains"], json!(["dev"]));
     assert_eq!(entry["state"], "off");
-    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let reading = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     jobs.run_once(&registry);
     assert_eq!(listed(&registry)?["state"], "reading");
     assert!(script.answer_reading(ProviderOutcome::Failed {
@@ -1526,7 +1528,7 @@ fn a_provider_woken_through_the_registry_is_served_by_the_next_pass() -> Outcome
     )?;
     let mut lot = crate::test_support::TestServiceLot::open(&registry)?;
     let mut lent = crate::test_support::ResourceList::new(Vec::new());
-    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let pending = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     jobs.run_once(&registry);
     lot.run(&registry, &mut lent);
     let woken = service.load(Ordering::SeqCst);
@@ -1550,7 +1552,7 @@ fn a_federated_command_is_never_a_step_of_a_batch() -> Outcome {
     enable(&registry, &jobs, &script, tooling())?;
     let refused = call_as_person(
         &registry,
-        "command.run_batch",
+        RUN_BATCH,
         "{\"steps\":[{\"name\":\"dev.check.run\",\"args\":{}}],\"atomic\":false}",
     )?;
     assert_eq!(
@@ -1574,7 +1576,7 @@ fn a_federated_command_is_never_a_step_of_a_batch() -> Outcome {
 fn a_cancelled_reading_gives_its_case_back() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
-    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let pending = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     let job = job_of(&pending)?;
     jobs.run_once(&registry);
     assert_eq!(registry.provider_case(job), (true, false));
@@ -1599,7 +1601,7 @@ fn a_cancelled_reading_gives_its_case_back() -> Outcome {
 fn a_cancel_before_the_reading_is_asked_never_lets_it_leave() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _) = declare_dev(&registry)?;
-    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let pending = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     let job = job_of(&pending)?;
     // The cancel written while the job runs its first step, before its case waits (the cancel
     // finds no reading to hand to the transport then): its first step sees it under the lock of
@@ -1628,7 +1630,7 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
     let (script, _) = declare_dev(&registry)?;
     enable(&registry, &jobs, &script, tooling())?;
     // A reading in flight, which the disable cancels.
-    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let reading = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     jobs.run_once(&registry);
     // Admitted at the gate, its job not run yet: never seen in a case.
     let mut source = local_person(true);
@@ -1638,7 +1640,7 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
         CallRequest::json("dev.setting.save", "{}"),
     )?;
     let handed = script.handed.load(Ordering::Relaxed);
-    call_as_person(&registry, "command.provider.disable", DEV_PROVIDER)?;
+    call_as_person(&registry, ProviderDisableCommand::NAME, DEV_PROVIDER)?;
     // The call admitted never reaches the transport closed: it ends cancelled, nothing written.
     jobs.run_once(&registry);
     assert_eq!(script.handed.load(Ordering::Relaxed), handed);
@@ -1657,7 +1659,7 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
     // A reading answered, its catalogue taken, then a disable before its inscription: the
     // reading is no longer in a case for the disable to cancel, and only the epoch it began in
     // keeps it from inscribing.
-    let reading = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let reading = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     jobs.run_once(&registry);
     let hooked = registry
         .federation
@@ -1668,7 +1670,7 @@ fn disable_stops_a_call_admitted_before_it_leaves_and_a_reading_in_flight() -> O
             let disabled = answered_now(
                 registry,
                 &mut local_person(true),
-                CallRequest::json("command.provider.disable", DEV_PROVIDER),
+                CallRequest::json(ProviderDisableCommand::NAME, DEV_PROVIDER),
             );
             assert!(disabled.is_ok(), "{disabled:?}");
         }));
@@ -1800,7 +1802,7 @@ fn a_person_asked_to_confirm_sees_the_name_of_the_federated_command() -> Outcome
         Some(codes::NEEDS_CONFIRMATION),
         "{asked:?}"
     );
-    let list = call_as_person(&registry, "confirmation.list", "{}")?;
+    let list = call_as_person(&registry, CONFIRMATION_LIST, "{}")?;
     assert_eq!(
         result_json(&registry, &list)["confirmations"][0]["command"],
         "dev.check.run"
@@ -1859,7 +1861,7 @@ fn command_call_reaches_a_federated_command() -> Outcome {
     enable(&registry, &jobs, &script, tooling())?;
     let pending = call_as_person(
         &registry,
-        "command.call",
+        CALL_BY_NAME,
         "{\"name\":\"dev.check.run\",\"args\":{\"steps\":2}}",
     )?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
@@ -1925,7 +1927,7 @@ fn the_gate_never_admits_a_command_being_withdrawn_with_the_new_epoch() -> Outco
             let disabled = answered_now(
                 registry,
                 &mut local_person(true),
-                CallRequest::json("command.provider.disable", DEV_PROVIDER),
+                CallRequest::json(ProviderDisableCommand::NAME, DEV_PROVIDER),
             );
             assert!(disabled.is_ok(), "{disabled:?}");
         }));
@@ -1969,7 +1971,7 @@ fn a_disable_during_a_hand_over_never_leaves_a_call_after_the_close() -> Outcome
                     let disabled = answered_now(
                         &registry,
                         &mut local_person(true),
-                        CallRequest::json("command.provider.disable", DEV_PROVIDER),
+                        CallRequest::json(ProviderDisableCommand::NAME, DEV_PROVIDER),
                     );
                     assert!(disabled.is_ok(), "{disabled:?}");
                 }
@@ -2111,7 +2113,7 @@ fn a_closed_provider_refuses_a_reading_before_its_transport() -> Outcome {
     let (registry, jobs) = federated_registry(&settings())?;
     let (script, _wakes) = declare_dev(&registry)?;
     registry.close_providers();
-    let pending = call_as_person(&registry, "command.provider.enable", DEV_PROVIDER)?;
+    let pending = call_as_person(&registry, ProviderEnableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     jobs.run_once(&registry);
     assert!(script.held().readings.is_empty(), "a reading left");

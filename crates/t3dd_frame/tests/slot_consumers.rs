@@ -57,6 +57,7 @@ use t3dd_tasks::ExclusiveOutcome;
 
 use l2_common::settings::TrialSettings;
 use l2_common::{Rig, STEP_120, TestStage, graph_of, within};
+use t3dd_frame::commands::{FrameChannelListCommand, FrameConsumerListCommand};
 use trial::{add_track_in, core, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
@@ -989,7 +990,7 @@ fn short_reserve_lends_without_waiting_and_counts() {
         );
         drop(seen);
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         let lent = list
             .outputs
@@ -1177,7 +1178,7 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
         trial::play(&mut rig, start, 6..10);
         assert_eq!(calls.load(Ordering::Acquire), after, "never fed again");
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         assert!(list.outputs.is_empty(), "no consumer listed");
     });
@@ -1198,7 +1199,7 @@ fn reserve_room_is_said_by_the_list() {
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..20);
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, "frame.consumer.list", "{}")
+        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         let Some(entry) = list
             .outputs
@@ -1433,7 +1434,7 @@ fn a_module_channel_follows_the_resume() {
 
 /// The entry of the channel of the rows in `frame.channel.list`.
 fn channel_entry(rig: &Rig) -> t3dd_frame::commands::ChannelListEntry {
-    let list: ChannelList = result_now(&registry_of(rig), "frame.channel.list", "{}")
+    let list: ChannelList = result_now(&registry_of(rig), FrameChannelListCommand::NAME, "{}")
         .unwrap_or_else(|said| panic!("{said}"));
     list.channels
         .into_iter()
@@ -1653,7 +1654,7 @@ fn channels_are_compared_as_sets() {
         };
         let _follower = inscribe(&mut rig, second, second_generation, straight, start);
         // Each channel names the module that declared it.
-        let list: ChannelList = result_now(&registry_of(&rig), "frame.channel.list", "{}")
+        let list: ChannelList = result_now(&registry_of(&rig), FrameChannelListCommand::NAME, "{}")
             .unwrap_or_else(|said| panic!("{said}"));
         assert_eq!(list.channels.len(), 2);
         assert!(
@@ -1713,8 +1714,9 @@ fn a_short_reserve_grows_no_further_than_its_bound() {
         };
         let _consumer = inscribe(&mut rig, output, generation, shape, start);
         trial::play(&mut rig, start, 0..60);
-        let list: ConsumerList = result_now(&registry_of(&rig), "frame.consumer.list", "{}")
-            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList =
+            result_now(&registry_of(&rig), FrameConsumerListCommand::NAME, "{}")
+                .unwrap_or_else(|said| panic!("{said}"));
         let Some(entry) = list
             .outputs
             .first()
@@ -1787,9 +1789,11 @@ fn the_list_of_a_stage_gone_says_it_unknown() {
         );
         let registry = registry_of(&rig);
         let held = format!("{{\"output\":{}}}", output.to_raw());
-        assert!(result_now::<ConsumerList>(&registry, "frame.consumer.list", &held).is_ok());
+        assert!(
+            result_now::<ConsumerList>(&registry, FrameConsumerListCommand::NAME, &held).is_ok()
+        );
         let none = format!("{{\"output\":{}}}", output.to_raw() + 1);
-        let refused = result_now::<ConsumerList>(&registry, "frame.consumer.list", &none);
+        let refused = result_now::<ConsumerList>(&registry, FrameConsumerListCommand::NAME, &none);
         assert!(
             refused.is_err_and(|said| said.contains("frame.unknown_output")),
             "a stage that does not exist"
@@ -1813,7 +1817,7 @@ fn the_list_says_each_lease_that_waits() {
         );
         let registry = registry_of(&rig);
         let waiting = |registry: &t3dd_command::Registry| {
-            let list: ConsumerList = result_now(registry, "frame.consumer.list", "{}")
+            let list: ConsumerList = result_now(registry, FrameConsumerListCommand::NAME, "{}")
                 .unwrap_or_else(|said| panic!("{said}"));
             list.waiting
         };

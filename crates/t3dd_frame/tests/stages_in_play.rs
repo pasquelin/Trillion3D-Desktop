@@ -21,8 +21,8 @@ use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, TEST_WAIT_LIMIT, held
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TrackId};
-use t3dd_command::test_support::{call_now, listen, local_person, result_of, test_registry};
-use t3dd_command::{CallRequest, EventSorter, Registry, SourceId, TopicId};
+use t3dd_command::test_support::{listen, result_now, test_registry};
+use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::commands::{FRAME_SET, FrameStatus, StatusBoard};
 use t3dd_frame::conductor::{
@@ -45,6 +45,7 @@ use l2_common::{
     MS, Probe, Rig, ServiceScript, config, graph_of, idle_service, images_made, main_service,
     start_scheduler, step_lots, wait_by, wait_for, wakes, within, within_alone,
 };
+use t3dd_frame::commands::FrameStatusCommand;
 
 /// The modules that hold activities on the board of the outputs of these tests.
 const BOARD_MODULES: usize = 4;
@@ -358,12 +359,7 @@ fn events_of(board: &OutputBoard, names: &[&str]) -> (Arc<Registry>, Vec<TopicId
 
 /// What `frame.status` answers now.
 fn status(registry: &Registry) -> FrameStatus {
-    let envelope = call_now(
-        registry,
-        &mut local_person(false),
-        CallRequest::json("frame.status", "{}"),
-    );
-    result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
+    result_now(registry, FrameStatusCommand::NAME, "{}").unwrap_or_else(|said| panic!("{said}"))
 }
 
 #[test]

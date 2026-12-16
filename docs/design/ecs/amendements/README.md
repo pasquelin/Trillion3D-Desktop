@@ -87,3 +87,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [071.md](071.md) | 10 | Amendement 71, « Le refus d'une autre crate, dit par le monde avec son propre code : EcsError::Refused » — validé par l'agent qui conduit le … |
 | [072.md](072.md) | 15 | Amendement 72, « La FNV-1a descend dans le socle ; les noms des lignes du journal d'un changement refusé écrits une fois » — Validé par la session … |
 | [073.md](073.md) | 12 | Amendement 73, « Les champs d'une valeur, sa variante courante et l'enveloppe d'un champ écrites une fois par la réflexion » — à valider par le … |
+| [074.md](074.md) | 9 | Amendement 74, « Les commandes du monde nommées par leur déclaration » — à valider par le mainteneur (questionnaire). … |

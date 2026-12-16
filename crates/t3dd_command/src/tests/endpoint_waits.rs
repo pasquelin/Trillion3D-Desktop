@@ -8,6 +8,7 @@ use super::*;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::InvocationId;
+use crate::{CALL_BY_NAME, EVENT_READ, EVENT_SUBSCRIBE, JOB_WAIT};
 
 /// A wait no test outlives: bounded by `event.read_wait_max_ms`, at its default.
 const LONG_WAIT_MS: u32 = crate::settings::defaults::EVENT_READ_WAIT_MAX_MS;
@@ -36,7 +37,7 @@ fn read_waiting(
     wait_ms: u32,
 ) -> Outcome<Box<Envelope>> {
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{wait_ms}}}");
-    match registry.call(source, CallRequest::json("event.read", &args)) {
+    match registry.call(source, CallRequest::json(EVENT_READ, &args)) {
         CallTicket::Ready(envelope) => Ok(envelope),
         CallTicket::Queued(_) => Err("a read of events answers at once".into()),
     }
@@ -50,7 +51,7 @@ fn the_nearest_deadline_of_the_waits_reads_without_the_source() -> Outcome {
     let subscribed = registry
         .call(
             &mut source,
-            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.finished"]}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -159,7 +160,7 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     registry
         .call(
             &mut source,
-            CallRequest::json("event.subscribe", r#"{"topics":["job.finished"]}"#),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.finished"]}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -267,7 +268,7 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
         registry.events_level()
     );
     let waiting = registry
-        .call(&mut source, CallRequest::json("event.read", &args))
+        .call(&mut source, CallRequest::json(EVENT_READ, &args))
         .ready()
         .ok_or("at once")?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
@@ -297,11 +298,11 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
         registry.events_level()
     );
     let dropped = registry
-        .call(&mut source, CallRequest::json("event.read", &after))
+        .call(&mut source, CallRequest::json(EVENT_READ, &after))
         .ready()
         .ok_or("at once")?;
     registry
-        .call(&mut source, CallRequest::json("event.read", &after))
+        .call(&mut source, CallRequest::json(EVENT_READ, &after))
         .ready()
         .ok_or("at once")?;
     assert_eq!(waits_on(&registry, finished), 2);
@@ -315,7 +316,7 @@ fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     // A source let go without its end gives back the counts of its waits.
     let mut left = linked_agent(14);
     registry
-        .call(&mut left, CallRequest::json("event.read", &after))
+        .call(&mut left, CallRequest::json(EVENT_READ, &after))
         .ready()
         .ok_or("at once")?;
     assert_eq!(waits_on(&registry, finished), 1);
@@ -368,7 +369,7 @@ fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
         registry.events_level()
     );
     let waiting = registry
-        .call(&mut source, CallRequest::json("event.read", &args))
+        .call(&mut source, CallRequest::json(EVENT_READ, &args))
         .ready()
         .ok_or("at once")?;
     assert_eq!(waiting.status, Status::Pending, "{waiting:?}");
@@ -665,7 +666,7 @@ fn a_marked_answer_keeps_its_key_in_flight_and_its_end_is_kept() -> Outcome {
     let mut source = linked_agent(11);
     source.keep_request_keys(1, u64::MAX);
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{SHORT_WAIT_MS}}}");
-    let call = || CallRequest::json("event.read", &args).key("again");
+    let call = || CallRequest::json(EVENT_READ, &args).key("again");
     let first = registry
         .call(&mut source, call())
         .ready()
@@ -736,7 +737,7 @@ fn a_parked_read_with_a_key_keeps_its_page_once_approved() -> Outcome {
     );
     agent.keep_request_keys(1, u64::MAX);
     let args = short_read_args();
-    let call = || CallRequest::json("event.read", &args).key("parked");
+    let call = || CallRequest::json(EVENT_READ, &args).key("parked");
     let asked = registry.call(&mut agent, call()).ready().ok_or("at once")?;
     assert_eq!(asked.error_code(), Some(crate::codes::NEEDS_CONFIRMATION));
     agent.remember(&asked, 0);
@@ -775,7 +776,7 @@ fn a_key_inside_command_call_holds_its_wait() -> Outcome {
     let mut source = linked_agent(13);
     source.keep_request_keys(1, u64::MAX);
     let args = read_by_name("inside");
-    let call = || CallRequest::json("command.call", &args);
+    let call = || CallRequest::json(CALL_BY_NAME, &args);
     let first = registry
         .call(&mut source, call())
         .ready()
@@ -801,7 +802,7 @@ fn a_call_with_two_different_keys_is_refused() -> Outcome {
     let refused = registry
         .call(
             &mut source,
-            CallRequest::json("command.call", &args).key("outside"),
+            CallRequest::json(CALL_BY_NAME, &args).key("outside"),
         )
         .ready()
         .ok_or("at once")?;
@@ -815,7 +816,7 @@ fn a_call_with_two_different_keys_is_refused() -> Outcome {
     let once = registry
         .call(
             &mut source,
-            CallRequest::json("command.call", &args).key("inside"),
+            CallRequest::json(CALL_BY_NAME, &args).key("inside"),
         )
         .ready()
         .ok_or("at once")?;
@@ -845,7 +846,7 @@ fn a_refused_call_by_name_names_its_field() -> Outcome {
     let refused = registry
         .call(
             &mut source,
-            CallRequest::json("command.call", &read_by_name("inside")).key("outside"),
+            CallRequest::json(CALL_BY_NAME, &read_by_name("inside")).key("outside"),
         )
         .ready()
         .ok_or("at once")?;
@@ -866,7 +867,7 @@ fn an_inner_key_past_its_bytes_is_refused_with_its_field() -> Outcome {
     let refused = registry
         .call(
             &mut source,
-            CallRequest::json("command.call", &read_by_name(&key)),
+            CallRequest::json(CALL_BY_NAME, &read_by_name(&key)),
         )
         .ready()
         .ok_or("at once")?;
@@ -882,7 +883,7 @@ fn an_inner_key_past_its_bytes_is_refused_with_its_field() -> Outcome {
     let once = registry
         .call(
             &mut source,
-            CallRequest::json("command.call", &read_by_name("inside")),
+            CallRequest::json(CALL_BY_NAME, &read_by_name("inside")),
         )
         .ready()
         .ok_or("at once")?;
@@ -896,7 +897,7 @@ fn a_read_of_a_source_ended_frees_its_key() -> Outcome {
     let mut source = linked_agent(16);
     source.keep_request_keys(1, u64::MAX);
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
-    let call = || CallRequest::json("event.read", &args).key("ended");
+    let call = || CallRequest::json(EVENT_READ, &args).key("ended");
     let first = registry
         .call(&mut source, call())
         .ready()
@@ -920,7 +921,7 @@ fn a_dropped_wait_frees_its_key() -> Outcome {
     let mut source = linked_agent(15);
     source.keep_request_keys(1, u64::MAX);
     let args = format!("{{\"topics\":[\"job.finished\"],\"after\":0,\"wait_ms\":{LONG_WAIT_MS}}}");
-    let call = || CallRequest::json("event.read", &args).key("dropped");
+    let call = || CallRequest::json(EVENT_READ, &args).key("dropped");
     let first = registry
         .call(&mut source, call())
         .ready()
@@ -1010,7 +1011,7 @@ fn the_wait_of_a_call_by_name_is_read_alone_for_every_host() {
     assert_eq!(by_name(r#"{"wait_ms":null}"#), 0);
     assert_eq!(by_name("[40]"), 0);
     assert_eq!(
-        crate::batch::call_by_name_wait_ms("job.wait", r#"{"wait_ms":40}"#),
+        crate::batch::call_by_name_wait_ms(JOB_WAIT, r#"{"wait_ms":40}"#),
         0
     );
 }

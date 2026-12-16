@@ -423,7 +423,7 @@ pub(crate) fn check_batch(
     if args.steps.len() > usize::try_from(max).unwrap_or(usize::MAX) {
         return Err(CommandError::new(
             codes::LIMIT_EXCEEDED,
-            t3dd_base::message!("a batch holds at most {setting} steps", setting = names::COMMAND_BATCH_MAX_STEPS; hint_command = "setting.get"),
+            t3dd_base::message!("a batch holds at most {setting} steps", setting = names::COMMAND_BATCH_MAX_STEPS; hint_command = crate::grammar::cited_below::SETTING_GET),
         ));
     }
     let mut confirm = false;

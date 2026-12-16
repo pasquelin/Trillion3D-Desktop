@@ -13,9 +13,11 @@ use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::TOOL_NAME;
 use t3dd_command::{CommandError, codes};
 use t3dd_link::{HostAnnouncement, answers};
+use t3dd_settings::commands::commands::SetCommand;
 use t3dd_utcp::refusal_of;
 
 use crate::codes::{HOST_AMBIGUOUS, HOST_NONE, HOST_UNREACHABLE};
+use crate::commands::tool_commands::HostListCommand;
 
 /// A host announced in the private folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,7 +93,7 @@ static NO_HOST: MessageTemplate = MessageTemplate::checked(
         TOOL_NAME,
         " hosts`"
     )),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// The refusal of a call when several hosts answer and none is named.
@@ -103,7 +105,7 @@ static SEVERAL_HOSTS: MessageTemplate = MessageTemplate::checked(
         TOOL_NAME,
         " hosts` lists them"
     )),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// The refusal of a host named and not reached.
@@ -115,7 +117,7 @@ static NOT_REACHED: MessageTemplate = MessageTemplate::checked(
         TOOL_NAME,
         " hosts` lists the hosts announced and says which answer"
     )),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// The refusal of a private folder that cannot be read.
@@ -123,7 +125,7 @@ static UNREADABLE: MessageTemplate = MessageTemplate::checked(
     "the private folder {folder} cannot be read: {why}",
     &["folder", "why"],
     Some("check the rights of the folder, or set link.socket_dir"),
-    Some("setting.set"),
+    Some(SetCommand::NAME),
 );
 
 /// The refusal of the private folder `dir`, which cannot be read.
@@ -276,7 +278,7 @@ static NOT_ANNOUNCED: MessageTemplate = MessageTemplate::checked(
     "the host {program} did not announce itself in {dir} within {wait_ms} ms",
     &["program", "dir", "wait_ms"],
     Some("a host announces itself when its module link is on: launch a build for development"),
-    Some("host.list"),
+    Some(HostListCommand::NAME),
 );
 
 /// Launches `program` with `arguments` as a child of the tool, its standard input closed and
@@ -529,7 +531,7 @@ mod tests {
         assert_eq!(none.as_ref().map(CommandError::code), Some(HOST_NONE));
         assert_eq!(
             none.map(|error| error.0.message.template().hint_command),
-            Some(Some("host.list"))
+            Some(Some(HostListCommand::NAME))
         );
         assert_eq!(
             choose_host(&[row(1), row(2)], None, dir)

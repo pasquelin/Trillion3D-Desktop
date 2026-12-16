@@ -14,7 +14,7 @@ use t3dd_command::{CommandError, EventPayload};
 use crate::devices::AttachedDevice;
 use crate::producer::ProducerKind;
 
-pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, RING_OVERFLOWED, SET};
+pub(crate) use set::{DEVICE_ADDED, DEVICE_REMOVED, InputDeviceListCommand, RING_OVERFLOWED, SET};
 pub(crate) use status::{INPUT_RESOURCES, InputState};
 
 /// The words of `input.device.added` and `input.device.removed` for `device`, of `producer`, at
@@ -76,7 +76,7 @@ fn unknown_device() -> CommandError {
         crate::codes::UNKNOWN_DEVICE,
         t3dd_base::message!(
             "this device no longer exists; input.device.list says which exist";
-            hint_command = "input.device.list"
+            hint_command = InputDeviceListCommand::NAME
         ),
     )
 }
@@ -142,7 +142,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"kind\":\"injected\"}"),
     )]
-    fn input_device_list(
+    pub(crate) fn input_device_list(
         args: &DeviceListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<DeviceList, CommandError> {
@@ -251,7 +251,7 @@ mod set {
         errors(RING_FULL, UNKNOWN_CODE, UNKNOWN_DEVICE, KIND_NOT_INJECTABLE, MISSING_ARGUMENT, TEXT_TOO_LONG, TIME_OUT_OF_RANGE, VALUE_OUT_OF_RANGE),
         example(args = "{\"events\":[{\"kind\":\"key\",\"code\":4,\"value\":[1.0,0.0]}]}"),
     )]
-    fn input_event_simulate(
+    pub(crate) fn input_event_simulate(
         args: &SimulateArgs,
         result: &mut SimulateResult,
         ctx: &mut ControlCtx<'_>,
@@ -345,7 +345,7 @@ mod tests {
         let listed: BTreeSet<&str> = super::SET
             .commands
             .iter()
-            .find(|command| command.name == "input.event.simulate")
+            .find(|command| command.name == super::set::InputEventSimulateCommand::NAME)
             .map(|command| command.errors)
             .unwrap_or_default()
             .iter()
@@ -392,5 +392,31 @@ mod tests {
             refused.0.message.to_string(),
             "this device no longer exists; input.device.list says which exist"
         );
+    }
+}
+
+/// The public names of the commands `input.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 5] = [
+        "input.device.get",
+        "input.device.list",
+        "input.event.simulate",
+        "input.state.get",
+        "input.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        let mut names: Vec<&str> = super::set::SET
+            .commands
+            .iter()
+            .map(|decl| decl.name)
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, NAMES);
     }
 }

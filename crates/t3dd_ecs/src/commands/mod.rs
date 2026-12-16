@@ -20,7 +20,9 @@ mod reach;
 mod reads;
 mod write;
 
-pub use declared::SET;
+/// The set of the commands of the world (`SET`), and the marker of each: its name (`NAME`) and
+/// its reference (`REF`).
+pub use declared::*;
 pub use forms::{
     ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeCursor, ChangeListArgs,
     ChangeListResult, ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,

@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, TestFolder, until_within};
+use t3dd_command::{CALL_BY_NAME, RUN_BATCH, SESSION_INFO};
+use t3dd_engine::EngineStopCommand;
 use t3dd_engine::test_support::launch_arguments;
 
 /// The program built for the tests.
@@ -139,7 +141,7 @@ fn opening() -> [String; 2] {
 fn call(id: u32, name: &str, args: &Value) -> String {
     serde_json::json!({
         "jsonrpc": "2.0", "id": id, "method": "tools/call",
-        "params": {"name": "command.call", "arguments": {"name": name, "args": args}},
+        "params": {"name": CALL_BY_NAME, "arguments": {"name": name, "args": args}},
     })
     .to_string()
 }
@@ -161,7 +163,7 @@ fn a_tool_bound_above_the_host_is_said_at_attach() -> Outcome {
     let above = (2 * HOST_BOUND).to_string();
     let set = format!("mcp.max_message_bytes={above}");
     let mut lines = opening().to_vec();
-    lines.push(call(1, "session.info", &serde_json::json!({})));
+    lines.push(call(1, SESSION_INFO, &serde_json::json!({})));
     let output = bridge(folder.path(), &["--set", &set], &lines)?;
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("past the bound of the host"), "{said}");
@@ -188,10 +190,10 @@ fn the_tool_refuses_before_sending_past_the_host_bound() -> Outcome {
     let mut lines = opening().to_vec();
     lines.push(call(
         1,
-        "session.info",
+        SESSION_INFO,
         &serde_json::json!({ "padding": long }),
     ));
-    lines.push(call(2, "session.info", &serde_json::json!({})));
+    lines.push(call(2, SESSION_INFO, &serde_json::json!({})));
     let output = bridge(folder.path(), &["--set", &set], &lines)?;
     let refused = answer(&output, 1).ok_or("no answer to the long call")?;
     assert_eq!(
@@ -214,10 +216,10 @@ fn a_read_only_bridge_relays_no_change_through_what_a_call_holds() -> Outcome {
     let folder = TestFolder::new("cli-host-judged");
     let _host = launch_host(folder.path())?;
     let mut lines = opening().to_vec();
-    let batch = serde_json::json!({ "steps": [{ "name": "engine.stop", "args": {} }] });
-    lines.push(call(1, "command.run_batch", &batch));
-    lines.push(call(2, "engine.stop", &serde_json::json!({})));
-    lines.push(call(3, "session.info", &serde_json::json!({})));
+    let batch = serde_json::json!({ "steps": [{ "name": EngineStopCommand::NAME, "args": {} }] });
+    lines.push(call(1, RUN_BATCH, &batch));
+    lines.push(call(2, EngineStopCommand::NAME, &serde_json::json!({})));
+    lines.push(call(3, SESSION_INFO, &serde_json::json!({})));
     let output = bridge(folder.path(), &[], &lines)?;
     for id in [1, 2] {
         let refused = answer(&output, id).ok_or("no answer")?;
@@ -254,7 +256,7 @@ fn a_host_launched_for_the_bridge_ends_with_it() -> Outcome {
             input.write_all(line.as_bytes())?;
             input.write_all(b"\n")?;
         }
-        input.write_all(call(1, "session.info", &serde_json::json!({})).as_bytes())?;
+        input.write_all(call(1, SESSION_INFO, &serde_json::json!({})).as_bytes())?;
         input.write_all(b"\n")?;
     }
     let output = child.wait_with_output()?;

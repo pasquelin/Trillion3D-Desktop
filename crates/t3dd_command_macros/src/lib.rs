@@ -48,12 +48,17 @@
 //! declares it, `module = crate::MODULE_NAME`, so that a module whose name is declared writes
 //! it once.
 //!
+//! `#[command_set(…, markers)]` makes the marker of each command public, whatever the
+//! visibility of its function, and gathers them in a module `markers` of the set: a crate whose
+//! commands are named by other crates or by its tests re-exports them once,
+//! `pub use set::markers::*;`, its functions staying private to the set.
+//!
 //! # What it writes
 //!
 //! | Item | What it is |
 //! |------|------------|
 //! | `commands::SET` | the `CommandSet` of the module: its commands and topics, a static |
-//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track`, outside a background job, or a game action), `PlayInput` when it is a game action |
+//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::NAME` (its name, `"frame.step"`, the one writing every other citation takes), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track`, outside a background job, or a game action), `PlayInput` when it is a game action |
 //! | a static `CommandDecl` per command | its address is the identity of the command, `StepCommand::DECL` and `SET` share it |
 //! | `commands::JOB_PROGRESS` | the `TopicDecl` of a topic, named after its type alias in `SCREAMING_SNAKE_CASE` |
 //!

@@ -25,6 +25,7 @@ use t3dd_settings::{SettingSetDecl, SettingValue};
 
 use super::boundary::AWAKE;
 use super::commands::test_settings_service;
+use super::tally::calls::AddDigitCommand;
 use super::tally::{
     TALLY_READER, TallyBoundarySettings, TallyPlaySettings, tally_commands_on, tally_registry,
 };
@@ -790,7 +791,7 @@ fn a_call_to_a_track_being_removed_is_answered() {
         let mut source = super::global::calls_source();
         let invocation = t3dd_command::test_support::queued(registry.call(
             &mut source,
-            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(track),
+            t3dd_command::CallRequest::json(AddDigitCommand::NAME, r#"{"digit": 1}"#).on(track),
         ));
         rig.settle_with(&mut facade, start.saturating_add(NanoDuration(STEP_120)));
         assert_eq!(facade.removed, vec![track]);
@@ -875,7 +876,7 @@ fn a_track_born_after_a_removal_is_never_closed_by_it() {
         // The track born keeps its table: a call to it waits for its boundary.
         let ticket = registry.call(
             &mut super::global::calls_source(),
-            t3dd_command::CallRequest::json("tally.digit.add", r#"{"digit": 1}"#).on(born),
+            t3dd_command::CallRequest::json(AddDigitCommand::NAME, r#"{"digit": 1}"#).on(born),
         );
         assert_eq!(born, track, "born at the place of the track removed");
         assert!(
