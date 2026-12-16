@@ -29,25 +29,32 @@ mod commands;
 )]
 mod trial;
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
+    EcsError, Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World,
+    system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputRedraw, TrackClockSettings};
+use t3dd_frame::conductor::{
+    FrameSettings, LotChoice, MAIN_OUTPUT, OutputRedraw, TrackClockSettings, TrackGraphs, TrackHook,
+};
 use t3dd_frame::settings::FrameIdleSettings;
-use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate, StepVariant};
 use t3dd_frame::track::TrackState;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
+use t3dd_tasks::GraphSlot;
 
 use l2_common::facts::test_rules;
 use l2_common::journal::{journal_holds, journal_holds_after};
 use l2_common::source::lockstep;
-use l2_common::{ImageProbe, Rig, STEP_120, TestStage, image_graph, wait_for, within, world_of};
-use trial::{TestSettings, add_track_in, core, idle};
+use l2_common::{
+    ImageProbe, Rig, STEP_120, TestStage, image_graph, spec, wait_for, within, world_of,
+};
+use trial::{TestSettings, add_track_in, bound_step, core, idle};
 
 /// The record of the systems called back: the step of the last call, and the calls.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
@@ -997,6 +1004,217 @@ fn verify_at_a_variable_step_says_nothing_false() {
         assert!(
             !journal_holds_after(after, "the system sleep_b.variable_mirror wrote there"),
             "a step the sleep plays was said skipped"
+        );
+    });
+}
+
+/// The steps of time a track under an external source plays, one per image of the master, before
+/// the system called back after `CALLED_AFTER_NS` is reached, with a margin: two cycles per image.
+const SOURCE_CYCLES: u64 = 2 * 80;
+
+/// The step a track at 120 steps a second, each of the nominal step, reaches `CALLED_AFTER_NS`
+/// at: the first that starts at or after it.
+const CALLED_AFTER_STEP: u64 = 62;
+
+#[test]
+fn an_instant_under_a_source_at_a_variable_step_comes_at_its_step() {
+    // Under a source, each variable step lasts the nominal step: the time asked is reached by
+    // as many steps, each played by an image of the master, which draws them all although it
+    // draws only on demand and nothing changes.
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(
+            &mut rig,
+            "l5b.source_instant",
+            &[core(&CALLED_AFTER_A_TIME)],
+            0,
+        );
+        let clock = &mut rig.sim_mut(track).clock;
+        clock.set_external_source(Rate::whole(120));
+        clock.set_mode(ClockMode::External, start);
+        clock.set_step_mode(StepMode::Variable, start);
+        // Its first step before the stage, where it asks for its deadline.
+        turn(&mut rig, start);
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+        stage.rule = OutputRedraw::OnDemand;
+        rig.add_stage(MAIN_OUTPUT, stage);
+        let mut now = start;
+        for _ in 0..SOURCE_CYCLES {
+            now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+            turn(&mut rig, now);
+        }
+        wait_for("the track at home", || {
+            if !rig.conductor.in_flight_of(track) {
+                return true;
+            }
+            rig.cycle(now);
+            false
+        });
+        assert_eq!(
+            resource_of::<Called>(&mut rig, track),
+            Called {
+                at: CALLED_AFTER_STEP,
+                runs: 1
+            }
+        );
+    });
+}
+
+/// The lot of the hook of `a_burst_keeps_the_images_its_track_asked`, counted from 1, that
+/// plays the burst.
+const BURST_AT: u32 = 3;
+
+/// A hook that plays the ordinary step, one step a lot, but at its `BURST_AT`-th lot, a step of
+/// the burst, which does not decide the sleep.
+struct BurstOnce {
+    step: GraphSlot,
+    burst: GraphSlot,
+    asked: u32,
+}
+
+impl TrackHook for BurstOnce {
+    fn next_lot(&mut self, _track: TrackId) -> LotChoice {
+        self.asked += 1;
+        let graph = if self.asked == BURST_AT {
+            self.burst
+        } else {
+            self.step
+        };
+        LotChoice::Run {
+            graph,
+            max_ticks: 1,
+        }
+    }
+}
+
+#[test]
+fn a_burst_keeps_the_images_its_track_asked() {
+    // A track alone at a variable step, asleep until a step under a master that draws on
+    // demand, whose hook plays a burst between two of its steps: the burst, which does not
+    // decide the sleep, leaves the images its deadline asked, and the track is called back at
+    // its step.
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let mut world = sleep_world(0);
+        let systems = [core(&CALLED_AT_A_STEP)];
+        // Every graph of the template prepares the one table of the steps of its world
+        // (`STEP_GRAPH`): the burst first, so that the table read at the end of a step is that
+        // of the ordinary step, whose system asks to be called back.
+        let burst = StepVariant {
+            sleep_decided: false,
+            ..StepVariant::default()
+        };
+        let burst = bound_step(&rig, &mut world, StepTemplate::new(burst), &[]);
+        let step = bound_step(&rig, &mut world, StepTemplate::ordinary(), &systems);
+        let graphs = TrackGraphs {
+            step,
+            service: idle(&rig),
+            more: vec![burst],
+        };
+        let spec = spec("l5b.burst", Rate::whole(120), StepMode::Variable, false);
+        let track = match rig.conductor.add_track(&rig.scheduler, spec, world, graphs) {
+            Ok(track) => track,
+            Err(error) => panic!("the track was not added: {error}"),
+        };
+        let Some(slots) = rig.conductor.track_slots(track).cloned() else {
+            panic!("the slots of the track");
+        };
+        let hook = BurstOnce {
+            step: slots.step,
+            burst: slots.more[0],
+            asked: 0,
+        };
+        if let Err(error) = rig.conductor.set_track_hook(track, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+        turn(&mut rig, start);
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+        stage.rule = OutputRedraw::OnDemand;
+        rig.add_stage(MAIN_OUTPUT, stage);
+        let called = called_back_alone(&mut rig, start, track);
+        assert_eq!(
+            called,
+            Called {
+                at: CALLED_AT,
+                runs: 1
+            }
+        );
+    });
+}
+
+/// Whether `fails_once` failed its step: once in the program.
+static FAILED_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// The value of the source at which `fails_once` fails its step, once.
+const FAIL_VALUE: u64 = 17;
+
+/// Fails its step the first time it reads `FAIL_VALUE` in the source; writes nothing.
+#[system(module = "sleep_b")]
+fn fails_once(source: ResourceRead<'_, Source>) -> Result<(), EcsError> {
+    if source.value == FAIL_VALUE && !FAILED_ONCE.swap(true, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_failed_lot_keeps_the_images_its_wake_asked() {
+    // A track alone at a variable step, asleep without a deadline under a master that draws on
+    // demand: a setting wakes it between two images, and asks the image that plays its next
+    // step. That step fails, and the track is paused: resumed, it still has that image, and
+    // plays on.
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let track = add_track(&mut rig, "l5b.fails", &[core(&FAILS_ONCE)], 0);
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, track, "fails");
+        rig.sim_mut(track)
+            .clock
+            .set_step_mode(StepMode::Variable, start);
+        turn(&mut rig, start);
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+        stage.rule = OutputRedraw::OnDemand;
+        rig.add_stage(MAIN_OUTPUT, stage);
+        let half = NanoDuration(IMAGE_NS / 2);
+        let mut now = start;
+        for _ in 0..VARIABLE_CYCLES {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+        }
+        assert!(
+            matches!(state_of(&rig, track), TrackState::Asleep { .. }),
+            "{:?}",
+            state_of(&rig, track)
+        );
+        match rig.home_lot(track).world.resource_mut::<Source>() {
+            Ok(mut source) => source.value = FAIL_VALUE,
+            Err(error) => panic!("the source: {error}"),
+        }
+        let name = FrameIdleSettings::VERIFY_NAME;
+        settings.write(&mut rig, track, name, SettingValue::Bool(true));
+        wait_for("the track paused by its failed step", || {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+            matches!(state_of(&rig, track), TrackState::Paused { .. })
+        });
+        let played = played_and_slept(&rig, track).0;
+        rig.sim_mut(track).resume(now);
+        for _ in 0..VARIABLE_CYCLES {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+        }
+        assert!(
+            played_and_slept(&rig, track).0 > played,
+            "no step after the resume"
         );
     });
 }

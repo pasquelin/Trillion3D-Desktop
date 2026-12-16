@@ -100,9 +100,11 @@ pub struct TrackLot {
     /// the turn that holds its deadline: the steps the sleep would have skipped end at its first.
     pub(crate) turn_steps: u32,
     /// At a variable step, what its deadlines need of the images of the master, set by node 10
-    /// at the end of the last step of the lot (`SleepRule::images_wanted`); `None` at a fixed
-    /// step.
-    pub(crate) images_wanted: ImagesWanted,
+    /// at the end of the last step of the lot (`SleepRule::images_wanted`); `ImagesWanted::None`
+    /// at a fixed step. Nothing for a lot whose variant does not decide the sleep, or that never
+    /// closed its last step: the conductor keeps what the lot before said; it is emptied at the
+    /// launch of each lot of steps.
+    pub(crate) images_wanted: Option<ImagesWanted>,
     /// Under `frame.idle.verify`, the systems that wrote in a step the sleep would have
     /// skipped, filled by node 10 before it closes the step (`World::writers_in`): its room
     /// taken at the first such step, then kept.
@@ -140,7 +142,7 @@ impl TrackLot {
             resume: None,
             resumed: false,
             turn_steps: 0,
-            images_wanted: ImagesWanted::None,
+            images_wanted: None,
             writers: NodeSet::default(),
         }
     }

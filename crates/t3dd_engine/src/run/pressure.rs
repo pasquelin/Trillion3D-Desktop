@@ -4,8 +4,9 @@
 //! the loop rests by `t3dd_frame::idle::rest_turns()`, the count of the passages of the process to
 //! and from its rest (every conductor of it at rest): odd at rest. A reading backs off only when
 //! the count was odd and unchanged since the reading before — the loop rested the whole interval
-//! —, the rule of the loop without a track. What a reading changed, the facts `memory.pressure` and `memory.allowed_bytes`, is
-//! carried to node S3 of the main track, the conductor woken for it.
+//! —, the rule of the loop without a track. What a reading changed, the facts `memory.pressure`
+//! and `memory.allowed_bytes`, is carried to node S3 of the main track, the conductor woken for
+//! it.
 //!
 //! The task runs on the keeper of time, in the band of service, never on a worker of the frame;
 //! its watcher is held in a cell of the process — one conductor per process (`core.md`

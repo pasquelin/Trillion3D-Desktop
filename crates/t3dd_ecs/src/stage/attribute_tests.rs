@@ -37,6 +37,9 @@ static GATE: ComponentSet = crate::component_set!(gate: Position);
 #[reflect(name = "gate.lamp")]
 struct Lamp {
     open: bool,
+    /// Whether, shut, it is shut by a cadence, which the count of the steps reopens; otherwise
+    /// as a quota of zero.
+    on_cadence: bool,
 }
 
 static GATE_RESOURCES: ResourceSet = ResourceSet {
@@ -66,6 +69,13 @@ impl SystemNeed for Door {
         plan.share()
             .resource_read::<Lamp>()
             .is_ok_and(|lamp| lamp.open)
+    }
+
+    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        let _ = state;
+        plan.share()
+            .resource_read::<Lamp>()
+            .is_ok_and(|lamp| lamp.open || lamp.on_cadence)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
@@ -115,7 +125,10 @@ fn world(count: u32) -> Result<World, EcsError> {
     registry.declare_resources(&GATE_RESOURCES);
     let types = registry.freeze()?;
     let mut world = World::new(&types, &small_page_rules())?;
-    world.insert_resource(Lamp { open: false })?;
+    world.insert_resource(Lamp {
+        open: false,
+        on_cadence: true,
+    })?;
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
     for at in 0..count {
         let made = world.create_now(&mut ReflectedValues(&[
@@ -152,6 +165,15 @@ fn bound(
 /// Opens or shuts the lamp, out of a step.
 fn light(world: &mut World, open: bool) -> Result<(), EcsError> {
     world.resource_mut::<Lamp>()?.open = open;
+    Ok(())
+}
+
+/// Shuts the lamp of `world`, by a cadence or not (`on_cadence`).
+fn shut(world: &mut World, on_cadence: bool) -> Result<(), EcsError> {
+    *world.resource_mut::<Lamp>()? = Lamp {
+        open: false,
+        on_cadence,
+    };
     Ok(())
 }
 
@@ -229,6 +251,40 @@ fn a_shut_gate_holds_its_deadline_to_the_next_step() -> Result<(), EcsError> {
     );
     // Not yet due: nothing.
     assert_eq!(frame(&mut world)?, 0);
+    Ok(())
+}
+
+#[test]
+fn a_gate_shut_off_its_cadence_alone_holds_a_deadline() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let task = bound(&mut world, &DOZE, false)?;
+    let frame = |world: &mut World| -> Result<u32, EcsError> {
+        let (step, version) = open(world)?;
+        let plan = task.plan_at(version).blocks;
+        task.run_blocks(0, 0..plan)?;
+        close_step(world, step);
+        Ok(plan)
+    };
+    light(&mut world, true)?;
+    assert_eq!(frame(&mut world)?, 1);
+    let asked = track_tick(&world) + 2;
+    // Shut past its deadline for another reason than a cadence (a quota of zero, a module
+    // off): the steps alone never reopen it, and the end of the step reads no deadline past
+    // it, which would keep its track awake for nothing.
+    shut(&mut world, false)?;
+    for _ in 0..5 {
+        assert_eq!(frame(&mut world)?, 0);
+        let now = track_tick(&world);
+        let pending = (now < asked).then_some(TickIndex(asked));
+        assert_eq!(world.next_deadline(GraphSlot(0)), pending, "at {now}");
+    }
+    // Open again, the deadline it kept in its node is due: it runs, and asks again.
+    light(&mut world, true)?;
+    assert_eq!(frame(&mut world)?, 1);
+    assert_eq!(
+        world.next_deadline(GraphSlot(0)),
+        Some(TickIndex(track_tick(&world) + 2))
+    );
     Ok(())
 }
 

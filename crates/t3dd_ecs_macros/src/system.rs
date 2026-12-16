@@ -602,6 +602,14 @@ fn parallel_parts(
                 true #(&& <#types as #need>::gate(&states.#ranks, plan))*
             }
 
+            fn open_or_on_cadence(
+                states: &Self::States,
+                plan: &#support::NeedPlan<'_>,
+            ) -> bool {
+                let _ = (states, plan);
+                true #(&& <#types as #need>::open_or_on_cadence(&states.#ranks, plan))*
+            }
+
             fn asks_run(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (states, plan);
                 false #(|| <#types as #need>::asks_run(&states.#ranks, plan))*

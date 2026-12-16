@@ -682,6 +682,25 @@ pub struct QuotaNeed {
     key: ResourceKey,
 }
 
+impl QuotaNeed {
+    /// Whether its node may run at `plan`: on the cadence of its family, or off it when
+    /// `off_cadence` (what a deadline held reads), within the passes of the step, with a share
+    /// of the quota. Shut without the state of its family.
+    fn gate(&self, plan: &NeedPlan<'_>, off_cadence: bool) -> bool {
+        let Ok(steps) = plan.share().resource_read_at::<FamilySteps>(self.key) else {
+            return false;
+        };
+        let Some(place) = steps.place(self.rank) else {
+            return false;
+        };
+        steps.families.get(place.family).is_some_and(|step| {
+            (step.open || off_cadence)
+                && self.pass < step.passes.get()
+                && step.share_of(place.slot) > 0
+        })
+    }
+}
+
 /// The parameter of a system of a family: the units its node may serve at this step, the
 /// entities due, the passes and the duration of a sub-step, and where it reports what it
 /// served. Its gate shuts the node off the rate of the family, past the passes of the step,
@@ -787,15 +806,13 @@ impl<'w> SystemNeed for StepQuota<'w> {
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        let Ok(steps) = plan.share().resource_read_at::<FamilySteps>(state.key) else {
-            return false;
-        };
-        let Some(place) = steps.place(state.rank) else {
-            return false;
-        };
-        steps.families.get(place.family).is_some_and(|step| {
-            step.open && state.pass < step.passes.get() && step.share_of(place.slot) > 0
-        })
+        state.gate(plan, false)
+    }
+
+    /// Off the cadence of its family alone, the count of the steps reopens it: its pass and
+    /// its share of the quota there. A quota of zero holds no deadline.
+    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        state.gate(plan, true)
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(

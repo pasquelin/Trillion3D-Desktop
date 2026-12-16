@@ -173,6 +173,10 @@ struct TrackEntry {
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
+    /// In lockstep, whether the loop woke it from its sleep while the image of a turn waited:
+    /// it played none of that turn, which it skips when that image leaves, as an asleep track
+    /// does. Taken by the image of each turn.
+    woken_in_image: bool,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -2006,11 +2010,14 @@ impl FrameConductor {
             {
                 continue;
             }
+            // A deadline in simulated time is reached at an instant only in real time; under a
+            // source, each variable step lasts the nominal step: each image plays one of the
+            // steps before it.
             match self.entry(id).map(|entry| entry.images_wanted) {
-                Some(ImagesWanted::Each) => paced.images = true,
-                Some(ImagesWanted::At(sim)) => {
+                Some(ImagesWanted::At(sim)) if track.clock.mode() == ClockMode::Realtime => {
                     paced.images_at = earlier(paced.images_at, track.clock.variable_reach(sim));
                 }
+                Some(ImagesWanted::Each | ImagesWanted::At(_)) => paced.images = true,
                 Some(ImagesWanted::None) | None => {}
             }
         }
@@ -2190,6 +2197,7 @@ impl FrameConductor {
             steps: 0,
             sleeps_held: 0,
             images_wanted: ImagesWanted::None,
+            woken_in_image: false,
             main_service,
             trim_nodes,
             trimming: false,
@@ -4476,8 +4484,8 @@ impl FrameConductor {
         if stepped && sim.clock.mode() == ClockMode::Lockstep {
             entry.lockstep_done = true;
         }
-        if stepped {
-            entry.images_wanted = lot.images_wanted;
+        if stepped && let Some(wanted) = lot.images_wanted {
+            entry.images_wanted = wanted;
         }
         let before = sim.state;
         // A track paused meanwhile stays paused: only an awake track falls asleep, never by a
@@ -6010,11 +6018,12 @@ impl FrameConductor {
                     || source_wakes(&sim.clock, until, image_left);
                 // Buffers left in its mailbox wake it too: they apply at its next step; so do
                 // calls in its table, played at its next boundary. Read for a track asleep only.
-                if !reached
-                    && !mail
-                    && !track_lot(&mut entry.carrier)
-                        .is_some_and(|lot| lot.boundary.calls_waiting(track))
-                {
+                let steps_wait = wakes_with_images(&sim.clock) && !image_left;
+                if !mail && (!reached || steps_wait) {
+                    calls = track_lot(&mut entry.carrier)
+                        .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                }
+                if !reached && !mail && !calls {
                     return StepsLaunch::Nothing;
                 }
                 // Out of its sleep: past the steps it slept through, its real anchor kept,
@@ -6022,12 +6031,18 @@ impl FrameConductor {
                 self.rest.wake(sim, now);
                 self.touched.track(track);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
+                    entry.woken_in_image = lockstep_phase == LockstepPhase::Image;
                     return StepsLaunch::Nothing;
                 }
-                // At a variable step, woken by its mailbox or a call before the master's next
-                // image: a lot of no step applies them, its next step waits for that image, as
-                // an awake track's would, of the same duration.
-                !(wakes_with_images(&sim.clock) && !image_left)
+                // At a variable step, woken before the master's next image: a lot of no step
+                // applies its mailbox or its calls, its next step waits for that image, as an
+                // awake track's would, of the same duration. Awake now, it asks the master for
+                // that image under any rule of its drawing: the step played there decides its
+                // sleep again.
+                if steps_wait {
+                    entry.images_wanted = ImagesWanted::Each;
+                }
+                !steps_wait
             }
             TrackState::Awake => {
                 let due = match sim.clock.next_due() {
@@ -6189,6 +6204,7 @@ impl FrameConductor {
         if plan.ticks > 0 && sim.take_resumed() {
             lot.resumed = true;
         }
+        lot.images_wanted = None;
         lot.turn_steps = if sim.clock.mode() == ClockMode::Lockstep {
             sim.clock.lockstep_substeps()
         } else {
@@ -6721,23 +6737,27 @@ impl FrameConductor {
                 if turns_taken && master == Some(output) {
                     // The image of a turn: a track asleep in lockstep that did not play it skips
                     // its steps, so that its step stays a function of the image number; it wakes
-                    // for the turn that holds the step it sleeps until. So does a track woken
-                    // while this image waited (refused, then tried again), which played none of
-                    // the turn: at home, its turn not done; never the main track held back for
-                    // its service, whose turn is done.
+                    // for the turn that holds the step it sleeps until. So does a track the loop
+                    // woke while this image waited (refused, then tried again), which played none
+                    // of the turn: at home, its turn not done; never one resumed or added
+                    // meanwhile, which plays its next turn, nor the main track held back for its
+                    // service, whose turn is done.
                     let held = self.main_track.filter(|_| self.main_steps_held);
                     for (id, track) in self.tracks.iter_mut() {
                         if track.clock.mode() != ClockMode::Lockstep || held == Some(id) {
                             continue;
                         }
+                        let Some(entry) = entry_in(&mut self.entries, id) else {
+                            continue;
+                        };
+                        let woken = core::mem::take(&mut entry.woken_in_image);
                         let awake = track.state == TrackState::Awake;
                         if !awake && !matches!(track.state, TrackState::Asleep { .. }) {
                             continue;
                         }
-                        let Some(entry) = entry_in(&mut self.entries, id) else {
-                            continue;
-                        };
-                        if entry.lockstep_done || (awake && (!lockstep || entry.flight.is_some())) {
+                        if entry.lockstep_done
+                            || (awake && (!woken || !lockstep || entry.flight.is_some()))
+                        {
                             continue;
                         }
                         entry.lockstep_done = true;

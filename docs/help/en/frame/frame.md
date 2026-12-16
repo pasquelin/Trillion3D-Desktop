@@ -75,8 +75,12 @@ applies at once, and its next step still waits for the image. While a simulation
 or at a variable step sleeps until a step its systems asked for, the output keeps making its
 images for it, even an output that draws only when something changes: they are what wakes
 it. The same holds awake, with the sleep on or off: at a variable step, a step asked for gets
-an image at each period of the output until it comes, and a time asked for gets one image
-when that time is reached, never one image per period. In every mode, the game is the same as if it never slept.
+an image at each period of the output until it comes. A time asked for gets, in real time,
+the images needed to cover the wait, each step covering at most
+`frame.sim.variable.max_step_ticks` nominal steps: one image when the time is reached if one
+step covers the whole wait, more otherwise; under an external source, where each step lasts the
+nominal step, an image at each period. In every mode, the game is the same as if it never
+slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track

@@ -78,6 +78,17 @@ pub trait SystemNeed {
         true
     }
 
+    /// Whether the gate of the parameter is open, or shut by a cadence of steps alone, which
+    /// the count of the steps reopens (a family off its cadence): read only when the gate of
+    /// the node is shut past a deadline its system asked for, once. The node then holds that
+    /// deadline for the next step (`DeadlineCell::asked_step`), which keeps its track awake
+    /// until the gate opens; a gate shut for another reason (a quota of zero, a module off)
+    /// holds none, and the deadline waits in the node for it to open. The gate alone by
+    /// default: a parameter without a cadence never holds a deadline.
+    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        Self::gate(state, plan)
+    }
+
     /// Whether the parameter asks its node to run at this plan although no type, resource nor
     /// event it watches moved since its last run. Read after the gate (a gate shut always wins)
     /// and before the versions are compared. No by default: a system whose parameters keep it
@@ -781,10 +792,10 @@ pub struct DeadlineCell {
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes and its flag. A block of a power of two of bytes, aligned on its size,
-/// lies within one line of cache of any size from it up; every line of cache known is at least
-/// this long. The shared block of the cell of a system that asks to be called back takes 64
-/// bytes: its two counts, then the cell on its own alignment.
+/// holds its three words of 8 bytes and its flag. A block of a power of two of bytes, aligned on
+/// its size, lies within one line of cache of any size from it up; every line of cache known is
+/// at least this long. The shared block of the cell of a system that asks to be called back takes
+/// 64 bytes: its two counts, then the cell on its own alignment.
 const DEADLINE_CELL_ALIGN_BYTES: usize = 32;
 
 // The attribute above cannot name the constant: the two must agree, and the words must fit.

@@ -73,12 +73,13 @@ impl AwakeSystems {
 /// none while nothing changes. A deadline counted in steps (`WakeAt::at`, `after`, a dated
 /// entry, a deadline a shut gate holds) is reached only by playing the steps before it: every
 /// image of the master, at its cadence. A deadline in simulated time alone
-/// (`after_duration`) is reached by one step that covers the time up to it: one image at the
-/// real instant the time reaches it. Asleep or awake, sleep on or off.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// (`after_duration`) is reached, in real time, by the steps that cover the time up to it, each
+/// of at most `frame.sim.variable.max_step_ticks` nominal steps: an image each time the next
+/// step covers its longest, then one at the instant the time reaches it. Under a source, each
+/// step lasts the nominal step: every image. Asleep or awake, sleep on or off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ImagesWanted {
     /// No deadline: the images follow what changes.
-    #[default]
     None,
     /// A deadline in steps: each image of the master.
     Each,
@@ -192,6 +193,7 @@ impl SleepRule {
         if !last {
             return None;
         }
+        let variable = lot.plan.variable_ns.is_some();
         let request = if switches & SLEEP == 0
             || wrote
             || !lot.mailbox.is_empty()
@@ -208,7 +210,6 @@ impl SleepRule {
             // At a variable step, the next image of the master wakes an asleep track for its
             // next step, and its deadlines ask the master for that image
             // (`images_wanted`): a deadline there still lets it sleep.
-            let variable = lot.plan.variable_ns.is_some();
             match earliest {
                 Some(at) if at <= next && !variable => SleepRequest::Awake,
                 Some(at) => SleepRequest::Until(at),
@@ -222,7 +223,7 @@ impl SleepRule {
             SleepRequest::Awake => NONE_SKIPPED,
             // At a variable step, the next image of the master wakes an asleep track, where
             // an awake one plays its next step: the sleep skips none.
-            _ if lot.plan.variable_ns.is_some() => NONE_SKIPPED,
+            _ if variable => NONE_SKIPPED,
             SleepRequest::Until(at) => first_played(lot, tick, at).0,
             SleepRequest::Indefinitely => ALL_SKIPPED,
         };
@@ -231,19 +232,23 @@ impl SleepRule {
         Some(SleepRequest::Awake)
     }
 
-    /// At the end of the last step of `lot`, at a variable step: what the deadlines of the
-    /// systems of `graph` and its dated queue need of the images of the master. One read of the
-    /// queue and three per system called back; `ImagesWanted::None` for a variant that does not
-    /// decide the sleep. No allocation.
-    pub(crate) fn images_wanted(&self, lot: &TrackLot, graph: GraphSlot) -> ImagesWanted {
+    /// At the end of the last step of `lot`: what the deadlines of the systems of `graph` and
+    /// its dated queue need of the images of the master, at a variable step;
+    /// `ImagesWanted::None` at a fixed step. Nothing for a variant that does not decide the
+    /// sleep: what the lot before said holds. One read of the queue and three per system
+    /// called back; no allocation.
+    pub(crate) fn images_wanted(&self, lot: &TrackLot, graph: GraphSlot) -> Option<ImagesWanted> {
         if !self.decides {
-            return ImagesWanted::None;
+            return None;
+        }
+        if lot.plan.variable_ns.is_none() {
+            return Some(ImagesWanted::None);
         }
         let (step, instant) = lot.world.next_deadlines(graph);
         if step.is_some() || lot.queue.next_at().is_some() {
-            return ImagesWanted::Each;
+            return Some(ImagesWanted::Each);
         }
-        instant.map_or(ImagesWanted::None, ImagesWanted::At)
+        Some(instant.map_or(ImagesWanted::None, ImagesWanted::At))
     }
 
     /// Under `frame.idle.verify`, at the step `tick` of `lot`: a step the sleep would have

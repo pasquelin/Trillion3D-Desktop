@@ -171,7 +171,7 @@ pub fn assemble(world: &World, systems: &[StepSystem], variant: StepVariant) -> 
 }
 
 /// The graph of the steps of `world` with `systems`, from `template`, compiled and bound.
-fn bound_step(
+pub fn bound_step(
     rig: &Rig,
     world: &mut World,
     template: StepTemplate,

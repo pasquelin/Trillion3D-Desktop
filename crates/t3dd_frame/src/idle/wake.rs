@@ -163,12 +163,11 @@ pub(crate) fn skip_turn(track: &mut SimTrack) -> bool {
         TrackState::Awake => None,
         TrackState::Paused { .. } => return false,
     };
-    let asleep = matches!(track.state, TrackState::Asleep { .. });
     let substeps = u64::from(track.clock.lockstep_substeps());
     let to = TickIndex(track.clock.next_tick().0.saturating_add(substeps));
     skip_to(&mut track.clock, to);
     track.count_slept(substeps);
-    let woke = asleep && until.is_some_and(|until| in_next_turn(&track.clock, until));
+    let woke = until.is_some_and(|until| in_next_turn(&track.clock, until));
     if woke {
         track.state = TrackState::Awake;
     }

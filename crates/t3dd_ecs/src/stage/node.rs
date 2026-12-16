@@ -69,6 +69,14 @@ pub trait SystemBody: Send + Sync + 'static {
     /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
     fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
 
+    /// Whether every parameter is open or shut by a cadence of steps alone
+    /// (`SystemNeed::open_or_on_cadence`): read once, when the gate is shut past a deadline. The
+    /// gate alone by default, so that a body written by hand holds no deadline; `#[system]`
+    /// writes the answer of its parameters.
+    fn open_or_on_cadence(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
+        Self::gate(states, plan)
+    }
+
     /// Whether a parameter asks the node to run at this plan although nothing it watches moved
     /// (`SystemNeed::asks_run`): no by default, so that a body written by hand has nothing to
     /// write; `#[system]` writes the answer of its parameters.
@@ -377,9 +385,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
-                    // Still seen by the end of the step, which keeps the track awake until the
-                    // gate opens.
-                    cell.set_held(true);
+                    // Shut by a cadence alone, which the steps reopen: still seen by the end of
+                    // the step, which keeps the track awake until the gate opens. Shut for
+                    // another reason, it waits in the node for the gate to open.
+                    cell.set_held(B::open_or_on_cadence(&state.states, &plan));
                 }
             }
             return WorkPlan::default();
