@@ -1186,8 +1186,8 @@ impl Registry {
             self.answer_gone(envelope, &gone);
         }
         // The calls held for the end of a change of players dated for a group: refused
-        // `command.cancelled`, their track replaced (docs/design/commandes.md, amendment 37 point
-        // 28); the change, deposited, is never taken back.
+        // `command.cancelled`, their track closed or replaced (docs/design/commandes.md,
+        // amendment 37 point 28); the change, deposited, is never taken back.
         #[cfg(feature = "paired-tracks")]
         if !dated_changes.held.is_empty() {
             let replaced = held_change_cancelled();
@@ -1608,12 +1608,12 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 .fetch_add(newly, Ordering::Relaxed);
             break;
         }
+        envelope.applied_at_tick = Some(tick);
         let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
             registry.fail_and_finish(&mut envelope, crate::gate::internal());
             put_out(registry, &mut commands.waiting, envelope, &mut woke);
             continue;
         };
-        envelope.applied_at_tick = Some(tick);
         if envelope.kind == CallKind::JobEnd {
             let ran = apply_job_end(
                 registry,

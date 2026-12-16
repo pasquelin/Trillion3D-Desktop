@@ -1558,36 +1558,41 @@ mod tests {
         };
     }
 
+    /// Hands the marked `pending` of `invocation` to the table of `gate`, as the router does,
+    /// the source and the table held.
+    fn hand_marked(gate: &GateHost, invocation: InvocationId) {
+        let answers = gate.gate.answers.as_ref();
+        let mut source = gate.gate.source.locked();
+        let mut table = answers.table();
+        assert!(answers.hand(
+            gate.gate.commands.as_ref(),
+            &mut table,
+            &mut source,
+            marked_pending(invocation),
+            false
+        ));
+    }
+
     /// Cancelled once its marked answer was handed: the call held for its end leaves at once,
     /// its wait taken out of the source as it gives its place back, and no answer went to no
     /// call. The order played step by step, each step seen directly.
     #[test]
     fn a_call_cancelled_after_its_marked_answer_leaves_with_its_wait() -> Outcome {
         let gate = foundation_gate()?;
-        let (registry, answers) = (gate.gate.commands.as_ref(), gate.gate.answers.as_ref());
+        let answers = gate.gate.answers.as_ref();
         let invocation = InvocationId::NONE;
         let cancelled = AtomicBool::new(false);
         queued_for_its_boundary(answers, invocation, &cancelled);
-        {
-            let mut source = gate.gate.source.locked();
-            let mut table = answers.table();
-            assert!(answers.hand(
-                registry,
-                &mut table,
-                &mut source,
-                marked_pending(invocation),
-                false
-            ));
-            // Held for its end: a wait of the source holds it.
-            assert!(matches!(
-                table.slots[0],
-                Slot::Waiting {
-                    awaits: Awaits::End(_),
-                    ..
-                }
-            ));
-            assert!(source.answers_later(invocation));
-        }
+        hand_marked(&gate, invocation);
+        // Held for its end: a wait of the source holds it.
+        assert!(matches!(
+            answers.table().slots[0],
+            Slot::Waiting {
+                awaits: Awaits::End(_),
+                ..
+            }
+        ));
+        assert!(gate.gate.source.locked().answers_later(invocation));
         cancelled.store(true, Ordering::Release);
         let got = answers.answer_in(answers.table(), 0, Some(&cancelled), None);
         assert!(matches!(got, Awaited::Left { held: true }));
@@ -1603,27 +1608,24 @@ mod tests {
     #[test]
     fn a_call_cancelled_before_its_marked_answer_leaves_without_a_wait() -> Outcome {
         let gate = foundation_gate()?;
-        let (registry, answers) = (gate.gate.commands.as_ref(), gate.gate.answers.as_ref());
+        let answers = gate.gate.answers.as_ref();
         let invocation = InvocationId::NONE;
         let cancelled = AtomicBool::new(true);
         queued_for_its_boundary(answers, invocation, &cancelled);
         assert!(!answers.table().slots[0].cancel(), "it keeps its place");
-        {
-            let mut source = gate.gate.source.locked();
-            let mut table = answers.table();
-            assert!(answers.hand(
-                registry,
-                &mut table,
-                &mut source,
-                marked_pending(invocation),
-                false
-            ));
-            assert!(matches!(table.slots[0], Slot::Left { held: false, .. }));
-            assert!(!source.answers_later(invocation));
-        }
+        hand_marked(&gate, invocation);
+        assert!(matches!(
+            answers.table().slots[0],
+            Slot::Left { held: false, .. }
+        ));
+        assert!(!gate.gate.source.locked().answers_later(invocation));
         assert_eq!(gate.unclaimed_envelopes(), 1);
         let got = answers.answer_in(answers.table(), 0, Some(&cancelled), None);
         assert!(matches!(got, Awaited::Left { held: false }));
+        // It gives its place back, no wait of its own in the source.
+        gate.left(0, invocation, false);
+        assert!(matches!(answers.table().slots[0], Slot::Free));
+        assert!(!gate.gate.source.locked().answers_later(invocation));
         Ok(())
     }
 

@@ -1073,15 +1073,19 @@ impl DatedChanges {
         change
     }
 
-    /// One change counted in the queue left it. Never below zero: a change taken after an
-    /// opening set the count back to zero is not counted twice.
+    /// One change counted in the queue left it. The count goes up before each change enters
+    /// and down after each one leaves, by the boundary or by an opening: never below zero, and
+    /// a change counted down twice is caught by the tests, never hidden.
     fn unqueue(&self) {
         use core::sync::atomic::Ordering;
-        let _left = self
-            .queued
-            .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
-                queued.checked_sub(1)
-            });
+        let before = self.queued.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(before > 0, "a change counted out of the queue twice");
+    }
+
+    /// The places taken, for the tests.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> u32 {
+        self.taken.load(core::sync::atomic::Ordering::Acquire)
     }
 
     /// A place opened again, before it opens: its queue emptied, its places back to zero. The
@@ -1119,8 +1123,8 @@ impl crate::registry::Registry {
     /// Refused: a track unknown or closed (`command.not_found`); `answered_by` other than
     /// `received_by`, `answered_by` out of the group, or a track twice in it
     /// (`command.invalid_arguments`); `at` before the step a track of the group has still to
-    /// open, the one the gate gives an action without a date (`command.invalid_state`); a track whose changes in flight take every place
-    /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
+    /// open, the one the gate gives an action without a date (`command.invalid_state`); a track
+    /// whose changes in flight take every place (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
     /// per track of the group: two atomic reads, an exchange, a push in a bounded queue; no
     /// allocation, no lock.
     pub fn date_player_change(
@@ -1196,8 +1200,13 @@ impl crate::registry::Registry {
             if let Some(inbound) = self.track_place(track)
                 && !inbound.dated_changes.push(dated)
             {
-                // Only past an opening of the track, which set its count back to zero while this
-                // deposit held a place: the table it was for is replaced, and the change with it.
+                // Full only past an opening of the track, which set its places back to zero
+                // while this deposit held one, and new deposits filled it. A deposit checked in
+                // the generation before can also push its change just after the emptying of that
+                // opening: the change then stays in the queue of the new generation, whose
+                // boundary would apply it; `frame-L9`, as it plugs in the hook that deposits,
+                // marks each change with the generation of its track, and the boundary drops a
+                // change of another, its place given back (amendment 108 point 4).
                 inbound.dated_changes.give_place();
             }
         }

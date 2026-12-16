@@ -162,7 +162,10 @@ pub struct Envelope {
     /// written as it enters its queue; 0 for a call that never entered one. The end of a job it
     /// started is applied only by the same generation of its track.
     pub(crate) generation: u64,
-    /// The step whose boundary answered the call, a failure included.
+    /// The step whose boundary answered the call, a failure included. The one exception: the
+    /// `pending` of a change of players dated for a group, marked that its answer follows, says
+    /// no step (docs/design/commandes.md, amendment 108 point 5); its end says the step that
+    /// applied the change.
     pub applied_at_tick: Option<TickIndex>,
     /// The stamp of a game action.
     pub stamp: Option<PlayStamp>,

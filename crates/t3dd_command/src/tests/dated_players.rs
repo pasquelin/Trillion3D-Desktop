@@ -991,3 +991,32 @@ fn a_change_pushed_while_a_place_forgets_stays_counted() -> Outcome {
     assert!(!changes.any());
     Ok(())
 }
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_track_to_answer_out_of_the_group_is_refused_before_any_place() -> Outcome {
+    let registry = registry()?;
+    let _first = Track::open(&registry, TrackId::MAIN)?;
+    let _second = Track::open(&registry, SECOND)?;
+    let refused = registry
+        .date_player_change(
+            TrackId::MAIN,
+            &[SECOND],
+            DatedPlayerChange {
+                call: InvocationId::NONE,
+                change: PlayerChange::Add,
+                at: TickIndex(4),
+                answered_by: TrackId::MAIN,
+            },
+        )
+        .err()
+        .ok_or("an answerer out of the group")?;
+    assert_eq!(refused.0.code, codes::INVALID_ARGUMENTS);
+    // Nothing deposited: no place taken, no change queued, in either track.
+    for track in [TrackId::MAIN, SECOND] {
+        let changes = &registry.track(track).ok_or("open")?.dated_changes;
+        assert_eq!(changes.taken(), 0);
+        assert!(!changes.any());
+    }
+    Ok(())
+}
