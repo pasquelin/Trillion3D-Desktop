@@ -6817,10 +6817,11 @@ impl FrameConductor {
                         (_, Some(until)) => due_to_wake(&track.clock, until, now),
                         (_, None) => None,
                     };
-                    let image_left = master_image.is_some_and(|image| image > entry.variable_image);
                     if let Some(at) = at {
                         deadline = earlier(deadline, at);
-                    } else if image_left && wakes_with_images(&track.clock) {
+                    } else if wakes_with_images(&track.clock)
+                        && master_image.is_some_and(|image| image > entry.variable_image)
+                    {
                         deadline = earlier(deadline, now);
                     }
                 }

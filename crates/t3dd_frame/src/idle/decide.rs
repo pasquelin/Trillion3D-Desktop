@@ -231,10 +231,7 @@ impl SleepRule {
     fn say_writers(&self, lot: &TrackLot, tick: TickIndex) {
         let track = lot.track();
         let mut named = false;
-        for (rank, name) in self.names.iter().enumerate() {
-            let Ok(rank) = u32::try_from(rank) else {
-                break;
-            };
+        for (rank, name) in (0..).zip(self.names.iter()) {
             if lot.writers.contains(NodeRank(rank)) {
                 named = true;
                 t3dd_journal::journal!(
