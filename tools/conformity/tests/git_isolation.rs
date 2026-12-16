@@ -8,7 +8,8 @@ use std::path::Path;
 use std::process::Command;
 
 use bench_runner::test_support::TestFolder;
-use common::{git, isolated_git, write};
+use bench_runner::test_support::isolated_git;
+use common::{git, write};
 
 /// The variable through which the test below gives the repository to read to the copy of this
 /// test binary it runs.

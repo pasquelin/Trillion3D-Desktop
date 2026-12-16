@@ -6,15 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 
+use bench_runner::test_support::{ABSENT_GIT_CONFIGURATION, isolated_git};
 use t3dd_base::test_support::{TestFolder, write_file};
 
 use crate::error::{Error, Result};
 use crate::process as tool_process;
 use crate::words::action;
-
-/// A file that never exists, in the git directory of a test repository: what stands for
-/// the user's git configuration and hooks, so that no test depends on them.
-const ABSENT_GIT_FILE: &str = ".git/xtask-test-absent";
 
 /// The folder that holds the homes of the users on macOS, put together at run time: no file of
 /// the repository writes a local path, which the conformity check refuses
@@ -26,13 +23,12 @@ pub fn users_folder() -> String {
 /// Runs git in `directory`, with an identity of its own and none of the configuration or
 /// hooks of whoever runs the test.
 pub fn git(directory: &TemporaryDirectory, arguments: &[&str]) -> Result<String> {
-    let absent = directory.path().join(ABSENT_GIT_FILE);
+    // The hooks looked for in the file that never exists, which stands for the configuration.
+    let absent = directory.path().join(ABSENT_GIT_CONFIGURATION);
     let mut hooks = std::ffi::OsString::from("core.hooksPath=");
     hooks.push(&absent);
     tool_process::capture(
-        tool_process::git(directory.path())
-            .env("GIT_CONFIG_GLOBAL", &absent)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
+        isolated_git(directory.path())
             .arg("-c")
             .arg(hooks)
             .args(["-c", "user.name=xtask test"])

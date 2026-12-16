@@ -191,8 +191,12 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   vérifient, et `described(arch, noms, posées, assertions)`, la description d'un build par son
   programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`) ;
   `repository_root()`, la racine du dépôt, écrite une fois pour les essais des bancs, de
-  `xtask` et de `tools/conformity` ; `TestFolder`, le dossier d'un essai sous le dossier
-  temporaire du système, vidé à sa création et retiré quand il part, l'essai passé ou non.
+  `xtask` et de `tools/conformity` ; `TestFolder`, le dossier neuf d'un essai sous le dossier
+  temporaire du système (`t3dd-bench-test-<essai>-<jeton>`, le jeton tiré pour lui, fait par
+  `create_dir`, qui refuse un nom déjà là, rien d'effacé avant), retiré quand il part, l'essai
+  passé ou non ; `isolated_git(dossier)`, git tel que les outils le lancent, sans la
+  configuration de la personne qui lance les essais (`ABSENT_GIT_CONFIGURATION`), pour les
+  essais de `xtask` et de `tools/conformity` (core.md amendement 109).
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à

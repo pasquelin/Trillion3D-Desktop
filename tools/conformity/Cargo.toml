@@ -39,8 +39,10 @@ toml_parser = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-# The pieces the tests of the benches and of the tooling share (`bench_runner::test_support`):
-# the root of the repository.
+# The pieces the tests of the benches and of the tooling share (`bench_runner::test_support`,
+# core.md amendment 109): the root of the repository (`repository_root`) and the folder of a
+# test, removed at its end (`TestFolder`). The module also holds the lists of processes written
+# by a test (`process_list`), which these tests do not take.
 bench-runner = { path = "../../bench/shared", features = ["test-support"] }
 
 [lints]
