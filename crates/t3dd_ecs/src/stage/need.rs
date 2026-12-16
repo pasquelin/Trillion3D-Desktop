@@ -798,9 +798,9 @@ pub struct DeadlineCell {
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes, aligned on
-/// its size, lies within one line of cache of any size from it up; every line of cache known is
-/// at least this long. The shared block of the cell of a system that asks to be called back takes
+/// holds its three words of 8 bytes and its two flags. A block of a power of two of bytes,
+/// aligned on its size, lies within one line of cache of any size from it up; every line of
+/// cache known is at least this long. The shared block of the cell of a system that asks to be called back takes
 /// 64 bytes: its two counts, then the cell on its own alignment.
 const DEADLINE_CELL_ALIGN_BYTES: usize = 32;
 
@@ -824,6 +824,15 @@ impl DeadlineWords {
     pub(crate) const NONE: Self = Self {
         due: NO_DEADLINE,
         tick: NO_DEADLINE,
+        instant: NO_DEADLINE,
+    };
+
+    /// Due at the next step, whatever the step mode: the step asked and the due step at
+    /// `COMPARE_INSTANT`, step 0, which every track has passed, so that the next plan finds it
+    /// reached; no instant.
+    const DUE_NEXT: Self = Self {
+        due: COMPARE_INSTANT,
+        tick: COMPARE_INSTANT,
         instant: NO_DEADLINE,
     };
 
@@ -901,6 +910,13 @@ impl DeadlineCell {
     /// Whether its words are the step a gate shut by a cadence reopens at. One read.
     pub(crate) fn reopens(&self) -> bool {
         self.reopen.load(Ordering::Acquire)
+    }
+
+    /// It holds no deadline and no flag, as the plan of its node leaves it: five stores.
+    pub(crate) fn clear(&self) {
+        self.store(DeadlineWords::NONE);
+        self.set_held(false);
+        self.set_reopen(false);
     }
 
     /// What it holds: three reads of one cell.
@@ -1032,11 +1048,7 @@ impl DeadlineCell {
     /// step, or as one opens, when no task of it runs.
     pub(crate) fn settle(&self, mode: StepMode) {
         if self.reopens() {
-            self.store(DeadlineWords {
-                due: COMPARE_INSTANT,
-                tick: COMPARE_INSTANT,
-                instant: NO_DEADLINE,
-            });
+            self.store(DeadlineWords::DUE_NEXT);
             return;
         }
         let instant = self.instant.load(Ordering::Acquire);

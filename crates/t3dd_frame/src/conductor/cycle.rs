@@ -175,8 +175,8 @@ struct TrackEntry {
     images_wanted: ImagesWanted,
     /// In lockstep, whether it slept when the steps of the turn ended and its image began to
     /// wait: it played none of that turn, which it skips when that image leaves, asleep still or
-    /// woken meanwhile, whatever woke it. Set for every track in lockstep as the turn switches to
-    /// its image, taken by that image as it leaves.
+    /// woken meanwhile, whatever woke it. Written for every track as the turn switches to its
+    /// image, read by that image as it leaves.
     asleep_at_image: bool,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
@@ -6337,8 +6337,9 @@ impl FrameConductor {
             {
                 self.lockstep = LockstepPhase::Image;
                 // The tracks in lockstep asleep now play none of the turn: its image skips it
-                // for them when it leaves, whatever wakes them while it waits. One pass per
-                // turn; a track paused, resumed or added meanwhile is never marked.
+                // for them when it leaves, whatever wakes them, pauses or resumes them while it
+                // waits. Marked here only, one pass per turn: a track paused or not yet added
+                // now is never marked; one asleep now keeps its mark, paused then resumed.
                 for (id, track) in self.tracks.iter() {
                     if let Some(entry) = entry_in(&mut self.entries, id) {
                         entry.asleep_at_image = track.clock.mode() == ClockMode::Lockstep
@@ -6749,20 +6750,22 @@ impl FrameConductor {
                     // for the turn that holds the step it sleeps until. So does a track asleep as
                     // the image began to wait and woken since, whatever woke it (its settings,
                     // its calls, a source lost), which played none of the turn: at home, its
-                    // turn not done; never one resumed or added meanwhile, which was not asleep
-                    // then and plays its next turn, nor the main track held back for its service,
-                    // whose turn is done. The mark is taken first, by every track.
+                    // turn not done; and one paused since, whose pause then starts at the next
+                    // turn. Never one paused or not yet added as the image began to wait, which
+                    // plays its next turn, nor the main track held back for its service, whose
+                    // turn is done. The mark is only read: the switch to the next image writes it
+                    // again for every track.
                     let held = self.main_track.filter(|_| self.main_steps_held);
                     for (id, track) in self.tracks.iter_mut() {
-                        let Some(entry) = entry_in(&mut self.entries, id) else {
-                            continue;
-                        };
-                        let slept = core::mem::take(&mut entry.asleep_at_image);
                         if track.clock.mode() != ClockMode::Lockstep || held == Some(id) {
                             continue;
                         }
+                        let Some(entry) = entry_in(&mut self.entries, id) else {
+                            continue;
+                        };
+                        let slept = entry.asleep_at_image;
                         let awake = track.state == TrackState::Awake;
-                        if !awake && !matches!(track.state, TrackState::Asleep { .. }) {
+                        if matches!(track.state, TrackState::Paused { .. }) && !slept {
                             continue;
                         }
                         if entry.lockstep_done

@@ -175,8 +175,8 @@ impl NodeWrites {
 
     /// Finds again, for the step mode `mode`, the due step of each deadline of every graph
     /// that keeps an instant or the step a gate shut by a cadence reopens at: after a change of
-    /// the anchor or of the step mode. Two reads per deadline, and a write for each that keeps
-    /// one.
+    /// the anchor or of the step mode. Up to three reads per deadline (its flag of reopening,
+    /// its instant, its step asked), and the writes of each that keeps one.
     fn settle_deadlines(&self, mode: StepMode) {
         for (_, table) in &self.graphs.graphs {
             for (_, cell) in &table.deadlines {

@@ -385,8 +385,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 let versions = &share.cells.run_versions;
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
-                    cell.store(DeadlineWords::NONE);
-                    cell.set_reopen(false);
+                    cell.clear();
                     // Shut by a cadence alone: the step it reopens at is the deadline the end of
                     // the step reads, and the track sleeps until it. Shut for another reason,
                     // it waits in the node for the gate to open, and the cell holds nothing (a
@@ -446,9 +445,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
             self.rewind
                 .planned_with_deadline(version.0, asked, cell.reopens());
-            cell.store(DeadlineWords::NONE);
-            cell.set_held(false);
-            cell.set_reopen(false);
+            cell.clear();
         }
         state.seen = Seen {
             last: Some(version.0),

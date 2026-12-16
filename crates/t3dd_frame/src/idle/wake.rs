@@ -155,18 +155,22 @@ fn in_next_turn(clock: &TrackClock, until: TickIndex) -> bool {
 /// At the image of a turn in lockstep, `track`, asleep in lockstep or woken after the steps of
 /// the turn, did not play the turn: the steps of the turn are skipped and counted, its clock at
 /// the first step of the next turn. Asleep, it wakes when that turn holds the step it slept
-/// until, and says so: it plays that turn whole. A paused track is left as it is. A few integer
-/// operations, no allocation.
+/// until, and says so: it plays that turn whole. Paused since (asleep as the image began to
+/// wait), it stays paused at that first step: resumed, it plays the next turn, never the one
+/// shown. A few integer operations, no allocation.
 pub(crate) fn skip_turn(track: &mut SimTrack) -> bool {
     let until = match track.state {
         TrackState::Asleep { until, .. } => until,
-        TrackState::Awake => None,
-        TrackState::Paused { .. } => return false,
+        TrackState::Awake | TrackState::Paused { .. } => None,
     };
     let substeps = u64::from(track.clock.lockstep_substeps());
     let to = TickIndex(track.clock.next_tick().0.saturating_add(substeps));
     skip_to(&mut track.clock, to);
     track.count_slept(substeps);
+    if let TrackState::Paused { at } = &mut track.state {
+        *at = track.clock.next_tick();
+        return false;
+    }
     let woke = until.is_some_and(|until| in_next_turn(&track.clock, until));
     if woke {
         track.state = TrackState::Awake;

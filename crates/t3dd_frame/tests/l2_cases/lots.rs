@@ -992,6 +992,9 @@ enum WhileWaiting {
     MailWakes,
     /// B, paused from the start, is resumed.
     Resumed,
+    /// B, asleep without a deadline since the image before, is paused, and resumed once the
+    /// image left.
+    PausedAsleep,
     /// A third track is added.
     Added,
 }
@@ -1026,49 +1029,18 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
             cycle(&mut rig);
             rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
         });
-        if change == WhileWaiting::MailWakes
+        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep)
             && let Some(track) = rig.conductor.tracks_mut().get_mut(b)
         {
             let since = track.clock.next_tick();
             track.state = TrackState::Asleep { since, until: None };
         }
         // A's lot of the next turn back, not yet taken: the image that follows it is refused.
-        wait_for("A's turn back", || {
-            cycle(&mut rig);
-            rig.conductor.lockstep_phase() == LockstepPhase::Steps
-                && rig.conductor.in_flight_of(a)
-                && rig.conductor.lots_back() >= rig.conductor.in_flight()
-        });
-        let refused_before = rig.conductor.status().run_refused[2];
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let lift = Lift::releasing(&release);
-        jam(&rig, &release, &config, &[Band::Urgent]);
-        cycle(&mut rig);
-        assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Image);
-        assert!(
-            rig.conductor.status().run_refused[2] > refused_before,
-            "the image was refused"
-        );
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
         let watched = match change {
             WhileWaiting::MailWakes => {
-                let mut version = settings.written("trial.track.weight", 1);
-                let Some(delta) = version.take_delta(PublishTarget::Track(b)) else {
-                    panic!("a buffer for B");
-                };
-                settings.give_back_version(version);
-                let at = rig
-                    .conductor
-                    .tracks()
-                    .get(b)
-                    .map_or(TickIndex(0), |sim| sim.clock.next_tick());
-                let Some(load) = rig.conductor.main_service_load() else {
-                    panic!("the load of the main service at home");
-                };
-                assert!(
-                    load.route
-                        .push(PublishTarget::Track(b), delta, at)
-                        .is_none()
-                );
+                mail_to(&mut rig, &mut settings, b, 1, Mail::Route);
                 // The route delivers it while the image waits, and wakes it.
                 cycle(&mut rig);
                 assert_eq!(
@@ -1082,6 +1054,11 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                 rig.sim_mut(b).resume(now);
                 b
             }
+            WhileWaiting::PausedAsleep => {
+                let now = rig.scheduler.clock().now();
+                let _ = rig.sim_mut(b).pause(now);
+                b
+            }
             WhileWaiting::Added => {
                 let service = idle_service(&rig.scheduler);
                 rig.add_track("l2.waits_c", Rate::whole(120), false, &probe, service)
@@ -1089,6 +1066,14 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
         };
         drop(lift);
         let shown = images.images_count();
+        if change == WhileWaiting::PausedAsleep {
+            wait_for("the image out", || {
+                cycle(&mut rig);
+                images.images_count() > shown
+            });
+            let now = rig.scheduler.clock().now();
+            rig.sim_mut(b).resume(now);
+        }
         wait_for("turns after the refusal", || {
             cycle(&mut rig);
             images.images_count() >= shown + 4
@@ -1117,6 +1102,16 @@ fn in_lockstep_a_track_woken_while_the_image_waits_keeps_the_turn() {
     assert_eq!(b, a, "B a turn behind A");
 }
 
+/// In lockstep, a track asleep as the image of a turn begins to wait, paused while it waits,
+/// refused, and resumed after it left, played none of that turn: the image skips it for the
+/// paused track too, whose pause starts at the next turn, and it stays at the turn of the other
+/// track.
+#[test]
+fn in_lockstep_a_track_paused_while_the_image_waits_keeps_the_turn() {
+    let (a, b, _) = while_the_image_waits(WhileWaiting::PausedAsleep);
+    assert_eq!(b, a, "B a turn behind A");
+}
+
 /// In lockstep, a track resumed or added while the image of a turn waits never slept: it skips
 /// nothing when the image leaves, and plays its next turn whole.
 #[test]
@@ -1127,8 +1122,17 @@ fn in_lockstep_a_track_resumed_or_added_while_the_image_waits_skips_nothing() {
     }
 }
 
-/// Puts a version of the settings of `track` in its mailbox at home, made by `settings`.
-fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u64) {
+/// Where a version of the settings of a track is put at home.
+#[derive(Clone, Copy)]
+enum Mail {
+    /// In the mailbox of the track.
+    Mailbox,
+    /// On the route of the main service, which delivers it.
+    Route,
+}
+
+/// Puts a version of the settings of `track`, made by `settings`, at home by `way`.
+fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u64, way: Mail) {
     let mut version = settings.written("trial.track.weight", value);
     let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
         panic!("a buffer for the track");
@@ -1139,7 +1143,19 @@ fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u
         .tracks()
         .get(track)
         .map_or(TickIndex(0), |sim| sim.clock.next_tick());
-    assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok());
+    match way {
+        Mail::Mailbox => assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok()),
+        Mail::Route => {
+            let Some(load) = rig.conductor.main_service_load() else {
+                panic!("the load of the main service at home");
+            };
+            assert!(
+                load.route
+                    .push(PublishTarget::Track(track), delta, at)
+                    .is_none()
+            );
+        }
+    }
 }
 
 /// Cycles `rig` until the image of a turn that follows A's lot is refused, and asserts it: A's
@@ -1214,7 +1230,7 @@ fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
         // Its mail wakes it while the image waits. A's mailbox full, a version for A waits on
         // the route until A plays its next turn, and B asks for its service: B is held back
         // until then.
-        mail_to(&mut rig, &mut settings, b, 1);
+        mail_to(&mut rig, &mut settings, b, 1, Mail::Mailbox);
         cycle(&mut rig);
         assert_eq!(
             rig.conductor.tracks().get(b).map(|sim| sim.state),
@@ -1222,27 +1238,10 @@ fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
         );
         let mut value = 2;
         while !rig.home_lot(a).mailbox.is_full() {
-            mail_to(&mut rig, &mut settings, a, value);
+            mail_to(&mut rig, &mut settings, a, value, Mail::Mailbox);
             value += 1;
         }
-        let mut version = settings.written("trial.track.weight", value);
-        let Some(delta) = version.take_delta(PublishTarget::Track(a)) else {
-            panic!("a buffer for A");
-        };
-        settings.give_back_version(version);
-        let at = rig
-            .conductor
-            .tracks()
-            .get(a)
-            .map_or(TickIndex(0), |sim| sim.clock.next_tick());
-        let Some(load) = rig.conductor.main_service_load() else {
-            panic!("the load of the main service at home");
-        };
-        assert!(
-            load.route
-                .push(PublishTarget::Track(a), delta, at)
-                .is_none()
-        );
+        mail_to(&mut rig, &mut settings, a, value, Mail::Route);
         rig.ask_service(b);
         // The image leaves, B held back: its turn is done, it is not skipped.
         let slept = rig.conductor.steps_slept(b).unwrap_or(0);
