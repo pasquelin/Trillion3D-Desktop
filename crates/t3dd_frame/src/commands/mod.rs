@@ -27,11 +27,8 @@ pub use consumers::{
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
-pub use control::{
-    ControlAsk, ControlEnd, ControlFinish, ControlOrder, ControlState, ControlView,
-    LOOP_HELD_PLACES, TrackControl, codes as control_codes,
-};
-pub(crate) use control::{StepHold, apply_order, view_of};
+pub(crate) use control::{ControlEnd, ControlFinish, StepHold, apply_order, view_of};
+pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
 pub use declared::{

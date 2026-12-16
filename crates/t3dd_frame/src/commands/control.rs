@@ -130,7 +130,7 @@ pub struct ControlReads {
 impl TrackControl {
     /// What the conductor knows of the track.
     #[inline]
-    pub fn view(&self) -> ControlView {
+    pub(crate) fn view(&self) -> ControlView {
         self.view
     }
 
@@ -144,13 +144,13 @@ impl TrackControl {
 
     /// Whether an order already took this boundary.
     #[inline]
-    pub fn ordered(&self) -> bool {
+    pub(crate) fn ordered(&self) -> bool {
         self.order.is_some()
     }
 
     /// A handler leaves `order` at this boundary.
     #[inline]
-    pub fn place(&mut self, order: ControlOrder) {
+    pub(crate) fn place(&mut self, order: ControlOrder) {
         self.order = Some(order);
     }
 
@@ -283,10 +283,13 @@ pub(crate) fn apply_order(
         }
     };
     if failed {
-        // The track is paused at its fault: the steps of a `frame.step` end there.
-        if let Some(ended) = hold.take()
-            && let Some(held) = ended.held
-        {
+        // The track is paused at its fault: the steps of a `frame.step` end there, and a
+        // `frame.step` the lot brought never begins; each answer it held says the fault.
+        let receipts = [
+            hold.take().and_then(|ended| ended.held),
+            order.and_then(|order| order.held),
+        ];
+        for held in receipts.into_iter().flatten() {
             let error = errors::lot_failed(track, sim.clock.next_tick());
             post(
                 control,
