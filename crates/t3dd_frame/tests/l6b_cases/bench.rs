@@ -9,7 +9,8 @@ use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
 use t3dd_ecs::{EcsError, World, WorldId, system};
 use t3dd_frame::commands::{
-    FRAME_SET, FrameTrackDescribeCommand, PauseResult, StatusBoard, TrackEntry,
+    FRAME_SET, FrameHistoryReadCommand, FrameTrackDescribeCommand, HistoryPage, PauseResult,
+    StatusBoard, TrackEntry,
 };
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, ServiceVariant};
@@ -291,6 +292,11 @@ impl Bench {
             FrameTrackDescribeCommand::NAME,
             &format!(r#"{{"track":"{}"}}"#, track.to_raw()),
         )
+    }
+
+    /// What `frame.history.read` answers to `args`, or why it refused.
+    pub(super) fn history(&self, args: &str) -> Result<HistoryPage, String> {
+        t3dd_command::test_support::result_now(&self.status, FrameHistoryReadCommand::NAME, args)
     }
 
     /// The steps `track` played.

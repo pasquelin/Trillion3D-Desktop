@@ -258,6 +258,15 @@ impl TrackBoundary {
         Ok(())
     }
 
+    /// The calls the boundaries of step `tick` ranked so far, which the history of the step
+    /// counts: zero for a table not opened.
+    #[inline]
+    pub(super) fn ranked_at(&self, tick: TickIndex) -> u32 {
+        self.open
+            .as_ref()
+            .map_or(0, |open| open.commands.ranked_at(tick))
+    }
+
     /// Node 1: whether the boundary of the step it opens played a command.
     #[inline]
     pub(super) fn note_played(&mut self, played: bool) {

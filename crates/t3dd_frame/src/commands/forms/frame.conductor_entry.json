@@ -1,6 +1,6 @@
 {
   "name": "frame.conductor_entry",
-  "fingerprint": 13969196488303216312,
+  "fingerprint": 17479131177961839299,
   "schema": {
     "type": "object",
     "properties": {
@@ -45,6 +45,18 @@
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
+      },
+      "cycle_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
       },
       "step_lots_refused": {
         "type": "string",
@@ -368,6 +380,19 @@
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64",
         "description": "The lots in flight."
+      },
+      "cycle_ns": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The time its last cycle took, from its instant to its end, in nanoseconds; none\nwhile `frame.history.step_times` is off."
       },
       "step_lots_refused": {
         "type": "string",
@@ -698,6 +723,7 @@
       "wakes_woken": "5",
       "sleeps_skipped": "6",
       "in_flight": "7",
+      "cycle_ns": null,
       "step_lots_refused": "8",
       "service_lots_refused": "9",
       "image_lots_refused": "10",
@@ -757,6 +783,7 @@
       "wakes_woken": "0",
       "sleeps_skipped": "0",
       "in_flight": "0",
+      "cycle_ns": null,
       "step_lots_refused": "0",
       "service_lots_refused": "0",
       "image_lots_refused": "0",

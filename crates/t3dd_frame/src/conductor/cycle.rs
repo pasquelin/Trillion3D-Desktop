@@ -46,9 +46,11 @@ use super::waiter_choice::WaitChange;
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::commands::{
-    ConductorEvents, ConductorHolds, CycleTally, StatusBoard, TouchedMarks, TrackCounts, count_of,
+    ConductorEvents, ConductorHolds, CycleTally, OnceTable, StatusBoard, TouchedMarks, TrackCounts,
+    count_of,
 };
 use crate::commands::{StepHold, apply_order, view_of};
+use crate::history::{HistoryPost, StepHistory, steps_for};
 use crate::idle::{
     ImagesWanted, Rest, due_to_wake, skip_turn, sleeps_until, source_wakes, wakes_with_images,
 };
@@ -56,7 +58,7 @@ use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder, SkippedRun};
 use crate::service::{BornTrack, ServiceGraph, ServiceHook};
-use crate::settings::OutputBoardSettings;
+use crate::settings::{FrameHistorySettings, OutputBoardSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
@@ -823,6 +825,14 @@ pub struct FrameConductor {
     pub(crate) kept_settings: Option<crate::service::MainSettings>,
     /// The board its cycles write their state on, read by `frame.status`; none: nothing.
     status_board: Option<Box<StatusBoard>>,
+    /// The boxes of the history of the tracks, one per number, set at the first birth there:
+    /// shared with the board, which reads them for `frame.history.read`.
+    history: Arc<OnceTable<Arc<HistoryPost>>>,
+    /// Whether each cycle reads the clock again at its end, for its time: `frame.history.
+    /// step_times`, as the main track last said it.
+    cycle_times: bool,
+    /// The time of the last cycle, from its instant to its end, when `cycle_times` is on.
+    cycle_ns: Option<u64>,
     /// The tracks and stages changed since the board last read them.
     touched: TouchedMarks,
     service_due: Option<Nanos>,
@@ -1332,6 +1342,9 @@ impl FrameConductor {
             kept_service_hook: None,
             kept_settings: None,
             status_board: None,
+            history: Arc::new(OnceTable::new()),
+            cycle_times: false,
+            cycle_ns: None,
             touched,
             service_due: None,
             main_reasons: ServiceReasons::default(),
@@ -1421,10 +1434,17 @@ impl FrameConductor {
     pub fn set_status_board(&mut self, mut board: Option<Box<StatusBoard>>) {
         if let Some(board) = board.as_deref_mut() {
             board.read_lateness(self.waiter.lateness());
+            board.read_history(Arc::clone(&self.history));
             self.touched.every_track(&self.tracks);
             self.touched.every_stage(self.stages.len());
         }
         self.status_board = board;
+    }
+
+    /// The time of the last cycle, from its instant to its end, when `frame.history.step_times`
+    /// asks for it.
+    pub(crate) fn cycle_ns(&self) -> Option<u64> {
+        self.cycle_ns
     }
 
     /// The tracks and stages changed since the board last read them.
@@ -2113,6 +2133,32 @@ impl FrameConductor {
         self.insert_track(scheduler, None, spec, world, graphs, boundary)
     }
 
+    /// The writer of the history of the track `id`, born with `world` at `rate`: its ring holds
+    /// `frame.history.span_ms` of its steps, as the copies of its world say it, the declared
+    /// value where they hold none; its box posted once at its number. None for a number past
+    /// the table. Off the steady state: the ring is reserved here.
+    fn step_history(&self, id: TrackId, world: &World, rate: Rate) -> Option<StepHistory> {
+        let defaults = FrameHistorySettings::default();
+        let span_ms = read_copy(world, FrameHistorySettings::DECL, |copy| {
+            copy.read(FrameHistorySettings::SPAN_MS.field)
+                .as_unsigned()
+                .and_then(|span| u32::try_from(span).ok())
+        })
+        .unwrap_or(defaults.span_ms);
+        let post = self
+            .history
+            .get_or_set(usize::from(id.to_raw()), || Arc::new(HistoryPost::new()))?;
+        let mut history = StepHistory::new(
+            steps_for(span_ms, rate),
+            Arc::clone(post),
+            self.clock,
+            defaults.step_times,
+        );
+        // Its hours and the limits of its reads, as its copies say them.
+        history.follow(world);
+        Some(history)
+    }
+
     /// Adds a track at `place`, reserved for it, or at the first free place: its clock reads
     /// the settings of the clock of its boundary.
     fn insert_track(
@@ -2190,8 +2236,10 @@ impl FrameConductor {
                 return Err(error);
             }
         };
+        let history = self.step_history(id, &world, spec_rate);
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
+        lot.history = history;
         let carrier: Box<dyn RunInput> = Box::new(lot);
         // A measure of costs in force: the world of the track is to take it at its first lot of
         // service. Costs taken back, or none ever given: the world, born without, has nothing
@@ -4013,6 +4061,10 @@ impl FrameConductor {
         } else {
             None
         };
+        // The time of the cycle, one read of the clock more when its setting asks it.
+        self.cycle_ns = self
+            .cycle_times
+            .then(|| self.clock.now().0.saturating_sub(now.0));
         if let Some(mut board) = self.status_board.take() {
             board.publish(self, now, report.deadline);
             self.touched.clear();
@@ -4301,6 +4353,10 @@ impl FrameConductor {
             self.costs_owed = self.costs_owed.saturating_sub(1);
         }
         if let Some(lot) = track_lot(&mut entry.carrier) {
+            // The next track born at its number numbers its history after this one.
+            if let Some(history) = &lot.history {
+                history.retire();
+            }
             // Its calls are refused from now on; those it holds are answered with its world, off
             // this thread (`Departed`). A table found already closed in its generation is said:
             // nothing else closes it.
@@ -4657,6 +4713,14 @@ impl FrameConductor {
         let step_graph = lot.service.next_step_graph.take();
         let graph = lot.service.next_service_graph.take();
         let mut main = lot.service.main.take();
+        // `frame.history.step_times`, as the copies of the main track say it: whether a cycle
+        // reads the clock a second time, at its end (`docs/design/frame.md` amendment 17
+        // point 163).
+        if main.is_some()
+            && let Some(history) = &lot.history
+        {
+            self.cycle_times = history.step_times();
+        }
         if let Some(load) = main.as_deref_mut() {
             // Before the reload of the lot is taken: a wait it ended or changed leaves nothing
             // said reloaded with a value no longer waiting.
@@ -6354,6 +6418,11 @@ impl FrameConductor {
         }
         lot.plan = plan;
         lot.slot = slot;
+        if let Some(history) = lot.history.as_mut() {
+            let due = (sim.clock.mode() == ClockMode::Realtime)
+                .then(|| (sim.clock.real_anchor(), sim.clock.anchor()));
+            history.begin_lot(plan.ticks, sim.steps_slept(), due);
+        }
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends
         // the steps the sleep would have skipped; a lot refused keeps it for the next.
         if plan.ticks > 0 && sim.take_resumed() {

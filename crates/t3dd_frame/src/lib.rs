@@ -21,7 +21,7 @@ pub mod commands;
 pub mod conductor;
 pub mod effects;
 pub mod family;
-pub mod history;
+mod history;
 pub mod idle;
 pub mod interp;
 pub mod pacing;

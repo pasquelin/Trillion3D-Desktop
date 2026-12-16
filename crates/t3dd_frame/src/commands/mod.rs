@@ -19,7 +19,7 @@ pub use board::{
     HoldWord, MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally,
     StatusBoard, StatusReader, TrackCounts, TrackHold, TrackProgress,
 };
-pub(crate) use board::{TouchedMarks, count_of};
+pub(crate) use board::{OnceTable, TouchedMarks, count_of};
 pub use consumers::{
     ChannelList, ChannelListEntry, ConsumerChannelEntry, ConsumerList, ConsumerListEntry,
     ConsumerStageEntry, WaitingLeaseEntry,
@@ -38,9 +38,10 @@ pub use declared::markers::*;
 pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
-    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, IdleCheckArgs,
-    IdleCheckResult, IdleWriterEntry, LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED,
-    OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry, PauseResult, ResumeResult,
-    SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs, StepResult, TrackArgs, TrackEntry,
-    TrackList, TrackListEntry, ViewRunEntry,
+    CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, HistoryPage,
+    HistoryReadArgs, HistoryRecordEntry, IdleCheckArgs, IdleCheckResult, IdleWriterEntry,
+    LATE_OVERFLOW, MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED,
+    OutputActivityList, OutputEntry, PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry,
+    StatusArgs, StepArgs, StepResult, TrackArgs, TrackEntry, TrackList, TrackListEntry,
+    ViewRunEntry,
 };

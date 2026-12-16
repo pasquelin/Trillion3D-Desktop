@@ -119,6 +119,9 @@ pub struct TrackLot {
     /// tells the handlers of `frame.pause`, `frame.step` and `frame.resume`, the order they
     /// leave, and the ends node 1 gives back. Node 1 lends it to the handlers of its boundary.
     pub control: TrackControl,
+    /// The writer of the history of the steps of the track, set when the track is born
+    /// (`docs/design/frame.md` amendment 17 point 157 (b)).
+    pub(crate) history: Option<crate::history::StepHistory>,
 }
 
 impl TrackLot {
@@ -157,6 +160,7 @@ impl TrackLot {
             writers_room: 0,
             unnamed: UnnamedWrites::default(),
             control: TrackControl::default(),
+            history: None,
         }
     }
 

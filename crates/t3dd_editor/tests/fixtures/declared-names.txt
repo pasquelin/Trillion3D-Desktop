@@ -653,6 +653,10 @@ setting frame.consumers.reserve_growth_max_images
 setting frame.consumers.reserve_margin_images
 setting frame.family.*.budget_permille
 setting frame.family.quota_weight
+setting frame.history.read_limit
+setting frame.history.read_limit_max
+setting frame.history.span_ms
+setting frame.history.step_times
 setting frame.idle.sleep
 setting frame.idle.verify
 setting frame.interpolation.blend_span_ms

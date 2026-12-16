@@ -95,6 +95,10 @@ impl ExclusiveTask for BoundaryNode {
         // The budget and the bounds follow the copies of their settings, then step (a): the
         // commands of the systems take the first ranks of the boundary.
         let opens_step = lot.plan.ticks > 0;
+        // The history notes the hour the step opens, when it notes hours.
+        if opens_step && let Some(history) = lot.history.as_mut() {
+            history.open_step();
+        }
         // Whether this boundary plays a command, which keeps the track awake at the end of the
         // step: those the systems sent, then those of the surfaces.
         let mut played = false;
@@ -203,6 +207,18 @@ impl ExclusiveTask for BoundaryNode {
         // sets, in a lot without a step too: the conductor takes them when the lot is back.
         if clock_moved {
             lot.boundary.read_clock(&lot.world);
+        }
+        // The history of the step: the calls its boundaries applied, whether a version was
+        // applied, and the step a pause cut, written here since no node 10 closes it. Its
+        // settings are read again only when a version was applied.
+        if opens_step && let Some(history) = lot.history.as_mut() {
+            if applied {
+                history.follow(&lot.world);
+            }
+            history.note_boundary(lot.boundary.ranked_at(tick), applied);
+            if cut {
+                history.close_step(tick, false, true, 0);
+            }
         }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends, once the reads that wait are played. A lot

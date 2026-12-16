@@ -8,7 +8,9 @@
 
 use t3dd_base::{MS_PER_SECOND, Rate};
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingSetDecl, Settings, SettingsBuilder, SettingsError};
+use t3dd_settings::{
+    CombinationError, SettingSetDecl, SettingSetValue, Settings, SettingsBuilder, SettingsError,
+};
 
 use super::{
     FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings, FrameConsumerSettings,
@@ -55,6 +57,7 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameConsumerSettings::DECL,
     FrameChannelSettings::DECL,
     FrameCommandSettings::DECL,
+    FrameHistorySettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing
@@ -178,6 +181,68 @@ pub struct FrameCommandSettings {
               sources = "project, session", writer = author,
               takes_effect = next_boundary)]
     pub idle_check_max_ticks: u64,
+}
+
+/// The settings `frame.history.*`: how long the history of the steps of a track reaches back,
+/// whether it notes their hours, and how much one read takes (`docs/design/frame.md` §9,
+/// amendment 14 point 128, amendment 17 points 157, 160 and 163).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "frame.history_settings", version = 1, default)]
+#[settings(domain = "frame.history", group = none, check = history_settings_valid)]
+pub struct FrameHistorySettings {
+    /// How long the history of the steps of a track reaches back: its ring holds as many steps
+    /// as the track plays in this time at its rate, reserved when the track is born.
+    #[reflect(range(1_000..=600_000), unit = "ms")]
+    #[setting(default = 16_000, machine = none,
+              origin = "reasoning: a duration, not a count of records; enough for an agent that sees a hitch in frame.status to read again through frame.history.read the seconds around it",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("frame_history"), reason = "rings are reserved for it"))]
+    pub span_ms: u32,
+    /// Whether the history notes the hour each step began at and the hour it ended at, and
+    /// the conductor the time of each of its cycles: two reads of the clock per step, one per
+    /// cycle; off, the words stay absent and nothing is read.
+    #[setting(default = by_host(development = true, shipped = false), machine = none,
+              origin = "reasoning: a developer reads the hours of the steps around a hitch; a game shipped pays no read of the clock for a history no one reads",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub step_times: bool,
+    /// The records one `frame.history.read` gives when its call names no `limit`. At most
+    /// `frame.history.read_limit_max`, checked by the declaration.
+    #[reflect(range(1..=HISTORY_READ_MOST), unit = "count(records)")]
+    #[setting(default = 240, machine = none,
+              origin = "reasoning: two seconds of steps at the default rate (120 Hz), what an agent reads again around a hitch seen in frame.status",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub read_limit: u32,
+    /// The most records one `frame.history.read` gives: a `limit` above is refused, its range
+    /// said.
+    #[reflect(range(1..=HISTORY_READ_MOST), unit = "count(records)")]
+    #[setting(default = 16_000, machine = none,
+              origin = "reasoning: a ring of images whole at the default (span_ms 16 000 times image_rate_ceiling_hz 1 000, over 1 000), read at once",
+              sources = "project", writer = author,
+              takes_effect = next_boundary)]
+    pub read_limit_max: u32,
+}
+
+/// Setting bound (frame.history.read_limit, frame.history.read_limit_max): the longest read.
+pub const HISTORY_READ_MOST: u32 = 1_000_000;
+
+/// `frame.history.read_limit` stays at or below `frame.history.read_limit_max`.
+fn history_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    CombinationError::unless_at_most(
+        set,
+        (
+            FrameHistorySettings::READ_LIMIT.field,
+            FrameHistorySettings::READ_LIMIT_MAX.field,
+        ),
+        CombinationError {
+            settings: &[
+                FrameHistorySettings::READ_LIMIT_NAME,
+                FrameHistorySettings::READ_LIMIT_MAX_NAME,
+            ],
+            reason: "a read without a limit gives no more than the most a read gives",
+        },
+    )
 }
 
 #[cfg(test)]

@@ -166,6 +166,7 @@ impl ExclusiveTask for SettingsPublication {
             service: served,
             world,
             boundary,
+            history,
             ..
         } = lot;
         let ServiceLoad {
@@ -223,6 +224,11 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.applied)
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on);
+            // The pass in the history of the main track, after the step its boundary accepted
+            // the commands at (`docs/design/frame.md` amendment 14 point 128 (b)).
+            if let Some(history) = history.as_mut() {
+                history.write_service(tick, report.applied);
+            }
         }
         // The tracks the conductor removed leave the registry first: a track born in this lot at
         // the place of one of them takes values of its own, never those of the track before.

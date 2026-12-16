@@ -752,6 +752,17 @@ impl TrackCommands {
         self.waiting.len()
     }
 
+    /// The calls the boundaries of step `tick` ranked so far — the commands of the systems,
+    /// the game actions, then the calls of the surfaces — what the history of the step counts;
+    /// zero for a step whose ranks have not begun.
+    pub fn ranked_at(&self, tick: TickIndex) -> u32 {
+        if self.ranked_step == Some(tick) {
+            self.rank
+        } else {
+            0
+        }
+    }
+
     /// The number of game actions waiting for their date.
     pub fn dated(&self) -> usize {
         self.dated.len()

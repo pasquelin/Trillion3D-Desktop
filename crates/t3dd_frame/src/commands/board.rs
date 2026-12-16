@@ -29,6 +29,7 @@ use crate::conductor::{
     ConductorStatus, FrameConductor, FrameLoad, LatenessReader, LotKind, OutputId, ViewRunState,
     WaitMethod, WaitPrecision,
 };
+use crate::history::HistoryPost;
 use crate::track::{SimTrack, TrackRole, TrackState, TrackTable};
 
 /// Fixed (structure): the records a ring of the board keeps, the one a reader may be reading
@@ -695,6 +696,9 @@ in_words! {
         pub tally: CycleTally,
         /// The lots in flight.
         pub in_flight: u64,
+        /// The time its last cycle took, from its instant to its end, in nanoseconds; none
+        /// while `frame.history.step_times` is off.
+        pub cycle_ns: Option<u64>,
     }
 }
 
@@ -737,47 +741,61 @@ impl CycleWords {
     }
 }
 
-/// Readers set once per number, found without a lock: chunks of `CHUNK` numbers, each made the
-/// first time one of its numbers is seen.
-struct ReaderTable<R: FixedRecord> {
-    chunks: Box<[OnceLock<Chunk<R>>]>,
+/// Values set once per number, found without a lock: chunks of `CHUNK` numbers, each made the
+/// first time one of its numbers is set. The readers of the rings of the board, and the boxes
+/// of the history of the tracks (`crate::history::HistoryPost`).
+pub(crate) struct OnceTable<T> {
+    chunks: Box<[OnceLock<OnceChunk<T>>]>,
 }
 
-/// The readers of `CHUNK` numbers, each set once.
-type Chunk<R> = Box<[OnceLock<RingReader<R>>]>;
+/// The values of `CHUNK` numbers, each set once.
+type OnceChunk<T> = Box<[OnceLock<T>]>;
 
-impl<R: FixedRecord> ReaderTable<R> {
-    fn new() -> Self {
+/// The readers of the rings of the board, by number.
+type ReaderTable<R> = OnceTable<RingReader<R>>;
+
+impl<T> OnceTable<T> {
+    pub(crate) fn new() -> Self {
         Self {
             chunks: (0..CHUNKS).map(|_| OnceLock::new()).collect(),
         }
     }
 
-    /// The place of the number `at`.
-    fn place(&self, at: usize) -> Option<&OnceLock<RingReader<R>>> {
-        self.chunks.get(at / CHUNK)?.get()?.get(at % CHUNK)
+    /// The value of the number `at`, once set.
+    pub(crate) fn get(&self, at: usize) -> Option<&T> {
+        self.chunks.get(at / CHUNK)?.get()?.get(at % CHUNK)?.get()
     }
 
-    /// Sets the reader of the number `at`, making its chunk if needed: off the steady state.
-    fn set(&self, at: usize, reader: RingReader<R>) {
-        let Some(chunk) = self.chunks.get(at / CHUNK) else {
-            return;
-        };
+    /// The value of the number `at`, set by `make` the first time, making its chunk if needed:
+    /// off the steady state. None for a number past the table.
+    pub(crate) fn get_or_set(&self, at: usize, make: impl FnOnce() -> T) -> Option<&T> {
+        let chunk = self.chunks.get(at / CHUNK)?;
         let places = chunk.get_or_init(|| (0..CHUNK).map(|_| OnceLock::new()).collect());
-        if let Some(place) = places.get(at % CHUNK) {
-            // Set once: a number seen again keeps its ring.
-            let _ = place.set(reader);
-        }
+        places.get(at % CHUNK).map(|place| place.get_or_init(make))
+    }
+
+    /// Every value set, in the order of the numbers.
+    fn values(&self) -> impl Iterator<Item = &T> {
+        self.chunks
+            .iter()
+            .filter_map(OnceLock::get)
+            .flat_map(|chunk| chunk.iter().filter_map(OnceLock::get))
+    }
+}
+
+impl<R: FixedRecord> ReaderTable<R> {
+    /// Sets the reader of the number `at`: off the steady state. Set once: a number seen again
+    /// keeps its ring.
+    fn set(&self, at: usize, reader: RingReader<R>) {
+        let _ = self.get_or_set(at, || reader);
     }
 
     /// The newest record of every number set, in the order of the numbers, until `visit`
     /// breaks: the records after it are not read.
     fn newest<B>(&self, mut visit: impl FnMut(R) -> ControlFlow<B>) -> ControlFlow<B> {
-        for chunk in self.chunks.iter().filter_map(OnceLock::get) {
-            for reader in chunk.iter().filter_map(OnceLock::get) {
-                if let Some(record) = newest(reader) {
-                    visit(record)?;
-                }
+        for reader in self.values() {
+            if let Some(record) = newest(reader) {
+                visit(record)?;
             }
         }
         ControlFlow::Continue(())
@@ -864,6 +882,8 @@ struct BoardShared {
     outputs: ReaderTable<OutputRecord>,
     /// The runs of the views, by track, then by stage.
     views: ViewTable,
+    /// The boxes of the history of the tracks, given once the board is set on a conductor.
+    history: OnceLock<Arc<OnceTable<Arc<HistoryPost>>>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
@@ -912,8 +932,7 @@ impl StatusReader {
     pub(crate) fn track(&self, track: TrackId) -> Option<TrackRecord> {
         self.shared
             .tracks
-            .place(usize::from(track.to_raw()))
-            .and_then(OnceLock::get)
+            .get(usize::from(track.to_raw()))
             .and_then(newest)
             .filter(|record| record.live)
     }
@@ -921,6 +940,15 @@ impl StatusReader {
     /// The newest record of the run of every view on every track it was seen on.
     pub(crate) fn views(&self, visit: impl FnMut(ViewRecord)) {
         self.shared.views.newest(visit);
+    }
+
+    /// The box of the history of the track numbered `track`, once a track was born there.
+    pub(crate) fn history(&self, track: TrackId) -> Option<&HistoryPost> {
+        self.shared
+            .history
+            .get()?
+            .get(usize::from(track.to_raw()))
+            .map(|post| &**post)
     }
 
     /// The newest record of every output stage, in the order of their numbers.
@@ -975,6 +1003,7 @@ impl StatusBoard {
             tracks: ReaderTable::new(),
             outputs: ReaderTable::new(),
             views: ViewTable::new(),
+            history: OnceLock::new(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -1047,6 +1076,13 @@ impl StatusBoard {
             self.conductor.push(record);
             self.conductor_last = Some(record);
         }
+    }
+
+    /// Reads the history of the tracks of the conductor through `history`, when the board is
+    /// set on it, off the frame.
+    pub(crate) fn read_history(&mut self, history: Arc<OnceTable<Arc<HistoryPost>>>) {
+        // Set once: the board is set on one conductor, once, and never given back.
+        let _ = self.shared.history.set(history);
     }
 
     /// Reads the lateness of the wakes of the conductor through `lateness`, from its waiter:
@@ -1344,6 +1380,7 @@ fn cycle_counts(
             deadline_ns: deadline.map(|at| at.0),
             tally: status.tally,
             in_flight: u64::try_from(conductor.in_flight()).unwrap_or(u64::MAX),
+            cycle_ns: conductor.cycle_ns(),
         },
         source_beats: source.map_or(0, |state| state.beats),
     }

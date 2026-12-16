@@ -5,7 +5,8 @@
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
 //! branch, for the values below and the default value. The form of a track gained since the four
 //! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
-//! point 137 (e), amendment 19 point 177), written once more.
+//! point 137 (e), amendment 19 point 177), written once more; the form of the conductor gained
+//! the time of its last cycle (`cycle_ns`, amendment 14 point 137 (d)), written once more.
 
 use t3dd_command::test_support::written_as_kept;
 
@@ -43,6 +44,7 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 sleeps_skipped: 6,
             },
             in_flight: 7,
+            cycle_ns: None,
         },
         step_lots_refused: 8,
         service_lots_refused: 9,

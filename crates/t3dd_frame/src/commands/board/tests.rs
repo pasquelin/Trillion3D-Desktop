@@ -708,6 +708,7 @@ fn cycle_counts_read_back_as_stored() {
                 sleeps_skipped: 106,
             },
             in_flight: 107,
+            cycle_ns: Some(109),
         },
         source_beats: 108,
     };
@@ -716,6 +717,7 @@ fn cycle_counts_read_back_as_stored() {
         CycleCounts {
             conductor: ConductorCycle {
                 deadline_ns: None,
+                cycle_ns: None,
                 ..counts.conductor
             },
             ..counts
