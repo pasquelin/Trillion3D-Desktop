@@ -34,6 +34,8 @@ struct ControlCell {
     marks: u32,
     /// The receipts of the calls held, in their order.
     held: [Option<HeldCall>; RECEIPTS],
+    /// Whether `holder.slice.wait` fails at its second run, after holding at its first.
+    fail_when_run_again: bool,
 }
 
 impl ControlCell {
@@ -156,6 +158,18 @@ fn holder_hold_twice(
     _out: &mut dyn Reflect,
     ctx: &mut EditCtx<'_>,
 ) -> HandlerResult {
+    let fails = ctx
+        .site()
+        .owner_state
+        .as_deref()
+        .and_then(|state| state.downcast_ref::<ControlCell>())
+        .is_some_and(|cell| cell.marks > 0 && cell.fail_when_run_again);
+    if fails {
+        return Err(CommandError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!("failed by the test at its second run"),
+        ));
+    }
     let held = ctx.site().hold_answer()?;
     let cell = ctx
         .site()
@@ -732,9 +746,11 @@ fn held_answer_keeps_its_place_when_run_again() -> Outcome {
     held.source
         .set_grants(crate::endpoint::Grants::interface().grant_all());
     let invocation = queued(&registry, &mut held.source, "holder.slice.wait")?;
-    // Its first run holds and runs again at the next boundary, which finds the same place.
+    // Its first run holds and runs again at the next boundary, which finds the same place. Its
+    // place, taken, holds no call yet: the boundary counts it once, with the calls run again.
     held.step(&registry);
     assert_eq!(held.cell.marks, 1);
+    assert_eq!(held.track.commands.answers_held(), 0);
     held.step(&registry);
     assert_eq!(held.cell.marks, 2);
     let receipts = held.cell.receipts();
@@ -742,6 +758,7 @@ fn held_answer_keeps_its_place_when_run_again() -> Outcome {
     assert_eq!(receipts.first(), receipts.get(1));
     let pending = held.answers.take(&registry, invocation).ok_or(NO_ANSWER)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    assert_eq!(held.track.commands.answers_held(), 1);
     let receipt = *receipts.first().ok_or("the receipt")?;
     held.give(&registry, receipt, HeldOutcome::Done)?;
     let done = held.final_answer(&registry, invocation)?;
@@ -766,5 +783,66 @@ fn a_failed_handler_gives_its_place_back() -> Outcome {
     // The one place is free: a call holds.
     let (pending, _) = held.held_call(&registry)?;
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    Ok(())
+}
+
+#[test]
+fn a_call_run_again_that_fails_gives_its_place_back() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, 1)?;
+    held.source
+        .set_grants(crate::endpoint::Grants::interface().grant_all());
+    held.cell.fail_when_run_again = true;
+    let invocation = queued(&registry, &mut held.source, "holder.slice.wait")?;
+    // Its first run takes the one place; its second fails, and the envelope going out gives it
+    // back.
+    held.step(&registry);
+    held.step(&registry);
+    let failed = held.final_answer(&registry, invocation)?;
+    assert_eq!(failed.error_code(), Some(codes::UNAVAILABLE), "{failed:?}");
+    held.cell = ControlCell::default();
+    let (pending, _) = held.held_call(&registry)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    Ok(())
+}
+
+#[test]
+fn held_end_on_a_track_of_its_own_wake_asks_a_lot() -> Outcome {
+    let (registry, room) = with_small_outbound()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    // This thread holds the track: its own wake is called from any other.
+    let own = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_track_waker(
+        TrackId::MAIN,
+        Box::new(CountingWaker(std::sync::Arc::clone(&own)))
+    ));
+    for _ in 1..room {
+        queued(&registry, &mut held.source, "holder.cell.set")?;
+    }
+    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
+    held.step(&registry);
+    assert_eq!(held.track.commands.waiting(), 0);
+    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    // Its end given on the thread of the track, the queue full: it waits, and the take of an
+    // envelope by the endpoint, on its own thread, wakes the track.
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    assert_eq!(held.track.commands.waiting(), 1);
+    let before = own.load(core::sync::atomic::Ordering::SeqCst);
+    let mut taken = std::thread::scope(|scope| {
+        scope
+            .spawn(|| KeptAnswers::default().take_all(&registry))
+            .join()
+    })
+    .map_err(|_| "the thread of the endpoint")?;
+    assert!(
+        own.load(core::sync::atomic::Ordering::SeqCst) > before,
+        "the end left waiting woke no lot of its track"
+    );
+    held.step(&registry);
+    taken.extend(held.answers.take_all(&registry));
+    assert_eq!(
+        statuses_of(&taken, invocation),
+        [Status::Pending, Status::Done]
+    );
     Ok(())
 }

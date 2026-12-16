@@ -4298,20 +4298,23 @@ impl Registry {
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
                     envelope.track = wait.track;
-                    // The same check and copy as the answer given at once: an answer of another
-                    // type than the result declared is a defect of its module.
-                    let written = wait
-                        .result
-                        .default_value
-                        .map(|make| make())
-                        .ok_or_else(crate::gate::internal)
-                        .and_then(|mut result| {
-                            write_topic_answer(
-                                result.as_mut(),
-                                &*wait.condition.answer(found, wait.lost, self),
-                            )?;
-                            Ok(result)
-                        });
+                    // The answer of the type the command declares is taken as it is; another
+                    // goes through the same copy and check as the answer given at once, an
+                    // answer of another type being a defect of its module.
+                    let given = wait.condition.answer(found, wait.lost, self);
+                    let written: Result<Box<dyn Reflect>, CommandError> =
+                        if core::ptr::eq(given.type_desc(), wait.result) {
+                            Ok(given)
+                        } else {
+                            wait.result
+                                .default_value
+                                .map(|make| make())
+                                .ok_or_else(crate::gate::internal)
+                                .and_then(|mut result| {
+                                    write_topic_answer(result.as_mut(), &*given)?;
+                                    Ok(result)
+                                })
+                        };
                     match written {
                         Ok(result) => envelope.result = Some(result),
                         Err(error) => envelope.fail(error),

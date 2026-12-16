@@ -3023,10 +3023,19 @@ impl Registry {
     }
 
     /// Answers of `track` were left waiting for room off its boundary (the end of a call held,
-    /// `TrackCommands::answer_held`): the track asks for room, and for a lot now if room came
-    /// meanwhile, as its node 2 does.
-    pub(crate) fn answers_left_waiting(&self, track: TrackId) {
-        self.reads_ended(track, false, true);
+    /// `TrackCommands::answer_held`): the track asks for room. Whether room came meanwhile, its
+    /// bit lowered by this ask: the caller then puts its answers out again itself, and asks
+    /// again for what is left. `false`: the bit stays up, and the take of an envelope that makes
+    /// room asks a lot of the track. A track without a word of room (never) asks a lot now.
+    pub(crate) fn room_came_for(&self, track: TrackId) -> bool {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return false;
+        };
+        if self.tracks_want_room.word(inbound.room_bit.0).is_none() {
+            self.wake_service_for(inbound);
+            return false;
+        }
+        self.want_room_for(inbound)
     }
 
     /// A pass of node S2 begins: the ends of global jobs its workers left for want of room

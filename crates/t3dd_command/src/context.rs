@@ -252,6 +252,9 @@ pub(crate) struct HoldLend<'a> {
     pub(crate) table: &'a mut crate::boundary::HeldAnswers,
     /// The receipt the handler took, if it held its answer.
     pub(crate) asked: &'a mut Option<crate::boundary::HeldCall>,
+    /// The place the call took at a run before, kept on its envelope (`Envelope::held_place`):
+    /// found again in constant time, and noted when the call takes one.
+    pub(crate) place: &'a mut Option<u32>,
 }
 
 /// Where a handler notes that the end of its call is an event.
@@ -338,8 +341,9 @@ impl<'a> CallSite<'a> {
         };
         let place = hold
             .table
-            .take_for(self.invocation)
+            .take_for(self.invocation, *hold.place)
             .ok_or_else(|| self.registry.busy(self.track))?;
+        *hold.place = Some(place);
         let held = crate::boundary::HeldCall::new(self.invocation, place);
         *hold.asked = Some(held);
         Ok(held)

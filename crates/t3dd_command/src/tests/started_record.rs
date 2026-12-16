@@ -2056,3 +2056,45 @@ fn a_provider_line_is_refused_without_the_federation() -> Outcome {
     assert_eq!(error.code(), codes::UNKNOWN_COMMAND);
     Ok(())
 }
+
+/// A call gone on as a job at a boundary whose `pending` waited for room when its track closed
+/// for good: the closing sends that `pending` before anything else of the track, so the end of
+/// its job comes after it.
+#[test]
+fn a_closing_sends_the_pending_of_a_job_before_its_end() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let mut session = Session::with(&values)?;
+    let mut source = interface();
+    for filler in 0..values.outbound_capacity {
+        session.queue(&mut source, "demo.set", &value(i64::from(filler)))?;
+    }
+    let invocation = super::global_service::queued(
+        session
+            .registry
+            .call(&mut source, CallRequest::json("gi.import", "{}")),
+    )?;
+    session.step();
+    assert_eq!(
+        session.main.commands.waiting(),
+        1,
+        "its pending waits for room"
+    );
+    let Session {
+        registry,
+        jobs,
+        main,
+        ..
+    } = session;
+    registry.close_track_for_good(main.commands, None);
+    jobs.finish(&registry);
+    let statuses: Vec<_> = KeptAnswers::default()
+        .take_all(&registry)
+        .iter()
+        .filter(|envelope| envelope.invocation == invocation)
+        .map(|envelope| envelope.status)
+        .collect();
+    assert_eq!(statuses.len(), 2, "{statuses:?}");
+    assert_eq!(statuses.first(), Some(&Status::Pending), "{statuses:?}");
+    Ok(())
+}
