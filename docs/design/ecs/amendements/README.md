@@ -88,3 +88,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [072.md](072.md) | 15 | Amendement 72, « La FNV-1a descend dans le socle ; les noms des lignes du journal d'un changement refusé écrits une fois » — Validé par la session … |
 | [073.md](073.md) | 12 | Amendement 73, « Les champs d'une valeur, sa variante courante et l'enveloppe d'un champ écrites une fois par la réflexion » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
 | [074.md](074.md) | 9 | Amendement 74, « Les commandes du monde nommées par leur déclaration » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
+| [076.md](076.md) | 12 | Amendement 76, « Le monde vide d'un essai, écrit une fois » — à valider par le mainteneur (questionnaire). … |
