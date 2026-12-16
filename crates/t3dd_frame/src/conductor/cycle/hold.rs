@@ -34,7 +34,7 @@ pub(super) struct MemberHold {
     /// The step it pauses at, its lots capped there; none when it plays freely or waits paused.
     pub(super) stop: Option<TickIndex>,
     /// Paused by a fault of one of its lots, and not played since (point 155 (a)).
-    faulted: bool,
+    pub(super) faulted: bool,
     /// Its next lot of service runs the check of its group (node S0, point 153).
     pub(super) checks: bool,
     /// The ends of the calls it received that the hold posted: moved into its cell when its lot

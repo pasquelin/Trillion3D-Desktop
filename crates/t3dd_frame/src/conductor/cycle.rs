@@ -4582,10 +4582,12 @@ impl FrameConductor {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause(self.last_now);
         }
-        // A track of a group, or one a hold of its group counts, is judged by the hold of its
-        // group (`hold`), once its lot is home.
+        // A track of a group with an order or a fault, or one a hold of its group counts, or one
+        // paused at its fault, is judged by the hold of its group (`hold`), once its lot is home:
+        // an ordinary return of a track of a group tests four fields.
         let grouped = sim.group().is_some();
-        let group_back = grouped || entry.group.held || entry.group.stop.is_some();
+        let group = entry.group.held || entry.group.stop.is_some() || entry.group.faulted;
+        let group_back = group || (grouped && (control_order.is_some() || failed));
         let group_order = if grouped { control_order.take() } else { None };
         // The order of control the lot carried, and the steps of a `frame.step`: a test of two
         // empty fields on an ordinary return.
