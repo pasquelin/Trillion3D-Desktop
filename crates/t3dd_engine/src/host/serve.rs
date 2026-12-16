@@ -67,6 +67,7 @@ impl RunningHost {
             agent,
             sets,
             resolved,
+            modules_on,
             threads,
             ..
         } = self;
@@ -84,6 +85,7 @@ impl RunningHost {
             grants,
             sets,
             resolved,
+            modules_on,
             state: Arc::clone(&state),
             threads: Arc::clone(&threads),
         };

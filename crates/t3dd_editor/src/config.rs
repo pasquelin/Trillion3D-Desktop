@@ -6236,9 +6236,10 @@ mod tests {
         assert!(config.items.contains(&Item::Row(size)), "found by its name");
     }
 
-    /// A setting the editor does not read (the GPU, the input, the link, MCP: inscribed for their
-    /// declarations alone) is greyed and says why, its button that puts the default back kept; the
-    /// settings the editor reads (the text of the controls, the editor's) are not.
+    /// A setting the editor does not read (the GPU, the input, MCP: inscribed for their declarations
+    /// alone) is greyed and says why, its button that puts the default back kept; the settings the
+    /// editor reads (the text of the controls, the editor's) are not, nor do those of the link,
+    /// whose entry point the editor opens on them (`core.md` amendment 110), say they change nothing.
     #[test]
     fn a_setting_the_editor_does_not_read_is_greyed_and_says_why() {
         let (_host, session, _on) = opened();
@@ -6248,9 +6249,7 @@ mod tests {
         let fixed = Label::SetByPlatformOrScene.text(Language::French);
         let not_applied = Label::SetNotAppliedYet.text(Language::French);
         let mut said = 0;
-        for prefix in [
-            "gpu.", "input.", "link.", "mcp.", "ecs.", "frame.", "scene.",
-        ] {
+        for prefix in ["gpu.", "input.", "mcp.", "ecs.", "frame.", "scene."] {
             for row in engine_rows(&config, prefix) {
                 assert!(!row.settable(), "{} greyed", row.name);
                 let whys: &[&str] = if row.fixed {
@@ -6271,6 +6270,15 @@ mod tests {
             said > 0,
             "a setting the window writes and the editor does not read"
         );
+        assert!(engine_rows(&config, "link.").next().is_some(), "link.");
+        for row in engine_rows(&config, "link.") {
+            assert_ne!(
+                row.greyed,
+                Some(not_applied),
+                "{} is put in force",
+                row.name
+            );
+        }
         for prefix in ["controls.", "editor."] {
             assert!(engine_rows(&config, prefix).next().is_some(), "{prefix}");
             for row in engine_rows(&config, prefix) {

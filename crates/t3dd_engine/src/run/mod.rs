@@ -36,6 +36,7 @@ pub(crate) use main_thread::{MainThreadWait, takes_the_main_thread};
 pub(crate) use modules::{
     DeclaredModules, born_before_freeze, born_on_resolved, check_stop_waits, inscribe_modules,
 };
+pub(crate) use start::initially_on;
 pub(crate) use world::{main_rate, step_period};
 
 use self::source::FacadeServices;

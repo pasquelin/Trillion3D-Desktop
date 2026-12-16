@@ -8,20 +8,23 @@
 
 use std::any::{Any, TypeId};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use t3dd_base::{
     HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex, TrackId,
 };
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    CallTicket, Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, NoDocuments,
+    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallTicket,
+    Capabilities, CommandSettingsValues, Envelope, Grants, HostFacts, LocalSource, NoDocuments,
     OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
     TrackCommands, WorldAccess, WorldRead,
 };
 use t3dd_ecs::EntityHandle;
+use t3dd_engine::ProgramStep;
 use t3dd_reflect::Reflect;
 
 use crate::command;
+use crate::engine_host::HeldTrack;
 use crate::engine_settings::{EngineSettings, Refusal};
 use crate::history::History;
 use crate::sample_data::Samples;
@@ -51,9 +54,6 @@ const LOW_PLACE: u8 = 2;
 
 /// The memory the settings of the registry may take, in bytes, at most.
 const SETTINGS_MEMORY_BYTES: u64 = 1 << 30;
-
-/// Fixed (structure): the number of the window, as a source of calls.
-const WINDOW_SOURCE: u32 = 1;
 
 /// The panels of the window, by their places in [`Editor::panels`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -930,7 +930,9 @@ pub(crate) struct Session {
     pub(crate) samples: Samples,
     /// The keys of each action a key plays, as the person set them.
     pub(crate) shortcuts: command::Shortcuts,
-    reads: BoundaryReads,
+    /// The reads of the main track of the registry the editor made without a host; none on the
+    /// host, whose track owns its reads and lends them at its boundary.
+    reads: Option<BoundaryReads>,
     players: PlayerTable,
     documents: OpenDocuments,
 }
@@ -1057,7 +1059,10 @@ fn written_sample(name: &str) -> Result<usize, Refusal> {
 impl WorldRead for Session {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
         let resource: &dyn Any = if id == TypeId::of::<BoundaryReads>() {
-            &self.reads
+            match &self.reads {
+                Some(reads) => reads,
+                None => return false,
+            }
         } else if id == TypeId::of::<PlayerTable>() {
             &self.players
         } else if id == TypeId::of::<OpenDocuments>() {
@@ -1079,7 +1084,10 @@ impl WorldRead for Session {
 impl WorldAccess for Session {
     fn with_resource_mut(&mut self, id: TypeId, f: &mut dyn FnMut(&mut dyn Any)) -> bool {
         let resource: &mut dyn Any = if id == TypeId::of::<BoundaryReads>() {
-            &mut self.reads
+            match &mut self.reads {
+                Some(reads) => reads,
+                None => return false,
+            }
         } else if id == TypeId::of::<PlayerTable>() {
             &mut self.players
         } else if id == TypeId::of::<OpenDocuments>() {
@@ -1106,20 +1114,36 @@ pub(crate) struct StepRate {
     pub(crate) follows_assumed: bool,
 }
 
-/// The engine's registry of commands, and what its boundary keeps: the window calls through it.
+/// The engine's registry of commands, and what the boundary of its main track keeps: the window
+/// calls through it. **One registry in the process** (docs/design/editeur.md, step 3; core.md
+/// amendment 68): the registry of the host of the engine, which inscribed the commands of the
+/// editor, its main track held by the window; without a host (D11), the editor's own, made here
+/// with the commands of the editor and the engine's own, and no entry point: a terminal reaches it
+/// only through a host.
 pub(crate) struct Host {
-    registry: Registry,
-    /// The source of the calls of the window: it gives back every envelope it reads, which its
-    /// reserve keeps for the next call of the same command (`command.local.envelope_reserve`).
-    source: CallSource,
-    track: TrackCommands,
+    registry: Arc<Registry>,
+    /// The source of the calls of the window, a local source: its answers come to it apart, and it
+    /// gives back every envelope it reads, which its reserve keeps for the next call of the same
+    /// command (`command.local.envelope_reserve`).
+    source: LocalSource,
+    track: MainTrack,
     limits: PlayLimits,
     budget: BoundaryBudget,
     rate: StepRate,
     steps: NoDocuments,
     tick: u64,
-    /// A read was left by the deadline of the last boundary: the next image plays it.
+    /// A read was left by the deadline of the last boundary, or the boundary left calls to play
+    /// again: the next image plays them.
     reads_left: bool,
+}
+
+/// The main track the window plays.
+enum MainTrack {
+    /// The main track of the host of the engine, held by the window: its guard owns its reads
+    /// (each form boxed: the two are large, and the host moves only a pointer).
+    Held(Box<HeldTrack>),
+    /// The main track of the registry the editor made, without a host: its reads in the session.
+    Own(Box<TrackCommands>),
 }
 
 /// The limits the main track is opened with: those of `rate`, its tables sized for every rate
@@ -1144,49 +1168,51 @@ fn track_limits(rate: StepRate) -> Result<PlayLimits, String> {
     Ok(sized)
 }
 
+/// The limits the main track of the host is opened with by the window, before the rate of its
+/// screen is known: its tables sized for every rate of the range of
+/// `editor.present.assumed_rate_hz` ([`track_limits`]), so that the rate the screen gives, or the
+/// one assumed, never opens it again. At the opening: a walk of the rates of the range.
+pub(crate) fn track_limits_of_any_rate() -> Result<PlayLimits, String> {
+    track_limits(StepRate {
+        hz: crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT,
+        follows_assumed: true,
+    })
+}
+
 impl Host {
-    /// The registry of the commands of the editor and of the engine's own, its main track
-    /// opened at `rate` (its tables sized once for every rate of the range of
-    /// `editor.present.assumed_rate_hz`, `track_limits`), and the session its commands play on: the world of
-    /// `swarm`, an editor keeping the edits `editor.history.depth` of `engine_settings` says, and
-    /// those settings. At the opening: it allocates.
+    /// The registry of the commands of the editor and of the engine, its main track played at
+    /// `rate`, its tables sized once for every rate of the range of
+    /// `editor.present.assumed_rate_hz` when the rate follows it (`track_limits`), and the session
+    /// its commands play on: the world of `swarm`, an editor keeping the edits
+    /// `editor.history.depth` of `engine_settings` says, and those settings. On the host of the
+    /// engine (`on_host`, what opens its main track), the window opens the track on this thread,
+    /// which plays it, and the entry point of the host opens; without one, the editor makes its
+    /// own registry. The answers of the window, and the calls that reach its track from another
+    /// thread, wake its loop by `wake`. At the opening: it allocates.
     pub(crate) fn open(
         swarm: Swarm,
-        rate: StepRate,
-        engine_settings: EngineSettings,
+        (rate, engine_settings): (StepRate, EngineSettings),
+        on_host: Option<crate::engine_host::TrackOpener>,
+        wake: &Arc<crate::engine_host::HostWake>,
     ) -> Result<(Self, Session), String> {
         let rate_hz = rate.hz;
-        let failed = |what: &str, error: &dyn std::fmt::Display| format!("{what}: {error}");
-        let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
-        let mut builder = RegistryBuilder::new(
-            DIRECTORY,
-            &settings,
-            HostFacts {
-                kind: HostKind::Editor,
-                profile: HostProfile::Development,
-                output: ShippedOutput::Development,
-                capabilities: Capabilities::NONE,
-                caller_may_wait: false,
-                session_seed: SessionSeed(SESSION_SEED),
-                steps_per_second: rate_hz,
-                project_fingerprint: PROJECT_FINGERPRINT,
-            },
-        );
-        builder
-            .add_set(&t3dd_command::CORE_SET)
-            .map_err(|error| failed("the commands of the engine", &error))?;
-        builder
-            .add_set(&command::commands::SET)
-            .map_err(|error| failed("the commands of the editor", &error))?;
-        let registry = builder
-            .freeze()
-            .map_err(|error| failed("the registry of commands", &error))?;
         let steps = NonZeroU32::new(rate_hz).ok_or("a rate of zero steps a second")?;
         let limits = PlayLimits::with_rules(steps);
         let sized = track_limits(rate)?;
-        let track = registry
-            .open_track(TrackId::MAIN, &sized)
-            .map_err(|error| failed("the main track", &error))?;
+        let (registry, track, reads) = match on_host {
+            Some(opener) => {
+                let (registry, held) = opener.open(&sized, wake)?;
+                (registry, MainTrack::Held(Box::new(held)), None)
+            }
+            None => {
+                let registry = own_registry(rate_hz)?;
+                let track = registry
+                    .open_track(TrackId::MAIN, &sized)
+                    .map_err(|error| failed("the main track", &error))?;
+                let reads = BoundaryReads::new(&track);
+                (registry, MainTrack::Own(Box::new(track)), Some(reads))
+            }
+        };
         let players = PlayerTable::new(&sized).map_err(|error| failed("the players", &error))?;
         let followed = engine_settings.followed();
         let mut editor =
@@ -1208,36 +1234,40 @@ impl Host {
             settings: engine_settings,
             samples,
             shortcuts: command::Shortcuts::new(),
-            reads: BoundaryReads::new(&track),
+            reads,
             players,
             documents: OpenDocuments::default(),
         };
-        let mut source = CallSource::new(
-            WINDOW_SOURCE,
-            CallOrigin::Local,
-            Grants::NONE.grant_all(),
-            (AuthorKind::Person, 0),
-            false,
-        );
+        let mut source = registry
+            .open_local_source(
+                CallOrigin::Local,
+                Grants::NONE.grant_all(),
+                (AuthorKind::Person, 0),
+                Box::new(crate::engine_host::WindowWaker(Arc::clone(wake))),
+            )
+            .map_err(|error| failed("the source of the window", &error))?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
         // before any call (docs/design/commandes.md, amendment 82 point 4).
-        source.reserve_envelopes(&registry);
-        Ok((
-            Self {
-                registry,
-                source,
-                track,
-                budget: BoundaryBudget::with_defaults(
-                    t3dd_base::NS_PER_SECOND / u64::from(rate_hz),
-                ),
-                limits,
-                rate,
-                steps: NoDocuments,
-                tick: 0,
-                reads_left: false,
-            },
-            session,
-        ))
+        source
+            .reserve_envelopes(&registry)
+            .map_err(|error| failed("the reserve of the window", &error))?;
+        let mut host = Self {
+            registry,
+            source,
+            track,
+            budget: step_budget(rate_hz),
+            limits,
+            rate,
+            steps: NoDocuments,
+            tick: 0,
+            reads_left: false,
+        };
+        // The session holds the track: the entry point of the host opens, and a terminal or an
+        // agent reaches the commands of the editor (core.md amendment 68, point 6 (i)).
+        if let MainTrack::Held(held) = &mut host.track {
+            held.open_link();
+        }
+        Ok((host, session))
     }
 
     /// Calls the command of `action`, its arguments lent (`paused`, as
@@ -1282,6 +1312,12 @@ impl Host {
             .is_ok()
     }
 
+    /// The registry the window calls: the host's, or the editor's own without one.
+    #[cfg(test)]
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
     /// Calls the command `name`, its arguments `args` lent: the invocation of the call that waits
     /// for the boundary, whose answer bears it; or its envelope if it is refused at once.
     pub(crate) fn lend_queued(
@@ -1298,7 +1334,7 @@ impl Host {
         &mut self,
         request: CallRequest<'_>,
     ) -> Result<t3dd_command::InvocationId, Box<Envelope>> {
-        match self.registry.call(&mut self.source, request) {
+        match self.source.call(&self.registry, request) {
             CallTicket::Ready(envelope) => Err(envelope),
             CallTicket::Queued(invocation) => Ok(invocation),
         }
@@ -1341,7 +1377,7 @@ impl Host {
         session.swarm.follow_rate(hz)?;
         self.rate.hz = hz;
         self.limits = PlayLimits::with_rules(steps);
-        self.budget = BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz));
+        self.budget = step_budget(hz);
         Ok(true)
     }
 
@@ -1351,40 +1387,115 @@ impl Host {
         self.budget
     }
 
-    /// The boundary of the main track: the calls waiting are applied on `session`, then the reads
-    /// they ranged are played; how many calls were applied.
+    /// Gives the next boundaries `budget` in place of the one of the rate.
+    #[cfg(test)]
+    pub(crate) fn set_budget(&mut self, budget: BoundaryBudget) {
+        self.budget = budget;
+    }
+
+    /// The boundary of the main track: the calls waiting are applied on `session` (those of the
+    /// window, of a terminal, of an agent alike), then the reads they ranged are played; how many
+    /// calls were applied.
     pub(crate) fn boundary(&mut self, session: &mut Session) -> u32 {
-        let report = t3dd_command::apply_surface_writes(
-            &self.registry,
-            BoundaryInput {
-                world: session,
-                steps: &mut self.steps,
-                tick: TickIndex(self.tick),
-                opens_step: true,
-                track: TrackId::MAIN,
-                budget: self.budget,
-                play_limits: self.limits,
-                commands: &mut self.track,
-                hook: None,
-            },
-        );
-        // Every read waiting (the commands that observe the session, answered at the boundary),
-        // ranged now or left by an earlier deadline, each seeing what the writes left: the first
-        // begun whatever the deadline (the range starts the table), the others within what the
-        // budget of the boundary leaves; one left asks an image more, the editor having no
-        // service lot to wake.
-        let waiting = t3dd_command::boundary_read_count(&*session);
-        self.reads_left = waiting > 0
-            && t3dd_command::play_boundary_reads(
-                &self.registry,
-                &*session,
-                0..waiting,
-                report.reads_deadline,
-            )
-            .left
-                > 0;
+        let tick = TickIndex(self.tick);
         self.tick += 1;
-        report.applied
+        match &mut self.track {
+            MainTrack::Held(held) => {
+                let report = held.track.play(
+                    session,
+                    ProgramStep {
+                        steps: &mut self.steps,
+                        tick,
+                        budget: self.budget,
+                        limits: self.limits,
+                    },
+                );
+                // What the boundary left (calls cut by its budget or played again, reads not
+                // begun) is played at the next turn: the holder never wakes itself.
+                self.reads_left = report.goes_on;
+                // A page of the settings refused `busy` counts its delay from here.
+                session.settings.boundary_played();
+                report.applied
+            }
+            MainTrack::Own(track) => {
+                let report = t3dd_command::apply_surface_writes(
+                    &self.registry,
+                    BoundaryInput {
+                        world: session,
+                        steps: &mut self.steps,
+                        tick,
+                        opens_step: true,
+                        track: TrackId::MAIN,
+                        budget: self.budget,
+                        play_limits: self.limits,
+                        commands: track,
+                        hook: None,
+                    },
+                );
+                // Every read waiting (the commands that observe the session, answered at the
+                // boundary), ranged now or left by an earlier deadline, each seeing what the writes
+                // left: the first begun whatever the deadline (the range starts the table), the
+                // others within what the budget of the boundary leaves; one left asks an image
+                // more, the editor having no service lot to wake.
+                let waiting = t3dd_command::boundary_read_count(&*session);
+                self.reads_left = waiting > 0
+                    && t3dd_command::play_boundary_reads(
+                        &self.registry,
+                        &*session,
+                        0..waiting,
+                        report.reads_deadline,
+                    )
+                    .left
+                        > 0;
+                report.applied
+            }
+        }
+    }
+
+    /// Plays one boundary of the main track of the host on no world: what the window does while it
+    /// waits for the host outside of its loop (the budget of its stop read at the close), so that
+    /// what it asked crosses the track to the service; a command of the editor that comes then is
+    /// refused, the session being apart. Nothing without a host.
+    pub(crate) fn play_alone(&mut self) {
+        if let MainTrack::Held(held) = &mut self.track {
+            held.play_alone(self.limits, self.budget, self.tick);
+            self.tick += 1;
+        }
+    }
+
+    /// The last boundaries of the main track at the close of the editor (core.md amendment 68,
+    /// point 6 (iv)), played on `session` before anything of the session is written: one, then
+    /// again while calls wait on the track or reads are left, `turns` at most
+    /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
+    /// an agent still waiting (`editor.*` among them, a burst too) is played, not refused. Whether
+    /// work is left past the bound, calls waiting on the track or left by the budget of the last
+    /// boundary, or reads not begun: the closing of the track answers them.
+    pub(crate) fn play_waiting(&mut self, session: &mut Session, turns: u32) -> bool {
+        self.boundary(session);
+        for _ in 1..turns {
+            if !self.calls_waiting() && !self.reads_left {
+                break;
+            }
+            self.boundary(session);
+        }
+        self.calls_waiting() || self.reads_left
+    }
+
+    /// Lets go of the main track at the close of the editor, in the order of core.md amendment 68,
+    /// point 6 (iv), once its last boundaries are played ([`Self::play_waiting`]): `wait`, while the
+    /// host is still served (the settings of its stop read, the track played alone); then the
+    /// track closed for good, every call it holds answered. The host is told to stop only after:
+    /// what `wait` gave is returned for it. Without a host, `wait` alone.
+    pub(crate) fn close_after<T>(
+        mut self,
+        session: &mut Session,
+        wait: impl FnOnce(&mut Session, &mut Self) -> T,
+    ) -> T {
+        let waited = wait(session, &mut self);
+        if let MainTrack::Held(held) = self.track {
+            held.close();
+        }
+        waited
     }
 
     /// Whether a read was left by the deadline of the last boundary, to be played at the next.
@@ -1392,10 +1503,16 @@ impl Host {
         self.reads_left
     }
 
-    /// The next answer of a command applied, if any: given back once read
+    /// Whether calls wait on the main track: deposited by the window without an image, or come
+    /// from a terminal, an agent or the service, which woke the loop. One atomic read.
+    pub(crate) fn calls_waiting(&self) -> bool {
+        self.registry.calls_waiting(TrackId::MAIN)
+    }
+
+    /// The next answer of a command the window called, if any: given back once read
     /// ([`Self::give_back`]).
-    pub(crate) fn answer(&self) -> Option<Box<Envelope>> {
-        self.registry.take_outbound()
+    pub(crate) fn answer(&mut self) -> Option<Box<Envelope>> {
+        self.source.next_answer(&self.registry)
     }
 
     /// The name of the command an envelope answers.
@@ -1414,6 +1531,47 @@ impl Host {
             .and_then(|id| self.registry.decl(id))
             .is_some_and(|decl| decl.effect() == t3dd_command::Effect::Destroy)
     }
+}
+
+/// `what` that failed, and why.
+fn failed(what: &str, error: &dyn std::fmt::Display) -> String {
+    format!("{what}: {error}")
+}
+
+/// The budget of a boundary whose steps are numbered at `hz` (above zero): a step of the second
+/// divided by it, the other bounds by their defaults.
+pub(crate) fn step_budget(hz: u32) -> BoundaryBudget {
+    BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / u64::from(hz))
+}
+
+/// The registry the editor makes without a host (D11): the engine's own commands and the editor's,
+/// its codes, frozen; the window alone calls it.
+fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
+    let settings = CommandSettingsValues::with_rules(None, SETTINGS_MEMORY_BYTES);
+    let mut builder = RegistryBuilder::new(
+        DIRECTORY,
+        &settings,
+        HostFacts {
+            kind: HostKind::Editor,
+            profile: HostProfile::Development,
+            output: ShippedOutput::Development,
+            capabilities: Capabilities::NONE,
+            caller_may_wait: false,
+            session_seed: SessionSeed(SESSION_SEED),
+            steps_per_second: rate_hz,
+            project_fingerprint: PROJECT_FINGERPRINT,
+        },
+    );
+    builder
+        .add_set(&t3dd_command::CORE_SET)
+        .map_err(|error| failed("the commands of the engine", &error))?;
+    builder
+        .add_set(&command::commands::SET)
+        .map_err(|error| failed("the commands of the editor", &error))?;
+    builder
+        .freeze()
+        .map(Arc::new)
+        .map_err(|error| failed("the registry of commands", &error))
 }
 
 #[cfg(test)]
@@ -1470,7 +1628,8 @@ mod tests {
         };
         let mut turn = crate::test_kit::host_turn();
         let (settings, mut link) = turn.settings();
-        let (mut host, mut session) = Host::open(swarm, rate, settings)?;
+        let wake = crate::engine_host::HostWake::new();
+        let (mut host, mut session) = Host::open(swarm, (rate, settings), None, &wake)?;
         let step_at = |hz: u32| NS_PER_SECOND / u64::from(hz);
         assert_eq!(host.budget().step_ns, step_at(opening));
         assert_eq!(
