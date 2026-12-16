@@ -13,7 +13,7 @@ use t3dd_command::{
 };
 use t3dd_ecs::World;
 
-use crate::edit::changes::Edit;
+use crate::edit::changes::{ChangeSet, Edit};
 use crate::edit::document::{Applied, EditedDocument};
 use crate::edit::error::EditError;
 use crate::edit::projection::{Projected, Projection};
@@ -46,12 +46,29 @@ pub fn edit_in_track(
     label: &'static str,
 ) -> Result<EditDone, CommandError> {
     let gesture = ctx.gesture(document);
+    // A copy draws its identities from the source of the call: as many as its plan counts,
+    // handed out before the document is reached (the two are not borrowed together).
+    let count = match edit {
+        Edit::CopyObjects { .. } => {
+            with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
+                let mut changes = ChangeSet::new();
+                edited(documents, document)?.plan(edit, &mut changes)?;
+                Ok(changes.objects())
+            })?
+            .map_err(EditError::to_command)?
+        }
+        _ => 0,
+    };
+    if count > ctx.ids().remaining() {
+        return Err(EditError::IdentitiesUsedUp.to_command());
+    }
+    let mut ids = ctx.ids().split(count);
     let (applied, revision, mut projection) =
         with_resource_mut::<OpenDocuments, _>(ctx.world(), |documents| {
             let edited = edited(documents, document)?;
             let mut projection = edited.take_projection();
             let mut changes = core::mem::take(&mut projection.changes);
-            let applied = edited.apply(edit, label, gesture, &mut changes);
+            let applied = edited.apply(edit, label, gesture, &mut ids, &mut changes);
             projection.changes = changes;
             let filled = applied.and_then(|applied| {
                 edited.fill_projection(&mut projection)?;

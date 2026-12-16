@@ -6,7 +6,7 @@
 use core::any::Any;
 use std::sync::Arc;
 
-use t3dd_base::{FieldPath, StableId};
+use t3dd_base::{FieldPath, IdSource, StableId};
 use t3dd_command::{
     ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision, UndoEntry,
 };
@@ -32,6 +32,8 @@ enum After {
     Name(Option<Box<str>>),
     /// An object added, taken away by the undo.
     Subtree(Box<Removed>),
+    /// Copies added, taken away by the undo: the last first.
+    Subtrees(Vec<Removed>),
 }
 
 /// One entry of the redo stack: the step it belongs to, and what it holds.
@@ -80,6 +82,8 @@ struct Work {
     order: String,
     /// Subtrees removed, their buffers kept for the next.
     removed: Vec<Removed>,
+    /// The slots of the sources of a copy.
+    slots: Vec<ObjectSlot>,
 }
 
 /// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
@@ -134,7 +138,8 @@ impl EditedDocument {
     }
 
     /// Applies `edit`, made by the command `label`, inside the gesture `gesture` when one is
-    /// open on this document; `changes` holds what it changed. What to record in the history
+    /// open on this document, the identities of its copies drawn from `ids`; `changes` holds
+    /// what it changed. What to record in the history
     /// comes back. All or nothing: a refusal leaves the document as it was.
     ///
     /// # Errors
@@ -145,6 +150,7 @@ impl EditedDocument {
         edit: &Edit<'_>,
         label: &'static str,
         gesture: Option<GestureId>,
+        ids: &mut IdSource,
         changes: &mut ChangeSet,
     ) -> Result<Applied, EditError> {
         plan(&self.document, &self.types, edit, changes)?;
@@ -162,17 +168,17 @@ impl EditedDocument {
         {
             self.document.advance_revision();
             self.redo.clear();
-            self.change(edit, false)?;
-            self.mark_edit(edit)?;
+            self.change(edit, false, ids)?;
+            self.mark_edit(edit);
             debug_assert!(self.gesture.as_ref().is_some_and(|open| open.step == step));
             return Ok(Applied::GestureGoesOn);
         }
         self.document.advance_revision();
-        let before = self.change(edit, true)?;
+        let before = self.change(edit, true, ids)?;
         let Some(before) = before else {
             return Ok(Applied::Unchanged);
         };
-        self.mark_edit(edit)?;
+        self.mark_before(&before, false);
         // A new step drops what could be redone: the history drops those steps too.
         self.redo.clear();
         let joins = open.filter(|_| before.joins_gesture());
@@ -272,7 +278,12 @@ impl EditedDocument {
 
     /// Makes the change of `edit`; with `keep`, gives back what it was before. The plan
     /// passed.
-    fn change(&mut self, edit: &Edit<'_>, keep: bool) -> Result<Option<Before>, EditError> {
+    fn change(
+        &mut self,
+        edit: &Edit<'_>,
+        keep: bool,
+        ids: &mut IdSource,
+    ) -> Result<Option<Before>, EditError> {
         match *edit {
             Edit::SetField {
                 object,
@@ -373,6 +384,19 @@ impl EditedDocument {
                     object: id,
                     place,
                     renewed,
+                }))
+            }
+            Edit::CopyObjects {
+                sources,
+                parent,
+                after,
+            } => {
+                let place = Place { parent, after };
+                let tops = self.copy(sources, place, ids)?;
+                Ok(Some(Before::Copied {
+                    tops: tops.0,
+                    place,
+                    renewed: tops.1,
                 }))
             }
             Edit::DestroyObject { object } => {
@@ -501,6 +525,44 @@ impl EditedDocument {
         Ok(renewed)
     }
 
+    /// Copies `sources` to `place`, identities drawn from `ids`: the top of each copy, in order,
+    /// and the order keys of the siblings renewed to make room. All or nothing.
+    fn copy(
+        &mut self,
+        sources: &[StableId],
+        place: Place,
+        ids: &mut IdSource,
+    ) -> Result<(Vec<StableId>, OrderKeys), EditError> {
+        let (parent, after) = self.slots_of(place)?;
+        let mut slots = core::mem::take(&mut self.work.slots);
+        slots.clear();
+        let found_all = sources.iter().try_for_each(|&source| {
+            slots.push(found(&self.document, source)?);
+            Ok::<(), EditError>(())
+        });
+        let renewed = found_all.and_then(|()| self.order_key(parent, after));
+        let mut copies = Vec::with_capacity(sources.len());
+        let copied = renewed.and_then(|renewed| {
+            match self
+                .document
+                .copy_subtrees(&slots, parent, after, &self.types, ids, &mut copies)
+            {
+                Ok(()) => Ok(renewed),
+                Err(error) => {
+                    self.document.restore_order_keys(&renewed)?;
+                    Err(error.into())
+                }
+            }
+        });
+        self.work.slots = slots;
+        let renewed = copied?;
+        let tops = copies
+            .iter()
+            .filter_map(|slot| self.document.id(*slot))
+            .collect();
+        Ok((tops, renewed))
+    }
+
     /// The slots of the parent and the sibling of `place`.
     fn slots_of(
         &self,
@@ -537,24 +599,15 @@ impl EditedDocument {
 
     // ---- what the world follows ----
 
-    /// Marks what `edit`, applied, changed.
-    fn mark_edit(&mut self, edit: &Edit<'_>) -> Result<(), EditError> {
-        let mark = match *edit {
+    /// Marks what `edit`, applied inside a gesture that goes on, changed: a field or a name.
+    fn mark_edit(&mut self, edit: &Edit<'_>) {
+        match *edit {
             Edit::SetField {
                 object, component, ..
-            }
-            | Edit::RemoveComponent { object, component } => Mark::Component { object, component },
-            Edit::SetComponent { object, value } => Mark::Component {
-                object,
-                component: self.types.type_by_name(value.type_desc().stable_name)?,
-            },
-            Edit::Rename { object, .. } => Mark::Name(object),
-            Edit::Move { object, .. } => Mark::Parent(object),
-            Edit::CreateObject { id, .. } => Mark::Created(id),
-            Edit::DestroyObject { object } => Mark::Removed(object),
-        };
-        self.mark(mark);
-        Ok(())
+            } => self.mark(Mark::Component { object, component }),
+            Edit::Rename { object, .. } => self.mark(Mark::Name(object)),
+            _ => {}
+        }
     }
 
     /// Marks what undoing (`undone`) or redoing `before` changed.
@@ -582,6 +635,16 @@ impl EditedDocument {
                 } else {
                     Mark::Removed(object)
                 }
+            }
+            Before::Copied { tops, .. } => {
+                for &top in tops {
+                    self.mark(if undone {
+                        Mark::Removed(top)
+                    } else {
+                        Mark::Created(top)
+                    });
+                }
+                return;
             }
         };
         self.mark(mark);
@@ -727,6 +790,18 @@ impl EditedDocument {
                 self.document.restore_order_keys(renewed)?;
                 Ok(Some(After::Subtree(Box::new(removed))))
             }
+            Before::Copied { tops, renewed, .. } => {
+                let mut subtrees = Vec::with_capacity(tops.len());
+                for &top in tops.iter().rev() {
+                    let slot = writable(&self.document, top)?;
+                    let mut removed = Removed::default();
+                    self.document
+                        .remove_subtree(slot, &self.types, &mut removed)?;
+                    subtrees.push(removed);
+                }
+                self.document.restore_order_keys(renewed)?;
+                Ok(Some(After::Subtrees(subtrees)))
+            }
             Before::Removed { removed } => {
                 let after = removed
                     .after()
@@ -787,6 +862,23 @@ impl EditedDocument {
                 if let Err(error) = restored {
                     self.document.restore_order_keys(&renewed)?;
                     return Err(error.into());
+                }
+            }
+            Before::Copied { place, .. } => {
+                let After::Subtrees(mut subtrees) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let (parent, after) = self.slots_of(*place)?;
+                // The siblings take the keys the edit gave them, the same again; the copies
+                // come back the first first, each after the one before it.
+                self.order_key(parent, after)?;
+                while let Some(removed) = subtrees.pop() {
+                    let after = removed
+                        .after()
+                        .map(|after| found(&self.document, after))
+                        .transpose()?;
+                    self.document
+                        .restore_subtree(&removed, after, &self.types)?;
                 }
             }
             Before::Removed { removed } => {

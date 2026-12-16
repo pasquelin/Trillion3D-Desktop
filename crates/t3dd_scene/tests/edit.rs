@@ -21,7 +21,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use t3dd_base::test_support::{Outcome, allocations_of};
-use t3dd_base::{FieldPath, HasErrorCode, RawHandle, StableId};
+use t3dd_base::{FieldPath, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::{
     Author, DocumentAccess, DocumentId, EditExpectations, GestureId, HistoryBounds, HistoryStore,
     InvocationId, OpenDocuments, StepGroup, StepScope, StepSink, UndoRequest,
@@ -150,7 +150,13 @@ struct Bench {
     id: DocumentId,
     types: Arc<FrozenTypes>,
     changes: ChangeSet,
+    ids: IdSource,
     next_call: u32,
+}
+
+/// The source of identities of the calls of the tests.
+fn test_ids() -> Outcome<IdSource> {
+    Ok(IdSource::new(SessionSeed(0x5eed), 1)?)
 }
 
 impl Bench {
@@ -171,6 +177,7 @@ impl Bench {
             id,
             types,
             changes: ChangeSet::new(),
+            ids: test_ids()?,
             next_call: 1,
         })
     }
@@ -191,6 +198,20 @@ impl Bench {
             .as_any_mut()
             .downcast_mut::<EditedDocument>()
             .ok_or("a scene document")?)
+    }
+
+    /// The document, the source of identities of the calls and the change set they fill, to
+    /// write.
+    fn edited_with_ids(&mut self) -> Outcome<(&mut EditedDocument, &mut IdSource, &mut ChangeSet)> {
+        let access = self
+            .documents
+            .get_mut(self.id)
+            .ok_or("the document is open")?;
+        let edited = access
+            .as_any_mut()
+            .downcast_mut::<EditedDocument>()
+            .ok_or("a scene document")?;
+        Ok((edited, &mut self.ids, &mut self.changes))
     }
 
     fn text(&mut self) -> Outcome<String> {
@@ -217,11 +238,8 @@ impl Bench {
             StepGroup::Gesture(gesture) => Some(gesture),
             _ => None,
         };
-        let mut changes = core::mem::take(&mut self.changes);
-        let applied = self
-            .edited()?
-            .apply(edit, "scene.test", gesture, &mut changes);
-        self.changes = changes;
+        let (edited, ids, changes) = self.edited_with_ids()?;
+        let applied = edited.apply(edit, "scene.test", gesture, ids, changes);
         let Some(entry) = applied?.into_entry() else {
             return Ok(false);
         };
@@ -340,6 +358,11 @@ fn every_kind_of_edit_undoes_and_redoes() -> Outcome {
             name: Some("Made"),
             components: &components,
         },
+        Edit::CopyObjects {
+            sources: &[FLOOR, CRATE],
+            parent: None,
+            after: Some(LAMP),
+        },
         Edit::DestroyObject { object: FLOOR },
     ];
     let mut texts = vec![bench.text()?];
@@ -355,6 +378,36 @@ fn every_kind_of_edit_undoes_and_redoes() -> Outcome {
         bench.redo()?;
         assert_eq!(&bench.text()?, text, "redo of edit {}", at - 1);
     }
+    Ok(())
+}
+
+#[test]
+fn a_copy_draws_one_identity_per_object_and_undoes_whole() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let before = bench.text()?;
+    let copy = Edit::CopyObjects {
+        // The crate lies under the floor: copied with it, once.
+        sources: &[FLOOR, CRATE],
+        parent: None,
+        after: Some(LAMP),
+    };
+    let mut changes = ChangeSet::new();
+    bench.edited()?.plan(&copy, &mut changes)?;
+    assert_eq!(changes.objects(), 3, "the floor and its two crates");
+    let remaining = bench.ids.remaining();
+    assert!(bench.call(&copy, StepGroup::Call)?);
+    assert_eq!(
+        remaining - bench.ids.remaining(),
+        3,
+        "one identity per copy"
+    );
+    let after = bench.text()?;
+    assert_eq!(after.matches("[[object]]").count(), 7);
+    assert_eq!(after.matches("name = \"Crate 2\"").count(), 2);
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "the copies leave together");
+    bench.redo()?;
+    assert_eq!(bench.text()?, after, "and come back together");
     Ok(())
 }
 
@@ -491,6 +544,58 @@ fn field_edit_allocates_one_step_box() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_step_that_takes_unknown_fields_away_allocates_their_buffers() -> Outcome {
+    // The second crate holds a field its type does not know: a removal of the component takes
+    // it away with its block, and the step keeps it to give it back. Rare (a file written
+    // by a newer or another tool), so admitted: the buffers it fills move into the step, and
+    // the next such change makes them again (amendment 29).
+    let text = ROOM.replace(
+        "label = \"New crate\"\n",
+        "label = \"New crate\"\ncolor = \"red\"\n",
+    );
+    let types = Arc::new(types()?);
+    let (document, _) = open_document(&text, &types, &MigrationRegistry::new())?;
+    let mut bench = Bench::of(
+        document,
+        types,
+        HistoryBounds {
+            max_steps: 1_000,
+            max_bytes: 64 << 20,
+        },
+    )?;
+    let before = bench.text()?;
+    assert!(before.contains("color = \"red\""));
+    let crate_key = bench.types.key_of::<Crate>().ok_or("a type of the tests")?;
+    let removal = |object| Edit::RemoveComponent {
+        object,
+        component: crate_key,
+    };
+    // Warm, on the first crate, which holds no unknown field.
+    for _ in 0..4 {
+        bench.call(&removal(CRATE), StepGroup::Call)?;
+        bench.undo()?;
+    }
+    let mut counts = [0; 2];
+    for (count, object) in counts.iter_mut().zip([CRATE, CRATE_2]) {
+        let scope = bench.scope(StepGroup::Call);
+        let mut result = Ok(false);
+        *count = allocations_of!(|| {
+            result = bench.gesture_goes_on(&removal(object), &scope);
+        });
+        assert!(!result?, "a new step");
+    }
+    assert!(
+        counts[1] > counts[0],
+        "the buffers of what was taken away come with the step: {counts:?}"
+    );
+    assert!(!bench.text()?.contains("color"), "the unknown field went");
+    bench.undo()?;
+    bench.undo()?;
+    assert_eq!(bench.text()?, before, "and comes back with the undo");
+    Ok(())
+}
+
 impl Bench {
     /// Applies `edit` under `scope` and records it: whether the step was a gesture going on.
     fn gesture_goes_on(&mut self, edit: &Edit<'_>, scope: &StepScope) -> Outcome<bool> {
@@ -503,7 +608,13 @@ impl Bench {
             .as_any_mut()
             .downcast_mut::<EditedDocument>()
             .ok_or("a scene document")?;
-        let applied = edited.apply(edit, "scene.test", gesture, &mut self.changes)?;
+        let applied = edited.apply(
+            edit,
+            "scene.test",
+            gesture,
+            &mut self.ids,
+            &mut self.changes,
+        )?;
         let goes_on = matches!(applied, Applied::GestureGoesOn);
         let entry = applied.into_entry().ok_or("a step")?;
         self.history.record(scope, self.id, entry)?;
@@ -531,7 +642,7 @@ fn history_trim_is_announced() -> Outcome {
         let edited = bench.edited()?;
         let mut changes = ChangeSet::new();
         let entry = edited
-            .apply(&edit, "scene.test", None, &mut changes)?
+            .apply(&edit, "scene.test", None, &mut test_ids()?, &mut changes)?
             .into_entry()
             .ok_or("a step")?;
         removed += bench.history.record(&scope, bench.id, entry)?.removed_steps;
@@ -590,6 +701,7 @@ fn edit_refused_on_newer_block() -> Outcome {
         },
         "scene.test",
         None,
+        &mut test_ids()?,
         &mut changes,
     );
     assert_eq!(

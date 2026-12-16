@@ -68,6 +68,18 @@ pub enum Edit<'a> {
         /// Its components.
         components: &'a [&'a dyn Reflect],
     },
+    /// Copies `sources`, with every object under them, under `parent` right after `after`, in
+    /// their order (`scene.object.create {copy_of}`): the copies take identities drawn from the
+    /// source of the call (the same on replay, §3.8); a reference inside a copy names the copy,
+    /// one outside it stays; a source under another source is copied with it, once.
+    CopyObjects {
+        /// The objects copied.
+        sources: &'a [StableId],
+        /// The parent of the copies.
+        parent: Option<StableId>,
+        /// The sibling they come after.
+        after: Option<StableId>,
+    },
     /// Removes `object` and every object under it.
     DestroyObject {
         /// The object.

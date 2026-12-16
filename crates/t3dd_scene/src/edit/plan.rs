@@ -129,6 +129,38 @@ pub fn plan(
             }
             changes.push(object_change(ChangeKind::ObjectCreated, id, 1));
         }
+        Edit::CopyObjects {
+            sources,
+            parent,
+            after,
+        } => {
+            let parent = parent
+                .map(|parent| writable(document, parent))
+                .transpose()?;
+            sibling_of(document, after, parent)?;
+            for (rank, &source) in sources.iter().enumerate() {
+                let slot = found(document, source)?;
+                // A source under another source is copied with it, once.
+                let mut inside = false;
+                for &other in sources
+                    .iter()
+                    .take(rank)
+                    .chain(sources.iter().skip(rank + 1))
+                {
+                    if other != source && is_at_or_under(document, slot, found(document, other)?) {
+                        inside = true;
+                    }
+                }
+                if !inside {
+                    let under = document.descendants(slot).unwrap_or(0);
+                    changes.push(object_change(
+                        ChangeKind::ObjectCreated,
+                        source,
+                        under.saturating_add(1),
+                    ));
+                }
+            }
+        }
         Edit::DestroyObject { object } => {
             let slot = writable(document, object)?;
             let under = document.descendants(slot).unwrap_or(0);

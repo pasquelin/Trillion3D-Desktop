@@ -38,6 +38,11 @@ pub mod codes {
         pub STEP_LOST = "scene.step_lost"
     );
 
+    t3dd_base::error_code!(
+        /// A copy asks more identities than the source of its call has left: nothing copied.
+        pub IDENTITIES_USED_UP = "scene.identities_used_up"
+    );
+
     /// Every code of the edits.
     pub static ALL: &[&ErrorCode] = &[
         &OBJECT_NOT_FOUND,
@@ -45,6 +50,7 @@ pub mod codes {
         &COMPONENT_READ_ONLY,
         &VALUE_REFUSED,
         &STEP_LOST,
+        &IDENTITIES_USED_UP,
     ];
 }
 
@@ -61,6 +67,8 @@ pub enum EditError {
     ValueRefused(ReflectError),
     /// `scene.step_lost`.
     StepLost,
+    /// `scene.identities_used_up`.
+    IdentitiesUsedUp,
     /// `scene.wrong_track`: the document is not edited in the world of this track (closed, or
     /// open in another track).
     WrongTrack,
@@ -94,6 +102,7 @@ impl HasErrorCode for EditError {
             Self::ComponentReadOnly(..) => codes::COMPONENT_READ_ONLY,
             Self::ValueRefused(_) => codes::VALUE_REFUSED,
             Self::StepLost => codes::STEP_LOST,
+            Self::IdentitiesUsedUp => codes::IDENTITIES_USED_UP,
             Self::WrongTrack => crate::project::codes::WRONG_TRACK,
             Self::Document(error) => error.code(),
         }
@@ -121,6 +130,9 @@ impl EditError {
             Self::StepLost => {
                 t3dd_base::message!("the step is no longer known to the document"; hint_command = "history.list")
             }
+            Self::IdentitiesUsedUp => {
+                t3dd_base::message!("the source of identities of the call has not that many left")
+            }
             Self::WrongTrack => t3dd_base::message!(
                 "the document is not edited in this track: send the command to its edit track";
                 hint_command = "scene.list"
@@ -146,6 +158,9 @@ impl fmt::Display for EditError {
             ),
             Self::ValueRefused(error) => write!(f, "the value does not fit its place: {error}"),
             Self::StepLost => f.write_str("the step is no longer known to the document"),
+            Self::IdentitiesUsedUp => {
+                f.write_str("the source of identities of the call has not that many left")
+            }
             Self::WrongTrack => f.write_str("the document is not edited in this track"),
             Self::Document(error) => write!(f, "{error}"),
         }
