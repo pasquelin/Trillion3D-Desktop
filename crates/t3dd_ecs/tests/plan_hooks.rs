@@ -16,6 +16,7 @@ use core::marker::PhantomData;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::sync::MutexThroughPoison;
@@ -774,9 +775,7 @@ fn measured_run(
     rank: u32,
 ) -> Result<u64, EcsError> {
     let mut report = Err(EcsError::NodeNotBound);
-    let allocations =
-        allocation_counter::measure(|| report = world.run_alone_at(decl, NodeRank(rank)))
-            .count_total;
+    let allocations = allocations_of!(|| report = world.run_alone_at(decl, NodeRank(rank)));
     report?;
     Ok(allocations)
 }

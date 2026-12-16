@@ -11,6 +11,7 @@
 mod probe_values;
 
 use core::cell::Cell;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
@@ -641,11 +642,11 @@ fn the_probe_allocates_nothing() {
         reference: NanoDuration(1),
     });
     let cut = reference.cut(1.7);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..100 {
             let run = run_probe_loop(4_096, &clock, Some(cut));
             let _ = reference.judge(&run, 1.7);
         }
     });
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
 }

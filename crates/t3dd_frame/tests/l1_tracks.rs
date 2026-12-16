@@ -1,6 +1,7 @@
 //! The table of tracks grows while tracks run, an allocation off the steady state at each
 //! doubling only; identifiers, limit and groups (`docs/design/frame.md` §3.4, §3.15, §12).
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_MS, Nanos, Rate, TrackId};
 use t3dd_collections::{InlineVec, intern};
 use t3dd_ecs::World;
@@ -65,19 +66,19 @@ fn tracks_grow_without_restart() {
     // Twenty tracks created while the others run, one every 10 ms.
     for created in 1..=20_u16 {
         now += 10 * NS_PER_MS;
-        let alloc = allocation_counter::measure(|| cycle(&mut table, &mut worlds, Nanos(now)));
-        assert_eq!(alloc.count_total, 0, "a cycle allocates nothing");
+        let alloc = allocations_of!(|| cycle(&mut table, &mut worlds, Nanos(now)));
+        assert_eq!(alloc, 0, "a cycle allocates nothing");
         let new = track(&format!("l1.track_{created}"), Nanos(now));
         let growths = table.growths();
         let mut added = None;
-        let alloc = allocation_counter::measure(|| added = Some(table.add(new)));
+        let alloc = allocations_of!(|| added = Some(table.add(new)));
         let Some(Ok(id)) = added else {
             panic!("track {created} is added: {added:?}");
         };
         assert_eq!(id.to_raw(), created);
         // An allocation off the steady state when the table doubles, none otherwise.
         let grew = table.growths() - growths;
-        assert_eq!(alloc.count_total, u64::from(grew), "track {created}");
+        assert_eq!(alloc, u64::from(grew), "track {created}");
     }
     assert_eq!(table.len(), 21);
     assert_eq!(table.growths(), 3, "4, 8, 16, then 32 places");

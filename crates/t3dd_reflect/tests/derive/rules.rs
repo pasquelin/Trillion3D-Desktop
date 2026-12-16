@@ -2,9 +2,8 @@
 //! amendment 9): bounds through a wrapper, starting values field by field, variants of
 //! several fields without a starting value, names in `snake_case`, defaults that name `Self`.
 
-use core::num::NonZeroU32;
-
 use t3dd_base::RawHandle;
+use t3dd_base::test_support::handle_at;
 use t3dd_reflect::{
     NameRule, NumericRange, Reflect, ReflectError, ReflectReader, Reflected, TextSpan,
     UnknownFields, ValueEvent as E, value_as,
@@ -152,10 +151,7 @@ pub enum Tie {
 
 #[test]
 fn a_variant_of_several_fields_without_starting_values_is_adopted() -> Outcome {
-    let (a, b) = (
-        RawHandle::new(1, NonZeroU32::MIN),
-        RawHandle::new(2, NonZeroU32::MIN),
-    );
+    let (a, b) = (handle_at(1), handle_at(2));
     let pair = Tie::Pair { a, b };
     // The reader enters a variant at the starting values of its fields, and refuses this one,
     // `NoDefault` (the rule of the reader, docs/design/ecs.md amendment 2, point 11); the

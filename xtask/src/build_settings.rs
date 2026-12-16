@@ -920,11 +920,7 @@ mod tests {
     /// read from its declaration.
     #[test]
     fn the_macros_of_the_reflection_read_the_build_setting_of_its_patterns() -> Result<()> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .ok_or_else(|| Error::Failed {
-                message: "the tool lies in no repository".to_owned(),
-            })?;
+        let root = bench_runner::test_support::repository_root();
         let (_, members) = crate::crate_graph::manifest::read_workspace(root)?;
         let tables = "crates/t3dd_reflect/src/pattern_tables.rs";
         let declared = crate::hardcoded::check(

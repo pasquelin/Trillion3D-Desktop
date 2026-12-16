@@ -128,7 +128,7 @@ impl Bench for Ordonnanceur {
             rule: rules::RULE,
             words: rules::words(part),
             launch_fields: rules::LAUNCH_FIELDS,
-            noise_rule: rules::noise_rule(),
+            own_rule: rules::OWN_RULE,
         };
         let pairs = part.contrasts(paths);
         self.command.run(context, &rules, &|launches, cpu| Fields {

@@ -65,12 +65,33 @@ again, they follow it again.
 A simulation whose steps change nothing falls asleep and costs nothing. In real time it
 wakes at the step it would be playing awake: its game time never falls behind. As fast as
 possible, no step is due at a given time, so a sleep without a deadline stops the game
-clock: the simulation goes on at its next step when something wakes it. In lockstep,
-external and variable-step modes a simulation does not fall asleep.
+clock: the simulation goes on at its next step when something wakes it. Driven by an
+external source, it follows the beats as it sleeps and wakes at the beat that reaches its
+step. In lockstep, the steps of each image it does not play are skipped as the image is made,
+so that its step stays a function of the image number; it wakes for the image that holds its
+step and plays that image's steps whole. At a variable step, it sleeps until the next image,
+where an awake simulation plays its next step; a setting that wakes it between two images
+applies at once, and its next step still waits for the image. While a simulation in lockstep
+or at a variable step sleeps until a step its systems asked for, the output keeps making its
+images for it, even an output that draws only when something changes: they are what wakes
+it. The same holds awake, with the sleep on or off: at a variable step, a step asked for gets
+an image at each period of the output until it comes. A time asked for gets, in real time,
+the images needed to cover the wait, each step covering at most
+`frame.sim.variable.max_step_ticks` nominal steps: one image when the time is reached if one
+step covers the whole wait, more otherwise; under an external source, where each step lasts the
+nominal step, an image at each period. In every mode, the game is the same as if it never
+slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
-awake, and so does a system that asks to be called back. A setting changed wakes it.
+awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
+until the earliest step its systems asked for, or its next dated setting, and plays that step
+on time. If that system cannot run at that step because its family is off its cadence, the
+track sleeps until the step its family reopens at, the first step that ends at or after the
+next instant of the family's cadence, and the system is called there, as on a track that never
+sleeps; a change of the track's rate while it sleeps moves that step with it. If the system
+cannot run for another reason (a quota of zero, a module off), its family keeps the track
+awake, and the system is called at the first step it can run. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
@@ -81,8 +102,13 @@ queue); a track takes it when its place first opens and keeps it when opened aga
 value applies to every track at the next start of the host. `command.outbound_capacity` sets
 how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
-steps the sleep would skip and says in the journal each one that wrote — a system that
-should have kept its track awake.
+steps the sleep would skip and says in the journal each one that wrote, with the systems
+that wrote there — a system that should have kept its track awake. Turning it off stops the
+watch at once. A step the sleep would have played (after a resume, a wake, a new image at a
+variable step, the first step of the image that holds the deadline in lockstep) is never said. When no system wrote, the
+journal names each cause it found instead: the structure changed (an entity made or removed, a
+component added or taken away), an event was ranged, or a resource of an exclusive node was
+written.
 
 ## Waiting for the next step
 

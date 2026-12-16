@@ -3499,7 +3499,7 @@ mod tests {
         harness.services.sort_events();
         assert_eq!(heard.all(&commands, 1).len(), 1, "the first event sorted");
         let mut now = t3dd_base::Nanos::default();
-        let passes = allocation_counter::measure(|| {
+        let passes = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..SORTING_PASSES {
                 let _emitted = emit();
                 // The pass the return of a lot of service makes.
@@ -3518,7 +3518,7 @@ mod tests {
         // What the last look left waiting for its interval.
         harness.services.sort_events();
         assert_eq!(
-            passes.count_total, 0,
+            passes, 0,
             "a pass of the facade that sorts the events of a topic whose ring is made allocates"
         );
         let sorted = 3 * SORTING_PASSES + 1;

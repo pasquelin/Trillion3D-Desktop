@@ -28,11 +28,12 @@ use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{FrameIndex, ModuleName, NanoDuration, Nanos, SimInstant, TrackId};
-use t3dd_command::test_support::{result_now, test_registry};
+use t3dd_command::test_support::{result_at_once, result_now, test_registry};
 use t3dd_ecs::query::RowsChanged;
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
@@ -375,11 +376,10 @@ fn add_stage(
         };
         let report = if seen.measure.load(Ordering::Acquire) {
             let mut report = None;
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 report = Some(image.feed_consumers(instant));
             });
-            seen.allocations
-                .fetch_add(counted.count_total, Ordering::AcqRel);
+            seen.allocations.fetch_add(counted, Ordering::AcqRel);
             report.unwrap_or_default()
         } else {
             image.feed_consumers(instant)
@@ -995,8 +995,7 @@ fn short_reserve_lends_without_waiting_and_counts() {
         );
         drop(seen);
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
-            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_at_once(&registry, FrameConsumerListCommand::NAME, "{}");
         let lent = list
             .outputs
             .first()
@@ -1183,8 +1182,7 @@ fn dropped_consumer_lease_removes_it_between_cycles() {
         trial::play(&mut rig, start, 6..10);
         assert_eq!(calls.load(Ordering::Acquire), after, "never fed again");
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
-            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_at_once(&registry, FrameConsumerListCommand::NAME, "{}");
         assert!(list.outputs.is_empty(), "no consumer listed");
     });
 }
@@ -1204,8 +1202,7 @@ fn reserve_room_is_said_by_the_list() {
         let _consumer = inscribe(&mut rig, output, generation, Shape::of("scene"), start);
         trial::play(&mut rig, start, 0..20);
         let registry = registry_of(&rig);
-        let list: ConsumerList = result_now(&registry, FrameConsumerListCommand::NAME, "{}")
-            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ConsumerList = result_at_once(&registry, FrameConsumerListCommand::NAME, "{}");
         let Some(entry) = list
             .outputs
             .first()
@@ -1439,8 +1436,7 @@ fn a_module_channel_follows_the_resume() {
 
 /// The entry of the channel of the rows in `frame.channel.list`.
 fn channel_entry(rig: &Rig) -> t3dd_frame::commands::ChannelListEntry {
-    let list: ChannelList = result_now(&registry_of(rig), FrameChannelListCommand::NAME, "{}")
-        .unwrap_or_else(|said| panic!("{said}"));
+    let list: ChannelList = result_at_once(&registry_of(rig), FrameChannelListCommand::NAME, "{}");
     list.channels
         .into_iter()
         .find(|entry| entry.name == Rows::NAME.as_str())
@@ -1659,8 +1655,8 @@ fn channels_are_compared_as_sets() {
         };
         let _follower = inscribe(&mut rig, second, second_generation, straight, start);
         // Each channel names the module that declared it.
-        let list: ChannelList = result_now(&registry_of(&rig), FrameChannelListCommand::NAME, "{}")
-            .unwrap_or_else(|said| panic!("{said}"));
+        let list: ChannelList =
+            result_at_once(&registry_of(&rig), FrameChannelListCommand::NAME, "{}");
         assert_eq!(list.channels.len(), 2);
         assert!(
             list.channels
@@ -1720,8 +1716,7 @@ fn a_short_reserve_grows_no_further_than_its_bound() {
         let _consumer = inscribe(&mut rig, output, generation, shape, start);
         trial::play(&mut rig, start, 0..60);
         let list: ConsumerList =
-            result_now(&registry_of(&rig), FrameConsumerListCommand::NAME, "{}")
-                .unwrap_or_else(|said| panic!("{said}"));
+            result_at_once(&registry_of(&rig), FrameConsumerListCommand::NAME, "{}");
         let Some(entry) = list
             .outputs
             .first()
@@ -1822,8 +1817,7 @@ fn the_list_says_each_lease_that_waits() {
         );
         let registry = registry_of(&rig);
         let waiting = |registry: &t3dd_command::Registry| {
-            let list: ConsumerList = result_now(registry, FrameConsumerListCommand::NAME, "{}")
-                .unwrap_or_else(|said| panic!("{said}"));
+            let list: ConsumerList = result_at_once(registry, FrameConsumerListCommand::NAME, "{}");
             list.waiting
         };
         let mut scene = deposit(&rig, output, generation, Shape::of("scene"));

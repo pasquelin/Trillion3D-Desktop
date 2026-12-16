@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 
 use t3dd_reflect::Reflected;
 
-pub use t3dd_base::{is_dotted_name, is_name_segment};
+pub use t3dd_base::{SimInstant, is_dotted_name, is_name_segment};
 pub use t3dd_profiling::cpu_zone;
 
 use crate::registry::decl::ComponentDecl;
@@ -15,6 +15,20 @@ use crate::resource::RollbackCopy;
 use crate::stage::decl::SystemClasses;
 pub use crate::stage::need::{NeedBuild, NeedPlan, RunCtx};
 pub use crate::stage::node::{SystemBody, build_exclusive, build_system};
+
+/// When the gate of a system, shut by cadences alone, reopens (`SystemNeed::reopens_at`):
+/// the latest instant its shut parameters give, each given with whether its gate is open;
+/// `None` when one shut parameter gives none, or none is shut. Read once, when the gate is
+/// shut past a deadline; no allocation.
+pub fn latest_reopening(params: &[(bool, Option<SimInstant>)]) -> Option<SimInstant> {
+    params
+        .iter()
+        .filter(|(open, _)| !open)
+        .try_fold(None, |latest: Option<SimInstant>, &(_, at)| {
+            at.map(|at| Some(latest.map_or(at, |was| was.max(at))))
+        })
+        .flatten()
+}
 
 /// A type `authored` copies its rows (the scene, a loading in bulk): it must be `Clone`, said
 /// in the words of the world.

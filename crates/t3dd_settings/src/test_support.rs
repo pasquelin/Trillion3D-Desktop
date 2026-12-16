@@ -159,6 +159,15 @@ pub fn put_text(storage: &MemoryStorage, path: &StoragePath, text: &str) {
     }
 }
 
+/// The text of the file at `path` of `storage`; `None` when it is absent or not UTF-8: what a
+/// test reads back of a file written (reglages.md amendment 70).
+pub fn text_at(storage: &MemoryStorage, path: &StoragePath) -> Option<String> {
+    storage
+        .read(path)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+}
+
 /// The name `text`, interned; panics when it does not intern.
 pub fn interned(text: &str) -> NameId {
     match intern(text) {

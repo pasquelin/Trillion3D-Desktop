@@ -2934,6 +2934,8 @@ mod tests {
 
     use t3dd_base::test_support::{Outcome, TestFolder};
 
+    use crate::tests::spied_storage::{LockAsked, Spied, StorageSpy};
+
     fn path(relative: &str) -> Outcome<StoragePath> {
         StoragePath::new(StorageRoot::Project, relative).ok_or_else(|| "bad path".into())
     }
@@ -3730,12 +3732,11 @@ mod tests {
 
     /// A storage that keeps the order of what it is asked: the creation of a file (empty),
     /// its write, its lock.
-    struct Ordered<'a> {
-        inner: &'a MemoryStorage,
+    struct Ordered {
         asked: std::sync::Mutex<Vec<(&'static str, String)>>,
     }
 
-    impl Ordered<'_> {
+    impl Ordered {
         fn note(&self, kind: &'static str, path: &StoragePath) {
             if let Ok(mut asked) = self.asked.lock() {
                 asked.push((kind, path.to_text()));
@@ -3751,51 +3752,32 @@ mod tests {
         }
     }
 
-    impl StorageBackend for Ordered<'_> {
-        fn begin(&self, op: StorageOp<'_>, wake: StorageWake) -> StorageStart {
-            if let StorageOp::Write { path, bytes, .. } = &op {
+    impl StorageSpy for Ordered {
+        fn begin(&self, _storage: &MemoryStorage, op: &StorageOp<'_>) -> Option<StorageStart> {
+            if let StorageOp::Write { path, bytes, .. } = op {
                 self.note(if bytes.is_empty() { "create" } else { "write" }, path);
             }
-            self.inner.begin(op, wake)
+            None
         }
-        fn take(&self, ticket: StorageTicket) -> Option<StorageResult> {
-            self.inner.take(ticket)
-        }
-        fn woken(&self, out: &mut dyn FnMut(StorageWake)) {
-            self.inner.woken(out);
-        }
-        fn answers_at_once(&self) -> bool {
-            self.inner.answers_at_once()
-        }
-        fn try_lock(&self, path: &StoragePath) -> Result<Option<StorageLock>, StorageError> {
-            self.note("lock", path);
-            self.inner.try_lock(path)
-        }
-        fn write_locked(
-            &self,
-            path: &StoragePath,
-            bytes: &[u8],
-            sync: bool,
-        ) -> Result<Option<StorageLock>, StorageError> {
-            self.note("locked write", path);
-            self.inner.write_locked(path, bytes, sync)
-        }
-        fn create_locked(
-            &self,
-            path: &StoragePath,
-            attempts: u32,
-        ) -> Result<StorageLock, StorageError> {
-            self.note("created locked", path);
-            self.inner.create_locked(path, attempts)
+
+        fn lock(&self, asked: LockAsked<'_>) -> Result<(), StorageError> {
+            match asked {
+                LockAsked::Try(path) => self.note("lock", path),
+                LockAsked::Write { path, .. } => self.note("locked write", path),
+                LockAsked::Create { path, .. } => self.note("created locked", path),
+            }
+            Ok(())
         }
     }
 
     #[test]
     fn persist_temporary_locked_before_it_is_written() -> Outcome {
-        let inner = MemoryStorage::new();
-        let ordered = Ordered {
-            inner: &inner,
-            asked: std::sync::Mutex::new(Vec::new()),
+        let inner = std::sync::Arc::new(MemoryStorage::new());
+        let ordered = Spied {
+            inner: std::sync::Arc::clone(&inner),
+            spy: Ordered {
+                asked: std::sync::Mutex::new(Vec::new()),
+            },
         };
         let a = path("scenes/a.toml")?;
         replace_files(
@@ -3806,7 +3788,7 @@ mod tests {
             }],
             &options(PersistSync::Full, None),
         )?;
-        let asked = ordered.asked.lock().map_err(|_| "poisoned")?.clone();
+        let asked = ordered.spy.asked.lock().map_err(|_| "poisoned")?.clone();
         let temps: Vec<&String> = asked
             .iter()
             .filter(|(_, path)| path.ends_with(TEMP_SUFFIX))
@@ -3815,9 +3797,9 @@ mod tests {
         assert_eq!(temps.len(), 1, "{asked:?}");
         // Created, locked and written by one handle: never a write of its own outside its
         // lock, never a time unlocked with bytes in it.
-        assert!(ordered.first("locked write", temps[0]).is_some());
-        assert!(ordered.first("create", temps[0]).is_none());
-        assert!(ordered.first("write", temps[0]).is_none());
+        assert!(ordered.spy.first("locked write", temps[0]).is_some());
+        assert!(ordered.spy.first("create", temps[0]).is_none());
+        assert!(ordered.spy.first("write", temps[0]).is_none());
         assert_eq!(inner.held(), 0);
         Ok(())
     }

@@ -42,6 +42,21 @@ pub struct StepTime {
     pub variable_step: bool,
 }
 
+/// What wrote in a step without naming a node, by cause (`World::unnamed_writes_in`): what
+/// `frame.idle.verify` says of a step that wrote when `World::writers_in` names no system.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct UnnamedWrites {
+    /// The structure changed: a record of the structure log in the step (an entity made or
+    /// removed, a component added or taken away), or the log held elsewhere, by an exclusive
+    /// node.
+    pub structure: bool,
+    /// An event was ranged in the step: its readers have something to read.
+    pub event: bool,
+    /// A resource was written outside the nodes that declare it: by an exclusive node, a
+    /// command at node 1, an insertion or a removal.
+    pub exclusive_resource: bool,
+}
+
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
 /// the service, the resimulation): the types each node writes are kept per graph
@@ -174,8 +189,9 @@ impl NodeWrites {
     }
 
     /// Finds again, for the step mode `mode`, the due step of each deadline of every graph
-    /// that keeps an instant: after a change of the anchor or of the step mode. One read per
-    /// deadline, and a write for each that keeps an instant.
+    /// that keeps an instant or the step a gate shut by a cadence reopens at: after a change of
+    /// the anchor or of the step mode. Up to three reads per deadline (its flag of reopening,
+    /// its instant, its step asked), and the writes of each that keeps one.
     fn settle_deadlines(&self, mode: StepMode) {
         for (_, table) in &self.graphs.graphs {
             for (_, cell) in &table.deadlines {
@@ -340,10 +356,12 @@ impl NodeRewind {
         last.is_some_and(|last| abandoned.contains(WorldVersion(last)))
     }
 
-    /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
-    /// the world takes back at once if the step is abandoned. Only for such a node.
-    pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords) {
+    /// A plan of a node with a deadline at `version`, the deadline before it `before`, and
+    /// whether it was the step a gate shut by a cadence reopens at (`reopen`): what the world
+    /// takes back at once if the step is abandoned. Only for such a node.
+    pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords, reopen: bool) {
         self.deadline_before.store(before);
+        self.deadline_before.set_reopen(reopen);
         self.deadline_held.store(true, Ordering::Relaxed);
         self.planned.store(version, Ordering::Release);
     }
@@ -376,6 +394,7 @@ impl NodeRewind {
             && self.deadline_held.swap(false, Ordering::Relaxed)
         {
             cell.store(self.deadline_before.load());
+            cell.set_reopen(self.deadline_before.reopens());
             if let Some(mode) = mode {
                 cell.settle(mode);
             }
@@ -585,6 +604,14 @@ impl RunVersions {
     }
 }
 
+/// The earlier of two values that may be missing.
+fn earlier_of<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Fixed (structure): no step of variable length opened yet: a step no track reaches.
 const NO_VARIABLE_STEP: u64 = u64::MAX;
 
@@ -608,11 +635,16 @@ impl World {
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
     /// put its track to sleep. One read per system of the graph that asks to be called back
-    /// (its due step), none for the others; nothing allocated. A deadline a system off its
-    /// cadence holds is not in it: it would wake the graph at each step (docs/design/ecs.md
-    /// §3.6). A deadline in simulated time is the step it falls on at a fixed step; under a
-    /// variable step it gives the next step while it waits, the step it falls on known only
-    /// when that step comes.
+    /// (its due step and a flag), none for the others; nothing allocated. A deadline whose gate
+    /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
+    /// at or after the instant the cadence opens again: the track sleeps until it, and the
+    /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
+    /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
+    /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
+    /// in a world no track stepped yet, which has no anchor to make a step of the reopening
+    /// (docs/design/ecs.md §3.6, amendment 77 point 1). A deadline in simulated time is the
+    /// step it falls on at a fixed step; under a variable step it gives the next step while it
+    /// waits, the step it falls on known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         self.node_writes
@@ -620,8 +652,31 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
-            .filter_map(|(_, cell)| cell.earliest_tick(next))
+            .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
+    }
+
+    /// The deadlines of the systems of the graph `graph`, by their kind: the least step asked
+    /// (`at`, `after`, the step a gate shut by a cadence reopens at at a fixed step, or the
+    /// next step in a world without an anchor) and the least instant of simulated time asked
+    /// (`after_duration`, or the instant a gate shut by a cadence reopens at, at a variable
+    /// step); a gate shut for another reason gives nothing (amendment 77 point 1). What a track at a variable step
+    /// reads at the end of its step: a step is reached only by playing the steps before it, an
+    /// instant by one step that covers the time up to it. Three reads per system that asks to
+    /// be called back, none for the others; nothing allocated.
+    pub fn next_deadlines(&self, graph: GraphSlot) -> (Option<TickIndex>, Option<SimInstant>) {
+        let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
+        let Some(slot) = self.node_writes.graphs.get(graph) else {
+            return (None, None);
+        };
+        slot.deadlines
+            .iter()
+            .fold((None, None), |(step, instant), (_, cell)| {
+                (
+                    earlier_of(step, cell.asked_step(next)),
+                    earlier_of(instant, cell.asked_instant()),
+                )
+            })
     }
 
     /// The versions of the step open, if one is.
@@ -646,7 +701,8 @@ impl World {
     /// opened); `StepOpen` inside a step; `VersionOutOfStep` for versions that do not start
     /// after the version of the boundary, or that hold none. Nothing allocated: the step of the
     /// track stored, its anchor compared and written only when it changed; then, and when the
-    /// step mode changed, the due step of each deadline kept as an instant found again.
+    /// step mode changed, the due step of each deadline kept as an instant or as the step a gate
+    /// shut by a cadence reopens at found again.
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
         self.open_step_untimed(step)?;
         if let Some(mode) = self.cells.run_versions.set_time(time) {
@@ -733,6 +789,19 @@ impl World {
             {
                 out.ranks.insert(rank);
             }
+        }
+    }
+
+    /// What wrote in the step of versions `step` that names no node, by cause: the structure,
+    /// an event ranged, a resource written outside its nodes (`UnnamedWrites`). The reads of
+    /// `written_in` past the nodes, each made: three reads and a fourth for the log. Changes
+    /// nothing and closes nothing: called before `written_in`, under `frame.idle.verify` only.
+    pub fn unnamed_writes_in(&self, step: VersionRange) -> UnnamedWrites {
+        UnnamedWrites {
+            structure: self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0
+                || self.cells.log.shared().map_or(true, |log| log.any_in(step)),
+            event: step.contains(WorldVersion(self.cells.events.ranged())),
+            exclusive_resource: self.resource_written_out_in(step),
         }
     }
 
@@ -1288,7 +1357,7 @@ mod tests {
             ..test_time(0)
         });
         cell.ask_instant(SimInstant(WAIT_NS), StepMode::Variable);
-        rewind.planned_with_deadline(PLANNED, cell.load());
+        rewind.planned_with_deadline(PLANNED, cell.load(), false);
         cell.store(DeadlineWords::NONE);
         versions.set_time(test_time(1));
         versions.rewind_in(one_version(PLANNED), &events);

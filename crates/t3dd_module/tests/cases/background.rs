@@ -11,7 +11,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::test_support::{Lift, Outcome, held_until};
+use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{CallRequest, Registry, Status};
 use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};
@@ -22,7 +22,8 @@ use t3dd_module::{
     ServiceContext,
 };
 use t3dd_tasks::Scheduler;
-use t3dd_topology::{EnergyState, ThermalLevel};
+use t3dd_topology::ThermalLevel;
+use t3dd_topology::test_support::energy_state;
 
 use super::common::{
     HeldPlaces, KeptOpener, SPENT_LOT, ask, board_registry, call, closed, prepare_and_attach,
@@ -721,15 +722,6 @@ static PAUSED: Poster = Poster {
 };
 static P_PAUSED: PresentModule = present("bg_paused", &[], &PAUSED);
 
-/// An energy state at `thermal`.
-fn energy(thermal: ThermalLevel) -> EnergyState {
-    EnergyState {
-        low_power: Some(false),
-        thermal: Some(thermal),
-        absent: Vec::new(),
-    }
-}
-
 /// The stop of a module cancels the works of its life: a work of priority `Background` paused
 /// for energy is resumed by its cancel, lets its case go, and the next life posts in the one case
 /// of its shelf, a list of the works running all along (fault planted: the walk of the cases taken
@@ -742,7 +734,7 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
-    scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
     let opener = PAUSED_SEEN.opener.take()?;
     opener.spawn_background(
         Box::new(Waits {
@@ -789,7 +781,7 @@ fn stopping_cancels_the_works_of_the_life() -> Outcome {
         PAUSED_SEEN.handed() > 0
     }));
     assert_eq!(PAUSED_SEEN.value.load(Ordering::Acquire), 12);
-    scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
     drop((opener, commands));
     assert!(end_of_test(host, &mut ctx, scheduler, &[&PAUSED_SEEN]));
     Ok(())
@@ -1078,10 +1070,10 @@ fn taking_a_finished_work_allocates_nothing() -> Outcome {
         opener.spawn_background(Box::new(Sum::of(u64::from(take))), indivisible())?;
         assert!(until(|| host.board().pending()));
         let mut served = 0;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             served = serve(&mut host, &mut ctx).served;
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         assert_eq!(served, 1);
         assert_eq!(UNALLOCATED_SEEN.handed(), take + 1);
     }

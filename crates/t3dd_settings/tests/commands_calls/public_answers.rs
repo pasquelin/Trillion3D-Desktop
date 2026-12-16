@@ -11,7 +11,9 @@ use std::sync::Arc;
 use t3dd_base::test_support::{Outcome, name_key};
 use t3dd_base::{HostKind, HostProfile, ModuleName};
 #[cfg(feature = "author-files")]
-use t3dd_command::test_support::{HeldJobs, interface_person, test_command_settings};
+use t3dd_command::test_support::{
+    HeldJobs, answered_json, interface_person, result_json, test_command_settings,
+};
 #[cfg(feature = "author-files")]
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, HostFacts, MemoryStorage, Plan, Registry, RegistryBuilder,
@@ -19,8 +21,6 @@ use t3dd_command::{
 };
 use t3dd_command::{Envelope, published};
 use t3dd_reflect::Reflect;
-#[cfg(feature = "author-files")]
-use t3dd_reflect::ValueToSerde;
 use t3dd_reflect::value_as;
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::commands::{AllProjectsClearCommand, SaveCommand, SetCommand};
@@ -68,24 +68,6 @@ format = "t3dd.settings.v1"
 "duo.low" = 2
 "#;
 
-#[cfg(feature = "author-files")]
-/// The JSON of a result, written by the writer the envelope writes its result with.
-fn json(result: &dyn Reflect) -> String {
-    match serde_json::to_string(&ValueToSerde(result)) {
-        Ok(text) => text,
-        Err(error) => panic!("the result is written: {error}"),
-    }
-}
-
-#[cfg(feature = "author-files")]
-/// The JSON of the result of an envelope.
-fn answered(envelope: &Envelope) -> String {
-    match envelope.result.as_deref() {
-        Some(result) => json(result),
-        None => panic!("an answer with a result: {envelope:?}"),
-    }
-}
-
 /// The JSON of what the plan of a dry run of the host says before its job runs: the dry run of a
 /// prepared command runs its job, which adds the files it would write (`writes …`, the bytes, that
 /// it starts a job) to the plan its `#[plan]` made; those are taken off, the rest written as the
@@ -106,7 +88,7 @@ fn said_plan(envelope: &Envelope) -> Result<String, String> {
     plan.bytes_written = 0;
     plan.bytes_removed = 0;
     plan.starts_job = false;
-    Ok(json(&plan))
+    Ok(result_json(&plan))
 }
 
 /// The catalogue and the search the host published.
@@ -289,19 +271,12 @@ impl Tool {
 
     /// The text of the file at `path`.
     fn file(&self, path: &StoragePath) -> Option<String> {
-        self.storage
-            .read(path)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
+        t3dd_settings::test_support::text_at(&self.storage, path)
     }
 
     /// The copies of former versions the storage keeps.
     fn kept_copies(&self) -> usize {
-        self.storage
-            .snapshot()
-            .keys()
-            .filter(|path| path.root == t3dd_command::StorageRoot::Backup)
-            .count()
+        crate::host::backup_copies(&self.storage)
     }
 }
 
@@ -431,7 +406,11 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             file_settings(registry).list_page_size,
         )
         .map_err(|error| format!("{error:?}"))?;
-        assert_eq!(answered(&envelope), json(&page), "setting.list {text}");
+        assert_eq!(
+            answered_json(&envelope),
+            result_json(&page),
+            "setting.list {text}"
+        );
     }
     for name in ["calls.count", "duo.low", "gate.folder"] {
         let envelope = host.run(SourceListCommand::NAME, &format!(r#"{{"name":"{name}"}}"#));
@@ -442,7 +421,7 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             },
         )
         .map_err(|error| format!("{error:?}"))?;
-        assert_eq!(answered(&envelope), json(&provenance), "{name}");
+        assert_eq!(answered_json(&envelope), result_json(&provenance), "{name}");
     }
     // The plans of a write and of a clear, the session masking one value, a setting marked
     // `admin` written.
@@ -493,7 +472,11 @@ fn the_host_and_the_public_functions_answer_the_same_bytes() -> Outcome {
             AuthorTarget::Project,
             write,
         );
-        assert_eq!(said_plan(&envelope)?, json(&public), "{command} {text}");
+        assert_eq!(
+            said_plan(&envelope)?,
+            result_json(&public),
+            "{command} {text}"
+        );
         lines += public.changes.len();
     }
     // The value the session masks and the setting marked `admin` say lines of their own.

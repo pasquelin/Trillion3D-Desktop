@@ -54,7 +54,7 @@ static P_LINK: PresentModule = PresentModule {
 /// derives when the folder of run of the user is `run` — its private folder is `run/t3dd` —,
 /// and a world of the main track that reads them.
 pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)> {
-    let mut world = world()?;
+    let mut world = empty_world()?;
     let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, HostProfile::Development);
     builder.add_set(crate::MODULE_NAME, LinkSettings::DECL)?;
     let run = run.to_str().ok_or("the temporary folder is not text")?;
@@ -669,8 +669,8 @@ fn a_link_setting_change_allocates_nothing() -> Outcome {
     for change in HOT_CHANGES {
         change(&mut changed);
     }
-    let counted = allocation_counter::measure(|| told.tell(&changed));
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    let counted = t3dd_base::test_support::allocations_of!(|| told.tell(&changed));
+    assert_eq!(counted, 0, "a hot setting change allocates");
     assert_eq!(stepped.endpoint.hot_changes_written(), 1);
     // The loop reads them all, and they are those told.
     stepped.turn_until(Instant::now(), |endpoint| endpoint.hot_changes_read() == 1)?;

@@ -2269,15 +2269,14 @@ mod tests {
     fn replacing_references_allocates_nothing() {
         const LONG: usize = 100;
         let mut value = tangled(1, LONG);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             assert!(
                 map_entity_references(&mut value, &mut |held| EntityHandle::first_of(
                     held.raw().index() + 1
                 ))
                 .is_ok()
             );
-        })
-        .count_total;
+        });
         assert_eq!(value, tangled(2, LONG));
         assert_eq!(allocations, 0);
     }
@@ -2304,12 +2303,11 @@ mod tests {
         taken: &mut Vec<T>,
     ) -> Result<u64, EcsError> {
         let mut copied = Err(EcsError::NoComponent);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             copied = queue
                 .copy_to_spare(index)
                 .and_then(|slot| take::<T>(slot).ok_or(EcsError::WrongType));
-        })
-        .count_total;
+        });
         taken.push(copied?);
         Ok(allocations)
     }
@@ -2384,12 +2382,11 @@ mod tests {
         let mut next: Vec<Trail> = (0..ROWS).map(trail).collect();
         let values = values_of::<Trail>(&mut *queue)?;
         let mut ranks = Ok(0);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             for value in next.drain(..) {
                 ranks = values.push(value);
             }
-        })
-        .count_total;
+        });
         assert_eq!(allocations, 0);
         assert_eq!(ranks?, ROWS - 1);
         Ok(())

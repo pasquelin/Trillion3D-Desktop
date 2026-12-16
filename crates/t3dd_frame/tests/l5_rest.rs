@@ -7,6 +7,7 @@ mod l5_common;
 
 use std::sync::{Arc, Barrier};
 use std::time::Instant;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use t3dd_frame::idle::{RestArming, arm_at_rest};
@@ -71,7 +72,7 @@ fn arming_allocates_nothing(started: Instant) {
     journal!(info, "test.rest", "the ring of this thread");
     drain_everything(started, TEST_WAIT_LIMIT);
     let mut armed = 0_u32;
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for _ in 0..ROUNDS {
             if arm_at_rest() == RestArming::Armed {
                 armed += 1;
@@ -79,6 +80,6 @@ fn arming_allocates_nothing(started: Instant) {
             disarm_idle_wake();
         }
     });
-    assert_eq!(alloc.count_total, 0, "{alloc:?}");
+    assert_eq!(alloc, 0);
     assert!(armed > 0);
 }

@@ -37,17 +37,12 @@ pub fn words() -> Words {
 }
 
 /// What this bench's rule says of its own: how the step of a path is given.
-const OWN_RULE: &str = "the step given is the resolution of one value: the largest step of the clock the launches \
+pub const OWN_RULE: &str = "the step given is the resolution of one value: the largest step of the clock the launches \
      wrote, times the readings of the clock that value sums (the calls of the parts of an image \
      for an encoding path; for a turn of the surface, its calls of `link_update` until the update, \
      the sleep between them never timed, and the interval of its acquisition and its present, the \
      most one turn of the launch made); an encoding path is read in ns per image, its figure per \
      command given beside it, never decided on";
-
-/// The rule as the result writes it: the common text, then what is this bench's own.
-pub fn noise_rule() -> String {
-    bench_runner::pair::noise_rule(OWN_RULE)
-}
 
 /// The figures per command of each encoding path among `paths`: the median of each build, in ns
 /// per image, divided by the commands of an image, `commands`; what the design names (« ns par

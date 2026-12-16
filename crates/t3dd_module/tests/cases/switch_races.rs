@@ -5,7 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
-use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,
@@ -111,20 +111,7 @@ impl ModuleDefinition for Blocks {
 }
 
 /// A module of the tests that does nothing.
-struct Plain;
-
-impl ModuleDefinition for Plain {
-    t3dd_module::declares_nothing!();
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static PLAIN: Plain = Plain;
+static PLAIN: super::common::DeclaresOnly = super::common::DeclaresOnly(|_| {});
 
 static STOP_ENTERED: Latch = Latch::new();
 static STOP_RELEASED: Latch = Latch::new();
@@ -1389,10 +1376,10 @@ fn a_pass_that_applies_switches_allocates_nothing() -> Outcome {
         ask(host, "quiet_switches", false, invocation)?;
         ask(host, "quiet_switches", true, invocation + 1)?;
         invocation += 2;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             serve(host, ctx);
         });
-        Ok(counted.count_total)
+        Ok(counted)
     };
     pass(&mut host, &mut ctx)?;
     assert_eq!(pass(&mut host, &mut ctx)?, 0);
@@ -1430,7 +1417,7 @@ fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
                 host.board()
                     .request("stopped_base", switch_of(false, true, invocation))?,
             );
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 serve(host, ctx);
             });
             for name in ["stopped_base", "stopped_top"] {
@@ -1444,7 +1431,7 @@ fn a_pass_that_answers_a_cascade_by_its_stops_allocates_nothing() -> Outcome {
             assert_eq!(answered.status, "done");
             assert_eq!(answered.modules, ["stopped_top", "stopped_base"]);
             ask(host, "stopped_top", true, invocation + 1)?;
-            Ok(counted.count_total)
+            Ok(counted)
         };
     round(&mut host, &mut ctx, 211)?;
     assert_eq!(round(&mut host, &mut ctx, 213)?, 0);
@@ -1515,7 +1502,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
             invocation,
         };
         drop(host.board().request(name, enable)?);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             serve(host, ctx);
         });
         let refused = outcome(&commands, invocation)?;
@@ -1531,7 +1518,7 @@ fn a_pass_that_walks_requirements_written_out_allocates_nothing() -> Outcome {
                 "spelled_base"
             )
         );
-        Ok(counted.count_total)
+        Ok(counted)
     };
     // The first round walks two requirements only: the walk of the measured round goes past
     // anything it could have warmed.
@@ -1573,7 +1560,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
             assert!(rest(host, ctx));
             let mut trimmed = TrimReport::new();
             host.trim(TrimScope::All, &mut trimmed, None);
-            let counted = allocation_counter::measure(|| {
+            let counted = allocations_of!(|| {
                 serve(host, ctx);
             });
             for name in ["torn_base", "torn_left", "torn_right", "torn_top"] {
@@ -1599,7 +1586,7 @@ fn a_pass_that_tears_down_a_panic_allocates_nothing() -> Outcome {
                 .map(|&(at, _)| at)
                 .collect();
             assert_eq!(recorded, order, "the reverse order of the sort");
-            Ok(counted.count_total)
+            Ok(counted)
         };
     round(&mut host, &mut ctx, 231)?;
     assert_eq!(round(&mut host, &mut ctx, 232)?, 0);

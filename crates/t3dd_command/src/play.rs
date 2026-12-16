@@ -764,15 +764,95 @@ pub enum PlayerChange {
     Remove(PlayerId),
 }
 
+/// A change of players dated for a group of worlds (`Registry::date_player_change`): the call
+/// that asked for it, the change, the step it applies at in each world, and the track whose
+/// world ends the call, the one that received it. Copied by value, no pointer: its 32 bytes are
+/// the sum of its fields, padding included.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DatedPlayerChange {
+    /// The call that asked for the change.
+    pub call: InvocationId,
+    /// The change.
+    pub change: PlayerChange,
+    /// The step it applies at, in every world of the group.
+    pub at: TickIndex,
+    /// The track whose world ends the call, once: the one that received it.
+    pub answered_by: TrackId,
+}
+
+/// The receipt of a change of players deposited for a group: the call it ends and the track that
+/// answers it. Only a deposit (`Registry::date_player_change`) makes one, so that a route dated
+/// for a group is never said without a change deposited.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct DepositedChange {
+    pub(crate) call: InvocationId,
+    pub(crate) answered_by: TrackId,
+}
+
+/// What a change of players did in one world.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PlayerChangeOutcome {
+    /// That player was added.
+    Added(PlayerId),
+    /// That player was removed.
+    Removed(PlayerId),
+    /// That player was unknown or removed already: nothing changed.
+    NotPlaying(PlayerId),
+}
+
+impl PlayerChangeOutcome {
+    /// The player the change was about.
+    pub fn player(&self) -> PlayerId {
+        match *self {
+            Self::Added(player) | Self::Removed(player) | Self::NotPlaying(player) => player,
+        }
+    }
+
+    /// What the call of the change answers: `done` for a change made, `unchanged` otherwise.
+    pub(crate) fn applied(&self) -> crate::decl::Applied {
+        match self {
+            Self::Added(_) | Self::Removed(_) => crate::decl::Applied::Done,
+            Self::NotPlaying(_) => crate::decl::Applied::Unchanged,
+        }
+    }
+}
+
+/// Applies `change` to the players of one world: the one way a player is added or removed by a
+/// command, alone (`play.player.add`, `play.player.remove`) or dated for a group, so that both
+/// give the same player, the same error and the same outcome. Never allocates: the table is
+/// reserved when its world is born.
+pub(crate) fn change_players(
+    table: &mut PlayerTable,
+    change: PlayerChange,
+) -> Result<PlayerChangeOutcome, CommandError> {
+    match change {
+        PlayerChange::Add => table
+            .add(true)
+            .map(PlayerChangeOutcome::Added)
+            .ok_or_else(|| {
+                CommandError::new(
+                    crate::codes::TOO_MANY_PLAYERS,
+                    t3dd_base::message!("the table of players of this world is full"),
+                )
+            }),
+        PlayerChange::Remove(player) => Ok(if table.remove(player) {
+            PlayerChangeOutcome::Removed(player)
+        } else {
+            PlayerChangeOutcome::NotPlaying(player)
+        }),
+    }
+}
+
 /// Where a change of the players of a world is applied, as the hook of its boundary says.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ChangeRoute {
     /// At this boundary, in this world.
     Here,
-    /// Not here: the hook dates the change for every world of its group, at the same step in
-    /// each, under the invocation of the call that asked for it; that call is answered
-    /// `pending` without touching this world, and ends when the dated change applies.
-    DatedForGroup,
+    /// Not here: the hook dated the change for every world of its group, at the same step in
+    /// each, under the invocation of the call that asked for it, and holds the receipt of that
+    /// deposit; the call is answered `pending`, marked that its answer follows, without touching
+    /// this world, and ends when the dated change applies in the world that answers it.
+    DatedForGroup(DepositedChange),
 }
 
 /// Called by node 1 around each game action it applies and before each change of the
@@ -787,8 +867,22 @@ pub trait BoundaryHook: Send {
     /// refused or failed.
     fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
     /// Before `play.player.add` or `play.player.remove` is applied, for the call `call`:
-    /// where it applies.
-    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute;
+    /// where it applies. A refusal (a deposit refused, say) fails the call with the error given,
+    /// and the change is applied nowhere.
+    fn player_change(
+        &mut self,
+        call: InvocationId,
+        change: &PlayerChange,
+    ) -> Result<ChangeRoute, CommandError>;
+    /// A change of players dated for a group applied in this world at `step`, with what it did
+    /// here: told in each world of the group, so that a world can see that another differs.
+    fn player_changed(
+        &mut self,
+        _dated: &DatedPlayerChange,
+        _step: TickIndex,
+        _outcome: &Result<PlayerChangeOutcome, CommandError>,
+    ) {
+    }
 }
 
 /// The players a track publishes for the first sorting of a binding, read without a lock:
@@ -871,6 +965,302 @@ pub(crate) enum PlayerKnown {
     Known,
     Removed,
     Unknown,
+}
+
+/// The changes of players dated for a group that a track has still to apply, in the place of the
+/// track in the registry (docs/design/commandes.md, amendment 37 point 26 (a), (e)): filled by the
+/// deposits of any thread (`Registry::date_player_change`), emptied by the boundary of the track
+/// alone, into its own table. Made at the first opening of the place, with
+/// `command.play.max_players` places, as the published list of its players: a change in flight
+/// per place of a player. A place is taken by a deposit in the generation of the table it read
+/// open, before its value enters the queue, and given back in that generation only, when a
+/// deposit is refused, before it returns, or when the change applies in this world. No lock, no
+/// allocation after the making.
+///
+/// A deposit counts itself in flight from before its read of the table until its push
+/// (`TrackInbound::enter_deposit`), and a boundary while it takes from the queue
+/// (`TrackInbound::enter_take`); an opening waits, before it forgets the queue and the places of
+/// the generation before, until neither is under way (amendment 108 point 4). A change of the
+/// generation before is in the queue before it is emptied, never pushed after, and a boundary
+/// takes only the changes of its own generation: the queue, of the places alone, is never full
+/// for a change the places count.
+#[cfg(feature = "paired-tracks")]
+pub(crate) struct DatedChanges {
+    /// The changes deposited, not yet taken by the boundary of the track.
+    queue: t3dd_collections::BoundedQueue<DatedPlayerChange>,
+    /// The places taken, in one word with the generation they are taken in
+    /// (`crate::registry::taken_word`): changes deposited in that generation and not yet applied
+    /// in this world, in `queue` or in the table of the boundary. Never past `places`.
+    taken: core::sync::atomic::AtomicU64,
+    /// The changes in `queue`, counted before each enters and after each leaves: what the
+    /// boundary reads, once, to know whether it has anything to take (amendment 37 point 26 (e)).
+    /// A change counted not yet in the queue makes the boundary find it empty, and take it at
+    /// its next pass.
+    queued: core::sync::atomic::AtomicU32,
+    /// The places, as the queue was made.
+    places: u32,
+}
+
+#[cfg(feature = "paired-tracks")]
+impl DatedChanges {
+    /// The changes of a place of `max_players` players, one place at least.
+    pub(crate) fn new(max_players: u32) -> Self {
+        let places = NonZeroU32::new(max_players).unwrap_or(NonZeroU32::MIN);
+        let queue_places =
+            core::num::NonZeroUsize::try_from(places).unwrap_or(core::num::NonZeroUsize::MIN);
+        Self {
+            queue: t3dd_collections::BoundedQueue::new(queue_places),
+            taken: core::sync::atomic::AtomicU64::new(crate::registry::taken_word(0, 0)),
+            queued: core::sync::atomic::AtomicU32::new(0),
+            places: places.get(),
+        }
+    }
+
+    /// The places: what the table of the boundary of the track, its table of the calls held and
+    /// its table of the answers that wait take more at each opening.
+    pub(crate) fn places(&self) -> usize {
+        usize::try_from(self.places).unwrap_or(usize::MAX)
+    }
+
+    /// Takes a place in `generation`, while one is left and the places are still those of
+    /// `generation` (`crate::registry::take_places`).
+    pub(crate) fn take_place(&self, generation: u64) -> bool {
+        crate::registry::take_places(&self.taken, generation, self.places, 1)
+    }
+
+    /// Gives back a place taken in `generation`: a deposit refused, a change applied in this
+    /// world, or one of a generation before dropped. Nothing once an opening forgot the places
+    /// of `generation` (`crate::registry::give_places`): a place of a generation before never
+    /// frees one of the next.
+    pub(crate) fn give_place(&self, generation: u64) {
+        crate::registry::give_places(&self.taken, generation, 1);
+    }
+
+    /// Whether a change waits in the queue, deposited and not yet taken by the boundary: one
+    /// atomic read without order, which the boundary makes at each of its passes. A change taken
+    /// already and waiting for its step in the table of the boundary is not counted: a boundary
+    /// that has nothing new to take reads the queue no more.
+    pub(crate) fn any(&self) -> bool {
+        self.queued.load(core::sync::atomic::Ordering::Relaxed) > 0
+    }
+
+    /// Puts `dated` in the queue, its place taken: whether it entered, which a change its
+    /// places count always does (the queue holds the places).
+    pub(crate) fn push(&self, dated: DatedPlayerChange) -> bool {
+        use core::sync::atomic::Ordering;
+        self.queued.fetch_add(1, Ordering::Release);
+        let entered = self.queue.push(dated).is_ok();
+        if !entered {
+            self.unqueue();
+        }
+        entered
+    }
+
+    /// The next change deposited, taken by the boundary of the track.
+    pub(crate) fn pop(&self) -> Option<DatedPlayerChange> {
+        #[cfg(test)]
+        crate::probe::count(crate::probe::Probe::DatedChangePop);
+        let change = self.queue.pop();
+        if change.is_some() {
+            self.unqueue();
+        }
+        change
+    }
+
+    /// One change counted in the queue left it. The count goes up before each change enters
+    /// and down after each one leaves, by the boundary or by an opening: never below zero, and
+    /// a change counted down twice is caught by the tests, never hidden.
+    fn unqueue(&self) {
+        use core::sync::atomic::Ordering;
+        let before = self.queued.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(before > 0, "a change counted out of the queue twice");
+    }
+
+    /// The places taken, whatever their generation, for the tests.
+    #[cfg(test)]
+    pub(crate) fn taken(&self) -> u32 {
+        crate::registry::taken_count(self.taken.load(core::sync::atomic::Ordering::Acquire))
+    }
+
+    /// A place opened again in `generation`, before it opens and once no deposit is in flight:
+    /// its queue emptied, its places those of `generation`, none taken. The changes it held are
+    /// those of the table replaced, which answers what it held. Each change taken out of the
+    /// queue leaves its count as the boundary takes one.
+    pub(crate) fn forget(&self, generation: u64) {
+        use core::sync::atomic::Ordering;
+        while self.queue.pop().is_some() {
+            self.unqueue();
+        }
+        self.taken.store(
+            crate::registry::taken_word(generation, 0),
+            Ordering::Release,
+        );
+    }
+}
+
+#[cfg(feature = "paired-tracks")]
+impl crate::registry::Registry {
+    /// Deposits the change of players `dated` in every track of `group`, under the invocation of
+    /// its call, to apply at its step in each world (docs/design/commandes.md, amendment 37
+    /// point 26 (a)): what the hook of a group calls in `BoundaryHook::player_change`, on node 1
+    /// of the track that received the call, which it then routes with the receipt
+    /// (`ChangeRoute::DatedForGroup`). All or nothing: the deposit counts itself in flight in
+    /// each track of the group, checks its table and takes a place in it, in the generation of
+    /// the table it reads open, those taken given back before the return when one refuses, and
+    /// nothing is deposited; then the change enters the queue of each track, whose generation
+    /// no opening changes while the deposit is in flight, and whose place it holds (amendment
+    /// 108 point 4).
+    ///
+    /// `received_by` is the track whose boundary asks the hook, the one that received the call:
+    /// `dated.answered_by` must name it, so that the call held there is the one the change ends,
+    /// checked before anything is deposited. The hook of `frame-L9` must pass its own track
+    /// there; `frame-L9` writes the test `the_group_hook_passes_its_own_track` (amendment 108
+    /// point 3).
+    ///
+    /// Refused, in this order: `answered_by` other than `received_by`, or out of the group
+    /// (`command.invalid_arguments`); then, track by track, a track twice in the group
+    /// (`command.invalid_arguments`), a track unknown or closed when the deposit reads it, or one
+    /// whose opening is under way then (`command.not_found`; an opening that begins later waits
+    /// for the deposit, whose change goes with the table it read), `at` before the step the
+    /// track has still to open, the one the gate gives an action without a date
+    /// (`command.invalid_state`), a track whose changes in flight take every place
+    /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. A
+    /// push that fails, or a place gone, is no refusal: the places make both impossible, and
+    /// the check is a guard against a count gone wrong, answered `command.internal`, never a
+    /// receipt.
+    ///
+    /// Cost, per track of the group, without contention: the lookup of its place in the table
+    /// of the tracks, twice (reads of its segment and its slot); on the count `answering`, a
+    /// `fetch_add` then, at the end, a `fetch_sub`, both `SeqCst`, with between them the read of
+    /// the flag `opening` (`SeqCst`, after the `fetch_add`: the order an opening shares), the
+    /// reads of the state and of `next_tick` (`Acquire`), the read of the word of the places
+    /// (`Relaxed`) and its exchange (`AcqRel`), the `fetch_add` of the count of the queue
+    /// (`Release`), and the push in the bounded queue (two reads, an exchange of its tail and a
+    /// store); no allocation, no lock, no recursion.
+    pub fn date_player_change(
+        &self,
+        received_by: TrackId,
+        group: &[TrackId],
+        dated: DatedPlayerChange,
+    ) -> Result<DepositedChange, CommandError> {
+        use core::sync::atomic::Ordering;
+        if dated.answered_by != received_by {
+            return Err(CommandError::new(
+                crate::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the track that answers the change is not the one that received its call"
+                ),
+            ));
+        }
+        if !group.contains(&dated.answered_by) {
+            return Err(CommandError::new(
+                crate::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!("the track that answers the change is not of its group"),
+            ));
+        }
+        let mut in_flight = InFlight {
+            registry: self,
+            group,
+            pushed: 0,
+            placed: 0,
+            entered: 0,
+        };
+        for (rank, &track) in group.iter().enumerate() {
+            if group[..rank].contains(&track) {
+                return Err(CommandError::new(
+                    crate::codes::INVALID_ARGUMENTS,
+                    t3dd_base::message!(
+                        "track {track} is twice in the group",
+                        track = u32::from(track.to_raw())
+                    ),
+                ));
+            }
+            let Some(inbound) = self
+                .track_place(track)
+                .filter(|inbound| inbound.enter_deposit())
+            else {
+                return Err(crate::gate::unknown_track(track));
+            };
+            in_flight.entered = rank + 1;
+            let state = inbound.state();
+            if !crate::registry::is_open(state) {
+                return Err(crate::gate::unknown_track(track));
+            }
+            // The step still to open in the table counted in flight, which no opening replaces
+            // meanwhile.
+            if dated.at.0 < inbound.next_tick.load(Ordering::Acquire) {
+                return Err(CommandError::new(
+                    crate::codes::INVALID_STATE,
+                    t3dd_base::message!(
+                        "the step of the change is already open in track {track}",
+                        track = u32::from(track.to_raw())
+                    ),
+                ));
+            }
+            if !inbound
+                .dated_changes
+                .take_place(crate::registry::generation_of(state))
+            {
+                return Err(CommandError::new(
+                    crate::codes::TOO_MANY_PENDING,
+                    t3dd_base::message!(
+                        "the changes of players in flight in track {track} take every place",
+                        track = u32::from(track.to_raw())
+                    ),
+                )
+                .worth_retrying());
+            }
+            in_flight.placed = rank + 1;
+        }
+        #[cfg(test)]
+        crate::boundary::test_pause(&crate::boundary::BEFORE_DATED_PUSH);
+        // Each track left once its change is in.
+        for (rank, &track) in group.iter().enumerate() {
+            let Some(inbound) = self.track_place(track) else {
+                return Err(crate::gate::internal());
+            };
+            if !inbound.dated_changes.push(dated) {
+                return Err(crate::gate::internal());
+            }
+            inbound.leave_answering();
+            in_flight.pushed = rank + 1;
+        }
+        Ok(DepositedChange {
+            call: dated.call,
+            answered_by: dated.answered_by,
+        })
+    }
+}
+
+/// A deposit in flight in `group`: pushed in its first `pushed` tracks, which it left; a place
+/// taken up to `placed`, entered up to `entered`. Whatever way it returns, it gives back the
+/// places not pushed, in the generation of their table, which no opening changed meanwhile,
+/// then leaves the tracks it is still in.
+#[cfg(feature = "paired-tracks")]
+struct InFlight<'r> {
+    registry: &'r crate::registry::Registry,
+    group: &'r [TrackId],
+    pushed: usize,
+    placed: usize,
+    entered: usize,
+}
+
+#[cfg(feature = "paired-tracks")]
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let left = self
+            .group
+            .get(self.pushed..self.entered)
+            .unwrap_or_default();
+        for (rank, &track) in left.iter().enumerate() {
+            if let Some(inbound) = self.registry.track_place(track) {
+                if self.pushed + rank < self.placed {
+                    inbound.dated_changes.give_place(inbound.generation());
+                }
+                inbound.leave_answering();
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1130,7 +1520,7 @@ mod tests {
             Admission::UnknownPlayer
         );
         let mut copy = PlayerTable::new(&limits)?;
-        let allocations = allocation_counter::measure(|| table.copy_into(&mut copy)).count_total;
+        let allocations = t3dd_base::test_support::allocations_of!(|| table.copy_into(&mut copy));
         assert_eq!(allocations, 0);
         assert_eq!(copy.rows(), table.rows());
         let published = PublishedPlayers::new(limits.max_players);

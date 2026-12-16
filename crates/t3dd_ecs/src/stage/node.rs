@@ -16,7 +16,7 @@ use core::ops::Range;
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::HasErrorCode;
+use t3dd_base::{HasErrorCode, SimInstant, TickIndex};
 use t3dd_tasks::{
     BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, NodeKind, NodeRank, PlanInput, RunInput,
     TaskContext, TaskFault, WorkPlan,
@@ -68,6 +68,15 @@ pub trait SystemBody: Send + Sync + 'static {
 
     /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
     fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
+
+    /// The instant from which the end of a step reopens a gate shut by cadences alone
+    /// (`SystemNeed::reopens_at`): the latest of those its shut parameters give, `None` when
+    /// one of them gives none. Read once, when the gate is shut past a deadline. None by
+    /// default; `#[system]` writes the answer of its parameters.
+    fn reopens_at(states: &Self::States, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        let _ = (states, plan);
+        None
+    }
 
     /// Whether a parameter asks the node to run at this plan although nothing it watches moved
     /// (`SystemNeed::asks_run`): no by default, so that a body written by hand has nothing to
@@ -376,7 +385,15 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 let versions = &share.cells.run_versions;
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
-                    cell.store(DeadlineWords::NONE);
+                    cell.clear();
+                    // Shut by a cadence alone: the step it reopens at is the deadline the end of
+                    // the step reads, and the track sleeps until it. Shut for another reason,
+                    // it waits in the node for the gate to open, and the cell holds nothing (a
+                    // cell held holds no step, so is never reached here).
+                    if let Some(at) = B::reopens_at(&state.states, &plan) {
+                        let next = TickIndex(versions.tick().0.saturating_add(1));
+                        cell.ask_reopen(at, next, versions.mode());
+                    }
                 }
             }
             return WorkPlan::default();
@@ -421,12 +438,14 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if let Some(cell) = &self.deadline {
             // Only a node that asks to be called back writes at its plan: the world takes its
             // deadline back at once when the step is abandoned. A run that does not ask again
-            // has no deadline. One its shut gate kept is given back with it at an abandon.
+            // has no deadline. One its shut gate kept is given back with it at an abandon, and
+            // so is the mark of a reopening.
             let asked = cell
                 .load()
                 .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
-            self.rewind.planned_with_deadline(version.0, asked);
-            cell.store(DeadlineWords::NONE);
+            self.rewind
+                .planned_with_deadline(version.0, asked, cell.reopens());
+            cell.clear();
         } else {
             self.rewind.note_planned(version.0);
         }

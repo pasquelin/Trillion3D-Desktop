@@ -5,7 +5,7 @@
 //! is said reloaded once its graphs are in force (amendment 55).
 
 use std::sync::Arc;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use t3dd_base::TrackId;
 use t3dd_ecs::settings::{EcsAuthoritySettings, EcsSpatialSettings};
@@ -1092,11 +1092,11 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
         let write = mode_written(OTHER, mode);
         assert!(settings_lot(&mut service, &commands, at, Some(write)).is_empty());
         let mut report = ServeReport::default();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             report = node_s3(&mut host, &mut ctx, &mut service);
         });
         assert_eq!(report.world_recipes_built, 1, "lot {at}: {report:?}");
-        assert_eq!(counted.count_total, 0, "lot {at}: {counted:?}");
+        assert_eq!(counted, 0, "lot {at}");
         host.board().give_recipe_back(taken(&host, Some(OTHER))?);
     }
     scheduler.stop();

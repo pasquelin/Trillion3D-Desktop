@@ -1512,7 +1512,7 @@ mod tests {
         assert!(kept_tails(&world)?.empty() >= settings.archetype.warn_tail_min_bytes);
         let mut closed = Ok(());
         let allocations =
-            allocation_counter::measure(|| closed = close_a_step(&mut world)).count_total;
+            t3dd_base::test_support::allocations_of!(|| closed = close_a_step(&mut world));
         closed?;
         assert_eq!(world.status()?.tail_fragmented_warnings, 1);
         assert_eq!(allocations, 0);
@@ -2181,8 +2181,9 @@ mod tests {
         }
         let mut allocations = Vec::new();
         for (count, mut delta) in deltas {
-            let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
-            allocations.push(counted.count_total);
+            let counted =
+                t3dd_base::test_support::allocations_of!(|| world.apply_delta(&mut delta));
+            allocations.push(counted);
             // The delta reached the rules: nothing allocated is not nothing done.
             assert_eq!(world.rules().chunk_spare_per_column, count);
         }
@@ -2209,15 +2210,14 @@ mod tests {
         assert!(rules.log_window() < world.log_window);
         let mut applied = Ok(RulesApplied::default());
         let allocations =
-            allocation_counter::measure(|| applied = world.apply_rules(&rules)).count_total;
+            t3dd_base::test_support::allocations_of!(|| applied = world.apply_rules(&rules));
         assert!(applied?.now.contains(RuleField::ChunkSparePerColumn));
         let mut auto = world_of(&made)?;
         let fewer = auto.rules().facts.max_backlog_ticks / 2;
         let mut stepped = Ok(RulesApplied::default());
-        let steps = allocation_counter::measure(|| {
+        let steps = t3dd_base::test_support::allocations_of!(|| {
             stepped = auto.apply_step_facts(NanoDuration(1), fewer);
-        })
-        .count_total;
+        });
         assert!(stepped?.now.contains(RuleField::Facts));
         assert_eq!((allocations, steps), (0, 0));
         Ok(())
@@ -2235,7 +2235,7 @@ mod tests {
         let per_step = 2;
         world.reserve_log(steps.saturating_mul(per_step))?;
         let mut done = Ok(());
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..steps {
                 if done.is_ok() {
                     done = world.destroy_now(spark).and_then(|()| {
@@ -2247,8 +2247,7 @@ mod tests {
                     });
                 }
             }
-        })
-        .count_total;
+        });
         done.map(|()| (allocations, spark))
     }
 

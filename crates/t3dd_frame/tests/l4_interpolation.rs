@@ -8,6 +8,7 @@ mod l4_common;
 
 use t3dd_alloc::{FrameBuffer, declare_account};
 use t3dd_base::test_support::Draws;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_frame::clock::SimInstant;
 use t3dd_frame::interp::{
@@ -596,7 +597,7 @@ fn interpolation_allocates_nothing_once_warm() {
         interpolation.sample(at, InterpolationMode::Interpolate, &mut out);
         first += 2;
     }
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for _ in 0..1_000 {
             fill(&mut slot, &mut case, first);
             interpolation.apply(&slot);
@@ -615,7 +616,7 @@ fn interpolation_allocates_nothing_once_warm() {
             first += 2;
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert_eq!(out.len(), ENTITIES);
     assert_eq!(many.len(), 2 * ENTITIES);
 }

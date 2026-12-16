@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_ecs::change::VersionRange;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Event, EventInbox, EventKey, EventOutbox,
-    FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
-    SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
+    Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded, SystemDecl,
+    SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 
@@ -552,9 +552,4 @@ pub fn readers(world: &World) -> Result<usize, EcsError> {
     let mut count = 0_usize;
     world.event_readers(wrapped(world)?, &mut |_, _| count += 1, &mut |_| {})?;
     Ok(count)
-}
-
-/// The fingerprint of the layout of `world`.
-pub fn layout(world: &World) -> Result<t3dd_collections::ContentHash, EcsError> {
-    world.fingerprint(FingerprintForm::Layout)
 }

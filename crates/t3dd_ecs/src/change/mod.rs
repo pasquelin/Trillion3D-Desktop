@@ -33,7 +33,7 @@ pub(crate) mod told;
 
 pub use log::{LogRead, LogReaderId};
 pub use rows::{ChangedRows, ChangedRowsReport};
-pub use step::{NodeSet, RemovalsAfter};
+pub use step::{NodeSet, RemovalsAfter, UnnamedWrites};
 
 /// A version of the world: the base of a step plus the rank of a node. 64 bits never wrap (at
 /// a million a second, more than 500 000 years).

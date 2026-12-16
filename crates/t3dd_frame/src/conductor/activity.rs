@@ -2020,7 +2020,7 @@ mod tests {
         let hold = second.hold();
         let mut out = Some((first, second, hold));
         let mut released = 0;
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             if let Some((first, second, hold)) = out.take() {
                 // Its key given back: `give_back`.
                 drop(first);
@@ -2030,7 +2030,7 @@ mod tests {
                 drop(second);
             }
         });
-        assert_eq!(allocations.count_total, 0, "nothing allocated");
+        assert_eq!(allocations, 0, "nothing allocated");
         assert_eq!(released, 1);
         assert_eq!(board.activity_total(0), 0);
         Ok(())

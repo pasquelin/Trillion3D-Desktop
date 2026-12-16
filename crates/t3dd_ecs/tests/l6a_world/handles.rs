@@ -3,6 +3,7 @@
 //! `Option<&T>`; never written by a query, never walked by runs.
 
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
@@ -248,7 +249,7 @@ fn rows_by_handle_and_keyed_reads_allocate_nothing() -> Outcome {
     }
     let step = open_step(&mut world)?;
     let mut outcome = Ok(0);
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world));
     close_step(&mut world, step);
     // 64 rows written, the marks 0 to 31 read by handle, 32 rows marked walked.
     assert_eq!(outcome?, 64 + (0..32).sum::<u64>() + 32);

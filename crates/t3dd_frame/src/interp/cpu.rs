@@ -675,8 +675,8 @@ mod tests {
         // A world unloaded: every entity said gone, four of them followed.
         let gone = (0..UNLOADED).map(|instance| TransformRecord::notice(instance, flags::VANISHED));
         let unloaded = slot_of(1, gone)?;
-        let alloc = allocation_counter::measure(|| consumer.apply(&unloaded));
-        assert_eq!(alloc.count_total, 0);
+        let alloc = t3dd_base::test_support::allocations_of!(|| consumer.apply(&unloaded));
+        assert_eq!(alloc, 0);
         assert_eq!(
             consumer.records.len(),
             usize::try_from(FOLLOWED)?,
@@ -745,14 +745,14 @@ mod tests {
         assert_eq!(consumer.members(), usize::try_from(FOLLOWED)?);
         // The set held moves at each step: the table of the records queued stays empty, never
         // searched, and nothing is allocated.
-        let alloc = allocation_counter::measure(|| {
+        let alloc = t3dd_base::test_support::allocations_of!(|| {
             for slot in slots {
                 consumer.apply(slot);
                 assert!(consumer.pending.is_empty());
                 consumer.sample(LATEST, InterpolationMode::Latest, &mut out);
             }
         });
-        assert_eq!(alloc.count_total, 0);
+        assert_eq!(alloc, 0);
         assert_eq!(out.len(), usize::try_from(FOLLOWED)?);
         Ok(())
     }

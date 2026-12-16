@@ -28,5 +28,9 @@ quote = { workspace = true }
 proc-macro2 = { workspace = true }
 t3dd_macro_support = { path = "../t3dd_macro_support" }
 
+# For the tests only: the aids the tests of the crates of macros share (`test_support`).
+[dev-dependencies]
+t3dd_macro_support = { path = "../t3dd_macro_support", features = ["test-support"] }
+
 [lints]
 workspace = true

@@ -5,9 +5,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
-use super::endpoint_waits::CountedWakes;
 use super::global_service::{queued, wakes_of};
 use super::*;
 use crate::JOB_WAIT;
@@ -343,8 +342,8 @@ fn a_job_end_has_its_place() -> Outcome {
 fn a_local_job_end_is_kept_for_job_status() -> Outcome {
     let registry = local_registry(&settings())?;
     let runner = held_jobs(&registry);
-    let endpoint = Arc::new(AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(Arc::clone(&endpoint)))));
+    let endpoint = Arc::new(AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
     let (mut local, _) = open_local(&registry)?;
     let pending = local
         .call(&registry, CallRequest::json("demo.run", "{}"))
@@ -613,7 +612,7 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
     let mut args = ValueArgs { value: 0 };
     for round in 0..1000 {
         args.value = round;
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = local.call(&registry, CallRequest::lent("demo.set", &args));
             if !matches!(ticket, CallTicket::Queued(_)) {
                 return;
@@ -622,8 +621,7 @@ fn the_whole_local_path_allocates_nothing() -> Outcome {
             if let Some(answer) = local.next_answer(&registry) {
                 local.give_back(answer);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }
@@ -790,8 +788,8 @@ fn send_out_finds_a_local_place_without_a_walk() -> Outcome {
 #[test]
 fn an_event_of_a_local_subscription_wakes_its_source() -> Outcome {
     let registry = local_registry(&settings())?;
-    let endpoint = Arc::new(AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(Arc::clone(&endpoint)))));
+    let endpoint = Arc::new(AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
     let mut sorter = registry.event_sorter().ok_or("the sorter")?;
     let topic = registry.topic("job.finished").ok_or("the topic")?;
     let (local, wakes) = open_local(&registry)?;
@@ -1740,8 +1738,8 @@ fn the_overflow_follows_a_smaller_capacity() -> Outcome {
 #[test]
 fn the_endpoint_is_woken_for_the_subscriptions_of_the_other_sources_only() -> Outcome {
     let registry = local_registry(&settings())?;
-    let endpoint = Arc::new(AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(Arc::clone(&endpoint)))));
+    let endpoint = Arc::new(AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(Arc::clone(&endpoint)))));
     let mut sorter = registry.event_sorter().ok_or("the sorter")?;
     let topic = registry.topic("job.finished").ok_or("the topic")?;
     let mut sort = |registry: &Registry| {

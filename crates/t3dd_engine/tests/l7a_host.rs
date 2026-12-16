@@ -16,10 +16,13 @@ mod common;
 mod program;
 #[path = "common/service.rs"]
 mod service;
+#[path = "common/setting_get.rs"]
+mod setting_get;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{NanoDuration, TrackId};
 use t3dd_collections::DEFAULT_NAME_MAX_BYTES;
@@ -48,6 +51,7 @@ use self::common::{
     counts_at_rest, look_for, started, text, wait_for, wait_for_line,
 };
 use self::service::service_classes_requested;
+use self::setting_get::get;
 use program::counter_commands::AddCommand;
 use t3dd_command::COMMAND_LIST;
 use t3dd_engine::EngineStopCommand;
@@ -66,21 +70,6 @@ fn current<T: Reflect + Clone>(host: &RunningHost, set: &'static SettingSetDecl)
         Some(values) => values.clone(),
         None => panic!("{} is inscribed", set.type_name),
     }
-}
-
-/// The value of `name` as `setting.get` answers it, and its position.
-fn get(host: &mut RunningHost, name: &str) -> (String, String) {
-    let envelope = call(
-        host,
-        GetCommand::NAME,
-        &format!(r#"{{"names":["{name}"]}}"#),
-    );
-    let value = json(host, &envelope);
-    let state = &value["result"]["states"][0];
-    (
-        state["value"].as_str().unwrap_or_default().to_owned(),
-        state["position"].as_str().unwrap_or_default().to_owned(),
-    )
 }
 
 /// Writes `value` into `name`, in the session, and answers the envelope.
@@ -1122,11 +1111,11 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
         for _ in 0..SETTLE_ROUNDS {
             host.service_loop().lot();
         }
-        let between = allocation_counter::measure(|| {
+        let between = allocations_of!(|| {
             host.service_loop().lot();
         });
         assert_eq!(
-            between.count_total, 0,
+            between, 0,
             "a lot where nothing changes allocates nothing, the main track held by the {holder}"
         );
     };
@@ -1160,12 +1149,12 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     loop {
         let level = t3dd_alloc::pressure();
         let due = lot.next_pressure_reading();
-        let round = allocation_counter::measure(|| {
+        let round = allocations_of!(|| {
             lot.run_until(&|lot| lot.next_pressure_reading() != due);
         });
         if t3dd_alloc::pressure() == level {
             assert_eq!(
-                round.count_total, reading,
+                round, reading,
                 "a round of the loop where nothing changes allocates nothing but the reading of the system"
             );
             break;
@@ -1191,10 +1180,9 @@ fn probe_allocations() -> u64 {
             Err(refused) => panic!("the watcher of the pressure is made: {refused}"),
         };
     let _first = watcher.poll(true);
-    allocation_counter::measure(|| {
+    allocations_of!(|| {
         let _read = watcher.poll(true);
     })
-    .count_total
 }
 
 /// Rounds of the loop a test lets pass before it measures: the readings and the drains of
@@ -1628,14 +1616,14 @@ fn sorting_allocates_nothing_once_the_ring_of_the_topic_is_made() {
         1,
         "the loop numbered the first event"
     );
-    let lots = allocation_counter::measure(|| {
+    let lots = allocations_of!(|| {
         for _ in 0..SORTED_LOTS {
             let _emitted = emit();
             host.service_loop().lot();
         }
     });
     assert_eq!(
-        lots.count_total, 0,
+        lots, 0,
         "a lot that sorts the events of a topic whose ring is made allocates nothing"
     );
     assert_eq!(

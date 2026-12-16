@@ -30,8 +30,9 @@ static FOLDERS: AtomicU64 = AtomicU64::new(0);
 const NAME_TRIES: u32 = 64;
 
 /// A folder of a test, its own, removed with what it holds when the test ends, failed or not. The
-/// one writing of the folder of a test of every crate (core.md amendment 69): a tool without a
-/// dependency on the engine (`tools/conformity`) keeps its own.
+/// one writing of the folder of a test of every crate (core.md amendment 69): what has no
+/// dependency on the engine (the benches, `tools/conformity`) takes that of `bench-runner`,
+/// `bench_runner::test_support::TestFolder`.
 #[must_use = "the folder is removed when the value goes"]
 pub struct TestFolder(PathBuf);
 
@@ -152,6 +153,37 @@ impl Draws {
 
 /// The name of the module that owns the nodes and works of a test (core.md amendment 104).
 pub const TEST_MODULE: crate::ModuleName = crate::ModuleName("test");
+
+/// The handle of slot `index`, of its first generation: what a test names when it needs a handle
+/// and no table gave it one (core.md amendment 108).
+pub const fn handle_at(index: u32) -> crate::RawHandle {
+    handle_at_generation(index, 1)
+}
+
+/// The handle of slot `index`, of generation `generation` (1 or more; 0 is read as 1): what a test
+/// names when the generation it writes and reads back must be another than the first (core.md
+/// amendment 108).
+pub const fn handle_at_generation(index: u32, generation: u32) -> crate::RawHandle {
+    crate::RawHandle::new(
+        index,
+        core::num::NonZeroU32::MIN.saturating_add(generation.saturating_sub(1)),
+    )
+}
+
+/// The allocations `work` makes on this thread, counted by `allocation-counter`: the one measure of
+/// the allocations of the tests (core.md amendment 108). A macro, not a function: the crate of the
+/// counter replaces the global allocator of every program it is linked into, so this crate never
+/// names it; the expansion names it in the test that measures, whose `[dev-dependencies]` declare
+/// `allocation-counter` (a program of tests that installs its own allocator never links it).
+/// Named by its place, `t3dd_base::test_support::allocations_of!`.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! allocations_of {
+    ($work:expr) => {
+        ::allocation_counter::measure($work).count_total
+    };
+}
+pub use crate::allocations_of;
 
 /// Fixed (structure): the bound of a wait made inside one other wait bound by
 /// [`super::TEST_WAIT_LIMIT`] (a task held at a gate, a meeting of two elements, a thread held
@@ -500,6 +532,15 @@ fn raw_string_end(bytes: &[u8], at: usize) -> Option<Option<usize>> {
 #[cfg(test)]
 mod tests {
     use super::{is_comment_line, without_line_comment};
+
+    /// The counter sees an allocation: a count of zero in a test of allocations means something.
+    #[test]
+    fn the_counter_sees_an_allocation() {
+        assert_eq!(
+            allocations_of!(|| drop(std::hint::black_box(Box::new(1_u64)))),
+            1
+        );
+    }
 
     #[test]
     fn a_comment_is_left_out_never_one_inside_a_string() {

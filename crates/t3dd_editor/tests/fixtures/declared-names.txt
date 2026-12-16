@@ -560,6 +560,7 @@ setting editor.chart_light.viewport
 setting editor.chart_light.viewport_line
 setting editor.click.slop_px
 setting editor.collections_most
+setting editor.engine_host.close_boundaries
 setting editor.engine_host.events_per_read
 setting editor.engine_host.restart_wait_factor
 setting editor.engine_host.start_wait_ms

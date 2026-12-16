@@ -147,17 +147,12 @@ const _: () = assert!(size_of::<RingSlot>() == RECORD_BYTES);
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::{EncodeArg, EncodedArgs, Nanos, RawHandle, TickIndex};
+    use t3dd_base::test_support::handle_at_generation;
+    use t3dd_base::{EncodeArg, EncodedArgs, Nanos, TickIndex};
     use t3dd_collections::FixedRecord;
 
     use super::{HistoryRecord, Marks};
     use crate::level::JournalLevel;
-
-    fn handle() -> RawHandle {
-        RawHandle::new(17, NonZeroU32::MIN.saturating_add(2))
-    }
 
     fn written(values: &[&dyn EncodeArg]) -> EncodedArgs {
         let mut args = EncodedArgs::EMPTY;
@@ -172,7 +167,12 @@ mod tests {
             rank: 7,
             thread: u32::MAX,
             marks: Marks::of(JournalLevel::Warning).with_subject(),
-            args: written(&[&handle(), &TickIndex(9), &"text", &1.5_f64]),
+            args: written(&[
+                &handle_at_generation(17, 3),
+                &TickIndex(9),
+                &"text",
+                &1.5_f64,
+            ]),
         };
         let mut words = [0; HistoryRecord::WORDS];
         record.to_words(&mut words);

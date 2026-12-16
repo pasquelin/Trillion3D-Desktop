@@ -286,8 +286,8 @@ in_words! {
         pub steps_played: u64,
         /// The steps it skipped asleep, as if they were played.
         pub steps_slept: u64,
-        /// The sleeps it asked in a mode of its clock that keeps it awake (lockstep, external,
-        /// a variable step).
+        /// The sleeps it asked that the loop held awake (in lockstep before a step of its next
+        /// turn, or while it owes a stage what it lost).
         pub sleeps_held: u64,
         /// The slots of its ring asked (`frame.pipeline.slots`).
         pub pipeline_slots_asked: u32,

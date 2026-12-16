@@ -3,6 +3,7 @@
 //! given, answers them when the test says so, and notes the cancels and the closes; no process.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 
@@ -329,8 +330,8 @@ pub(super) fn enable(
     enable_with(registry, jobs, script, ProviderOutcome::Written(catalogue))
 }
 
-/// The result of an envelope, as JSON.
-fn result_json(registry: &Registry, envelope: &Envelope) -> Value {
+/// The result of an envelope, as a JSON value read back from its writing.
+fn result_value(registry: &Registry, envelope: &Envelope) -> Value {
     envelope_json(registry, envelope)["result"].clone()
 }
 
@@ -376,7 +377,7 @@ fn a_provider_s_commands_enter_after_the_freeze_in_a_new_generation() -> Outcome
     assert!(registry.describe("dev.check.run").is_err());
     let answer = enable(&registry, &jobs, &script, tooling())?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
-    let result = result_json(&registry, &answer);
+    let result = result_value(&registry, &answer);
     assert_eq!(result["generation"], (generation + 1).to_string());
     assert_eq!(result["added"], 2);
     assert_eq!(registry.generation(), generation + 1);
@@ -479,7 +480,7 @@ fn an_unchanged_catalogue_makes_no_new_generation() -> Outcome {
         // A build without texts says none of them: nothing is made again, no generation.
         assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
         assert_eq!(
-            result_json(&registry, &answer)["generation"],
+            result_value(&registry, &answer)["generation"],
             generation.to_string()
         );
         assert_eq!(registry.generation(), generation);
@@ -513,7 +514,7 @@ fn a_name_outside_the_provider_s_domains_is_skipped() -> Outcome {
         entry("dev.check.run", "observe", "how many steps"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
-    let result = result_json(&registry, &answer);
+    let result = result_value(&registry, &answer);
     assert_eq!(result["commands"], json!(["dev.check.run"]));
     assert_eq!(result["skipped"], json!([COMMAND_LIST, "cli.run"]));
     // `command.list` stays the command of the host.
@@ -1067,7 +1068,7 @@ fn disable_withdraws_in_a_new_generation_and_stops_its_calls() -> Outcome {
     let generation = registry.generation();
     let answer = call_as_person(&registry, ProviderDisableCommand::NAME, DEV_PROVIDER)?;
     assert_eq!(answer.status, Status::Done, "{answer:?}");
-    let result = result_json(&registry, &answer);
+    let result = result_value(&registry, &answer);
     assert_eq!(result["withdrawn"], 2);
     assert_eq!(result["calls_stopped"], 2);
     assert_eq!(registry.generation(), generation + 1);
@@ -1270,7 +1271,7 @@ fn typed_arguments_to_a_federated_command_are_refused() -> Outcome {
 /// The entry of `dev` in `command.provider.list`.
 fn listed(registry: &Registry) -> Outcome<Value> {
     let list = call_as_person(registry, crate::commands::PROVIDER_LIST, "{}")?;
-    Ok(result_json(registry, &list)["providers"][0].clone())
+    Ok(result_value(registry, &list)["providers"][0].clone())
 }
 
 #[test]
@@ -1478,7 +1479,7 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
     let mut args = ValueArgs::default();
     for round in 0..200 {
         args.value = i64::from(round);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
             let CallTicket::Queued(invocation) = ticket else {
                 return;
@@ -1487,8 +1488,7 @@ fn a_host_call_allocates_nothing_more_with_the_federation_on() -> Outcome {
             if let Some(envelope) = answers.take(&registry, invocation) {
                 source.give_back(envelope);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }
@@ -1686,7 +1686,7 @@ fn an_entry_without_a_name_is_skipped_and_counted() -> Outcome {
         entry("dev.setting.read", "unknown_class", "how many steps"),
     ]);
     let answer = enable(&registry, &jobs, &script, read)?;
-    let result = result_json(&registry, &answer);
+    let result = result_value(&registry, &answer);
     assert_eq!(result["commands"], json!(["dev.setting.save"]));
     assert_eq!(
         result["skipped"],
@@ -1792,7 +1792,7 @@ fn a_person_asked_to_confirm_sees_the_name_of_the_federated_command() -> Outcome
     );
     let list = call_as_person(&registry, CONFIRMATION_LIST, "{}")?;
     assert_eq!(
-        result_json(&registry, &list)["confirmations"][0]["command"],
+        result_value(&registry, &list)["confirmations"][0]["command"],
         "dev.check.run"
     );
     Ok(())
@@ -1824,7 +1824,7 @@ fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_h
         source.give_back(end);
         // Then a call of the host, which allocates nothing once warm.
         args.value = i64::from(round);
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             let ticket = registry.call(&mut source, CallRequest::lent("demo.set", &args));
             let CallTicket::Queued(invocation) = ticket else {
                 return;
@@ -1833,8 +1833,7 @@ fn a_federated_call_takes_its_envelope_from_the_reserve_and_chases_none_of_the_h
             if let Some(envelope) = answers.take(&registry, invocation) {
                 source.give_back(envelope);
             }
-        })
-        .count_total;
+        });
         if round >= 8 {
             assert_eq!(counted, 0, "round {round}");
         }
@@ -2060,7 +2059,7 @@ fn texts_changed_alone_make_a_generation_and_keep_the_approval() -> Outcome {
     // Not unchanged: done, a generation of the registry and its event, as for any change.
     assert_eq!(answer.status, Status::Done, "{answer:?}");
     assert_eq!(
-        result_json(&registry, &answer)["generation"],
+        result_value(&registry, &answer)["generation"],
         (generation + 1).to_string()
     );
     let events = heard.since(&registry, 4);

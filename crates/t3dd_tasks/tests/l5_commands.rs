@@ -3,7 +3,6 @@
 //! read, what the two of class `control` change, their plans, their refusals, and the topics
 //! the lot emits. Every test ends within a bound of time, or fails.
 
-mod l5_calls;
 mod l5_common;
 mod l5_events;
 mod l5_graphs;
@@ -29,17 +28,18 @@ use t3dd_tasks::{
     TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
     TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
+use t3dd_topology::test_support::energy_state;
 use t3dd_topology::{
-    AbsentFact, CpuTopology, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel,
-    ThreadClass, TopologyDescription, TopologyFact,
+    AbsentFact, CpuTopology, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
+    TopologyDescription, TopologyFact,
 };
 
-use l5_calls::result;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use l5_events::payloads;
 use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use t3dd_collections::name_head;
+use t3dd_command::test_support::result_at_once;
 use t3dd_tasks::test_support::test_config;
 use t3dd_tasks::{
     GraphGetCommand, GraphListCommand, TaskCounterClearCommand, TaskLaneListCommand,
@@ -144,7 +144,7 @@ fn status_reports_the_scheduler() {
         let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let counts = scheduler.worker_counts();
-        let status: StatusReport = result(&registry, TaskStatusCommand::NAME, "{}");
+        let status: StatusReport = result_at_once(&registry, TaskStatusCommand::NAME, "{}");
         assert_eq!(
             (status.frame_workers, status.service_workers),
             (counts.frame, counts.service)
@@ -155,7 +155,7 @@ fn status_reports_the_scheduler() {
         assert_eq!(status.perf_hint, "absent");
         // A task of a frame counted, then the counters cleared by the command.
         let tasks_frame = |registry: &Registry| -> u64 {
-            let status: StatusReport = result(registry, TaskStatusCommand::NAME, "{}");
+            let status: StatusReport = result_at_once(registry, TaskStatusCommand::NAME, "{}");
             status
                 .counters
                 .iter()
@@ -230,7 +230,8 @@ fn absent_facts_are_reported() {
         );
         let scheduler = start(&config, &machine);
         let registry = registry(Some(&scheduler));
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(topology.source, "given");
         assert_eq!(topology.levels.len(), 2);
         assert_eq!(topology.levels_in_use, 2);
@@ -265,7 +266,7 @@ fn absent_facts_are_reported() {
         );
         assert!(topology.rule.units >= 1);
         // The simulation plays the rule of the scheduler published.
-        let simulated: WorkerRuleEntry = result(
+        let simulated: WorkerRuleEntry = result_at_once(
             &registry,
             TaskTopologySimulateCommand::NAME,
             r#"{"levels":[{"label":"performance","cores":4},{"label":"efficiency","cores":4}]}"#,
@@ -285,7 +286,8 @@ fn topology_get_gives_the_energy_and_the_mask() {
         let permitted: Vec<u32> = machine.permitted_units().iter().map(u32::from).collect();
         let scheduler = start(&test_config(), &machine);
         let registry = registry(Some(&scheduler));
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         // The mask of the units the process may use.
         assert_eq!(topology.permitted_unit_numbers, permitted);
         assert_eq!(topology.permitted_unit_numbers.len(), 4);
@@ -298,12 +300,9 @@ fn topology_get_gives_the_energy_and_the_mask() {
             ("absent", "absent")
         );
         // Given by the facade: said as it is.
-        scheduler.set_energy_state(&EnergyState {
-            low_power: Some(true),
-            thermal: Some(ThermalLevel::Hot),
-            absent: Vec::new(),
-        });
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        scheduler.set_energy_state(&energy_state(true, ThermalLevel::Hot));
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(
             (
                 topology.energy.low_power.as_str(),
@@ -311,12 +310,9 @@ fn topology_get_gives_the_energy_and_the_mask() {
             ),
             ("true", "hot")
         );
-        scheduler.set_energy_state(&EnergyState {
-            low_power: Some(false),
-            thermal: Some(ThermalLevel::Cool),
-            absent: Vec::new(),
-        });
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(
             (
                 topology.energy.low_power.as_str(),
@@ -341,7 +337,8 @@ fn a_clock_too_coarse_stays_the_reason() {
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
         let blocked = || {
-            let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+            let topology: TopologyReport =
+                result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
             topology.probe.blocked
         };
         assert_eq!(blocked(), "clock_too_coarse");
@@ -369,7 +366,8 @@ fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
             Some(ProbeBlocked::ValuePosedEmpty)
         );
         let registry = registry(Some(&scheduler));
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(topology.probe.blocked, "value_posed_empty");
         // A ratio of the levels posed empty, but a factor and its threshold set: not blocked
         // for it, and the source of the ratio says it was posed empty.
@@ -383,7 +381,8 @@ fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
             scheduler.throttle_reading().blocked,
             Some(ProbeBlocked::ValuePosedEmpty)
         );
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(topology.probe.level_ratio_source, "empty");
         assert_eq!(topology.probe.level_ratio, None);
     });
@@ -400,7 +399,8 @@ fn topology_get_reports_probe_age() {
         assert!(until(|| nudge(&scheduler)
             && scheduler.throttle_reading().age.is_some()
             && scheduler.throttle_reading().throttled.is_some()));
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         let probe = &topology.probe;
         assert!(probe.age_ns.is_some(), "{probe:?}");
         assert!(probe.probes_run > 0);
@@ -427,7 +427,8 @@ fn no_main_thread_service_point_reported() {
         config.throttle.probe = true;
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(topology.probe.main_thread_reread, "unavailable");
         assert!(
             topology
@@ -442,7 +443,8 @@ fn no_main_thread_service_point_reported() {
                 Ok(main) => main,
                 Err(error) => panic!("{error}"),
             };
-        let topology: TopologyReport = result(&registry, TaskTopologyGetCommand::NAME, "{}");
+        let topology: TopologyReport =
+            result_at_once(&registry, TaskTopologyGetCommand::NAME, "{}");
         assert_eq!(topology.probe.main_thread_reread, "available");
         // Its class is a sign of a bridle only on the Apple systems.
         assert_eq!(
@@ -502,14 +504,14 @@ fn suspended_system_listed_and_resumed() {
         install_panicking(&scheduler, slot, "test.systems", "test.failing");
         run_once(&mut me, slot);
         // Listed by `task.status`, with its graph, its module and its step.
-        let status: StatusReport = result(&registry, TaskStatusCommand::NAME, "{}");
+        let status: StatusReport = result_at_once(&registry, TaskStatusCommand::NAME, "{}");
         assert_eq!(status.suspended_systems.len(), 1);
         let listed = &status.suspended_systems[0];
         assert_eq!(
             (listed.system.as_str(), listed.module.as_str()),
             ("test.failing", "test")
         );
-        let graphs: GraphList = result(&registry, GraphListCommand::NAME, "{}");
+        let graphs: GraphList = result_at_once(&registry, GraphListCommand::NAME, "{}");
         assert!(
             graphs
                 .graphs
@@ -517,7 +519,7 @@ fn suspended_system_listed_and_resumed() {
                 .any(|graph| graph.slot == listed.slot && graph.name == "test.systems")
         );
         let args = format!("{{\"slot\":\"{}\"}}", listed.slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(graph.nodes[0].activity.suspended);
         assert_eq!(graph.nodes[0].origin, "system");
         // A dry run names it and changes nothing.
@@ -545,7 +547,7 @@ fn suspended_system_listed_and_resumed() {
         );
         assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
         assert!(scheduler.suspended_systems().is_empty());
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(!graph.nodes[0].activity.suspended);
         // It runs again, panics again, and is listed again.
         run_once(&mut me, slot);
@@ -569,7 +571,8 @@ fn worker_list_tells_asleep_from_awake() {
         let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
         let me = participant(&scheduler);
-        let listed = || -> WorkerList { result(&registry, TaskWorkerListCommand::NAME, "{}") };
+        let listed =
+            || -> WorkerList { result_at_once(&registry, TaskWorkerListCommand::NAME, "{}") };
         // Nothing to do: every worker ends asleep, its bit among the sleepers.
         assert!(
             until(|| listed()
@@ -604,7 +607,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
     within(|| {
         let scheduler = start(&test_config(), &one_level(4));
         let registry = registry(Some(&scheduler));
-        let frame: WorkerList = result(
+        let frame: WorkerList = result_at_once(
             &registry,
             TaskWorkerListCommand::NAME,
             r#"{"family":"frame"}"#,
@@ -619,7 +622,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
             CallRequest::json(TaskWorkerListCommand::NAME, r#"{"family":"other"}"#),
         );
         assert_eq!(refused.error_code(), Some(command_codes::INVALID_ARGUMENTS));
-        let threads: ThreadList = result(&registry, TaskThreadListCommand::NAME, "{}");
+        let threads: ThreadList = result_at_once(&registry, TaskThreadListCommand::NAME, "{}");
         // A frame worker took its class, or the system refused it without privilege, and
         // said why (amendment 25 point 13).
         assert!(threads.threads.iter().any(|thread| {
@@ -641,7 +644,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
             Ok(lane) => lane,
             Err(error) => panic!("{error}"),
         };
-        let lanes: LaneList = result(&registry, TaskLaneListCommand::NAME, "{}");
+        let lanes: LaneList = result_at_once(&registry, TaskLaneListCommand::NAME, "{}");
         assert!(lanes.lanes.iter().any(|lane| lane.name == "test.lane"));
         drop(lane);
         let timer = match scheduler.arm_timer(TimerSpec {
@@ -659,7 +662,7 @@ fn workers_threads_lanes_and_timers_are_listed() {
             Ok(timer) => timer,
             Err(error) => panic!("{error}"),
         };
-        let timers: TimerList = result(&registry, TaskTimerListCommand::NAME, "{}");
+        let timers: TimerList = result_at_once(&registry, TaskTimerListCommand::NAME, "{}");
         assert!(
             timers
                 .timers
@@ -667,7 +670,8 @@ fn workers_threads_lanes_and_timers_are_listed() {
                 .any(|timer| timer.name == "test.timer" && timer.module == "test")
         );
         assert!(scheduler.disarm_timer(timer));
-        let probe: t3dd_tasks::ProbeStatus = result(&registry, TaskProbeStatusCommand::NAME, "{}");
+        let probe: t3dd_tasks::ProbeStatus =
+            result_at_once(&registry, TaskProbeStatusCommand::NAME, "{}");
         assert_eq!(probe.compiled, cfg!(feature = "allocation-probe"));
         assert!(!probe.limit.is_empty());
     });
@@ -759,7 +763,7 @@ fn editor_lowers_its_class_while_child_plays() {
             assert_eq!(sets.frame_class_of(host, true), ThreadClass::Critical);
         }
         let frame_classes = |registry: &Registry| -> Vec<String> {
-            let threads: ThreadList = result(registry, TaskThreadListCommand::NAME, "{}");
+            let threads: ThreadList = result_at_once(registry, TaskThreadListCommand::NAME, "{}");
             threads
                 .threads
                 .into_iter()
@@ -812,7 +816,7 @@ fn task_codes_are_one_closed_list() {
 #[test]
 fn topology_simulate_plays_the_rule() {
     let registry = registry(None);
-    let simulated: WorkerRuleEntry = result(
+    let simulated: WorkerRuleEntry = result_at_once(
         &registry,
         TaskTopologySimulateCommand::NAME,
         r#"{"levels":[{"label":"performance","cores":8},{"label":"efficiency","cores":4}]}"#,
@@ -900,7 +904,7 @@ fn realtime_audio_refusal_is_visible() {
         };
         // The refusal, its reason and the fallback posed, read by `task.thread.list`.
         let sound = || -> Option<t3dd_tasks::ThreadEntry> {
-            let threads: ThreadList = result(&registry, TaskThreadListCommand::NAME, "{}");
+            let threads: ThreadList = result_at_once(&registry, TaskThreadListCommand::NAME, "{}");
             threads
                 .threads
                 .into_iter()
@@ -920,7 +924,7 @@ fn realtime_audio_refusal_is_visible() {
         // the system refused just after the sound may be the one named (Linux without
         // privilege). Each event told names a thread listed refused, the sound's or one after.
         let refused_places = || -> Vec<u64> {
-            let threads: ThreadList = result(&registry, TaskThreadListCommand::NAME, "{}");
+            let threads: ThreadList = result_at_once(&registry, TaskThreadListCommand::NAME, "{}");
             threads
                 .threads
                 .iter()
@@ -1091,7 +1095,7 @@ impl ExclusiveTask for TimedWhole {
 
 /// The slot of the graph `name`, as `task.graph.list` writes it.
 fn listed_slot(registry: &Registry, name: &str) -> String {
-    let graphs: GraphList = result(registry, GraphListCommand::NAME, "{}");
+    let graphs: GraphList = result_at_once(registry, GraphListCommand::NAME, "{}");
     let Some(graph) = graphs.graphs.into_iter().find(|graph| graph.name == name) else {
         panic!("the graph `{name}` is listed");
     };
@@ -1128,7 +1132,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         );
         run_once(&mut me, slot);
         let args = format!("{{\"slot\":\"{}\"}}", listed_slot(&registry, "test.timed"));
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(graph.node_timing);
         let (blocks, whole) = (&graph.nodes[0], &graph.nodes[1]);
         // The plan of the last run.
@@ -1179,7 +1183,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
             panic!("{error}");
         }
         run_once(&mut me, slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(!graph.node_timing);
         assert!(
             graph
@@ -1194,7 +1198,7 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
         assert_eq!(graph.nodes[1].activity.total_ns, total_before);
         let blocks_rank = t3dd_tasks::NodeRank(graph.nodes[0].rank);
         assert_eq!(scheduler.switch_system(slot, blocks_rank, false), Ok(true));
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         let blocks = &graph.nodes[0];
         assert_eq!(
             (
@@ -1240,7 +1244,7 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
         );
         // It plans, then panics: suspended, its plan of this run said.
         run_once(&mut me, slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         let node = &graph.nodes[0];
         assert!(node.activity.suspended);
         assert_eq!(
@@ -1249,7 +1253,7 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
         );
         // Suspended, the next run plans nothing: no plan, no rows, no batch.
         run_once(&mut me, slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         let node = &graph.nodes[0];
         assert_eq!(
             (
@@ -1360,7 +1364,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Done))
             ));
-            result(&registry, GraphGetCommand::NAME, &args)
+            result_at_once(&registry, GraphGetCommand::NAME, &args)
         };
         // Started off, turned on during the run: the run stays untimed, every node.
         let graph = toggled(false, true);
@@ -1387,7 +1391,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         );
         // The next, off from its start: untimed.
         run_once(&mut me, slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(
             graph
                 .nodes
@@ -1450,7 +1454,7 @@ impl ExclusiveTask for EndsWhenArmed {
 
 /// The plan `task.graph.get` gives for the node of rank `rank`: blocks, rows, batch.
 fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u32) {
-    let graph: GraphReport = result(registry, GraphGetCommand::NAME, args);
+    let graph: GraphReport = result_at_once(registry, GraphGetCommand::NAME, args);
     let Some(node) = graph.nodes.get(rank) else {
         panic!("the node {rank}: {:?}", graph.nodes);
     };
@@ -1609,7 +1613,7 @@ fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
         );
         // The first step plans four blocks and runs them; the second panics in its plan.
         run_once(&mut me, slot);
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         let node = &graph.nodes[0];
         assert!(node.activity.suspended, "{node:?}");
         assert!(
@@ -1654,12 +1658,12 @@ fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
             "{{\"slot\":\"{}\"}}",
             listed_slot(&registry, "test.reinstalled")
         );
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(graph.last_run_timed);
         // Installed again in the same slot, not run yet: its nodes have no time, and the
         // answer does not say the last run timed.
         install(&scheduler, slot, timed());
-        let graph: GraphReport = result(&registry, GraphGetCommand::NAME, &args);
+        let graph: GraphReport = result_at_once(&registry, GraphGetCommand::NAME, &args);
         assert!(
             graph
                 .nodes

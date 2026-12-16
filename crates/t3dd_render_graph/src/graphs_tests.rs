@@ -6,7 +6,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
@@ -273,11 +273,11 @@ fn render_graph_without_outputs_costs_nothing() {
     let mut graphs = graphs(4);
     let compiler = scheduler.graph_compiler();
     let _ = serve_through(&mut graphs, &compiler, 0);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         let report = serve_through(&mut graphs, &compiler, 0);
         assert_eq!(report.compiled, 0);
     });
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
 }
 
 /// A second output whose transients need more than the arena of the device holds makes it

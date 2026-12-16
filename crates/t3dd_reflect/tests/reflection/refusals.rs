@@ -3,9 +3,8 @@
 //! accepted. And what each field admits, through wrappers, optional values, lists and
 //! tuples; one error per wrong entry; a reading that goes on after an event out of place.
 
-use core::num::NonZeroU32;
-
-use t3dd_base::{RawHandle, Timecode};
+use t3dd_base::Timecode;
+use t3dd_base::test_support::handle_at;
 use t3dd_collections::{find_name, intern};
 use t3dd_math::{Vec3, WorldPosition};
 use t3dd_reflect::{
@@ -36,10 +35,6 @@ pub const NTSC_EVENTS: [E<'static>; 6] = [
     E::Bool(true),
     E::TableEnd,
 ];
-
-fn handle(index: u32) -> RawHandle {
-    RawHandle::new(index, NonZeroU32::MIN)
-}
 
 #[test]
 fn a_refused_coordinate_leaves_the_position_as_it_was() -> Outcome {
@@ -354,7 +349,7 @@ fn a_refused_value_leaves_its_field_as_it_was() -> Outcome {
     }
     // A variant whose field has no starting value: made from the value read, refused whole.
     let mut track = Track {
-        aim: Aim::At(handle(7)),
+        aim: Aim::At(handle_at(7)),
         ..Track::default()
     };
     let at = |value| one_field("aim", &[E::TableStart, E::Key("at"), value, E::TableEnd]);
@@ -362,10 +357,10 @@ fn a_refused_value_leaves_its_field_as_it_was() -> Outcome {
         read_into(&mut track, &at(E::Text("bad")))[0].error,
         ReflectError::TextInvalid
     );
-    assert_eq!(track.aim, Aim::At(handle(7)));
+    assert_eq!(track.aim, Aim::At(handle_at(7)));
     let mut track = Track::default();
     assert_eq!(read_into(&mut track, &at(E::Text("3v1"))), []);
-    assert_eq!(track.aim, Aim::At(handle(3)));
+    assert_eq!(track.aim, Aim::At(handle_at(3)));
     // An optional value: refused, it stays empty.
     let mut track = Track::default();
     let errors = read_into(&mut track, &one_field("item", &[E::Int(5)]));

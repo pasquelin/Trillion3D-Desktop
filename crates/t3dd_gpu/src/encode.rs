@@ -3071,13 +3071,13 @@ pub(crate) mod tests {
         let device = device(&options);
         let mut tapes = device.new_image_tapes();
         let capacity = tapes.tapes.capacity();
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..capacity {
                 let tape = ImageTape::Recorded(empty_tape(&device, QueueRole::Main));
                 assert!(tapes.push(tape).is_ok());
             }
         });
-        assert_eq!(counted.count_total, 0, "no allocation");
+        assert_eq!(counted, 0, "no allocation");
         let over = ImageTape::Recorded(empty_tape(&device, QueueRole::Main));
         assert!(tapes.push(over).is_err());
         assert_eq!(tapes.tapes.capacity(), capacity);
@@ -3524,10 +3524,10 @@ pub(crate) mod tests {
             }
         }
         assert!(device.lend_image_tapes(lent).is_ok());
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             assert!(device.image.plan(&device, 2) > 0);
         });
-        assert_eq!(counted.count_total, 0, "the plan allocates nothing");
+        assert_eq!(counted, 0, "the plan allocates nothing");
         assert!(!device.image.is_refused());
         assert!(device.take_back_image_tapes().is_some());
     }

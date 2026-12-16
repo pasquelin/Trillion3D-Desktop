@@ -37,6 +37,8 @@ pub(crate) enum Probe {
     RoomVisit,
     /// A word of bits of room wanted read by a take of an envelope.
     RoomWordRead,
+    /// A pop tried on the queue of the changes of players dated for a group, by node 1.
+    DatedChangePop,
 }
 
 t3dd_base::define_choice_table!(pub(crate) Probe {
@@ -54,7 +56,8 @@ t3dd_base::define_choice_table!(pub(crate) Probe {
     FinishedLook,
     SleeperArrival,
     RoomVisit,
-    RoomWordRead
+    RoomWordRead,
+    DatedChangePop
 });
 
 /// The number of probes.

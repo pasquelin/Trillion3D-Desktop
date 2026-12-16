@@ -219,6 +219,26 @@ impl TrialDir {
     }
 }
 
+#[cfg(any(feature = "provider", feature = "runs"))]
+impl TrialDir {
+    /// Waits until the process `name` of the trial is ready.
+    pub(crate) fn ready(&self, name: &str) -> Outcome {
+        let ready = self.0.join(format!("{name}.ready"));
+        wait_until(&format!("{name} is ready"), || ready.exists())
+    }
+
+    /// Waits until the process `name` of the trial ended: its lock let go.
+    pub(crate) fn ended(&self, name: &str) -> Outcome {
+        let lock = self.0.join(format!("{name}.lock"));
+        wait_until(&format!("{name} ended"), || !holds(&lock))
+    }
+
+    /// Whether the process `name` of the trial lives: its lock held.
+    pub(crate) fn lives(&self, name: &str) -> bool {
+        holds(&self.0.join(format!("{name}.lock")))
+    }
+}
+
 impl Drop for TrialDir {
     fn drop(&mut self) {
         let _removed = fs::remove_dir_all(&self.0);
@@ -396,23 +416,6 @@ impl Trial {
         let job: JobId = pending.job.ok_or("no job")?;
         self.registry.cancel_job(job)?;
         Ok(())
-    }
-
-    /// Waits until the process `name` of the trial is ready.
-    pub(crate) fn ready(&self, name: &str) -> Outcome {
-        let ready = self.dir.0.join(format!("{name}.ready"));
-        wait_until(&format!("{name} is ready"), || ready.exists())
-    }
-
-    /// Waits until the process `name` of the trial ended: its lock let go.
-    pub(crate) fn ended(&self, name: &str) -> Outcome {
-        let lock = self.dir.0.join(format!("{name}.lock"));
-        wait_until(&format!("{name} ended"), || !holds(&lock))
-    }
-
-    /// Whether the process `name` of the trial lives: its lock held.
-    pub(crate) fn lives(&self, name: &str) -> bool {
-        holds(&self.dir.0.join(format!("{name}.lock")))
     }
 
     /// The number of the process `name` of the trial.

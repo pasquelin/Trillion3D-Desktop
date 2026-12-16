@@ -426,8 +426,9 @@ mod tests {
         let mut spare: Vec<u32> = Vec::with_capacity(8);
         let (small, large) = (values.capacity(), spare.capacity());
         assert!(large > small, "a larger spare");
-        let counted = allocation_counter::measure(|| exchange_room(&mut values, &mut spare));
-        assert_eq!(counted.count_total, 0);
+        let counted =
+            t3dd_base::test_support::allocations_of!(|| exchange_room(&mut values, &mut spare));
+        assert_eq!(counted, 0);
         assert_eq!(values, [1, 2]);
         assert_eq!(values.capacity(), large);
         assert!(spare.is_empty());

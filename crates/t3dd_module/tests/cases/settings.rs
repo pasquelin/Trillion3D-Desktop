@@ -5,7 +5,7 @@
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     ask, behind, closed, commands, install_launch, installed, launched, prepared_host, present,
@@ -42,6 +42,12 @@ pub struct TunedSettings {
     #[setting(default = true, machine = none, origin = "reasoning: a test", sources = "project",
               writer = author, takes_effect = next_boundary)]
     pub lit: bool,
+}
+
+/// Declares the set of the tuned module: the declaration of the modules of the tests that read it
+/// and nothing else.
+pub(super) fn declares_tuned(declared: &mut ModuleDeclarations) {
+    declared.settings(TunedSettings::DECL);
 }
 
 /// Setting default (frame.family.tuned_family.budget_permille): the family of the tests.
@@ -175,9 +181,7 @@ struct Counted {
 
 impl ModuleDefinition for Counted {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.settings(TunedSettings::DECL);
-        })
+        super::common::declaring(declares_tuned)
     }
 
     fn prepare(
@@ -254,12 +258,12 @@ fn a_first_set_change_allocates_nothing() -> Outcome {
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
     let mut report = ServeReport::default();
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         report = serve_with(&mut host, &mut ctx, &mut service);
     });
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(FIRST_COUNTS.told(), at_install + 1);
-    assert_eq!(counted.count_total, 0, "{counted:?}");
+    assert_eq!(counted, 0);
     scheduler.stop();
     assert!(closed(host), "the host kept its board");
     Ok(())
@@ -338,10 +342,9 @@ fn set_change_reaches_its_module_without_allocation() -> Outcome {
             SettingValue::Unsigned(width),
         );
         let mut report = ServeReport::default();
-        allocations += allocation_counter::measure(|| {
+        allocations += allocations_of!(|| {
             report = serve_with(&mut host, &mut ctx, &mut service);
-        })
-        .count_total;
+        });
         assert_eq!(report.settings_told, 1, "{width}: {report:?}");
         assert_eq!(MANY_COUNTS.told(), before + 1);
         assert_eq!(MANY_COUNTS.width.load(Ordering::Relaxed), width);

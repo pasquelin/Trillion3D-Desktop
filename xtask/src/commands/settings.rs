@@ -541,8 +541,9 @@ mod tests {
     use serde_json::Value;
     use t3dd_base::test_support::{TestFolder, write_file};
     use t3dd_command::settings::SearchSettings;
+    use t3dd_command::test_support::{answered_json, result_json};
     use t3dd_command::{Applied, Envelope, Plan, Status, codes};
-    use t3dd_reflect::{Reflect, ValueToSerde};
+    use t3dd_reflect::Reflect;
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::codes as setting_codes;
     use t3dd_settings::commands::forms::{
@@ -695,22 +696,6 @@ format = "t3dd.settings.v1"
         }
     }
 
-    /// The JSON of `result`, written by the writer of the results of the envelope.
-    fn json(result: &dyn Reflect) -> String {
-        match serde_json::to_string(&ValueToSerde(result)) {
-            Ok(text) => text,
-            Err(error) => panic!("the result is written: {error}"),
-        }
-    }
-
-    /// The JSON of the result of `envelope`.
-    fn answered(envelope: &Envelope) -> String {
-        match envelope.result.as_deref() {
-            Some(result) => json(result),
-            None => panic!("an answer with a result: {envelope:?}"),
-        }
-    }
-
     /// The lines of `after` that are not in `before`, and those of `before` not in `after`.
     fn changed_lines<'a>(before: &'a str, after: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
         let added = after
@@ -852,8 +837,8 @@ format = "t3dd.settings.v1"
                 panic!("the page of the host: {page:?}");
             };
             assert_eq!(
-                answered(&trial.call("dev.setting.list", text)),
-                json(&page),
+                answered_json(&trial.call("dev.setting.list", text)),
+                result_json(&page),
                 "{text}"
             );
         }
@@ -865,11 +850,11 @@ format = "t3dd.settings.v1"
             panic!("the provenance of the host: {provenance:?}");
         };
         assert_eq!(
-            answered(&trial.call(
+            answered_json(&trial.call(
                 "dev.setting.source.list",
                 r#"{"name":"dev.check.tail_lines"}"#
             )),
-            json(&provenance)
+            result_json(&provenance)
         );
         let catalog = SettingsCatalog::freeze(registry);
         let full = SchemaArgs {
@@ -877,8 +862,8 @@ format = "t3dd.settings.v1"
             ..SchemaArgs::default()
         };
         assert_eq!(
-            answered(&trial.call("dev.setting.describe", r#"{"format":"full"}"#)),
-            json(&schema_answer(&catalog, &full))
+            answered_json(&trial.call("dev.setting.describe", r#"{"format":"full"}"#)),
+            result_json(&schema_answer(&catalog, &full))
         );
     }
 

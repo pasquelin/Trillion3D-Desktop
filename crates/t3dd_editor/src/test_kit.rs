@@ -54,13 +54,15 @@ pub(crate) fn opened_on(
         Ok(swarm) => swarm,
         Err(error) => panic!("a world: {error}"),
     };
+    let rate = crate::session::StepRate {
+        hz: TEST_RATE_HZ,
+        follows_assumed: false,
+    };
     match crate::session::Host::open(
         swarm,
-        crate::session::StepRate {
-            hz: TEST_RATE_HZ,
-            follows_assumed: false,
-        },
-        settings,
+        (rate, settings),
+        None,
+        &crate::engine_host::HostWake::new(),
     ) {
         Ok(opened) => opened,
         Err(error) => panic!("the registry: {error}"),
@@ -233,6 +235,27 @@ impl HostTestFolder {
         self.root.join("user")
     }
 
+    /// The folder of the time of a session of the person, given as a fact by
+    /// [`Self::facts_with_runtime`]: where the entry point of a host puts its socket and its
+    /// announcement.
+    pub(crate) fn runtime(&self) -> std::path::PathBuf {
+        self.root.join("run")
+    }
+
+    /// [`Self::facts`], and the folder of the time of a session ([`Self::runtime`]), made.
+    pub(crate) fn facts_with_runtime(&self) -> Vec<String> {
+        if let Err(error) = std::fs::create_dir_all(self.runtime()) {
+            panic!("the folder of the time of a session is made: {error}");
+        }
+        let mut facts = self.facts();
+        facts.push(format!(
+            "--fact={}={}",
+            t3dd_settings::fact_names::USER_RUNTIME_DIR,
+            self.runtime().display()
+        ));
+        facts
+    }
+
     /// The arguments of a launch of the host on this folder: its project, the folders of the person
     /// as facts.
     pub(crate) fn facts(&self) -> Vec<String> {
@@ -243,7 +266,8 @@ impl HostTestFolder {
         ])
     }
 
-    /// A host started on this folder with the values `given`, its link and its follow box once it
+    /// A host started on this folder with the values `given`, serving the settings alone (its main
+    /// track held by the facade, as the host the tests share), its link and its follow box once it
     /// serves.
     pub(crate) fn start(
         &self,
@@ -259,7 +283,10 @@ impl HostTestFolder {
             crate::engine_host::arguments(&self.project(), given, &self.facts()),
             (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
-            crate::engine_host::HostWake::new(),
+            (
+                crate::engine_host::HostWake::new(),
+                t3dd_engine::ProgramCommands::NONE,
+            ),
         )
         .join(TEST_WAIT_LIMIT)
         .map_err(|absent| absent.why)
@@ -342,6 +369,12 @@ struct SharedHost {
     _folder: HostTestFolder,
 }
 
+/// Fixed (structure): the places of local sources of the host the tests share
+/// (`command.local.sources_max`), and of the answers of each (`command.local.answers_capacity`),
+/// given by the file of its project: a test opens a window and an agent beside it on one host, each
+/// a local source, and its agent writes in bursts a real agent sends by the entry point.
+const SHARED_HOST_SOURCES: (u32, u32) = (16, 4096);
+
 /// The shared host, taken by one test at a time.
 static HOST: std::sync::Mutex<Option<SharedHost>> = std::sync::Mutex::new(None);
 
@@ -358,13 +391,18 @@ impl HostTurn {
     /// The host of the program, started if it is not.
     fn shared(&mut self) -> &mut SharedHost {
         self.0.get_or_insert_with(|| {
-            // A new host: no answer kept for a window of the one before.
-            crate::engine_host::forget_kept_answers();
             remove_leftovers();
             let folder = HostTestFolder::new(Some(&format!(
-                "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n",
-                PROJECT_VALUE.0
+                "format = \"t3dd.settings.v1\"\n[values]\n\"{}\" = 777\n\"{}\" = {}\n\"{}\" = {}\n",
+                PROJECT_VALUE.0,
+                t3dd_command::settings::names::COMMAND_LOCAL_SOURCES_MAX,
+                SHARED_HOST_SOURCES.0,
+                t3dd_command::settings::names::COMMAND_LOCAL_ANSWERS_CAPACITY,
+                SHARED_HOST_SOURCES.1,
             )));
+            // The host the tests share serves the settings alone, its main track held by the
+            // facade: a test of the commands of the editor opens the editor's own registry, on the
+            // thread of the test (`opened`), never the track of a host that outlives it.
             let (link, served) = match folder.start(&[]) {
                 Ok(joined) => joined,
                 Err(why) => panic!("the host of the tests starts: {why}"),
@@ -416,7 +454,6 @@ impl HostTurn {
         if let Some(shared) = self.0.take() {
             shared.link.stop();
         }
-        crate::engine_host::forget_kept_answers();
         HostTestFolder::new(project_toml)
     }
 }

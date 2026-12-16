@@ -24,6 +24,10 @@ pub use declared::{JobReport, NoArgs, NoResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
 pub(crate) use declared::{PLAYER_ADD, PLAYER_REMOVE, PlayArgs as PlayerArgs};
+/// The event of a change of players dated for a group, emitted in each world, and the player it
+/// writes in the result of its call, at the boundary that ends it.
+#[cfg(feature = "paired-tracks")]
+pub(crate) use declared::{emit_player_change, write_player};
 
 /// The name of `session.info`, which the surfaces pin.
 pub const SESSION_INFO: &str = "session.info";
@@ -69,7 +73,7 @@ pub(crate) use declared::{LocalSourceStatus, page_limit};
 mod declared {
     use core::sync::atomic::AtomicU32;
 
-    use t3dd_base::{PlayerId, TrackId};
+    use t3dd_base::{PlayerId, TickIndex, TrackId};
     use t3dd_reflect::Reflect;
 
     use crate::codes;
@@ -2270,21 +2274,56 @@ mod declared {
             .emit_core(topic, site.track, site.tick, site.invocation, words);
     }
 
-    /// Emits `play.player.added` or `play.player.removed` for `player` on the call's track.
-    fn emit_player(
-        site: &crate::context::CallSite<'_>,
-        topic: crate::events::CoreTopic,
-        player: PlayerId,
+    /// Emits the event of a change of players, made alone (`play.player.add`,
+    /// `play.player.remove`) or dated for a group: `play.player.added` or `play.player.removed`
+    /// on `track` at `tick` under the invocation of its call; nothing for a change that changed
+    /// nothing. The one emission of both paths.
+    pub(crate) fn emit_player_change(
+        registry: &Registry,
+        (track, tick, call): (TrackId, TickIndex, crate::ids::InvocationId),
+        outcome: &crate::play::PlayerChangeOutcome,
     ) {
-        emit_at(
-            site,
-            topic,
-            [
-                u64::from(site.track.to_raw()),
-                u64::from(player.to_raw()),
-                0,
-            ],
+        let topic = match outcome {
+            crate::play::PlayerChangeOutcome::Added(_) => crate::events::CoreTopic::PlayerAdded,
+            crate::play::PlayerChangeOutcome::Removed(_) => crate::events::CoreTopic::PlayerRemoved,
+            crate::play::PlayerChangeOutcome::NotPlaying(_) => return,
+        };
+        let words: [u64; SITE_EVENT_WORDS] = [
+            u64::from(track.to_raw()),
+            u64::from(outcome.player().to_raw()),
+            0,
+        ];
+        registry.emit_core(topic, track, tick, call, words);
+    }
+
+    /// What a change of players made alone answers: its result names the player, its event is
+    /// emitted at the track, step and invocation of the call, and its status follows from
+    /// `outcome`, as the boundary answers a change dated for a group (`write_player`).
+    fn answer_player_change(
+        site: &crate::context::CallSite<'_>,
+        outcome: &crate::play::PlayerChangeOutcome,
+        out: &mut PlayerList,
+    ) -> Applied {
+        out.player = outcome.player().to_raw();
+        emit_player_change(
+            site.registry,
+            (site.track, site.tick, site.invocation),
+            outcome,
         );
+        outcome.applied()
+    }
+
+    /// Writes `player` in the result of a call of the commands of the players: what the boundary
+    /// that ends a call whose change was dated for a group writes, as the handler writes it.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn write_player(
+        result: &mut dyn Reflect,
+        player: PlayerId,
+    ) -> Result<(), CommandError> {
+        let out =
+            t3dd_reflect::value_as_mut::<PlayerList>(result).ok_or_else(crate::gate::internal)?;
+        out.player = player.to_raw();
+        Ok(())
     }
 
     /// The arguments of `gesture.list`.
@@ -2618,16 +2657,10 @@ mod declared {
         out: &mut PlayerList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let added = ctx.with_module_state::<PlayerTable, _>(|table| table.add(true))?;
-        let player = added.ok_or_else(|| {
-            CommandError::new(
-                codes::TOO_MANY_PLAYERS,
-                t3dd_base::message!("the table of players of this world is full"),
-            )
-        })?;
-        out.player = player.to_raw();
-        emit_player(&ctx.site, crate::events::CoreTopic::PlayerAdded, player);
-        Ok(Applied::Done)
+        let outcome = ctx.with_module_state::<PlayerTable, _>(|table| {
+            crate::play::change_players(table, crate::play::PlayerChange::Add)
+        })??;
+        Ok(answer_player_change(&ctx.site, &outcome, out))
     }
     /// What `play.player.add` would change.
     #[plan]
@@ -2646,14 +2679,11 @@ mod declared {
         out: &mut PlayerList,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let player = PlayerId::from_raw(args.player);
-        let removed = ctx.with_module_state::<PlayerTable, _>(|table| table.remove(player))?;
-        out.player = player.to_raw();
-        if !removed {
-            return Ok(Applied::Unchanged);
-        }
-        emit_player(&ctx.site, crate::events::CoreTopic::PlayerRemoved, player);
-        Ok(Applied::Done)
+        let change = crate::play::PlayerChange::Remove(PlayerId::from_raw(args.player));
+        let outcome = ctx.with_module_state::<PlayerTable, _>(|table| {
+            crate::play::change_players(table, change)
+        })??;
+        Ok(answer_player_change(&ctx.site, &outcome, out))
     }
     /// What `play.player.remove` would change.
     #[plan]

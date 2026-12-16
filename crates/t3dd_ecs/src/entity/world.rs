@@ -5314,9 +5314,10 @@ mod tests {
         // the second, as a loader makes it before a batch of destructions.
         world.reserve_log(64)?;
         let mut outcome = Ok(());
-        let counted = allocation_counter::measure(|| outcome = world.destroy_now(root));
+        let counted =
+            t3dd_base::test_support::allocations_of!(|| outcome = world.destroy_now(root));
         outcome?;
-        assert_eq!(counted.count_total, 0);
+        assert_eq!(counted, 0);
         assert!(world.cells.entities()?.locate(root).is_err());
         Ok(())
     }

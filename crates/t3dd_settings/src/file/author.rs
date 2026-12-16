@@ -1946,8 +1946,8 @@ mod tests {
             panic!("an entry `a`");
         };
         let mut checked = Ok(());
-        let counted = allocation_counter::measure(|| checked = node.check(max_depth));
-        (checked, counted.count_total)
+        let counted = t3dd_base::test_support::allocations_of!(|| checked = node.check(max_depth));
+        (checked, counted)
     }
 
     /// The span of the first `piece` of `text`.

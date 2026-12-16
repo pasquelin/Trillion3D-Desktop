@@ -15,12 +15,14 @@ use t3dd_frame::conductor::{
     ConductorDrive, FrameSettings, LockstepPhase, MAIN_OUTPUT, TrackClockSettings, codes,
 };
 use t3dd_frame::track::TrackState;
+use t3dd_settings::PublishTarget;
 use t3dd_tasks::{
     AttachedRole, Band, Count, Counter, ExclusiveOutcome, TaskContext, TaskKind, TaskPayload,
     TaskTraits, ThreadKind,
 };
 
 use crate::l2_common::journal::{journal_holds, journal_holds_after};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::source::lockstep;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
@@ -41,9 +43,7 @@ fn tracks_run_concurrently() {
         let service = idle_service(&rig.scheduler);
         let b = rig.add_track("l2.second", Rate::whole(120), false, &second, service);
         let start = rig.conductor.time();
-        for step in 0..20 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 20);
         let lots_a = first.lots.locked().clone();
         let lots_b = second.lots.locked().clone();
         assert_eq!(first.steps_of(a), (0..20).collect::<Vec<_>>());
@@ -82,24 +82,12 @@ fn output_stall_bounded() {
         rig.add_stage(MAIN_OUTPUT, stage);
         let mut step = 0;
         let mut run = |rig: &mut Rig, count: u64| {
-            for _ in 0..count {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, count);
+            step += count;
         };
         run(&mut rig, 10);
-        let dropped = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map_or(u64::MAX, |track| track.clock.dropped().events)
-        };
-        let dropped_ticks = |rig: &Rig| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map_or(u64::MAX, |track| track.clock.dropped().ticks)
-        };
+        let dropped = |rig: &Rig| rig.track_clock(track).dropped().events;
+        let dropped_ticks = |rig: &Rig| rig.track_clock(track).dropped().ticks;
         stalled.store(true, Ordering::Release);
         run(&mut rig, 5);
         stalled.store(false, Ordering::Release);
@@ -370,12 +358,8 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
         let track = rig.add_track("l2.raised", Rate::whole(120), false, &probe, service);
-        let limits = rig
-            .conductor
-            .tracks()
-            .get(track)
-            .map(|track| track.clock.limits().max_pending_ticks);
-        assert_eq!(limits, Some(6), "raised to the steps of one image");
+        let limits = rig.track_clock(track).limits().max_pending_ticks;
+        assert_eq!(limits, 6, "raised to the steps of one image");
         assert!(journal_holds("max_pending_ticks raised from 3 to 6"));
         // Without lockstep, nothing is raised.
         let plain = FrameSettings {
@@ -484,9 +468,7 @@ fn refused_image_keeps_its_slots_in_order() {
             "the image was refused"
         );
         drop(lift);
-        for step in 3..8 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 3, 5);
         // The next image took them in their order.
         let seen = images.images.locked().clone();
         let Some(first) = seen.first() else {
@@ -603,15 +585,11 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         // The second stage goes on: it takes each slot after the first, and every step played
         // is shown by both.
         stalled.store(false, Ordering::Release);
-        for step in 13..=30 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause(start.saturating_add(NanoDuration(30 * STEP_120)));
-        }
-        for step in 31..=36 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 13, 18);
+        let _ = rig
+            .sim_mut(track)
+            .pause(start.saturating_add(NanoDuration(30 * STEP_120)));
+        rig.play_steps(start, 31, 6);
         let played = probe.count_of(track) as u64;
         assert_eq!(ticks(&main_images), played);
         assert_eq!(ticks(&wall_images), played);
@@ -748,9 +726,7 @@ fn the_master_sees_each_step_at_its_next_image() {
         let wall = TestStage::new(graph, 120, start);
         wall.stalled.store(true, Ordering::Release);
         let wall = rig.add_stage(name_key("wall"), wall);
-        for step in 1..=60 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 1, 60);
         assert!(probe.count_of(track) >= 59);
         assert!(
             rig.conductor
@@ -951,12 +927,10 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 continue;
             }
             slept += 1;
-            if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
-                track.state = TrackState::Asleep {
-                    since: TickIndex(0),
-                    until: Some(TickIndex(0)),
-                };
-            }
+            rig.sim_mut(b).state = TrackState::Asleep {
+                since: TickIndex(0),
+                until: Some(TickIndex(0)),
+            };
             let held = Lift::holding(&images.hold);
             rig.cycle(start);
             wait_for("every lot back but the image", || {
@@ -979,6 +953,278 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
         let (played_a, played_b) = (probe.steps_of(a).len(), probe.steps_of(b).len());
         assert_eq!(played_a, played_b, "{seen:?}");
         assert!(slept >= 1, "B never fell asleep: {seen:?}");
+    });
+}
+
+/// What changes the tracks of `while_the_image_waits` while the image of a turn waits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum WhileWaiting {
+    /// B, asleep without a deadline since the image before, receives a version of its
+    /// settings by the route of the main service: the loop wakes it as it delivers it.
+    MailWakes,
+    /// B, paused from the start, is resumed.
+    Resumed,
+    /// B, asleep without a deadline since the image before, is paused, and resumed once the
+    /// image left.
+    PausedAsleep,
+    /// A third track is added.
+    Added,
+}
+
+/// Plays two tracks in lockstep, A and B, until the image of a turn that follows A's lot is
+/// refused; `change` happens while that image waits; the image leaves, and turns follow. The
+/// next steps of A and of the track `change` acted on, and the steps that track skipped.
+fn while_the_image_waits(change: WhileWaiting) -> (TickIndex, TickIndex, u64) {
+    within(move || {
+        let config = short_queues();
+        let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.waits_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let paused = change == WhileWaiting::Resumed;
+        let b = rig.add_track("l2.waits_b", Rate::whole(120), paused, &probe, service);
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(b, "waits_b");
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let cycle = |rig: &mut Rig| {
+            let now = rig.scheduler.clock().now();
+            rig.cycle(now);
+        };
+        let both_home =
+            |rig: &Rig| !rig.conductor.in_flight_of(a) && !rig.conductor.in_flight_of(b);
+        // The image of a turn out, both tracks home: B falls asleep, without a deadline.
+        wait_for("an image of a turn out", || {
+            cycle(&mut rig);
+            rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
+        });
+        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep) {
+            let track = rig.sim_mut(b);
+            let since = track.clock.next_tick();
+            track.state = TrackState::Asleep { since, until: None };
+        }
+        // A's lot of the next turn back, not yet taken: the image that follows it is refused.
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
+        let watched = match change {
+            WhileWaiting::MailWakes => {
+                mail_to(&mut rig, &mut settings, b, 1, Mail::Route);
+                // The route delivers it while the image waits, and wakes it.
+                cycle(&mut rig);
+                assert_eq!(rig.track_state(b), TrackState::Awake);
+                b
+            }
+            WhileWaiting::Resumed => {
+                let now = rig.scheduler.clock().now();
+                rig.sim_mut(b).resume(now);
+                b
+            }
+            WhileWaiting::PausedAsleep => {
+                let now = rig.scheduler.clock().now();
+                let _ = rig.sim_mut(b).pause(now);
+                b
+            }
+            WhileWaiting::Added => {
+                let service = idle_service(&rig.scheduler);
+                rig.add_track("l2.waits_c", Rate::whole(120), false, &probe, service)
+            }
+        };
+        drop(lift);
+        let shown = images.images_count();
+        if change == WhileWaiting::PausedAsleep {
+            wait_for("the image out", || {
+                cycle(&mut rig);
+                images.images_count() > shown
+            });
+            let now = rig.scheduler.clock().now();
+            rig.sim_mut(b).resume(now);
+        }
+        wait_for("turns after the refusal", || {
+            cycle(&mut rig);
+            images.images_count() >= shown + 4
+                && rig.conductor.lockstep_phase() == LockstepPhase::Image
+                && !rig.conductor.in_flight_of(watched)
+                && both_home(&rig)
+        });
+        let next = |id| rig.track_clock(id).next_tick();
+        let skipped = rig.conductor.steps_slept(watched).unwrap_or(0);
+        (next(a), next(watched), skipped)
+    })
+}
+
+/// In lockstep, a track the loop wakes while the image of a turn waits, refused, plays none of
+/// that turn: asleep through its steps, it skips them when the image leaves, as an asleep track
+/// does, and stays at the turn of the other track. Woken by a version of its settings, which
+/// the route delivers.
+#[test]
+fn in_lockstep_a_track_woken_while_the_image_waits_keeps_the_turn() {
+    let (a, b, _) = while_the_image_waits(WhileWaiting::MailWakes);
+    assert_eq!(b, a, "B a turn behind A");
+}
+
+/// In lockstep, a track asleep as the image of a turn begins to wait, paused while it waits,
+/// refused, and resumed after it left, played none of that turn: the image skips it for the
+/// paused track too, whose pause starts at the next turn, and it stays at the turn of the other
+/// track.
+#[test]
+fn in_lockstep_a_track_paused_while_the_image_waits_keeps_the_turn() {
+    let (a, b, _) = while_the_image_waits(WhileWaiting::PausedAsleep);
+    assert_eq!(b, a, "B a turn behind A");
+}
+
+/// In lockstep, a track resumed or added while the image of a turn waits never slept: it skips
+/// nothing when the image leaves, and plays its next turn whole.
+#[test]
+fn in_lockstep_a_track_resumed_or_added_while_the_image_waits_skips_nothing() {
+    for change in [WhileWaiting::Resumed, WhileWaiting::Added] {
+        let (_, _, skipped) = while_the_image_waits(change);
+        assert_eq!(skipped, 0, "{change:?}");
+    }
+}
+
+/// Where a version of the settings of a track is put at home.
+#[derive(Clone, Copy)]
+enum Mail {
+    /// In the mailbox of the track.
+    Mailbox,
+    /// On the route of the main service, which delivers it.
+    Route,
+}
+
+/// Puts a version of the settings of `track`, made by `settings`, at home by `way`.
+fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u64, way: Mail) {
+    let mut version = settings.written("trial.track.weight", value);
+    let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
+        panic!("a buffer for the track");
+    };
+    settings.give_back_version(version);
+    let at = rig.track_clock(track).next_tick();
+    match way {
+        Mail::Mailbox => assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok()),
+        Mail::Route => {
+            let Some(load) = rig.conductor.main_service_load() else {
+                panic!("the load of the main service at home");
+            };
+            assert!(
+                load.route
+                    .push(PublishTarget::Track(track), delta, at)
+                    .is_none()
+            );
+        }
+    }
+}
+
+/// Cycles `rig` until the image of a turn that follows A's lot is refused, and asserts it: A's
+/// lot back, not yet taken, every worker held until `release` rises. What raises it.
+fn refuse_the_next_image<'a>(
+    rig: &mut Rig,
+    a: TrackId,
+    config: &t3dd_tasks::SchedulerConfig,
+    release: &'a Arc<core::sync::atomic::AtomicBool>,
+) -> Lift<'a> {
+    let cycle = |rig: &mut Rig| {
+        let now = rig.scheduler.clock().now();
+        rig.cycle(now);
+    };
+    wait_for("A's turn back", || {
+        cycle(rig);
+        rig.conductor.lockstep_phase() == LockstepPhase::Steps
+            && rig.conductor.in_flight_of(a)
+            && rig.conductor.lots_back() >= rig.conductor.in_flight()
+    });
+    let refused_before = rig.conductor.status().run_refused[2];
+    let lift = Lift::releasing(release);
+    jam(rig, release, config, &[Band::Urgent]);
+    cycle(rig);
+    assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Image);
+    assert!(
+        rig.conductor.status().run_refused[2] > refused_before,
+        "the image was refused"
+    );
+    lift
+}
+
+/// In lockstep, the main track asleep as the image of a turn began to wait, woken while it
+/// waits, then held back for its service as it leaves, is not skipped: its turn is done. Paused,
+/// then resumed while the image of a later turn waits, it skips nothing when that image leaves:
+/// it was not asleep as that image began to wait, and nothing of the first image is left on it.
+#[test]
+fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
+    within(|| {
+        let config = short_queues();
+        let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.held_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let b = rig.add_track("l2.held_b", Rate::whole(120), false, &probe, service);
+        assert!(rig.conductor.set_main_track(b).is_ok());
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(a, "held_a");
+        let _ = settings.track_born(b, "held_b");
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let cycle = |rig: &mut Rig| {
+            let now = rig.scheduler.clock().now();
+            rig.cycle(now);
+        };
+        let both_home =
+            |rig: &Rig| !rig.conductor.in_flight_of(a) && !rig.conductor.in_flight_of(b);
+        wait_for("an image of a turn out", || {
+            cycle(&mut rig);
+            rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
+        });
+        // B falls asleep, without a deadline: asleep as the image of the next turn waits.
+        let sim = rig.sim_mut(b);
+        sim.state = TrackState::Asleep {
+            since: sim.clock.next_tick(),
+            until: None,
+        };
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
+        // Its mail wakes it while the image waits. A's mailbox full, a version for A waits on
+        // the route until A plays its next turn, and B asks for its service: B is held back
+        // until then.
+        mail_to(&mut rig, &mut settings, b, 1, Mail::Mailbox);
+        cycle(&mut rig);
+        assert_eq!(rig.track_state(b), TrackState::Awake);
+        let mut value = 2;
+        while !rig.home_lot(a).mailbox.is_full() {
+            mail_to(&mut rig, &mut settings, a, value, Mail::Mailbox);
+            value += 1;
+        }
+        mail_to(&mut rig, &mut settings, a, value, Mail::Route);
+        rig.ask_service(b);
+        // The image leaves, B held back: its turn is done, it is not skipped.
+        let slept = rig.conductor.steps_slept(b).unwrap_or(0);
+        let shown = images.images_count();
+        drop(lift);
+        wait_for("the image out", || {
+            cycle(&mut rig);
+            images.images_count() > shown
+        });
+        assert_eq!(rig.conductor.steps_slept(b).unwrap_or(0), slept);
+        // B paused, then resumed while the image of a later turn waits: that image skips
+        // nothing of it.
+        let now = rig.scheduler.clock().now();
+        let _ = rig.sim_mut(b).pause(now);
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
+        let now = rig.scheduler.clock().now();
+        rig.sim_mut(b).resume(now);
+        let slept = rig.conductor.steps_slept(b).unwrap_or(0);
+        let shown = images.images_count();
+        drop(lift);
+        wait_for("the image out", || {
+            cycle(&mut rig);
+            images.images_count() > shown
+        });
+        assert_eq!(rig.conductor.steps_slept(b).unwrap_or(0), slept);
     });
 }
 
@@ -1285,22 +1531,17 @@ fn the_period_follows_a_new_main_track() {
         let first = rig.add_track("l2.first_main", Rate::whole(120), false, &probe, service);
         let service = idle_service(&rig.scheduler);
         let second = rig.add_track("l2.second_main", Rate::whole(30), false, &probe, service);
-        let step_of = |rig: &Rig, track| {
-            rig.conductor
-                .tracks()
-                .get(track)
-                .map(|track| track.clock.step().duration_ns)
-        };
+        let step_of = |rig: &Rig, track| rig.track_clock(track).step().duration_ns;
         let period = |rig: &Rig| rig.conductor.target_frame_period().map(|period| period.0);
         assert_ne!(step_of(&rig, first), step_of(&rig, second));
-        assert_eq!(period(&rig), step_of(&rig, first));
+        assert_eq!(period(&rig), Some(step_of(&rig, first)));
         if let Err(error) = rig.conductor.set_main_track(second) {
             panic!("{error}");
         }
         let start = rig.conductor.time();
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
-        assert_eq!(period(&rig), step_of(&rig, second));
+        assert_eq!(period(&rig), Some(step_of(&rig, second)));
     });
 }
 
@@ -1368,13 +1609,11 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the service refused: {status:?}"
         );
         // By the rule of the conductor itself: no slot free, to continue or to take back.
-        let conductor = &rig.conductor;
+        let next = rig.track_clock(main).next_tick();
         assert!(
-            conductor
-                .tracks()
-                .get(main)
-                .zip(conductor.ring(main))
-                .is_some_and(|(track, ring)| !ring.can_take_for_steps(track.clock.next_tick())),
+            rig.conductor
+                .ring(main)
+                .is_some_and(|ring| !ring.can_take_for_steps(next)),
             "no slot for the steps: {status:?}"
         );
         assert_eq!(probe.count_of(main), played, "no step");

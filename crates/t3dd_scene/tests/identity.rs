@@ -15,6 +15,7 @@ mod documents;
 #[path = "common/written.rs"]
 mod written;
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{AssetId, HasErrorCode, IdSource, RawHandle, SessionSeed, StableId};
 use t3dd_command::Revision;
 use t3dd_ecs::test_support::types_of;
@@ -1290,11 +1291,10 @@ fn a_warm_writer_writes_again_without_allocating() -> Outcome {
     let mut out = String::new();
     writer.write_text(&document, &mut out)?;
     let mut result = Ok(Default::default());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         out.clear();
         result = writer.write_text(&document, &mut out);
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(out, WAREHOUSE);
     assert_eq!(counted, 0);
@@ -1591,12 +1591,11 @@ fn lookups_a_free_name_and_a_removal_into_a_kept_buffer_allocate_nothing() -> Ou
     // Warm: the buffer of the removal takes its capacity from the first one.
     document.remove_subtree(first, &types, &mut removed)?;
     let mut result = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         let _ = document.find_path("/Level/Item", &mut found);
         document.free_name(Some(level), "Item", &mut name);
         result = document.remove_subtree(second, &types, &mut removed);
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(removed.len(), 1);
     assert_eq!(found.len(), 19);
@@ -1781,10 +1780,9 @@ fn the_index_reads_no_object() -> Outcome {
     let counted = |text: String| -> Outcome<u64> {
         let mut files = MemoryFiles::new(&[("scenes/level.scene.toml", &text)]);
         let mut index = DocumentIndex::new();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             index.build(&["scenes"], &mut files);
-        })
-        .count_total;
+        });
         assert_eq!(index.len(), 1);
         Ok(counted)
     };
@@ -2410,7 +2408,7 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
     drop(remove(&mut document, copy, &types)?);
     copies.clear();
     let mut outcome = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         let found = document.resolve(&reference).map(|_| ());
         path.clear();
         document.write_path(second, &mut path);
@@ -2427,8 +2425,7 @@ fn warm_lookups_and_a_copy_allocate_nothing() -> Outcome {
         outcome = found
             .map_err(|error| error.code())
             .and(copied.map_err(|error| error.code()));
-    })
-    .count_total;
+    });
     assert_eq!(outcome, Ok(()));
     assert_eq!(copies.len(), 1);
     assert_eq!(counted, 0);
@@ -2650,10 +2647,9 @@ fn a_replaced_value_into_a_buffer_used_again_allocates_nothing() -> Outcome {
     let mut counted = 0;
     for round in 0..8 {
         let mut outcome = Ok(());
-        let measured = allocation_counter::measure(|| {
+        let measured = allocations_of!(|| {
             outcome = document.set_component(slot, &types, &empty, &mut replaced);
-        })
-        .count_total;
+        });
         outcome?;
         assert_eq!(replaced.fields().count(), 1, "the unknown field taken away");
         counted = measured;

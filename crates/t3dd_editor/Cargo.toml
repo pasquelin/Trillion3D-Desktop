@@ -150,6 +150,10 @@ t3dd_controls = { path = "../t3dd_controls", features = ["test-support"] }
 # build shipped never turns the option on, a build without the debug assertions holds none of it,
 # and the test that reads it is built with the debug assertions only.
 t3dd_engine = { path = "../t3dd_engine", features = ["test-support"] }
+# For the tests only: the manual of UTCP written from the catalogue a terminal reads by the entry
+# point of the editor, so that the test of the link finds every command of the editor in it, as in
+# the list of the tools of MCP (T-PIL-3).
+t3dd_utcp = { path = "../t3dd_utcp" }
 
 # For the tests only, on macOS, where the tests of the editor run: the time of a processor of a
 # thread (`test_kit::thread_work_ms`), through the safe interface of `rustix`, a key of the workspace.

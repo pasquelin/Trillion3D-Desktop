@@ -608,24 +608,9 @@ static PINGED_SET: t3dd_command::CommandSet = t3dd_command::CommandSet {
 
 /// A module that needs the fact `os` and declares a command: its code never runs here, the fact
 /// absent.
-struct Pinged;
-
-impl ModuleDefinition for Pinged {
-    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.commands(&PINGED_SET);
-        })
-    }
-
-    fn prepare(
-        &self,
-        _context: &mut PrepareContext<'_>,
-    ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(Inert))
-    }
-}
-
-static PINGED: Pinged = Pinged;
+static PINGED: super::common::DeclaresOnly = super::common::DeclaresOnly(|declared| {
+    declared.commands(&PINGED_SET);
+});
 static P_PINGED: PresentModule = PresentModule {
     needs: &[NEEDED_FACT],
     ..present("pinged", &[], &PINGED)

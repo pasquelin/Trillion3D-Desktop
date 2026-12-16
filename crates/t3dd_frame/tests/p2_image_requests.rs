@@ -20,6 +20,7 @@ mod rest;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -135,9 +136,7 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         let (window, shown, calls) = on_demand(&mut rig, "window");
         let (main, ticking) = scheduled(&mut rig, MAIN_OUTPUT, start);
         // Nothing new: neither stage draws, at its cadence or not.
-        for period in 0..10 {
-            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
-        }
+        rig.play_steps(start, 0, 10);
         assert_eq!((shown.count(), ticking.count()), (0, 0));
         let requests = rig.conductor.image_requests();
         requests.request(window);
@@ -155,9 +154,7 @@ fn a_system_image_request_draws_one_image_without_a_new_step() {
         assert_eq!(calls.load(Ordering::Acquire), 1);
         assert_eq!(probe.count_of(track), 0);
         // And no other: the request is answered.
-        for period in 11..20 {
-            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
-        }
+        rig.play_steps(start, 11, 9);
         assert_eq!((shown.count(), ticking.count()), (1, 1));
     });
 }
@@ -192,9 +189,7 @@ fn image_requests_from_several_sources_give_one_image_per_stage() {
             assert!(source.join().is_ok());
         }
         rig.settle(start);
-        for period in 1..10 {
-            rig.settle(start.saturating_add(NanoDuration(period * STEP_120)));
-        }
+        rig.play_steps(start, 1, 9);
         assert_eq!(
             (shown_a.count(), shown_b.count(), ticking.count()),
             (1, 1, 1),
@@ -447,19 +442,12 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
         let track = rig.add_track("p2.sleeper", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let (window, shown, _) = on_demand(&mut rig, "window");
-        for step in 0..4 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 0, 4);
         let _ = put_to_sleep(&mut rig, track, None);
         rig.settle(start.saturating_add(NanoDuration(4 * STEP_120)));
         let played = probe.count_of(track);
         assert!(played > 0, "the track played before it slept");
-        let asleep = |rig: &Rig| {
-            matches!(
-                rig.conductor.tracks().get(track).map(|sim| sim.state),
-                Some(TrackState::Asleep { .. })
-            )
-        };
+        let asleep = |rig: &Rig| matches!(rig.track_state(track), TrackState::Asleep { .. });
         assert!(asleep(&rig));
         let before = shown.count();
         rig.conductor.image_requests().request(window);
@@ -477,9 +465,7 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
             "the image shows the last step published"
         );
         assert!(asleep(&rig), "the track still sleeps");
-        for step in 1..10 {
-            rig.settle(Nanos(later + step * STEP_120));
-        }
+        rig.play_steps(Nanos(later), 1, 9);
         assert_eq!(probe.count_of(track), played);
         assert_eq!(shown.count(), before + 1);
     });
@@ -507,16 +493,13 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         let mut now = start.0 + 2 * STEP_120;
         // Cycles at the stage's cadence, nobody asking: the summary read alone, nothing served,
         // nothing drawn, nothing allocated.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             for _ in 0..1_000 {
                 now += STEP_120;
                 rig.cycle(Nanos(now));
             }
         });
-        assert_eq!(
-            allocations.count_total, 0,
-            "a cycle without request allocated"
-        );
+        assert_eq!(allocations, 0, "a cycle without request allocated");
         assert_eq!(
             served(&rig),
             served_before,
@@ -525,11 +508,11 @@ fn a_cycle_without_request_serves_draws_and_allocates_nothing() {
         assert_eq!(calls.load(Ordering::Acquire), calls_before);
         assert_eq!((shown.count(), ticking.count()), images_before);
         // A request, and the cycles that serve it and take its image back: nothing allocated.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             requests.request(window);
             rig.settle(Nanos(now));
         });
-        assert_eq!(allocations.count_total, 0, "a request allocated");
+        assert_eq!(allocations, 0, "a request allocated");
         assert_eq!(served(&rig), served_before + 1);
         assert_eq!(shown.count(), images_before.0 + 1);
     });
@@ -565,9 +548,7 @@ fn a_requested_image_the_scheduler_refuses_leaves_once_it_is_taken() {
         if let Err(refused) = rig.scheduler.install_graph(graph, kept) {
             panic!("not installed again: {}", refused.error);
         }
-        for step in 1..10 {
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, 1, 9);
         assert_eq!(shown.count(), 1);
         // Once for the request, once again after the refusal, and no more.
         assert_eq!(calls.load(Ordering::Acquire), 2, "asked again once");

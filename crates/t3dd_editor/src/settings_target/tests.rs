@@ -1234,7 +1234,10 @@ fn an_editor_preference_goes_to_all_projects_and_follows_every_project() {
         crate::engine_host::arguments(&other.project(), &[], &folder.facts()),
         (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
         &crate::engine_settings::FOLLOWED,
-        crate::engine_host::HostWake::new(),
+        (
+            crate::engine_host::HostWake::new(),
+            t3dd_engine::ProgramCommands::NONE,
+        ),
     )
     .join(TEST_WAIT_LIMIT);
     let (mut link, served) = match started {

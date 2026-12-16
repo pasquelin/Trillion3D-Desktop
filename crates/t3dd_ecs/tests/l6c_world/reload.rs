@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_ecs::RekeyRefusal;
@@ -46,15 +47,14 @@ fn reload_same_layout_loses_no_entity() -> Outcome {
         .collect::<Result<Vec<_>, _>>()?;
     let reversed = types(&REVERSED)?;
     let mut rekeyed = Ok(t3dd_ecs::RekeyReport::default());
-    let allocations = allocation_counter::measure(|| rekeyed = world.rekey(&reversed)).count_total;
+    let allocations = allocations_of!(|| rekeyed = world.rekey(&reversed));
     let report = rekeyed?;
     // Nothing paid by entity: the same allocations as for a world of the same archetypes and
     // few entities (the members repeat their types every sixty ranks).
     let (mut few, _) = peopled(64)?;
     let few_types = types(&REVERSED)?;
     let mut few_rekeyed = Ok(t3dd_ecs::RekeyReport::default());
-    let few_allocations =
-        allocation_counter::measure(|| few_rekeyed = few.rekey(&few_types)).count_total;
+    let few_allocations = allocations_of!(|| few_rekeyed = few.rekey(&few_types));
     assert_eq!(few_rekeyed?.archetypes, report.archetypes);
     assert_eq!(allocations, few_allocations);
     // Every key moved, the world holds the new types.
@@ -345,10 +345,9 @@ fn first_apply_after_rekey_allocates_nothing() -> Outcome {
     assert_ne!(type_key::<Speed>(&world)?, speed_before);
     // The first round at the new keys, its changes recorded then applied: what a step plays.
     let mut applied = Ok(t3dd_ecs::ApplyReport::default());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         applied = write_speeds(&mut world, writer, &held).and_then(|()| world.write_queued_now());
-    })
-    .count_total;
+    });
     assert_eq!(applied?.refused, 0);
     assert_eq!(allocations, 0);
     Ok(())

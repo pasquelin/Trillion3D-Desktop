@@ -963,10 +963,8 @@ pub fn write_formatted(
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
     use super::*;
-    use crate::test_support::Outcome;
+    use crate::test_support::{Outcome, handle_at_generation};
 
     /// Fixed (test): the room of the text the arguments are formatted into.
     const FIXED_TEXT_BYTES: usize = 128;
@@ -978,10 +976,6 @@ mod tests {
         fn name_text(&self, raw: u32) -> Option<&str> {
             (raw == 7).then_some("player.speed")
         }
-    }
-
-    fn handle() -> RawHandle {
-        RawHandle::new(17, NonZeroU32::MIN.saturating_add(2))
     }
 
     fn stable_id() -> StableId {
@@ -996,7 +990,7 @@ mod tests {
         writer.float(-0.5);
         writer.float32(0.1);
         writer.bool(true);
-        writer.handle(handle());
+        writer.handle(handle_at_generation(17, 3));
         writer.name(7);
         writer.wide(u128::MAX - 1);
         writer.stable_id(stable_id());
@@ -1010,7 +1004,7 @@ mod tests {
             ArgValue::Float(-0.5),
             ArgValue::Float32(0.1),
             ArgValue::Bool(true),
-            ArgValue::Handle(handle()),
+            ArgValue::Handle(handle_at_generation(17, 3)),
             ArgValue::Name(7),
             ArgValue::Wide(u128::MAX - 1),
             ArgValue::StableId(stable_id()),
@@ -1139,7 +1133,7 @@ mod tests {
         let long = "/".repeat(100);
         let mut formatted = crate::StackText::<FIXED_TEXT_BYTES>::new();
         let mut every_read_matched = true;
-        let counted = allocation_counter::measure(|| {
+        let counted = crate::test_support::allocations_of!(|| {
             // Writing: every kind, a full buffer, and the trait with texts and identifiers.
             let mut log = EncodedArgs::EMPTY;
             write_first_kinds(&mut log.writer());
@@ -1175,7 +1169,7 @@ mod tests {
             formatted.as_str(),
             "3 door at 120 for 3f2a9c0d81e4b7a2-0000000000000017"
         );
-        assert_eq!(counted.count_total, 0, "the encoded arguments allocated");
+        assert_eq!(counted, 0, "the encoded arguments allocated");
     }
 
     #[test]
@@ -1401,8 +1395,13 @@ mod tests {
         let id = stable_id();
         let long = "é".repeat(60);
         let mut args = EncodedArgs::EMPTY;
-        args.writer()
-            .write_all(&[&handle(), &TickIndex(9), &long.as_str(), &id, &3_u32]);
+        args.writer().write_all(&[
+            &handle_at_generation(17, 3),
+            &TickIndex(9),
+            &long.as_str(),
+            &id,
+            &3_u32,
+        ]);
         let rest = args.without_leading(2);
         let values = read(rest.view());
         assert_eq!(values.len(), 3);

@@ -170,32 +170,24 @@ mod tests {
     use super::*;
     use crate::HasErrorCode;
     use crate::error::codes;
-    use crate::test_support::Outcome;
+    use crate::test_support::{Outcome, handle_at_generation};
 
     crate::define_handle! { pub struct ProbeHandle; }
-
-    /// A handle to `index`, generation `generation` (1 or more).
-    fn handle(index: u32, generation: u32) -> RawHandle {
-        RawHandle::new(
-            index,
-            NonZeroU32::MIN.saturating_add(generation.saturating_sub(1)),
-        )
-    }
 
     #[test]
     fn a_handle_word_round_trips() {
         for raw in [
-            handle(0, 1),
-            handle(1, 1),
-            handle(0, u32::MAX),
-            handle(u32::MAX, 1),
-            handle(u32::MAX, u32::MAX),
-            handle(17, 3),
+            handle_at_generation(0, 1),
+            handle_at_generation(1, 1),
+            handle_at_generation(0, u32::MAX),
+            handle_at_generation(u32::MAX, 1),
+            handle_at_generation(u32::MAX, u32::MAX),
+            handle_at_generation(17, 3),
         ] {
             assert_eq!(RawHandle::from_word(raw.to_word()), Some(raw), "{raw}");
         }
         // The layout: the generation above the index.
-        assert_eq!(handle(17, 3).to_word(), (3 << 32) | 17);
+        assert_eq!(handle_at_generation(17, 3).to_word(), (3 << 32) | 17);
         // A word whose high half is zero holds no handle.
         assert_eq!(RawHandle::from_word(0), None);
         assert_eq!(RawHandle::from_word(u64::from(u32::MAX)), None);
@@ -205,9 +197,12 @@ mod tests {
     #[test]
     fn handle_text_roundtrip() {
         for (raw, text) in [
-            (handle(17, 3), "17v3"),
-            (handle(0, 1), "0v1"),
-            (handle(u32::MAX, u32::MAX), "4294967295v4294967295"),
+            (handle_at_generation(17, 3), "17v3"),
+            (handle_at_generation(0, 1), "0v1"),
+            (
+                handle_at_generation(u32::MAX, u32::MAX),
+                "4294967295v4294967295",
+            ),
         ] {
             let mut out = [0u8; RAW_HANDLE_TEXT_BYTES];
             let len = raw.write_text(&mut out);
@@ -247,8 +242,8 @@ mod tests {
 
     #[test]
     fn typed_handle_wraps_its_raw_handle() -> Outcome {
-        let typed = ProbeHandle::from_raw(handle(5, 9));
-        assert_eq!(typed.raw(), handle(5, 9));
+        let typed = ProbeHandle::from_raw(handle_at_generation(5, 9));
+        assert_eq!(typed.raw(), handle_at_generation(5, 9));
         let mut out = [0u8; RAW_HANDLE_TEXT_BYTES];
         let len = typed.write_text(&mut out);
         assert_eq!(

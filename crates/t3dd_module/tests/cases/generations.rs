@@ -5,7 +5,7 @@
 //! a switch undone before node S3 restores the state.
 
 use std::sync::Arc;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
@@ -364,11 +364,11 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
         // The types of the main world changed: a recipe is due.
         host.types_changed(Arc::clone(&target.types));
         let mut report = ServeReport::default();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             report = serve_only(&mut host, &mut ctx);
         });
         assert!(report.recipe_built, "{round}: {report:?}");
-        assert_eq!(counted.count_total, 0, "{round}: {counted:?}");
+        assert_eq!(counted, 0, "{round}");
         let built = host
             .board()
             .take_recipe()

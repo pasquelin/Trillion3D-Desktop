@@ -1375,10 +1375,9 @@ mod tests {
         assert_eq!(read.records, 3);
         assert_eq!(taken_reads(&log), 1 + read.records);
         // A read allocates nothing.
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             log.read_since(Ring::Changes, WorldVersion(1008), &mut |_, _| {});
-        })
-        .count_total;
+        });
         assert_eq!(allocations, 0);
         Ok(())
     }
@@ -1481,10 +1480,9 @@ mod tests {
         log.trim();
         log.append(u64::from(wide), &[record()], Some(u64::MAX));
         let next = u64::from(wide).saturating_add(1);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             log.open_step(next, FEWEST_STEPS, u64::MAX);
-        })
-        .count_total;
+        });
         assert_eq!(allocations, 0);
         Ok(())
     }
@@ -1606,13 +1604,12 @@ mod tests {
     ) -> u64 {
         let table = bytes_of(log.segments.capacity(), size_of::<Segment>());
         let mut held_most = 0_u64;
-        let moves = allocation_counter::measure(|| {
+        let moves = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..run {
                 log.append(1, records, Some(max_bytes));
                 held_most = held_most.max(log.held());
             }
-        })
-        .count_total;
+        });
         assert!(held_most <= max_bytes + table, "{held_most} bytes");
         moves
     }

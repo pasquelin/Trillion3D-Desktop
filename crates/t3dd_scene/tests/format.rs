@@ -9,6 +9,7 @@
 mod common;
 
 use t3dd_base::StableId;
+use t3dd_base::test_support::allocations_of;
 use t3dd_collections::ContentHash;
 use t3dd_scene::format::syntax::{
     CellBase, CellFingerprint, DocumentClass, LoadMode, SourceTree, SyntaxReader, TableKind,
@@ -1344,12 +1345,11 @@ fn a_warm_reader_reads_again_without_allocating() -> Outcome {
     reader.read(CANONICAL, &mut tree)?;
     writer.write(&tree, &mut out);
     let mut result = Ok(());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         result = reader.read(CANONICAL, &mut tree);
         out.clear();
         writer.write(&tree, &mut out);
-    })
-    .count_total;
+    });
     result?;
     assert_eq!(out, CANONICAL);
     assert_eq!(counted, 0);
