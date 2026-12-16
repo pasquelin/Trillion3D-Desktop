@@ -75,6 +75,9 @@ pub struct ControlOrder {
     /// What a refusal for a control already under way advises to wait, read at the boundary
     /// (`command.busy_retry_permille`): the conductor, which judges a group, has no registry.
     pub retry_after_ms: u64,
+    /// `frame.command.hold_stall_ms` as the boundary read it: how long a control this order
+    /// begins may wait for what will not come before it ends `frame.control_stalled`.
+    pub stall_after_ms: u64,
 }
 
 /// The step each track of a group is paused at, or played from, in the order of the group: a
@@ -410,6 +413,9 @@ pub mod codes {
         pub CONTROL_SUPERSEDED = "frame.control_superseded";
         /// The track left its group, or its group was undone, during the control.
         pub CONTROL_GROUP_CHANGED = "frame.control_group_changed";
+        /// No track of the control advanced for `frame.command.hold_stall_ms`, each waiting
+        /// for what will not come: the control ends, the tracks paused where they are.
+        pub CONTROL_STALLED = "frame.control_stalled";
     }
 }
 
@@ -476,6 +482,20 @@ pub(crate) mod errors {
             t3dd_base::message!(
                 "a pause came during the check of the group of the track {track}: the group stays paused",
                 track = track
+            ),
+        )
+    }
+
+    /// The control of `track` waited `stall_after_ms` for what will not come.
+    pub(crate) fn stalled(track: TrackId, stall_after_ms: u64) -> CommandError {
+        CommandError::new(
+            codes::CONTROL_STALLED,
+            t3dd_base::message!(
+                "the control of the track {track} waited {stall_after_ms} ms for an image, a beat or a place that does not come: its tracks are paused where they are",
+                track = track,
+                stall_after_ms = stall_after_ms;
+                hint = "show a stage, give back the source, or raise the setting";
+                hint_command = crate::commands::FrameStatusCommand::NAME
             ),
         )
     }

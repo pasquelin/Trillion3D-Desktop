@@ -200,26 +200,46 @@ fn crossed_controls_on_a_group_answer_once_each() {
 #[test]
 fn pause_during_the_check_of_a_group_wins() {
     within(|| {
-        // One worker: the lots of a cycle come back in the order they left, by the number of their
-        // track, so that the resume, on the track added first, is judged before the pause.
-        let mut bench = Bench::with_workers(1);
-        let (first, other, seen) = checked_pair(&mut bench, "l6b.superseded", true);
-        let resume = bench.call(other, FrameResumeCommand::NAME, "{}");
-        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
-        let resumed = bench.final_answer(resume);
-        let paused = bench.final_answer(pause);
-        assert_eq!(resumed.status, Status::Failed, "{resumed:?}");
-        assert_eq!(
-            resumed.error_code(),
-            Some(control_codes::CONTROL_SUPERSEDED)
-        );
-        assert_eq!(paused.status, Status::Unchanged, "{paused:?}");
-        assert_eq!(seen.calls.load(Ordering::Relaxed), 1, "the check ran once");
-        for track in [first, other] {
-            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
+        // The pause must reach the conductor while the check is under way: from a lot that left
+        // before the resume was judged and comes back after it. The order of two returns of one
+        // cycle is the workers': the pair is tried again until it comes so, each try answering
+        // each call once, whatever the order.
+        let mut superseded = false;
+        for attempt in 0..ATTEMPTS {
+            let mut bench = Bench::with_workers(1);
+            let name = format!("l6b.superseded.{attempt}");
+            let (first, other, seen) = checked_pair(&mut bench, &name, true);
+            let resume = bench.call(other, FrameResumeCommand::NAME, "{}");
+            let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+            let resumed = bench.final_answer(resume);
+            let paused = bench.final_answer(pause);
+            // Paused already, either way: the pause changes nothing.
+            assert_eq!(paused.status, Status::Unchanged, "{paused:?}");
+            assert_eq!(seen.calls.load(Ordering::Relaxed), 1, "the check ran once");
+            if resumed.status == Status::Done {
+                // The pause came first: the resume followed it, checked.
+                continue;
+            }
+            assert_eq!(
+                resumed.error_code(),
+                Some(control_codes::CONTROL_SUPERSEDED),
+                "{resumed:?}"
+            );
+            for track in [first, other] {
+                assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
+            }
+            superseded = true;
+            break;
         }
+        assert!(
+            superseded,
+            "no pause came during the check in {ATTEMPTS} tries"
+        );
     });
 }
+
+/// Fixed (test): the tries of `pause_during_the_check_of_a_group_wins`.
+const ATTEMPTS: u32 = 32;
 
 #[test]
 fn a_control_under_way_refuses_another() {

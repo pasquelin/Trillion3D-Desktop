@@ -31,8 +31,8 @@ mod set {
     };
 
     use super::super::control::codes::{
-        CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_SUPERSEDED,
-        NOT_PAUSED,
+        CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_STALLED,
+        CONTROL_SUPERSEDED, NOT_PAUSED,
     };
     use super::super::control::errors as control_errors;
     use super::super::control::{
@@ -902,6 +902,7 @@ mod set {
     fn hold_for_group(ctx: &mut ControlCtx<'_>, ask: ControlAsk) -> HandlerResult {
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let (_, stall_after_ms) = command_settings_of(ctx)?;
         let held = match ctx.site().hold_answer() {
             Ok(held) => Some(held),
             Err(error) if error.code() == t3dd_command::codes::BUSY => {
@@ -913,6 +914,7 @@ mod set {
             ask,
             held,
             retry_after_ms,
+            stall_after_ms,
         });
         Ok(if held.is_some() {
             Applied::Pending
@@ -921,20 +923,30 @@ mod set {
         })
     }
 
-    /// `frame.command.step_max` in the copy of the settings of the world of the call, its
-    /// default where the world holds no copy of it.
-    fn step_max_of(ctx: &mut ControlCtx<'_>) -> Result<u64, CommandError> {
+    /// `frame.command.step_max` and `frame.command.hold_stall_ms` in the copy of the settings of
+    /// the world of the call, each its default where the world holds no copy of it.
+    fn command_settings_of(ctx: &mut ControlCtx<'_>) -> Result<(u64, u64), CommandError> {
         let world = ctx.world()?;
         let held = world
             .as_any_mut()
             .downcast_mut::<t3dd_ecs::World>()
             .and_then(|world| {
                 crate::settings::read_copy(world, FrameCommandSettings::DECL, |copy| {
-                    copy.read(FrameCommandSettings::STEP_MAX.field)
-                        .as_unsigned()
+                    let step_max = copy
+                        .read(FrameCommandSettings::STEP_MAX.field)
+                        .as_unsigned();
+                    let stall = copy
+                        .read(FrameCommandSettings::HOLD_STALL_MS.field)
+                        .as_unsigned();
+                    Some((step_max, stall))
                 })
             });
-        Ok(held.unwrap_or_else(|| FrameCommandSettings::default().step_max))
+        let defaults = FrameCommandSettings::default();
+        let (step_max, stall) = held.unwrap_or_default();
+        Ok((
+            step_max.unwrap_or(defaults.step_max),
+            stall.unwrap_or(defaults.hold_stall_ms),
+        ))
     }
 
     /// What `frame.pause` answers.
@@ -977,7 +989,12 @@ mod set {
     #[command(
         name = "frame.pause",
         effect = control,
-        errors(CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_GROUP_CHANGED),
+        errors(
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
+        ),
         example(args = "{}"),
     )]
     fn frame_pause(
@@ -1000,6 +1017,7 @@ mod set {
             ask: ControlAsk::Pause,
             held: None,
             retry_after_ms: 0,
+            stall_after_ms: 0,
         });
         result.paused_at = tick.0;
         Ok(Applied::Done)
@@ -1053,7 +1071,8 @@ mod set {
             CONTROL_IN_PROGRESS,
             CONTROL_LOT_FAILED,
             CONTROL_SUPERSEDED,
-            CONTROL_GROUP_CHANGED
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
         ),
         example(args = "{\"steps\":1}"),
     )]
@@ -1062,7 +1081,7 @@ mod set {
         result: &mut StepResult,
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        let step_max = step_max_of(ctx)?;
+        let (step_max, stall_after_ms) = command_settings_of(ctx)?;
         if !(1..=step_max).contains(&args.steps) {
             return Err(control_errors::steps_out_of_range(step_max));
         }
@@ -1085,6 +1104,7 @@ mod set {
             ask: ControlAsk::Step { steps: args.steps },
             held: Some(held),
             retry_after_ms: 0,
+            stall_after_ms,
         });
         Ok(Applied::Pending)
     }
@@ -1125,7 +1145,8 @@ mod set {
             CONTROL_IN_PROGRESS,
             CONTROL_LOT_FAILED,
             CONTROL_SUPERSEDED,
-            CONTROL_GROUP_CHANGED
+            CONTROL_GROUP_CHANGED,
+            CONTROL_STALLED
         ),
         example(args = "{}"),
     )]
@@ -1152,6 +1173,7 @@ mod set {
             ask: ControlAsk::Resume,
             held: None,
             retry_after_ms: 0,
+            stall_after_ms: 0,
         });
         result.resumed_at = at.0;
         Ok(Applied::Done)

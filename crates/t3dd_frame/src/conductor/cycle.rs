@@ -3990,6 +3990,12 @@ impl FrameConductor {
         // (`run_one_image`) sleeps by none: without a board, it is not computed.
         report.deadline = if forced.is_none() || self.status_board.is_some() {
             let mut deadline = self.deadline(now, paced);
+            // A hold that waits for nothing ends at its delay, even when nothing else is due.
+            if !self.holds.is_empty()
+                && let Some(stall) = self.stall_deadline()
+            {
+                deadline = earlier(deadline, stall);
+            }
             // The stop of the host held back by calls stuck before it: the loop sleeps until its
             // due at the latest; past, its lot is asked by its mark.
             for due in [self.main_stop_due(), facade_due].into_iter().flatten() {

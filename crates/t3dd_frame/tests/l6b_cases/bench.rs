@@ -1,13 +1,13 @@
 //! The bench of the tests of control: a conductor of tracks whose boundaries play the commands
 //! `frame.*` and those of the tally, on simulated time, and the calls and answers of a test.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use t3dd_base::{HostSet, KnownModule, ModuleName, Nanos, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
-use t3dd_ecs::system;
+use t3dd_ecs::{EcsError, World, WorldId, system};
 use t3dd_frame::commands::{FRAME_SET, PauseResult};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, ServiceVariant};
@@ -23,6 +23,20 @@ use crate::l2_common::{Rig, STEP_120, world_of};
 /// played.
 #[system(module = "tally", always)]
 pub(crate) fn awake() {}
+
+/// The worlds whose `tally.breaker` fails its next step, once each.
+static BREAK: Mutex<Vec<WorldId>> = Mutex::new(Vec::new());
+
+/// Fails the step it runs in, once, in a world `BREAK` names.
+#[system(module = "tally", exclusive)]
+pub(crate) fn breaker(world: &mut World) -> Result<(), EcsError> {
+    let mut breaks = BREAK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(at) = breaks.iter().position(|&id| id == world.id()) {
+        breaks.swap_remove(at);
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
 
 /// The modules the registry of these tests knows.
 static DIRECTORY: &[KnownModule] = &[
@@ -73,7 +87,12 @@ impl Bench {
     /// A bench of `workers` workers of frame: one runs the lots of a cycle in the order they
     /// leave, and their returns come in that order.
     pub(super) fn with_workers(workers: u32) -> Self {
-        let rig = Rig::new(workers, &FrameSettings::default());
+        Self::with(workers, &FrameSettings::default())
+    }
+
+    /// A bench of `workers` workers whose conductor runs at `settings`.
+    pub(super) fn with(workers: u32, settings: &FrameSettings) -> Self {
+        let rig = Rig::new(workers, settings);
         let now = rig.conductor.time().0;
         let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
         assert!(rig.wake_for_calls_of(&registry));
@@ -93,6 +112,25 @@ impl Bench {
 
     /// Adds a track `name` as `track` does, with the graph of service `service`.
     pub(super) fn track_served(&mut self, name: &str, paused: bool, service: Service) -> TrackId {
+        self.track_of(name, paused, service, &[StepSystem::core(&AWAKE)])
+            .0
+    }
+
+    /// Adds a track `name` as `track` does, whose step fails once its world is named to
+    /// `break_next`: its track and its world.
+    pub(super) fn track_breaking(&mut self, name: &str, paused: bool) -> (TrackId, WorldId) {
+        let systems = [StepSystem::core(&AWAKE), StepSystem::core(&BREAKER)];
+        self.track_of(name, paused, Service::Idle, &systems)
+    }
+
+    /// Adds a track `name`, of `systems`, with the graph of service `service`.
+    fn track_of(
+        &mut self,
+        name: &str,
+        paused: bool,
+        service: Service,
+        systems: &[StepSystem],
+    ) -> (TrackId, WorldId) {
         let template =
             StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), TALLY_READER);
         let service: ServiceGraph = match service {
@@ -104,11 +142,11 @@ impl Bench {
             Service::Plain => service_graph(&self.rig, ServiceTemplate::track()),
         };
         let world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
-        let (track, _) = add_track_in(
+        let (track, world) = add_track_in(
             &mut self.rig,
             name,
             template,
-            &[StepSystem::core(&AWAKE)],
+            systems,
             paused,
             service,
             world,
@@ -116,7 +154,31 @@ impl Bench {
         if let Err(error) = self.rig.conductor.open_boundary(track) {
             panic!("the boundary opens: {error}");
         }
-        track
+        (track, world)
+    }
+
+    /// The next step of the track of `world` fails, once.
+    pub(super) fn break_next(world: WorldId) {
+        BREAK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(world);
+    }
+
+    /// Plays the steps of time until the final answer to `invocation` comes back, `steps` at
+    /// most.
+    pub(super) fn final_answer_within(
+        &mut self,
+        invocation: InvocationId,
+        steps: u32,
+    ) -> Box<Envelope> {
+        for _ in 0..steps {
+            self.step();
+            if let Some(answer) = self.answers.take_final(&self.registry, invocation) {
+                return answer;
+            }
+        }
+        panic!("no final answer to {invocation} in {steps} steps");
     }
 
     /// Groups `tracks`, with `check` before they resume.

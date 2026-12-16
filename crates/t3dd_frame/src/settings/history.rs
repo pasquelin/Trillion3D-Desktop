@@ -158,6 +158,17 @@ pub struct FrameCommandSettings {
               sources = "project, session", writer = author,
               takes_effect = next_boundary)]
     pub step_max: u64,
+    /// How long a control waits, every track it holds waiting for what will not come (an image
+    /// with no stage to draw it, a lost source), before it ends `frame.control_stalled`. A wait
+    /// for the hour of a step never stalls, at any time scale. Read by the handler at the
+    /// boundary that places the order, in the copy of the settings of the track: a change
+    /// applies to the controls that begin after it.
+    #[reflect(range(100..=3_600_000), unit = "ms")]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: the time a window may stay hidden, or a source lost, before a command gives up; it depends on no cadence nor on the time scale, since a wait for the hour never stalls; ten times less than job.wait_max_ms (50 000), so that a caller through MCP learns it in the same call",
+              sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub hold_stall_ms: u64,
 }
 
 #[cfg(test)]

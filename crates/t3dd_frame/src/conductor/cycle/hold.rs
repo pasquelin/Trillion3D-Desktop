@@ -9,12 +9,13 @@
 //! Cost: nothing without a group under a control (an empty list, an empty field per track). A
 //! hold lives in a list whose room is reserved when a track is added: no allocation in a cycle.
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_base::{NS_PER_MS, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall};
 use t3dd_tasks::RunInput;
 
 use super::{FrameConductor, entry_in};
+use crate::clock::{ClockMode, Due};
 use crate::commands::{
     ControlAsk, ControlEnd, ControlFinish, ControlOrder, LOOP_HELD_PLACES, MemberSteps,
     control_errors, stepped,
@@ -90,6 +91,11 @@ pub(super) struct GroupHold {
     receipts: InlineVec<Receipt, HOLD_RECEIPTS>,
     /// The steps the tracks were at when a realignment began; empty without one.
     realigned_from: MemberSteps,
+    /// `frame.command.hold_stall_ms`, as the boundary of the order that opened it read it.
+    stall_after_ms: u64,
+    /// Since when every track it counts waits for what will not come (point 175); none while
+    /// one advances.
+    quiet_since: Option<Nanos>,
 }
 
 /// What a lot of service launched for the check of a group carries besides its own: the lots of
@@ -140,6 +146,12 @@ impl FrameConductor {
         };
         let paused = matches!(state, TrackState::Paused { .. });
         let mut reached = false;
+        // A lot of a held track came back: the hold advanced.
+        if let Some(place) = self.hold_of(track)
+            && let Some(hold) = self.holds.get_mut(place)
+        {
+            hold.quiet_since = None;
+        }
         if let Some(member) = self.member(track) {
             if failed {
                 member.faulted = true;
@@ -176,7 +188,97 @@ impl FrameConductor {
         // From the end: a hold that ends takes the place of the last one, already seen.
         while place > 0 {
             place -= 1;
+            if self.watch_stall(place, now) {
+                continue;
+            }
             self.advance(place, now);
+        }
+    }
+
+    /// The hold at `place`, looked at for a stall at `now` (point 175): the delay runs while
+    /// every track it counts waits for what will not come, one of them at least playing, and
+    /// starts again as soon as one does not; past `frame.command.hold_stall_ms`, the hold ends,
+    /// each track paused where it is, each call failed `frame.control_stalled`. Whether it
+    /// ended. A hold that checks its group waits for its lot of service, which comes back.
+    fn watch_stall(&mut self, place: usize, now: Nanos) -> bool {
+        let Some(hold) = self.holds.get(place) else {
+            return false;
+        };
+        if matches!(hold.kind, HoldKind::Checking { .. }) {
+            return false;
+        }
+        let members = hold.members.clone();
+        let stalls = members.iter().all(|member| self.waits_for_nothing(*member))
+            && members
+                .iter()
+                .any(|member| self.paused_at(*member).is_none());
+        let Some(hold) = self.holds.get_mut(place) else {
+            return false;
+        };
+        if !stalls {
+            hold.quiet_since = None;
+            return false;
+        }
+        let since = *hold.quiet_since.get_or_insert(now);
+        let after = hold.stall_after_ms.saturating_mul(NS_PER_MS);
+        if now.0.saturating_sub(since.0) < after {
+            return false;
+        }
+        let stall_after_ms = hold.stall_after_ms;
+        let hold = self.end_hold(place);
+        for member in hold.members.iter() {
+            if self.paused_at(*member).is_none() {
+                self.set_paused(*member, true, now);
+            }
+        }
+        for receipt in hold.receipts.iter() {
+            let error = control_errors::stalled(receipt.track, stall_after_ms);
+            self.post_end(receipt, ControlEnd::Failed(error));
+        }
+        true
+    }
+
+    /// The instant the first hold that waits for nothing stalls, for the sleep of the
+    /// conductor: only while a hold waits so.
+    pub(super) fn stall_deadline(&self) -> Option<Nanos> {
+        self.holds
+            .iter()
+            .filter_map(|hold| {
+                let since = hold.quiet_since?;
+                Some(Nanos(since.0.saturating_add(
+                    hold.stall_after_ms.saturating_mul(NS_PER_MS),
+                )))
+            })
+            .min()
+    }
+
+    /// Whether `track`, counted by a hold, waits for what will not come: at home, no lot in
+    /// flight, and either paused (it waits for the others) or waiting for an image no stage will
+    /// draw, a beat with no source, or a place of its ring no image will free. A
+    /// wait for the hour of a step never stalls: the clock brings it, at any time scale.
+    fn waits_for_nothing(&self, track: TrackId) -> bool {
+        let (Some(entry), Some(sim)) = (self.entry(track), self.tracks.get(track)) else {
+            return false;
+        };
+        if entry.flight.is_some() {
+            return false;
+        }
+        match sim.state {
+            TrackState::Paused { .. } => true,
+            TrackState::Asleep { .. } => false,
+            TrackState::Awake if entry.blocked != super::Blocked::No => self.held_stages == 0,
+            TrackState::Awake => match sim.clock.next_due() {
+                Due::At(_) | Due::Now => false,
+                // A source lost lets its tracks run in real time: only no source at all stalls.
+                Due::NextBeat => self.source.is_none(),
+                // In lockstep the images of the master pace the steps; at a variable step, one
+                // step per image, or per cycle without a master: only a master at rest, its
+                // image refused for want of news, draws none.
+                Due::NextImage => match self.master_stage() {
+                    None => sim.clock.mode() == ClockMode::Lockstep,
+                    Some(master) => master.rested_at.is_some(),
+                },
+            },
         }
     }
 
@@ -322,7 +424,7 @@ impl FrameConductor {
         });
         match self.holds.iter().position(|hold| hold.group == group) {
             Some(place) => self.judge_held(place, track, order, receipt, now),
-            None => self.judge_free(track, group, order.ask, receipt, now),
+            None => self.judge_free(track, group, order, receipt, now),
         }
     }
 
@@ -331,7 +433,7 @@ impl FrameConductor {
         &mut self,
         track: TrackId,
         group: GroupId,
-        ask: ControlAsk,
+        order: ControlOrder,
         receipt: Option<Receipt>,
         now: Nanos,
     ) {
@@ -344,7 +446,8 @@ impl FrameConductor {
             }
         }
         let all = steps.len() == members.len();
-        match ask {
+        let stall = order.stall_after_ms;
+        match order.ask {
             ControlAsk::Pause if all => {
                 let paused_at = self.paused_at(track).unwrap_or(TickIndex(0));
                 let end = ControlEnd::Paused {
@@ -355,7 +458,7 @@ impl FrameConductor {
                 };
                 self.answer(receipt, end);
             }
-            ControlAsk::Pause => self.open_stop(group, &members, receipt, None, now),
+            ControlAsk::Pause => self.open_stop(group, &members, receipt, (None, stall), now),
             ControlAsk::Step { .. } if !all => {
                 self.answer(
                     receipt,
@@ -372,9 +475,17 @@ impl FrameConductor {
                 self.answer(receipt, end);
             }
             ControlAsk::Step { steps } => {
-                self.open_stop(group, &members, receipt, Some(Next::Steps(steps)), now);
+                self.open_stop(
+                    group,
+                    &members,
+                    receipt,
+                    (Some(Next::Steps(steps)), stall),
+                    now,
+                );
             }
-            ControlAsk::Resume => self.open_stop(group, &members, receipt, Some(Next::Resume), now),
+            ControlAsk::Resume => {
+                self.open_stop(group, &members, receipt, (Some(Next::Resume), stall), now)
+            }
         }
     }
 
@@ -471,7 +582,7 @@ impl FrameConductor {
         group: GroupId,
         members: &InlineVec<TrackId, GROUP_TRACKS>,
         receipt: Option<Receipt>,
-        next: Option<Next>,
+        (next, stall_after_ms): (Option<Next>, u64),
         now: Nanos,
     ) {
         let mut at = TickIndex(0);
@@ -508,6 +619,8 @@ impl FrameConductor {
             } else {
                 MemberSteps::default()
             },
+            stall_after_ms,
+            quiet_since: None,
         });
         let stop = match kind {
             HoldKind::Failing { .. } => None,

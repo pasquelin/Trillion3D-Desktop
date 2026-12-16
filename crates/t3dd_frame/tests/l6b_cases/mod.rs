@@ -29,5 +29,6 @@ mod tally;
 mod trial;
 
 mod bench;
+mod ends;
 mod group;
 mod track_alone;
