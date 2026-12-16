@@ -385,44 +385,98 @@ pub struct HeldEnd<'a> {
     pub write: &'a mut dyn FnMut(&mut dyn Reflect),
 }
 
-/// The answers held of a track: a place per answer its opener asked, each empty or holding the
-/// envelope of a call held until its end (docs/design/commandes.md, amendment 38 point 2 (b)).
-/// Reserved at the opening, never grown.
+/// A place of the table of the answers held of a track.
+pub(crate) enum HeldPlace {
+    /// Free.
+    Free,
+    /// Taken by the handler of this call, which asked to hold its answer
+    /// (`CallSite::hold_answer`) and is not over yet: it runs again at the next boundary, or
+    /// it answers now. Its next run finds the same place.
+    Taken(crate::ids::InvocationId),
+    /// The envelope of a call held until its end.
+    Held(Box<Envelope>),
+}
+
+/// The answers held of a track: a place per answer its opener asked, each free, taken by the
+/// handler of a call not over yet, or holding the envelope of a call held until its end
+/// (docs/design/commandes.md, amendment 38 point 2 (b)). Reserved at the opening, never grown.
 pub(crate) struct HeldAnswers {
-    places: Box<[Option<Box<Envelope>>]>,
-    /// How many places hold a call: what a full table counts, read without a walk.
-    held: usize,
+    places: Box<[HeldPlace]>,
+    /// How many places are not free: what a full table counts, read without a walk.
+    pub(crate) held: usize,
+    /// How many places are taken by a handler not over yet: none, and the end of a call walks
+    /// nothing.
+    taken: usize,
 }
 
 impl HeldAnswers {
-    /// A table of `places`, all empty.
+    /// A table of `places`, all free.
     fn new(places: usize) -> Self {
         Self {
-            places: (0..places).map(|_| None).collect(),
+            places: (0..places).map(|_| HeldPlace::Free).collect(),
             held: 0,
+            taken: 0,
         }
     }
 
-    /// The first empty place, if any: a walk of at most the places the opener asked.
-    pub(crate) fn free_place(&self) -> Option<u32> {
+    /// Whether the opener asked any place: a table of none never holds an answer.
+    pub(crate) fn has_places(&self) -> bool {
+        !self.places.is_empty()
+    }
+
+    /// The place of the handler of `call`: the one it took at a run before, else the first free
+    /// place, taken now; `None` when every place is taken. A walk of at most the places the
+    /// opener asked.
+    pub(crate) fn take_for(&mut self, call: crate::ids::InvocationId) -> Option<u32> {
+        if self.taken > 0
+            && let Some(place) = self
+                .places
+                .iter()
+                .position(|place| matches!(place, HeldPlace::Taken(by) if *by == call))
+        {
+            return u32::try_from(place).ok();
+        }
         if self.held == self.places.len() {
             return None;
         }
-        self.places
+        let place = self
+            .places
             .iter()
-            .position(Option::is_none)
-            .and_then(|place| u32::try_from(place).ok())
+            .position(|place| matches!(place, HeldPlace::Free))?;
+        let rank = u32::try_from(place).ok()?;
+        *self.places.get_mut(place)? = HeldPlace::Taken(call);
+        self.held += 1;
+        self.taken += 1;
+        Some(rank)
     }
 
-    /// Puts the envelope `hand` makes in the place `held` names, when it is empty: whether it
-    /// did. `hand` runs only then, so that a call is handed over only to a place that takes it.
-    /// A place taken or not there never comes from a receipt the boundary gave the call it
-    /// applies.
+    /// Gives back the place the handler of `call` took, when its call is over without holding
+    /// its answer (it failed, went on as a job, or did not ask at its last run). Nothing taken:
+    /// no walk.
+    fn give_back(&mut self, call: crate::ids::InvocationId) {
+        if self.taken == 0 {
+            return;
+        }
+        if let Some(place) = self
+            .places
+            .iter_mut()
+            .find(|place| matches!(place, HeldPlace::Taken(by) if *by == call))
+        {
+            *place = HeldPlace::Free;
+            self.held -= 1;
+            self.taken -= 1;
+        }
+    }
+
+    /// Puts the envelope `hand` makes in the place `held` names, when the handler of its call
+    /// took it: whether it did. `hand` runs only then, so that a call is handed over only to a
+    /// place that takes it. A place taken by another call, or not there, never comes from a
+    /// receipt the boundary gave the call it applies.
     fn hold(&mut self, held: HeldCall, hand: impl FnOnce() -> Box<Envelope>) -> bool {
         match self.places.get_mut(index_of(held.place)) {
-            Some(place @ None) => {
-                *place = Some(hand());
-                self.held += 1;
+            Some(place) if matches!(&*place, HeldPlace::Taken(by) if *by == held.call) => {
+                *place = HeldPlace::Held(hand());
+                self.taken -= 1;
                 true
             }
             _ => false,
@@ -433,14 +487,22 @@ impl HeldAnswers {
     /// another.
     fn take(&mut self, held: HeldCall) -> Option<Box<Envelope>> {
         let place = self.places.get_mut(index_of(held.place))?;
-        if place
-            .as_ref()
-            .is_none_or(|envelope| envelope.invocation != held.call)
-        {
+        if !matches!(place, HeldPlace::Held(envelope) if envelope.invocation == held.call) {
             return None;
         }
         self.held -= 1;
-        place.take()
+        match core::mem::replace(place, HeldPlace::Free) {
+            HeldPlace::Held(envelope) => Some(envelope),
+            HeldPlace::Free | HeldPlace::Taken(_) => None,
+        }
+    }
+
+    /// Every envelope held, the table emptied: what a closing answers.
+    fn into_held(self) -> impl Iterator<Item = Box<Envelope>> {
+        self.places.into_iter().filter_map(|place| match place {
+            HeldPlace::Held(envelope) => Some(envelope),
+            HeldPlace::Free | HeldPlace::Taken(_) => None,
+        })
     }
 }
 
@@ -976,12 +1038,31 @@ impl TrackCommands {
         envelope.applied_at_tick = Some(tick);
         self.ranks_of_step(registry, tick);
         record_call(registry, self, &envelope, tick);
-        let mut woke = false;
-        put_out(registry, &mut self.waiting, envelope, &mut woke);
+        self.put_out_behind_waiting(registry, envelope);
+        Ok(())
+    }
+
+    /// Puts out the end of a call held, never before the answers that wait for room, its
+    /// `pending` among them: those go first, while the outbound queue has room; the end goes
+    /// behind those left. An end left waiting asks for a lot of the track when room comes (or
+    /// now, if it came meanwhile): a track at rest gives it without waiting for a boundary that
+    /// may not come. The answer of a local source goes to its queue, where its `pending` went.
+    fn put_out_behind_waiting(&mut self, registry: &Registry, envelope: Box<Envelope>) {
+        let Err(envelope) = registry.send_local(envelope) else {
+            return;
+        };
+        let mut woke = flush_waiting(registry, &mut self.waiting) > 0;
+        if self.waiting.is_empty() {
+            put_out(registry, &mut self.waiting, envelope, &mut woke);
+        } else {
+            self.waiting.push_back(envelope);
+        }
         if woke {
             registry.wake();
         }
-        Ok(())
+        if !self.waiting.is_empty() {
+            registry.answers_left_waiting(self.track);
+        }
     }
 
     /// Hands the call `envelope` over to the place its handler took (`CallSite::hold_answer`):
@@ -996,9 +1077,10 @@ impl TrackCommands {
             envelope.hand_over()
         });
         if !held_here {
-            // A place taken under the hand of the boundary: a count gone wrong, caught in a
-            // debug build; the call fails, never left waiting.
-            debug_assert!(held_here, "an answer held at a place already taken");
+            // A place not taken by this call: a count gone wrong, caught in a debug build; the
+            // call fails, never left waiting, and its place, if any, is free again.
+            debug_assert!(held_here, "an answer held at a place its call did not take");
+            self.held_answers.give_back(envelope.invocation);
             finish(envelope, Err(crate::gate::internal()));
             return;
         }
@@ -1214,6 +1296,33 @@ impl Registry {
             usize::try_from(limits.pending_capacity).map_err(|_| crate::gate::internal())?;
         let per_step = usize::try_from(limits.max_per_tick.saturating_mul(limits.max_players))
             .map_err(|_| crate::gate::internal())?;
+        // The places of the queue of the track and of its changes of players dated: those it
+        // has when it opened before, those it will be made with otherwise.
+        let made = self.tracks.get(usize::from(track.to_raw()));
+        let queue_places = made.map_or(asked.get(), |inbound| inbound.places.get());
+        #[cfg(feature = "paired-tracks")]
+        let dated_places = made.map_or_else(
+            || usize::try_from(limits.max_players).unwrap_or(usize::MAX),
+            |inbound| inbound.dated_changes.places(),
+        );
+        #[cfg(not(feature = "paired-tracks"))]
+        let dated_places = 0;
+        // An answer held is a call of the track: never more places than its queue holds calls.
+        // The table of the answers that wait for room takes every place more, summed without
+        // wrapping.
+        let waiting_places = (held_places <= queue_places)
+            .then_some(queue_places)
+            .and_then(|places| places.checked_add(pending))
+            .and_then(|places| places.checked_add(dated_places))
+            .and_then(|places| places.checked_add(held_places))
+            .ok_or_else(|| {
+                built(
+                    codes::INVALID_ARGUMENTS,
+                    format!(
+                        "the places for answers held of a track are at most the places of its queue ({queue_places}, `command.inbound_capacity`), not {held_places}"
+                    ),
+                )
+            })?;
         let ids = self.track_ids().ok_or_else(|| {
             built(
                 codes::UNAVAILABLE,
@@ -1227,6 +1336,11 @@ impl Registry {
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
         let generation = inbound.generation();
+        debug_assert_eq!(
+            places.get(),
+            queue_places,
+            "the queue of the track made meanwhile"
+        );
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
         inbound
@@ -1247,16 +1361,10 @@ impl Registry {
                 sleepers.set(place, due);
             }
         }
-        // The places of the changes of players dated for a group, as the queue of the place was
-        // made: the answers of the calls they end wait for room with the others.
-        #[cfg(feature = "paired-tracks")]
-        let dated_places = inbound.dated_changes.places();
-        #[cfg(not(feature = "paired-tracks"))]
-        let dated_places = 0;
         Ok(TrackCommands {
             track,
             generation,
-            waiting: VecDeque::with_capacity(places.get() + pending + dated_places + held_places),
+            waiting: VecDeque::with_capacity(waiting_places),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
             dated: Vec::with_capacity(pending),
@@ -1408,6 +1516,11 @@ impl Registry {
         for envelope in held {
             self.answer_gone(envelope, &gone);
         }
+        // The answers that waited for room go first: a `pending` marked that its answer follows
+        // is never passed by the end that cancels it.
+        for envelope in waiting {
+            self.send_out(envelope);
+        }
         // The calls held for the end of a change of players dated for a group: refused
         // `command.cancelled`, their track closed or replaced (docs/design/commandes.md,
         // amendment 37 point 28); the change, deposited, is never taken back.
@@ -1423,12 +1536,9 @@ impl Registry {
         // (d)); what the call did is not undone.
         if held_answers.held > 0 {
             let replaced = held_answer_cancelled();
-            for envelope in held_answers.places.into_iter().flatten() {
+            for envelope in held_answers.into_held() {
                 self.answer_gone(envelope, &replaced);
             }
-        }
-        for envelope in waiting {
-            self.send_out(envelope);
         }
         self.closed_main_wakes_the_service(track);
     }
@@ -2587,7 +2697,7 @@ fn apply_one(
             ending: crate::context::EndingSlot::Closed,
             owner_state,
             hold: Some(crate::context::HoldLend {
-                table: &commands.held_answers,
+                table: &mut commands.held_answers,
                 asked: &mut asked,
             }),
         };
@@ -2660,18 +2770,25 @@ fn apply_one(
         envelope.undo = undo;
     }
     envelope.args = Some(args);
+    // A call run again keeps the place its handler took: its next run finds it.
     if again && outcome.is_ok() {
         envelope.result = Some(result);
         return Ran::Again;
     }
     if is_files_in_job(&outcome) {
+        commands.held_answers.give_back(envelope.invocation);
         registry.continue_as_job(envelope, decl);
         return Ran::Over;
     }
     envelope.result = Some(result);
     match (asked, outcome) {
         (Some(held), Ok(_)) => commands.hold_its_answer(registry, envelope, held),
-        (_, outcome) => finish(envelope, outcome),
+        (_, outcome) => {
+            // Over without holding its answer: the place its handler took, at this run or a run
+            // before, is free again.
+            commands.held_answers.give_back(envelope.invocation);
+            finish(envelope, outcome);
+        }
     }
     Ran::Over
 }

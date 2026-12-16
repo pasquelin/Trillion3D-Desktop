@@ -1059,6 +1059,9 @@ pub struct TopicsWait {
     condition: &'static dyn crate::events::TopicCondition,
     /// The track of the call: its answer is of the same track.
     track: TrackId,
+    /// The result the command declares: the answer of the condition is copied into a value of
+    /// it, as the answer given at once is.
+    result: &'static t3dd_reflect::TypeDesc,
     /// How far it looked: the level of the sorter read at its inscription, then where its last
     /// read went up to. Only what the sorter numbers past it is new to it.
     pub(crate) looked: u64,
@@ -1086,6 +1089,7 @@ impl PartialEq for TopicsWait {
             && self.track == other.track
             && self.looked == other.looked
             && self.lost == other.lost
+            && core::ptr::eq(self.result, other.result)
             && core::ptr::addr_eq(self.condition, other.condition)
     }
 }
@@ -4294,7 +4298,24 @@ impl Registry {
                     }
                     let mut envelope = answer(waiting.invocation, Status::Done);
                     envelope.track = wait.track;
-                    envelope.result = Some(wait.condition.answer(found, wait.lost, self));
+                    // The same check and copy as the answer given at once: an answer of another
+                    // type than the result declared is a defect of its module.
+                    let written = wait
+                        .result
+                        .default_value
+                        .map(|make| make())
+                        .ok_or_else(crate::gate::internal)
+                        .and_then(|mut result| {
+                            write_topic_answer(
+                                result.as_mut(),
+                                &*wait.condition.answer(found, wait.lost, self),
+                            )?;
+                            Ok(result)
+                        });
+                    match written {
+                        Ok(result) => envelope.result = Some(result),
+                        Err(error) => envelope.fail(error),
+                    }
                     answered.push(envelope);
                     false
                 }
@@ -4566,6 +4587,7 @@ impl Registry {
                 args: wait.args,
                 condition,
                 track,
+                result: out.type_desc(),
                 looked: 0,
                 lost: 0,
             },

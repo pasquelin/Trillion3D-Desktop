@@ -749,8 +749,8 @@ impl Registry {
         topic_named(&self.events.topics, name)
     }
 
-    /// How many read `topic`, by its identity: its subscriptions and the waits of an end on
-    /// it; one atomic read, no search by name (a module finds its topics once by `topic`, then
+    /// How many read `topic`, by its identity: its subscriptions, the waits of an end on it and
+    /// the waits on topics that count it (`ObserveCtx::wait_on_topics`); one atomic read, no search by name (a module finds its topics once by `topic`, then
     /// reads this at each of its passes). 0 for a topic this registry does not know.
     pub fn subscribers(&self, topic: TopicId) -> u32 {
         self.events
