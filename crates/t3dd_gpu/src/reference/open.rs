@@ -194,6 +194,12 @@ impl ReferenceDevice {
         self.timing.widen_samples(nanos);
     }
 
+    /// For the tests: the samples of its two clocks taken since the opening.
+    #[cfg(test)]
+    pub(crate) fn clock_samples(&self) -> u64 {
+        self.timing.samples()
+    }
+
     /// For the tests: the slots of its table of native objects ever taken once.
     #[cfg(test)]
     pub(crate) fn fresh_taken(&self) -> u32 {

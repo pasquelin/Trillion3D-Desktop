@@ -22,7 +22,8 @@ use crate::timing::{GpuTimestamp, NumberedImage, TimedRange, TimestampMark};
 
 /// The image of the conductor the tests note.
 const IMAGE: NumberedImage = NumberedImage {
-    submitter: 7,
+    output: 7,
+    generation: 1,
     number: FrameIndex(42),
 };
 
@@ -127,22 +128,32 @@ fn the_image_takes_the_time_of_the_card_of_its_own_last_image() {
     let outer = label("gpu.test.outer");
     device.serve_timing();
     // Before any image timed, the image keeps what it held.
-    assert_eq!(device.image_gpu_ns(IMAGE.submitter, Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), Some(3));
     let point = submit_nested(&device, outer, outer);
     let main = device.queues().native(QueueRole::Main);
     device.timing.note_image(main, point.value, IMAGE);
     device.serve_timing();
     let timed = device.last_image_gpu_time().map(|image| image.gpu_ns);
     assert!(timed.is_some());
-    assert_eq!(device.image_gpu_ns(IMAGE.submitter, None), timed);
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), None), timed);
     // Another output's node keeps its own.
-    assert_eq!(device.image_gpu_ns(IMAGE.submitter + 1, Some(3)), Some(3));
+    let another = NumberedImage {
+        output: IMAGE.output + 1,
+        ..IMAGE
+    };
+    assert_eq!(device.image_gpu_ns(another.output_key(), Some(3)), Some(3));
+    // A stage that took the place of the output again, a generation higher, inherits nothing.
+    let again = NumberedImage {
+        generation: IMAGE.generation + 1,
+        ..IMAGE
+    };
+    assert_eq!(device.image_gpu_ns(again.output_key(), Some(3)), Some(3));
     // Off: no time of the card.
     device.timing.carry(&GpuTimingSettings {
         scopes: TimingScopes::Off,
         ..GpuTimingSettings::default()
     });
-    assert_eq!(device.image_gpu_ns(IMAGE.submitter, Some(3)), None);
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), None);
 }
 
 #[test]
@@ -216,7 +227,8 @@ fn each_output_keeps_the_time_of_its_own_last_image() {
     // Two outputs on the same device, their images submitted in turn, timed at one service
     // point.
     let other = NumberedImage {
-        submitter: IMAGE.submitter + 1,
+        output: IMAGE.output + 1,
+        generation: 1,
         number: FrameIndex(5),
     };
     let first = submit_nested(&device, outer, inner);
@@ -232,15 +244,19 @@ fn each_output_keeps_the_time_of_its_own_last_image() {
             .sum::<u64>()
     };
     assert_eq!(
-        device.image_gpu_ns(IMAGE.submitter, None),
+        device.image_gpu_ns(IMAGE.output_key(), None),
         Some(time_of(IMAGE))
     );
     assert_eq!(
-        device.image_gpu_ns(other.submitter, None),
+        device.image_gpu_ns(other.output_key(), None),
         Some(time_of(other))
     );
     // A third output, never timed, keeps what its image held.
-    assert_eq!(device.image_gpu_ns(other.submitter + 1, Some(3)), Some(3));
+    let third = NumberedImage {
+        output: other.output + 1,
+        ..other
+    };
+    assert_eq!(device.image_gpu_ns(third.output_key(), Some(3)), Some(3));
 }
 
 #[test]
@@ -252,7 +268,7 @@ fn the_node_of_an_image_never_spins_on_a_publication() {
     let point = submit_nested(&device, outer, outer);
     device.timing.note_image(main, point.value, IMAGE);
     device.serve_timing();
-    assert!(device.image_gpu_ns(IMAGE.submitter, None).is_some());
+    assert!(device.image_gpu_ns(IMAGE.output_key(), None).is_some());
     // A publication left half written (odd): the node reads it twice, then keeps what it held.
     let place = device
         .timing
@@ -263,12 +279,12 @@ fn the_node_of_an_image_never_spins_on_a_publication() {
     place
         .sequence
         .store(sequence + 1, core::sync::atomic::Ordering::Relaxed);
-    assert_eq!(device.image_gpu_ns(IMAGE.submitter, Some(3)), Some(3));
+    assert_eq!(device.image_gpu_ns(IMAGE.output_key(), Some(3)), Some(3));
     place
         .sequence
         .store(sequence, core::sync::atomic::Ordering::Relaxed);
     let counted = t3dd_base::test_support::allocations_of!(|| {
-        let _ = device.image_gpu_ns(IMAGE.submitter, None);
+        let _ = device.image_gpu_ns(IMAGE.output_key(), None);
     });
     assert_eq!(counted, 0, "the reading of the node allocates nothing");
 }
@@ -310,14 +326,37 @@ fn a_range_finds_the_mark_noted_after_its_batch_began() {
 #[test]
 fn a_sample_too_wide_is_refused_and_the_calibration_before_kept() {
     let device = device(&DeviceOptions::default());
-    // No calibration before: nothing is read until a sample narrow enough.
+    // No calibration before: nothing is read until a sample narrow enough; the refusal waits
+    // `gpu.timing.calibration_ms` before it tries again, never a new try at each service point.
     reference(&device).widen_clock_samples(20_000_000);
-    device.serve_timing();
+    for _ in 0..3 {
+        device.serve_timing();
+    }
     let counts = device.timing_counts();
     assert_eq!((counts.calibrations, counts.calibrations_refused), (0, 1));
     assert!(!counts.calibration_carried);
-    // Narrow again: calibrated at the next service point.
+    let tries = u64::from(GpuTimingSettings::default().calibration_tries);
+    assert_eq!(reference(&device).clock_samples(), tries);
+    // `gpu.timing.calibration_tries` at one: one sample only at the next try, forced by
+    // turning the times off and on.
+    device.timing.carry(&GpuTimingSettings {
+        calibration_tries: 1,
+        scopes: TimingScopes::Off,
+        ..GpuTimingSettings::default()
+    });
+    device.serve_timing();
+    device.timing.carry(&GpuTimingSettings {
+        calibration_tries: 1,
+        ..GpuTimingSettings::default()
+    });
+    device.serve_timing();
+    assert_eq!(reference(&device).clock_samples(), tries + 1);
+    assert_eq!(device.timing_counts().calibrations_refused, 2);
+    // Narrow again: calibrated at the next try.
     reference(&device).widen_clock_samples(0);
+    turn(&device, TimingScopes::Off);
+    device.serve_timing();
+    turn(&device, TimingScopes::Passes);
     device.serve_timing();
     let counts = device.timing_counts();
     assert_eq!(counts.calibrations, 1);
@@ -330,8 +369,64 @@ fn a_sample_too_wide_is_refused_and_the_calibration_before_kept() {
     turn(&device, TimingScopes::Passes);
     device.serve_timing();
     let counts = device.timing_counts();
-    assert_eq!((counts.calibrations, counts.calibrations_refused), (1, 2));
+    assert_eq!((counts.calibrations, counts.calibrations_refused), (1, 3));
     assert_eq!(counts.period_fixed, period);
+}
+
+#[test]
+fn the_drainer_notes_its_mark_while_the_node_writes_its_own() {
+    let device = device(&DeviceOptions::default());
+    let main = device.queues().native(QueueRole::Main);
+    // The node holds its ring, writing; the drainer of the main queue notes in its own.
+    device.timing.with_node_marks_held(|| {
+        device.timing.note_drained_image(main, 1_000, IMAGE);
+    });
+    assert_eq!(device.timing_counts().marks_lost, 0);
+    assert_eq!(device.timing.marks(), [(main, IMAGE)]);
+    // The range of that submission finds the mark of the drainer.
+    let outer = label("gpu.test.outer");
+    device.serve_timing();
+    {
+        let mut part = device.timing.serve.borrow_mut();
+        for (mark, ticks) in [(TimestampMark::Begin(outer), 10), (TimestampMark::End, 20)] {
+            let stamp = GpuTimestamp {
+                queue: main,
+                value: 1_000,
+                mark,
+                ticks,
+            };
+            device.timing.pair(&mut part, stamp, TimingScopes::Passes);
+        }
+    }
+    assert_eq!(
+        ranges(&device).last().map(|range| range.image),
+        Some(Some(IMAGE))
+    );
+}
+
+#[test]
+fn a_timeline_given_back_is_kept_and_taken_again_only_for_its_interface_and_period() {
+    use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
+    let clock = GpuClock {
+        now_ticks: 0,
+        nanoseconds_per_tick: 1.0,
+    };
+    let made = |api| {
+        GpuTimeline::new("test pooled", api, clock)
+            .unwrap_or_else(|error| panic!("a timeline: {error:?}"))
+    };
+    let pool = std::sync::Mutex::new(Vec::new());
+    // Two devices open at once give theirs back: both kept, none thrown.
+    crate::timing::give_back(&pool, GpuApi::Metal, 10, made(GpuApi::Metal));
+    crate::timing::give_back(&pool, GpuApi::Metal, 20, made(GpuApi::Metal));
+    assert_eq!(pool.lock().map(|pool| pool.len()).unwrap_or(0), 2);
+    // Another interface, or another period: none taken.
+    assert!(crate::timing::take_back(&pool, GpuApi::Vulkan, 10).is_none());
+    assert!(crate::timing::take_back(&pool, GpuApi::Metal, 30).is_none());
+    // The same two: taken, once.
+    assert!(crate::timing::take_back(&pool, GpuApi::Metal, 20).is_some());
+    assert!(crate::timing::take_back(&pool, GpuApi::Metal, 20).is_none());
+    assert_eq!(pool.lock().map(|pool| pool.len()).unwrap_or(0), 1);
 }
 
 /// Carries `scopes` to `device`.

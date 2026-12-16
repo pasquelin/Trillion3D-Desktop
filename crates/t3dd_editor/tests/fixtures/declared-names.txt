@@ -771,6 +771,7 @@ setting gpu.tape.tapes_per_image
 setting gpu.tile.mode
 setting gpu.timing.calibration_max_deviation_ns
 setting gpu.timing.calibration_ms
+setting gpu.timing.calibration_tries
 setting gpu.timing.drift_tolerance_ppm
 setting gpu.timing.history_images
 setting gpu.timing.history_ms

@@ -3,15 +3,23 @@
 //! says. It reads the history of the device without lock, off the frame: the service point that
 //! writes it never waits for it.
 
-use t3dd_collections::NameId;
+use t3dd_base::FrameIndex;
+use t3dd_collections::{FastMap, NameId};
 use t3dd_command::CommandError;
 
+use crate::backend::objects::NativeQueue;
 use crate::device::GpuDevice;
-use crate::timing::TimedRange;
+use crate::settings::timing::{RANGE_HISTORY_BYTES_HIGHEST, RANGES_PER_IMAGE_LOWEST};
+use crate::timing::{NumberedImage, RANGE_PLACE_BYTES, TimedRange};
 
 /// Fixed (format): the labels one call names at most: a bound of what a tool sends, not of the
 /// engine, whose labels are as many as its passes.
 const LABELS_ARG_MAX: u32 = 256;
+
+/// The images one call asks at most: the most a history of ranges can hold, at the highest
+/// bound of `gpu.timing.range_history_bytes` and the lowest of `gpu.timing.ranges_per_image`.
+const IMAGES_ARG_MAX: u32 =
+    RANGE_HISTORY_BYTES_HIGHEST / RANGE_PLACE_BYTES as u32 / RANGES_PER_IMAGE_LOWEST;
 
 /// The images `images` asks, checked against the history of `device`: `None`, every image, when
 /// absent.
@@ -33,32 +41,30 @@ fn images_asked(device: &GpuDevice, images: Option<u32>) -> Result<Option<usize>
     }
 }
 
-/// The names of `labels`, checked against `name.max_bytes`: `None` when every range is asked
-/// (`labels` empty); a label no name has matches no range.
+/// The names of `labels`: `None` when every range is asked (`labels` empty). Each label is
+/// looked for among the names first; one no name has matches no range, and is refused only when
+/// it is longer than `name.max_bytes`, which no name can be.
 fn labels_asked(labels: &[String]) -> Result<Option<Vec<NameId>>, CommandError> {
-    let most = t3dd_collections::name_max_bytes();
-    if labels
-        .iter()
-        .any(|label| label.len() > crate::retire::widen(most))
-    {
-        return Err(CommandError::new(
-            t3dd_command::codes::INVALID_ARGUMENTS,
-            t3dd_base::message!(
-                "a label is longer than {most} bytes, the longest name (name.max_bytes)",
-                most = most;
-                hint_command = "setting.get"
-            ),
-        ));
-    }
     if labels.is_empty() {
         return Ok(None);
     }
-    Ok(Some(
-        labels
-            .iter()
-            .filter_map(|label| t3dd_collections::find_name(label))
-            .collect(),
-    ))
+    let most = t3dd_collections::name_max_bytes();
+    let mut names = Vec::with_capacity(labels.len());
+    for label in labels {
+        if let Some(name) = t3dd_collections::find_name(label) {
+            names.push(name);
+        } else if label.len() > crate::retire::widen(most) {
+            return Err(CommandError::new(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "a label is longer than {most} bytes, the longest name (name.max_bytes)",
+                    most = most;
+                    hint_command = "setting.get"
+                ),
+            ));
+        }
+    }
+    Ok(Some(names))
 }
 
 /// `range` as `gpu.timing.get` says it.
@@ -79,19 +85,87 @@ fn named(range: &TimedRange, labels: Option<&[NameId]>) -> bool {
     labels.is_none_or(|labels| labels.contains(&range.label.0))
 }
 
-/// The key of the image of `range`: its output and its number.
-fn image_key(range: &TimedRange) -> Option<(u32, u64)> {
-    range.image.map(|image| (image.submitter, image.number.0))
+/// The key of the image of `range`: its output for its whole life and its number.
+fn image_key(range: &TimedRange) -> Option<(u64, u64)> {
+    range
+        .image
+        .map(|image| (image.output_key(), image.number.0))
+}
+
+/// The images of `ranges`, read in one reading of the history, oldest first: the last `images`
+/// only when given, each built from those ranges alone, its time of the card the sum of its
+/// ranges of the outer depth on `main`; and the ranges outside an image, the last
+/// `outside_most`. The cut is made on the same ranges the images are built from: an image is
+/// never said with fewer ranges than the reading found.
+fn images_of(
+    ranges: &[TimedRange],
+    images: Option<usize>,
+    outside_most: usize,
+    main: NativeQueue,
+) -> (Vec<set::TimingImage>, Vec<set::TimingRangeLine>) {
+    // Each image key with its place in the order first seen, oldest first.
+    let mut keys: Vec<(u64, u64)> = Vec::new();
+    let mut order: FastMap<(u64, u64), usize> = FastMap::default();
+    let mut outside_count = 0_usize;
+    for range in ranges {
+        match image_key(range) {
+            Some(key) => {
+                let next = keys.len();
+                if *order.entry(key).or_insert(next) == next {
+                    keys.push(key);
+                }
+            }
+            None => outside_count += 1,
+        }
+    }
+    let kept_from = images.map_or(0, |images| keys.len().saturating_sub(images));
+    let mut grouped: Vec<set::TimingImage> = keys
+        .get(kept_from..)
+        .unwrap_or(&[])
+        .iter()
+        .map(|&(key, number)| {
+            let image = NumberedImage::of_key(key, FrameIndex(number));
+            set::TimingImage {
+                output: u32::from(image.output),
+                generation: image.generation,
+                image: number,
+                ..set::TimingImage::default()
+            }
+        })
+        .collect();
+    let mut outside_skip = outside_count.saturating_sub(outside_most);
+    let mut outside = Vec::with_capacity(outside_count.min(outside_most));
+    for range in ranges {
+        let Some(key) = image_key(range) else {
+            if outside_skip > 0 {
+                outside_skip -= 1;
+            } else if outside.len() < outside_most {
+                outside.push(line_of(range));
+            }
+            continue;
+        };
+        let Some(image) = order
+            .get(&key)
+            .and_then(|place| place.checked_sub(kept_from))
+            .and_then(|place| grouped.get_mut(place))
+        else {
+            continue;
+        };
+        if range.depth == 0 && range.queue == main {
+            image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
+        }
+        image.ranges.push(line_of(range));
+    }
+    (grouped, outside)
 }
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use t3dd_collections::FastMap;
     use t3dd_command::{CommandError, ObserveCtx};
 
-    use super::{LABELS_ARG_MAX, image_key, images_asked, labels_asked, line_of, named};
+    use super::{IMAGES_ARG_MAX, LABELS_ARG_MAX, images_asked, images_of, labels_asked, named};
     use crate::commands::memory::observe_device;
-    use crate::settings::timing::{HISTORY_IMAGES_HIGHEST, TimingScopes};
+    use crate::settings::timing::TimingScopes;
     use crate::timing::{TickPeriod, TimedRange};
 
     /// The arguments of `gpu.timing.get`.
@@ -99,9 +173,10 @@ mod set {
     #[reflect(name = "gpu.timing_get_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingGetArgs {
-        /// The last images to say, at most the images the history of the ranges holds; every
-        /// image it holds when absent.
-        #[reflect(range(1..=HISTORY_IMAGES_HIGHEST))]
+        /// The last images to say, at most the images the history of the ranges holds (at most
+        /// `gpu.timing.range_history_bytes` ÷ 56 ÷ `gpu.timing.ranges_per_image`, 1 198 372 at
+        /// the highest size and one range per image); every image it holds when absent.
+        #[reflect(range(1..=IMAGES_ARG_MAX))]
         pub(crate) images: Option<u32>,
         /// Only the ranges of these labels, each at most `name.max_bytes` long; every range
         /// when empty.
@@ -136,8 +211,11 @@ mod set {
     #[reflect(name = "gpu.timing_image", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct TimingImage {
-        /// Its output, the number of its stage: each output numbers its own images.
+        /// Its output, the place of its stage: each output numbers its own images.
         pub(crate) output: u32,
+        /// The generation of the place of its stage: a stage that took the place again has a
+        /// higher one.
+        pub(crate) generation: u32,
         /// The number the conductor gave it.
         pub(crate) image: u64,
         /// The nanoseconds of its ranges of the outer depth on the main queue: its time of the
@@ -224,66 +302,18 @@ mod set {
         observe_device(ctx, |device| {
             let images = images_asked(device, args.images)?;
             let main = device.queues().native(crate::queue::QueueRole::Main);
-            // First the cut: the images the history holds, and the ranges outside an image.
-            // Each image key with its place in the order first seen, oldest first.
-            let mut keys: Vec<(u32, u64)> = Vec::new();
-            let mut order: FastMap<(u32, u64), usize> = FastMap::default();
-            let mut outside_count = 0_usize;
+            // One reading of the history, over a window fixed when it starts: the cut and the
+            // images are made from the same ranges.
+            let mut ranges: Vec<TimedRange> = Vec::new();
             device.read_timed_ranges(|range: TimedRange| {
-                if !named(&range, labels) {
-                    return;
-                }
-                match image_key(&range) {
-                    Some(key) => {
-                        let next = keys.len();
-                        if *order.entry(key).or_insert(next) == next {
-                            keys.push(key);
-                        }
-                    }
-                    None => outside_count += 1,
+                if named(&range, labels) {
+                    ranges.push(range);
                 }
             });
-            let kept_from = images.map_or(0, |images| keys.len().saturating_sub(images));
-            let kept = keys.get(kept_from..).unwrap_or(&[]);
             let outside_most = images.map_or(usize::MAX, |images| {
                 images.saturating_mul(crate::retire::widen(device.timing.ranges_per_image()))
             });
-            let mut outside_skip = outside_count.saturating_sub(outside_most);
-            // Then only the images kept are built.
-            let mut grouped: Vec<TimingImage> = kept
-                .iter()
-                .map(|&(output, image)| TimingImage {
-                    output,
-                    image,
-                    ..TimingImage::default()
-                })
-                .collect();
-            let mut outside: Vec<TimingRangeLine> =
-                Vec::with_capacity(outside_count.min(outside_most));
-            device.read_timed_ranges(|range: TimedRange| {
-                if !named(&range, labels) {
-                    return;
-                }
-                let Some(key) = image_key(&range) else {
-                    if outside_skip > 0 {
-                        outside_skip -= 1;
-                    } else if outside.len() < outside_most {
-                        outside.push(line_of(&range));
-                    }
-                    return;
-                };
-                let Some(image) = order
-                    .get(&key)
-                    .and_then(|place| place.checked_sub(kept_from))
-                    .and_then(|place| grouped.get_mut(place))
-                else {
-                    return;
-                };
-                if range.depth == 0 && range.queue == main {
-                    image.gpu_ns = image.gpu_ns.saturating_add(range.nanos());
-                }
-                image.ranges.push(line_of(&range));
-            });
+            let (grouped, outside) = images_of(&ranges, images, outside_most, main);
             let counts = device.timing_counts();
             Ok(TimingResult {
                 scopes: device.timing.scopes(),
@@ -309,3 +339,92 @@ mod set {
 }
 
 pub(crate) use set::SET;
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{FrameIndex, Nanos};
+
+    use super::{images_of, labels_asked};
+    use crate::backend::objects::NativeQueue;
+    use crate::tape::format::TimingLabel;
+    use crate::timing::{NumberedImage, TimedRange};
+
+    /// A range of `image` on `queue` at `depth`, from `begin` to `end`.
+    fn range(
+        image: Option<NumberedImage>,
+        queue: u32,
+        depth: u32,
+        (begin, end): (u64, u64),
+    ) -> TimedRange {
+        let label = t3dd_collections::intern("gpu.test.command")
+            .unwrap_or_else(|error| panic!("a label: {error:?}"));
+        TimedRange {
+            label: TimingLabel(label),
+            queue: NativeQueue(queue),
+            value: 1,
+            image,
+            depth,
+            begin: Nanos(begin),
+            end: Nanos(end),
+        }
+    }
+
+    #[test]
+    fn the_images_are_cut_and_built_from_the_same_reading() {
+        let main = NativeQueue(0);
+        let first = NumberedImage {
+            output: 7,
+            generation: 1,
+            number: FrameIndex(1),
+        };
+        // The stage that took the place of the output again: another image, same number.
+        let again = NumberedImage {
+            generation: 2,
+            ..first
+        };
+        let ranges = [
+            range(Some(first), 0, 0, (0, 10)),
+            range(None, 1, 0, (0, 1)),
+            range(Some(first), 0, 1, (2, 4)),
+            range(Some(again), 0, 0, (20, 25)),
+            range(Some(again), 1, 0, (20, 40)),
+            range(None, 1, 0, (30, 31)),
+        ];
+        let (images, outside) = images_of(&ranges, None, usize::MAX, main);
+        let said: Vec<_> = images
+            .iter()
+            .map(|image| (image.output, image.generation, image.image, image.gpu_ns))
+            .collect();
+        assert_eq!(said, [(7, 1, 1, 10), (7, 2, 1, 5)]);
+        assert_eq!(
+            images.iter().map(|image| image.ranges.len()).sum::<usize>(),
+            4
+        );
+        assert_eq!(outside.len(), 2);
+        // The last image only, and the last range outside an image.
+        let (images, outside) = images_of(&ranges, Some(1), 1, main);
+        let said: Vec<_> = images
+            .iter()
+            .map(|image| (image.generation, image.gpu_ns, image.ranges.len()))
+            .collect();
+        assert_eq!(said, [(2, 5, 2)]);
+        assert_eq!(
+            outside.iter().map(|line| line.begin_ns).collect::<Vec<_>>(),
+            [30]
+        );
+    }
+
+    #[test]
+    fn a_label_is_looked_for_before_its_length_is_refused() {
+        let known = "gpu.test.command.label";
+        let name =
+            t3dd_collections::intern(known).unwrap_or_else(|error| panic!("a label: {error:?}"));
+        let most = crate::retire::widen(t3dd_collections::name_max_bytes());
+        assert_eq!(
+            labels_asked(&[known.to_owned(), "gpu.test.no.such.label".to_owned()]).ok(),
+            Some(Some(vec![name]))
+        );
+        assert!(labels_asked(&["a".repeat(most + 1)]).is_err());
+        assert_eq!(labels_asked(&[]).ok(), Some(None));
+    }
+}

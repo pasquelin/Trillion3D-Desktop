@@ -2,8 +2,8 @@
 //! times of presentation reaches, in milliseconds and in images; which ranges of timing the card
 //! times; the size of the history of the ranges, in bytes, and how many ranges an image counts
 //! in it; the outputs whose last image is kept; how often the clock of the card is calibrated
-//! on the monotonic clock of the engine, the widest sample taken and the drift past which the
-//! stated period is taken back. The history of the times of presentation of a surface takes its
+//! on the monotonic clock of the engine, the widest sample taken, how many samples a calibration
+//! tries and the drift past which the stated period is taken back. The history of the times of presentation of a surface takes its
 //! size here, at its creation; the history of the ranges, at the opening of the device. Each
 //! default and each bound is written once, here.
 
@@ -67,6 +67,12 @@ pub(crate) const CALIBRATION_MAX_DEVIATION_NS_LOWEST: u32 = 1_000;
 /// Setting bound (gpu.timing.calibration_max_deviation_ns): `reasoning:` ten milliseconds, past
 /// which a sample is wider than an image and aligns nothing.
 pub(crate) const CALIBRATION_MAX_DEVIATION_NS_HIGHEST: u32 = 10_000_000;
+
+/// Setting bound (gpu.timing.calibration_tries): `reasoning:` one sample, never taken again.
+pub(crate) const CALIBRATION_TRIES_LOWEST: u32 = 1;
+/// Setting bound (gpu.timing.calibration_tries): `reasoning:` each sample may go through the
+/// kernel for tens of microseconds, at the service point: eight stay under a millisecond.
+pub(crate) const CALIBRATION_TRIES_HIGHEST: u32 = 8;
 
 /// Setting bound (gpu.timing.drift_tolerance_ppm): `reasoning:` ten parts per million, the
 /// tolerance of a good quartz.
@@ -152,12 +158,21 @@ pub struct GpuTimingSettings {
     pub outputs: u32,
 
     /// The widest sample of the two clocks a calibration takes, in nanoseconds: a wider one is
-    /// taken again once, then left, the calibration before kept, and counted.
+    /// taken again, up to `gpu.timing.calibration_tries` samples, then left, the calibration
+    /// before kept, and counted; the next try waits `gpu.timing.calibration_ms`.
     #[reflect(range(CALIBRATION_MAX_DEVIATION_NS_LOWEST..=CALIBRATION_MAX_DEVIATION_NS_HIGHEST), unit = "ns")]
     #[setting(default = 100_000, machine = none,
               origin = "reasoning: a reading of the clock of a card may go through the kernel and last tens of microseconds; a tenth of a millisecond leaves an error under a hundredth of an image at 120 Hz; to_measure: B-GPU-11",
               sources = "project, platform, user, session", writer = author)]
     pub calibration_max_deviation_ns: u32,
+
+    /// The samples a calibration takes at most to find one no wider than
+    /// `gpu.timing.calibration_max_deviation_ns`, at the service point.
+    #[reflect(range(CALIBRATION_TRIES_LOWEST..=CALIBRATION_TRIES_HIGHEST), unit = "count(samples)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: a sample made wide by the thread taken off its core between the two readings is narrow at the next one; a second sample catches that case, a third rarely helps; to_measure: B-GPU-11",
+              sources = "project, platform, user, session", writer = author)]
+    pub calibration_tries: u32,
 
     /// The drift of the measured period from the stated one, in parts per million, past which
     /// the measure is taken for wrong and the stated period is taken back, and counted.
@@ -259,6 +274,19 @@ impl GpuTimingSettings {
             Self::CALIBRATION_MAX_DEVIATION_NS,
             Self::CALIBRATION_MAX_DEVIATION_NS_RANGE,
             self.calibration_max_deviation_ns,
+        )
+    }
+
+    /// The samples of a calibration, `gpu.timing.calibration_tries`, checked against its range.
+    ///
+    /// # Errors
+    ///
+    /// `gpu.setting_out_of_range` outside its range.
+    pub(crate) fn calibration_tries(&self) -> Result<u32, GpuError> {
+        within(
+            Self::CALIBRATION_TRIES,
+            Self::CALIBRATION_TRIES_RANGE,
+            self.calibration_tries,
         )
     }
 

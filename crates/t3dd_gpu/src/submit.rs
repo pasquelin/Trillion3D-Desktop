@@ -78,11 +78,12 @@ use crate::watch::image_thread;
 /// closed, it does nothing.
 ///
 /// In an image of the conductor, it notes the image with each submission, for the ranges of
-/// timing (`docs/design/gpu.md` §3.21): its output (the identity of the stage, stable for the
-/// life of the stage, whatever node submits for it) and the number the conductor gave it. It
-/// deposits in the image the time of the card of the last image of the same output the service
-/// point timed (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in
-/// flight back, never a wait for the card; none while `gpu.timing.scopes` is `off`.
+/// timing (`docs/design/gpu.md` §3.21): its output (the place of the stage and the generation
+/// of the place: the stage for its whole life, whatever node submits for it, never one that
+/// took the place after) and the number the conductor gave it. It deposits in the image the
+/// time of the card of the last image of the same output the service point timed
+/// (`ImageInput::gpu_ns`, which feeds `FrameLoad::gpu_ns`): an image some images in flight
+/// back, never a wait for the card; none while `gpu.timing.scopes` is `off`.
 #[derive(Debug)]
 pub struct SubmitTask {
     access: ImageAccess,
@@ -110,12 +111,13 @@ impl ExclusiveTask for SubmitTask {
             device.submit_image(None);
             return Ok(ExclusiveOutcome::Continue);
         };
-        let output = u32::from(input.output().to_raw());
-        device.submit_image(Some(NumberedImage {
-            submitter: output,
+        let image = NumberedImage {
+            output: input.output().to_raw(),
+            generation: input.output_generation(),
             number: input.image,
-        }));
-        input.gpu_ns = device.image_gpu_ns(output, input.gpu_ns);
+        };
+        device.submit_image(Some(image));
+        input.gpu_ns = device.image_gpu_ns(image.output_key(), input.gpu_ns);
         Ok(ExclusiveOutcome::Continue)
     }
 }
@@ -1119,9 +1121,10 @@ impl GpuDevice {
         let word = match submitted {
             Err(GpuError::QueueBusy) => return false,
             Ok(value) => {
-                // The image the deposit carries, noted now that it has its value.
+                // The image the deposit carries, noted now that it has its value, in the ring of
+                // the drainer of `queue`: the node may be writing its own at the same time.
                 if let Some(image) = image {
-                    self.timing.note_image(queue, value, image);
+                    self.timing.note_drained_image(queue, value, image);
                 }
                 self.seal_image_region(queue, index, value);
                 self.arm_submitted(queue, value);
@@ -2130,7 +2133,8 @@ pub(crate) mod tests {
         encode(&device);
         // An image of the conductor: its mark noted with its submission, without allocation.
         let image = |number| NumberedImage {
-            submitter: 3,
+            output: 3,
+            generation: 1,
             number: t3dd_base::FrameIndex(number),
         };
         let counted =

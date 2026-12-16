@@ -54,6 +54,9 @@ pub(crate) struct ReferenceTiming {
     /// For the tests: the nanoseconds each sample of the two clocks is widened by.
     #[cfg(test)]
     widened: AtomicU64,
+    /// For the tests: the samples of the two clocks taken.
+    #[cfg(test)]
+    samples: AtomicU64,
 }
 
 impl ReferenceTiming {
@@ -67,6 +70,8 @@ impl ReferenceTiming {
             lost: AtomicU64::new(0),
             #[cfg(test)]
             widened: AtomicU64::new(0),
+            #[cfg(test)]
+            samples: AtomicU64::new(0),
         }
     }
 
@@ -142,6 +147,8 @@ impl ReferenceTiming {
         let after = engine.now();
         #[cfg(test)]
         let after = Nanos(after.0 + self.widened.load(Ordering::Relaxed));
+        #[cfg(test)]
+        self.samples.fetch_add(1, Ordering::Relaxed);
         (before, ticks, after)
     }
 
@@ -149,6 +156,12 @@ impl ReferenceTiming {
     #[cfg(test)]
     pub(crate) fn widen_samples(&self, nanos: u64) {
         self.widened.store(nanos, Ordering::Relaxed);
+    }
+
+    /// For the tests: the samples of the two clocks taken since the opening.
+    #[cfg(test)]
+    pub(crate) fn samples(&self) -> u64 {
+        self.samples.load(Ordering::Relaxed)
     }
 }
 

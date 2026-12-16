@@ -17,23 +17,30 @@
 //! (`PassRecorder::begin_timing`), and no calibration is made while it is `off`: `off` costs
 //! nothing. The ranges of the outer depth on the main queue, summed by image, give the time of
 //! the card of the last image of each output, one place per output (`gpu.timing.outputs`),
-//! which the node of its next image deposits as `FrameLoad::gpu_ns`. A range always lies in one
+//! which the node of its next image deposits as `FrameLoad::gpu_ns`; the last image of any
+//! output is the newest of those places. A range always lies in one
 //! tape, so in one batch: a begin left open when its queue moves to another submission lost its
 //! end, and is dropped and counted.
 //!
 //! **The image of a range.** The node that submits an image notes, for each native queue it
-//! submitted on, the value of the submission and the image (its output and the number the
-//! conductor gave it; `note_image`, a ring of `gpu.readback.slots` marks of one writer); a list
-//! deposited behind a held token is noted by its drainer once it has its value. The service
-//! point reads the mark when a queue moves to a new submission, and again at each range while
-//! it is absent (the node notes it once the realization took the submission, which may end
-//! first), so each range carries the image it timed, and the time of an image sums its ranges
-//! by that number. A submission outside an image (a background one) has no number.
+//! submitted on, the value of the submission and the image (its output for its whole life, the
+//! place of its stage and the generation of that place, and the number the conductor gave it;
+//! `note_image`); a list deposited behind a held token is noted by the drainer of its queue once
+//! it has its value (`note_drained_image`). Each writer has its own ring of
+//! `gpu.readback.slots` marks, of one writer each (the node's, and one per native queue for its
+//! drainer), as a tracer keeps one ring per processor: no writer ever finds another's ring
+//! borrowed. The service point reads the two rings of a queue when it moves to a new
+//! submission, and again, only the marks noted since, at each range while the image is absent
+//! (the node notes it once the realization took the submission, which may end first), so each
+//! range carries the image it timed, and the time of an image sums its ranges by that number. A
+//! submission outside an image (a background one) has no number.
 //!
-//! **The profiler.** One timeline per native queue, taken from those the process keeps by rank
-//! (made once per run) at the first calibration, set again at each one, given back when the
-//! device drops; each range kept opens and closes its zone there, by its label, with the ticks
-//! of the card. Without the option `instrumentation` of the profiler, all of it is nothing.
+//! **The profiler.** One timeline per native queue, asked once, at the first calibration: taken
+//! from those the process keeps by rank when one was made for the same interface and the same
+//! stated period, else made; set again at each calibration; given back when the device drops,
+//! never thrown (the profiler makes at most 255 timelines in a run and frees none). Each range
+//! kept opens and closes its zone there, by its label, with the ticks of the card. Without the
+//! option `instrumentation` of the profiler, all of it is nothing.
 //!
 //! Nothing here allocates once the device is open, nothing locks on the way of an image: the
 //! part of the service point is borrowed without waiting (a second service point at once, which
@@ -47,9 +54,8 @@ use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering, fe
 use std::sync::Mutex;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{
-    FrameIndex, MonotonicClock, NS_PER_MS, Nanos, high_half, low_half, word_of_halves,
-};
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{FrameIndex, MonotonicClock, NS_PER_MS, Nanos, low_half};
 use t3dd_collections::{FixedRecord, NameId, RingRead, RingReader, SequencedRing};
 use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
@@ -98,14 +104,38 @@ impl GpuTimestamp {
     };
 }
 
-/// An image of the conductor, as the node that submitted it numbers it: the number the
-/// conductor gave the image, and the node, since each output numbers its own images.
+/// An image of the conductor: its output for the whole life of the stage, and the number the
+/// conductor gave the image, since each output numbers its own images.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct NumberedImage {
-    /// The node that submitted it (`SubmitTask`), one number per node.
-    pub submitter: u32,
+    /// The place of its output stage among the stages (`OutputId::to_raw`).
+    pub output: u16,
+    /// The generation of that place: a stage that takes the place again has a higher one, so
+    /// that it never shares the images nor the time of the stage before.
+    pub generation: u32,
     /// The number of the image.
     pub number: FrameIndex,
+}
+
+/// Fixed (format): the bits of the place of an output in the word of its identity, below its
+/// generation.
+const OUTPUT_PLACE_BITS: u32 = u16::BITS;
+
+impl NumberedImage {
+    /// The identity of its output for its whole life, in one word: its generation above its
+    /// place.
+    pub fn output_key(&self) -> u64 {
+        u64::from(self.generation) << OUTPUT_PLACE_BITS | u64::from(self.output)
+    }
+
+    /// The image `number` of the output of identity `key`.
+    pub(crate) fn of_key(key: u64, number: FrameIndex) -> Self {
+        Self {
+            output: u16::try_from(key & SHORT_MASK).unwrap_or(0),
+            generation: u32::try_from(key >> OUTPUT_PLACE_BITS).unwrap_or(0),
+            number,
+        }
+    }
 }
 
 /// One range of timing closed, on the monotonic clock of the engine.
@@ -152,8 +182,8 @@ struct KeptRange {
     queue: u32,
     /// The value of the submission of its batch.
     value: u64,
-    /// The node that submitted its image.
-    submitter: u32,
+    /// The identity of the output of its image (`NumberedImage::output_key`).
+    output: u64,
     /// The number of its image, `NO_IMAGE` outside an image.
     image: u64,
     /// Its depth.
@@ -166,15 +196,12 @@ struct KeptRange {
 
 impl KeptRange {
     /// `range` as the history keeps it.
-    const fn of(range: &TimedRange) -> Self {
+    fn of(range: &TimedRange) -> Self {
         Self {
             label: range.label.0.raw(),
             queue: range.queue.0,
             value: range.value,
-            submitter: match range.image {
-                Some(image) => image.submitter,
-                None => 0,
-            },
+            output: range.image.map_or(0, |image| image.output_key()),
             image: match range.image {
                 Some(image) => image.number.0,
                 None => NO_IMAGE,
@@ -192,10 +219,8 @@ impl KeptRange {
             label: TimingLabel(NameId::from_raw(self.label)?),
             queue: NativeQueue(self.queue),
             value: self.value,
-            image: (self.image != NO_IMAGE).then_some(NumberedImage {
-                submitter: self.submitter,
-                number: FrameIndex(self.image),
-            }),
+            image: (self.image != NO_IMAGE)
+                .then(|| NumberedImage::of_key(self.output, FrameIndex(self.image))),
             depth: self.depth,
             begin: Nanos(self.begin),
             end: Nanos(self.end),
@@ -204,10 +229,10 @@ impl KeptRange {
 }
 
 /// Fixed (format): the words of a range kept: its head (label, queue, depth), value, beginning,
-/// end, image, submitter.
+/// end, image, output.
 const KEPT_RANGE_WORDS: usize = 6;
 
-/// Fixed (format): the words of a mark of an image: its head (queue, submitter), value, image.
+/// Fixed (format): the words of a mark of an image: its head (queue, output), value, image.
 const IMAGE_MARK_WORDS: usize = 3;
 
 /// The words of `words`, as many as `N`, missing ones zero.
@@ -233,7 +258,7 @@ impl FixedRecord for KeptRange {
             self.begin,
             self.end,
             self.image,
-            u64::from(self.submitter),
+            self.output,
         ];
         for (out, word) in out.iter_mut().zip(words) {
             *out = word;
@@ -241,13 +266,13 @@ impl FixedRecord for KeptRange {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let [head, value, begin, end, image, submitter] = words_of::<KEPT_RANGE_WORDS>(words);
+        let [head, value, begin, end, image, output] = words_of::<KEPT_RANGE_WORDS>(words);
         let short = |shift: u32| u32::try_from(head >> shift & SHORT_MASK).unwrap_or(0);
         Self {
             label: low_half(head),
             queue: short(QUEUE_SHIFT),
             value,
-            submitter: u32::try_from(submitter).unwrap_or(0),
+            output,
             image,
             depth: short(DEPTH_SHIFT),
             begin,
@@ -274,8 +299,9 @@ impl FixedRecord for ImageMark {
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
+        // The identity of an output holds 48 bits: the queue takes the 16 below.
         let words = [
-            word_of_halves(self.queue, self.image.submitter),
+            u64::from(self.queue) & SHORT_MASK | self.image.output_key() << OUTPUT_PLACE_BITS,
             self.value,
             self.image.number.0,
         ];
@@ -287,12 +313,9 @@ impl FixedRecord for ImageMark {
     fn from_words(words: &[u64]) -> Self {
         let [head, value, number] = words_of::<IMAGE_MARK_WORDS>(words);
         Self {
-            queue: low_half(head),
+            queue: u32::try_from(head & SHORT_MASK).unwrap_or(0),
             value,
-            image: NumberedImage {
-                submitter: high_half(head),
-                number: FrameIndex(number),
-            },
+            image: NumberedImage::of_key(head >> OUTPUT_PLACE_BITS, FrameIndex(number)),
         }
     }
 }
@@ -368,10 +391,6 @@ const CARRIED: u8 = 1;
 /// Fixed (structure): what `calibration_carried` holds once the realization refused.
 const NOT_CARRIED: u8 = 2;
 
-/// Fixed (structure): the samples a calibration takes at most: one, and one again when the
-/// first is too wide.
-const CALIBRATION_TRIES: u32 = 2;
-
 /// Fixed (structure): the readings of a publication the node of an image tries before it keeps
 /// what its image held: the service point writes one in a few nanoseconds, a second reading
 /// finds it whole.
@@ -381,12 +400,42 @@ const IMAGE_READ_TRIES: u32 = 2;
 /// and the sequence word of its slot.
 pub(crate) const RANGE_PLACE_BYTES: usize = (KEPT_RANGE_WORDS + 1) * size_of::<u64>();
 
-/// The timelines of the profiler of the process, by the rank of their native queue: a device
-/// takes the one of each rank at its first calibration and gives it back when it drops, so that
-/// a device opened again makes none (the profiler keeps every timeline made for the whole run).
-/// Locked at the first calibration and at the drop of a device only.
-static TIMELINES: [Mutex<Option<GpuTimeline>>; QueueRole::COUNT] =
-    [const { Mutex::new(None) }; QueueRole::COUNT];
+/// Fixed (standard): the timelines the profiler makes in a run, at most (`tracy-client` 0.19,
+/// `Client::new_gpu_context`: an error past 255 contexts made during the life of the process,
+/// none ever freed). The stack of a rank holds as many, reserved once: a timeline given back
+/// always finds its place.
+const PROFILER_TIMELINES_MOST: usize = 255;
+
+/// The timelines of the profiler of the process, by the rank of their native queue, each with
+/// the interface and the stated period it was made for: a device takes, at its first
+/// calibration, one of its rank made for the same two, and gives it back when it drops, so that
+/// a device opened again makes none, and two devices open at once each keep theirs. Locked at
+/// the first calibration and at the drop of a device only.
+static TIMELINES: [Mutex<Vec<PooledTimeline>>; QueueRole::COUNT] =
+    [const { Mutex::new(Vec::new()) }; QueueRole::COUNT];
+
+/// A timeline of the profiler given back to the process.
+struct PooledTimeline {
+    /// The interface the profiler lays it out as.
+    api: GpuApi,
+    /// The stated period of a tick it was made with, in fixed point 32.32.
+    period_fixed: u64,
+    /// The timeline.
+    timeline: GpuTimeline,
+}
+
+/// Fixed (structure): the ring of marks the node that submits an image writes; the ring of the
+/// drainer of the deposits of the native queue of rank `q` follows, at `q + 1`.
+const NODE_MARKS: usize = 0;
+
+/// Fixed (structure): the rings of marks one native queue reads: the node's, and the one of
+/// its drainer.
+const MARK_RINGS_PER_QUEUE: usize = 2;
+
+/// The ring of marks of the drainer of the deposits of `queue`.
+fn drained_marks(queue: NativeQueue) -> usize {
+    widen(queue.0) + 1
+}
 
 /// The open ranges of one native queue, and the submission they belong to.
 struct QueueRanges {
@@ -400,10 +449,13 @@ struct QueueRanges {
     /// The image of that submission, read from the marks; looked for again while absent, among
     /// the marks noted since the last look only.
     image: Option<NumberedImage>,
-    /// The newest mark the last look for `image` read.
-    marks_seen: u64,
+    /// The newest mark the last look for `image` read, in the node's ring and in the ring of
+    /// the drainer of the queue.
+    marks_seen: [u64; MARK_RINGS_PER_QUEUE],
     /// Its timeline in the profiler, taken at the first calibration.
     timeline: Option<GpuTimeline>,
+    /// The stated period its timeline was made with, in fixed point 32.32.
+    timeline_period: u64,
 }
 
 /// A range begun and not ended yet.
@@ -423,7 +475,7 @@ impl QueueRanges {
         let Some(timeline) = self.timeline.as_mut() else {
             return false;
         };
-        let Some(slot) = timeline.begin_named_zone(label.0.text()) else {
+        let Some(slot) = timeline.begin_named_zone(label.0.raw(), label.0.text()) else {
             return false;
         };
         let _ = timeline.resolve(slot, ticks_of(ticks));
@@ -473,7 +525,7 @@ struct OutputSum {
 #[derive(Default)]
 struct PublishedImage {
     sequence: AtomicU64,
-    submitter: AtomicU32,
+    output: AtomicU64,
     number: AtomicU64,
     value: AtomicU64,
     gpu_ns: AtomicU64,
@@ -488,8 +540,8 @@ impl PublishedImage {
         let sequence = self.sequence.load(Ordering::Relaxed);
         self.sequence.store(sequence + WRITING, Ordering::Relaxed);
         fence(Ordering::Release);
-        self.submitter
-            .store(image.image.submitter, Ordering::Relaxed);
+        self.output
+            .store(image.image.output_key(), Ordering::Relaxed);
         self.number.store(image.image.number.0, Ordering::Relaxed);
         self.value.store(image.value, Ordering::Relaxed);
         self.gpu_ns.store(image.gpu_ns, Ordering::Relaxed);
@@ -510,10 +562,10 @@ impl PublishedImage {
             }
             if sequence & WRITING == 0 {
                 let image = GpuImageTime {
-                    image: NumberedImage {
-                        submitter: self.submitter.load(Ordering::Relaxed),
-                        number: FrameIndex(self.number.load(Ordering::Relaxed)),
-                    },
+                    image: NumberedImage::of_key(
+                        self.output.load(Ordering::Relaxed),
+                        FrameIndex(self.number.load(Ordering::Relaxed)),
+                    ),
                     value: self.value.load(Ordering::Relaxed),
                     gpu_ns: self.gpu_ns.load(Ordering::Relaxed),
                     end: Nanos(self.end.load(Ordering::Relaxed)),
@@ -540,7 +592,8 @@ struct TimingServe {
     queues: Box<[QueueRanges]>,
     /// The map from the ticks of the card, once calibrated.
     calibration: Option<Calibration>,
-    /// The instant of the last calibration.
+    /// The instant of the last calibration, or of the last one refused: the next is due
+    /// `gpu.timing.calibration_ms` later.
     calibrated_at: Option<Nanos>,
     /// The history, written here alone.
     history: SequencedRing<KeptRange>,
@@ -565,11 +618,11 @@ pub(crate) struct DeviceTiming {
     serve: AtomicRefCell<TimingServe>,
     /// The history, read without lock.
     history: RingReader<KeptRange>,
-    /// The marks of the images, written by the node that submits an image, borrowed without
-    /// waiting.
-    marks: AtomicRefCell<SequencedRing<ImageMark>>,
-    /// The marks, read by the service point.
-    marks_read: RingReader<ImageMark>,
+    /// The marks of the images, one ring per writer (`NODE_MARKS`, then one per native queue for
+    /// the drainer of its deposits), each borrowed without waiting by its one writer.
+    marks: Box<[AtomicRefCell<SequencedRing<ImageMark>>]>,
+    /// The marks, read by the service point, ring by ring.
+    marks_read: Box<[RingReader<ImageMark>]>,
     /// The native queue of the main queue, whose ranges time an image.
     main: NativeQueue,
     /// The images the history of the ranges holds: its places ÷ `gpu.timing.ranges_per_image`.
@@ -582,6 +635,8 @@ pub(crate) struct DeviceTiming {
     calibration_ms: AtomicU32,
     /// `gpu.timing.calibration_max_deviation_ns`, carried at each change.
     max_deviation_ns: AtomicU32,
+    /// `gpu.timing.calibration_tries`, carried at each change.
+    calibration_tries: AtomicU32,
     /// `gpu.timing.drift_tolerance_ppm`, carried at each change.
     drift_tolerance_ppm: AtomicU32,
     /// The last image timed of each output, one place per output (`gpu.timing.outputs`).
@@ -629,6 +684,7 @@ impl DeviceTiming {
         let per_image = settings.ranges_per_image()?;
         let calibration_ms = settings.calibration_ms()?;
         let max_deviation_ns = settings.calibration_max_deviation_ns()?;
+        let calibration_tries = settings.calibration_tries()?;
         let drift_tolerance_ppm = settings.drift_tolerance_ppm()?;
         let outputs = settings.outputs()?;
         let capacity = NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN);
@@ -637,16 +693,19 @@ impl DeviceTiming {
             .max(1);
         let history = SequencedRing::new(capacity);
         let reader = history.reader();
-        let marks = SequencedRing::new(slots);
-        let marks_read = marks.reader();
+        let rings: Vec<SequencedRing<ImageMark>> =
+            (0..=natives).map(|_| SequencedRing::new(slots)).collect();
+        let marks_read = rings.iter().map(SequencedRing::reader).collect();
+        let marks = rings.into_iter().map(AtomicRefCell::new).collect();
         let queues = (0..natives)
             .map(|_| QueueRanges {
                 open: Vec::with_capacity(slots.get()),
                 beyond: 0,
                 value: 0,
                 image: None,
-                marks_seen: 0,
+                marks_seen: [0; MARK_RINGS_PER_QUEUE],
                 timeline: None,
+                timeline_period: 0,
             })
             .collect();
         Ok(Self {
@@ -663,7 +722,7 @@ impl DeviceTiming {
                 timelines_asked: false,
             }),
             history: reader,
-            marks: AtomicRefCell::new(marks),
+            marks,
             marks_read,
             main,
             images_held,
@@ -671,6 +730,7 @@ impl DeviceTiming {
             scopes: AtomicU8::new(scopes_word(settings.scopes)),
             calibration_ms: AtomicU32::new(calibration_ms),
             max_deviation_ns: AtomicU32::new(max_deviation_ns),
+            calibration_tries: AtomicU32::new(calibration_tries),
             drift_tolerance_ppm: AtomicU32::new(drift_tolerance_ppm),
             outputs: (0..outputs).map(|_| PublishedImage::default()).collect(),
             calibration_carried: AtomicU8::new(CARRIED_UNKNOWN),
@@ -688,8 +748,9 @@ impl DeviceTiming {
     }
 
     /// Takes the new values of `gpu.timing.scopes`, `gpu.timing.calibration_ms`,
-    /// `gpu.timing.calibration_max_deviation_ns` and `gpu.timing.drift_tolerance_ppm`: read
-    /// from the next service point. A value outside its range keeps the one before.
+    /// `gpu.timing.calibration_max_deviation_ns`, `gpu.timing.calibration_tries` and
+    /// `gpu.timing.drift_tolerance_ppm`: read from the next service point. A value outside its
+    /// range keeps the one before.
     pub(crate) fn carry(&self, settings: &GpuTimingSettings) {
         self.scopes
             .store(scopes_word(settings.scopes), Ordering::Relaxed);
@@ -699,17 +760,33 @@ impl DeviceTiming {
         if let Ok(ns) = settings.calibration_max_deviation_ns() {
             self.max_deviation_ns.store(ns, Ordering::Relaxed);
         }
+        if let Ok(tries) = settings.calibration_tries() {
+            self.calibration_tries.store(tries, Ordering::Relaxed);
+        }
         if let Ok(ppm) = settings.drift_tolerance_ppm() {
             self.drift_tolerance_ppm.store(ppm, Ordering::Relaxed);
         }
     }
 
     /// Notes that the submission of `value` on `queue` carries `image`: by the node that
-    /// submits an image, once per native queue it submitted on, or by the drainer of a deposit
-    /// of an image once it has its value. One push, no wait; a second writer at once finds the
-    /// marks borrowed, notes nothing and counts the mark lost.
+    /// submits an image, once per native queue it submitted on, in its own ring. One push, no
+    /// wait.
     pub(crate) fn note_image(&self, queue: NativeQueue, value: u64, image: NumberedImage) {
-        if let Ok(mut marks) = self.marks.try_borrow_mut() {
+        self.note_in(NODE_MARKS, queue, value, image);
+    }
+
+    /// Notes that the deposit of `value` on `queue` carries `image`: by the drainer of the
+    /// deposits of `queue`, once the deposit has its value, in the ring of that drainer, never
+    /// the node's. One push, no wait.
+    pub(crate) fn note_drained_image(&self, queue: NativeQueue, value: u64, image: NumberedImage) {
+        self.note_in(drained_marks(queue), queue, value, image);
+    }
+
+    /// Pushes a mark in the ring `ring`, whose one writer is the caller; found borrowed (never,
+    /// unless a writer breaks its rule), the mark is counted lost.
+    fn note_in(&self, ring: usize, queue: NativeQueue, value: u64, image: NumberedImage) {
+        let borrowed = self.marks.get(ring).map(AtomicRefCell::try_borrow_mut);
+        if let Some(Ok(mut marks)) = borrowed {
             marks.push(ImageMark {
                 queue: queue.0,
                 value,
@@ -720,35 +797,44 @@ impl DeviceTiming {
         }
     }
 
-    /// Looks for the image of the submission open on `ranges` among the marks noted after
-    /// `ranges.marks_seen`, if the marks still hold it: read newest first, the mark of a
-    /// submission just ended is found in a few reads, and a submission without image (background
-    /// work) reads only the marks noted since its last look.
+    /// Looks for the image of the submission open on `ranges` among the marks of the node and
+    /// of the drainer of `queue` noted after `ranges.marks_seen`, if the rings still hold it:
+    /// read newest first, the mark of a submission just ended is found in a few reads, and a
+    /// submission without image (background work) reads only the marks noted since its last
+    /// look.
     fn look_for_image(&self, queue: NativeQueue, ranges: &mut QueueRanges) {
-        let newest = self.marks_read.newest();
-        let oldest = newest
-            .saturating_sub(self.marks_read.capacity() as u64)
-            .max(ranges.marks_seen);
         let value = ranges.value;
-        ranges.marks_seen = newest;
-        ranges.image = ((oldest + 1)..=newest).rev().find_map(|sequence| {
-            match self.marks_read.get(sequence) {
-                RingRead::Record(mark) if mark.queue == queue.0 && mark.value == value => {
-                    Some(mark.image)
-                }
-                _ => None,
+        let mut found = None;
+        for (ring, seen) in [NODE_MARKS, drained_marks(queue)]
+            .into_iter()
+            .zip(ranges.marks_seen.iter_mut())
+        {
+            if let Some(reader) = self.marks_read.get(ring) {
+                found = found.or(mark_of(reader, seen, queue, value));
             }
-        });
+        }
+        ranges.image = found;
     }
 
-    /// For the tests: the marks noted, as (queue, image), oldest first.
+    /// For the tests: the marks noted, as (queue, image), ring by ring, oldest first in each.
     #[cfg(test)]
     pub(crate) fn marks(&self) -> Vec<(NativeQueue, NumberedImage)> {
         let mut marks = Vec::new();
-        self.marks_read.read_after(0, |_, mark| {
-            marks.push((NativeQueue(mark.queue), mark.image));
-        });
+        for reader in &self.marks_read {
+            reader.read_after(0, |_, mark| {
+                marks.push((NativeQueue(mark.queue), mark.image));
+            });
+        }
         marks
+    }
+
+    /// For the tests: runs `during` while the ring of marks of the node is borrowed, as its
+    /// writer holds it while it writes.
+    #[cfg(test)]
+    pub(crate) fn with_node_marks_held(&self, during: impl FnOnce()) {
+        let held = self.marks.get(NODE_MARKS).map(AtomicRefCell::borrow_mut);
+        assert!(held.is_some(), "the ring of the node");
+        during();
     }
 
     /// The images the history of the ranges holds: its places ÷ `gpu.timing.ranges_per_image`.
@@ -816,10 +902,11 @@ impl DeviceTiming {
     }
 
     /// Calibrates the clock of the card when `gpu.timing.calibration_ms` passed since the last
-    /// calibration, or before the first; a realization that refuses is asked no more. A sample
-    /// wider than `gpu.timing.calibration_max_deviation_ns` is taken again once; still too wide,
-    /// the calibration before is kept, the refusal counted, and the next calibration is due
-    /// `gpu.timing.calibration_ms` later; before the first, the next service point tries again.
+    /// calibration or the last refusal, or before the first; a realization that refuses is asked
+    /// no more. A sample wider than `gpu.timing.calibration_max_deviation_ns` is taken again, up
+    /// to `gpu.timing.calibration_tries` samples; still too wide, the calibration before is kept
+    /// (none before the first), the refusal counted, and the next try is due
+    /// `gpu.timing.calibration_ms` later: a service point never samples more than its tries.
     fn calibrate_if_due(
         &self,
         part: &mut TimingServe,
@@ -838,8 +925,9 @@ impl DeviceTiming {
             return;
         }
         let widest = u64::from(self.max_deviation_ns.load(Ordering::Relaxed));
+        let tries = self.calibration_tries.load(Ordering::Relaxed);
         let mut taken = None;
-        for _ in 0..CALIBRATION_TRIES {
+        for _ in 0..tries {
             match backend.calibrate_clocks(clock) {
                 Ok(sample) if sample.deviation_ns() <= widest => {
                     taken = Some(sample);
@@ -855,9 +943,7 @@ impl DeviceTiming {
         }
         let Some(sample) = taken else {
             self.calibrations_refused.fetch_add(1, Ordering::Relaxed);
-            if part.calibration.is_some() {
-                part.calibrated_at = Some(now);
-            }
+            part.calibrated_at = Some(now);
             return;
         };
         let tolerance = self.drift_tolerance_ppm.load(Ordering::Relaxed);
@@ -868,7 +954,7 @@ impl DeviceTiming {
         if fell_back {
             self.drift_fallbacks.fetch_add(1, Ordering::Relaxed);
         }
-        set_timelines(part, &sample, &calibration);
+        set_timelines(part, &sample);
         part.calibration = Some(calibration);
         part.calibrated_at = Some(now);
         self.calibration_carried.store(CARRIED, Ordering::Relaxed);
@@ -896,7 +982,7 @@ impl DeviceTiming {
                 self.dropped.fetch_add(lost, Ordering::Relaxed);
             }
             queue.value = stamp.value;
-            queue.marks_seen = 0;
+            queue.marks_seen = [0; MARK_RINGS_PER_QUEUE];
             self.look_for_image(stamp.queue, queue);
         }
         let begun = match stamp.mark {
@@ -964,7 +1050,7 @@ impl DeviceTiming {
             .filter(|_| depth == 0 && stamp.queue == self.main)
         {
             let serves = part.serves;
-            let Some(sum) = self.sum_of(&mut part.sums, numbered.submitter) else {
+            let Some(sum) = self.sum_of(&mut part.sums, numbered.output_key()) else {
                 return;
             };
             let image = sum
@@ -990,8 +1076,8 @@ impl DeviceTiming {
 
     /// The place of `output` among `sums`: its own, else a free one, else the one written the
     /// longest ago, taken again and counted.
-    fn sum_of<'s>(&self, sums: &'s mut [OutputSum], output: u32) -> Option<&'s mut OutputSum> {
-        let owned = |sum: &OutputSum| sum.image.map(|image| image.image.submitter);
+    fn sum_of<'s>(&self, sums: &'s mut [OutputSum], output: u64) -> Option<&'s mut OutputSum> {
+        let owned = |sum: &OutputSum| sum.image.map(|image| image.image.output_key());
         let place = sums
             .iter()
             .position(|sum| owned(sum) == Some(output))
@@ -1020,12 +1106,12 @@ impl DeviceTiming {
     /// when its publication was being written at each of `IMAGE_READ_TRIES` readings. A scan of
     /// `gpu.timing.outputs` places of one load each, the place of `output` read whole; never a
     /// wait.
-    fn last_image_of(&self, output: u32) -> Option<GpuImageTime> {
+    fn last_image_of(&self, output: u64) -> Option<GpuImageTime> {
         self.outputs
             .iter()
-            .filter(|place| place.submitter.load(Ordering::Relaxed) == output)
+            .filter(|place| place.output.load(Ordering::Relaxed) == output)
             .filter_map(|place| place.read(Some(IMAGE_READ_TRIES)))
-            .find(|image| image.image.submitter == output)
+            .find(|image| image.image.output_key() == output)
     }
 
     /// The counts of the clock and of the ranges, with `lost_by_realization`, what the
@@ -1047,8 +1133,9 @@ impl DeviceTiming {
         }
     }
 
-    /// Visits the ranges the history holds, oldest first; one overwritten while it is read is
-    /// skipped. Never waits for the service point.
+    /// Visits the ranges the history holds, oldest first, in one reading over a window fixed
+    /// when it starts (the newest then, and as many before as the history holds); one
+    /// overwritten while it is read is skipped. Never waits for the service point.
     pub(crate) fn read_history(&self, mut visit: impl FnMut(TimedRange)) {
         let newest = self.history.newest();
         let after = newest.saturating_sub(self.history.capacity() as u64);
@@ -1061,20 +1148,19 @@ impl DeviceTiming {
 }
 
 impl Drop for DeviceTiming {
-    /// Gives the timelines of the profiler back to the process, their zones left open closed:
-    /// the next device takes them again.
+    /// Gives the timelines of the profiler back to the process, their zones left open closed,
+    /// each with its interface and its stated period: a later device made for the same two
+    /// takes them again. None is ever thrown: the stack of a rank is reserved, once, for every
+    /// timeline the profiler can make.
     fn drop(&mut self) {
         let part = self.serve.get_mut();
+        let api = part.api;
         for (queue, pool) in part.queues.iter_mut().zip(TIMELINES.iter()) {
             queue.drop_open();
             let Some(timeline) = queue.timeline.take() else {
                 continue;
             };
-            if let Ok(mut pooled) = pool.lock()
-                && pooled.is_none()
-            {
-                *pooled = Some(timeline);
-            }
+            give_back(pool, api, queue.timeline_period, timeline);
         }
     }
 }
@@ -1089,12 +1175,13 @@ impl GpuDevice {
         self.timing.last_image()
     }
 
-    /// What the submission node of `output` deposits in its image as
+    /// What the submission node of the output of identity `output`
+    /// (`NumberedImage::output_key`) deposits in its image as
     /// `ImageInput::gpu_ns`, which held `held`: the time of the card of the last image of that
     /// output timed, else what it held; none while `gpu.timing.scopes` is `off`. A few loads per
     /// place of output, at most `IMAGE_READ_TRIES` readings each: never a wait, never an
     /// allocation.
-    pub(crate) fn image_gpu_ns(&self, output: u32, held: Option<u64>) -> Option<u64> {
+    pub(crate) fn image_gpu_ns(&self, output: u64, held: Option<u64>) -> Option<u64> {
         if self.timing.scopes() == TimingScopes::Off {
             return None;
         }
@@ -1120,13 +1207,15 @@ impl GpuDevice {
     }
 }
 
-/// Takes, at the first calibration, the timeline of each native queue the process keeps, set on
-/// the clock `sample` read, or makes it when the process has none; at the others, sets them
-/// again on it. Nothing without the option `instrumentation` of the profiler; a timeline the
-/// profiler refuses (too many) stays absent, asked no more.
-fn set_timelines(part: &mut TimingServe, sample: &ClockSample, calibration: &Calibration) {
+/// Takes, at the first calibration, the timeline of each native queue the process keeps for its
+/// rank, made for the same interface and the same stated period, set on the clock `sample` read,
+/// or makes it when the process has none; at the others, sets them again on it. Nothing without
+/// the option `instrumentation` of the profiler; a timeline the profiler refuses (too many)
+/// stays absent, asked no more.
+fn set_timelines(part: &mut TimingServe, sample: &ClockSample) {
     let ticks = ticks_of(sample.gpu_ticks);
     let api = part.api;
+    let period = sample.period.fixed();
     let first = !part.timelines_asked;
     part.timelines_asked = true;
     for ((queue, name), pool) in part
@@ -1142,8 +1231,8 @@ fn set_timelines(part: &mut TimingServe, sample: &ClockSample, calibration: &Cal
         if !first {
             continue;
         }
-        let pooled = pool.lock().ok().and_then(|mut pooled| pooled.take());
-        queue.timeline = match pooled {
+        queue.timeline_period = period;
+        queue.timeline = match take_back(pool, api, period) {
             Some(mut timeline) => {
                 timeline.resynchronize(ticks);
                 Some(timeline)
@@ -1152,12 +1241,65 @@ fn set_timelines(part: &mut TimingServe, sample: &ClockSample, calibration: &Cal
                 let clock = GpuClock {
                     now_ticks: ticks,
                     // The profiler takes the period in single precision.
-                    nanoseconds_per_tick: calibration.period().nanos() as f32,
+                    nanoseconds_per_tick: sample.period.nanos() as f32,
                 };
                 GpuTimeline::new(name, api, clock).ok()
             }
         };
     }
+}
+
+/// Gives `timeline`, made for `api` and the stated period `period_fixed`, back to `pool`, the
+/// stack of its rank: reserved once for every timeline the profiler can make, never thrown.
+fn give_back(
+    pool: &Mutex<Vec<PooledTimeline>>,
+    api: GpuApi,
+    period_fixed: u64,
+    timeline: GpuTimeline,
+) {
+    let mut pooled = pool.locked();
+    if pooled.capacity() == 0 {
+        pooled.reserve_exact(PROFILER_TIMELINES_MOST);
+    }
+    pooled.push(PooledTimeline {
+        api,
+        period_fixed,
+        timeline,
+    });
+}
+
+/// A timeline of `pool` made for `api` and the stated period `period_fixed`, taken out of it.
+fn take_back(
+    pool: &Mutex<Vec<PooledTimeline>>,
+    api: GpuApi,
+    period_fixed: u64,
+) -> Option<GpuTimeline> {
+    let mut pooled = pool.locked();
+    let at = pooled
+        .iter()
+        .position(|kept| kept.api == api && kept.period_fixed == period_fixed)?;
+    Some(pooled.swap_remove(at).timeline)
+}
+
+/// The image of the submission of `value` on `queue` among the marks of `reader` noted after
+/// `seen`, newest first, if the ring still holds it; `seen` moved to the newest mark.
+fn mark_of(
+    reader: &RingReader<ImageMark>,
+    seen: &mut u64,
+    queue: NativeQueue,
+    value: u64,
+) -> Option<NumberedImage> {
+    let newest = reader.newest();
+    let oldest = newest.saturating_sub(reader.capacity() as u64).max(*seen);
+    *seen = newest;
+    ((oldest + 1)..=newest)
+        .rev()
+        .find_map(|sequence| match reader.get(sequence) {
+            RingRead::Record(mark) if mark.queue == queue.0 && mark.value == value => {
+                Some(mark.image)
+            }
+            _ => None,
+        })
 }
 
 /// Fixed (structure): the bit of the sequence of a publication set while it is written.
