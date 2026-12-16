@@ -4,7 +4,12 @@
 
 mod status;
 
-pub(crate) use set::{HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, SET};
+#[cfg(test)]
+pub(crate) use set::PresentOutputRereadCommand;
+pub(crate) use set::{
+    HDR_CHANGED, MODE_CHANGED, OUTPUT_FAILED, OUTPUT_RESTARTED, PresentOutputListCommand,
+    PresentOutputRunCommand, SET,
+};
 #[cfg(test)]
 pub(crate) use status::{OutputAsked, OutputStatus};
 pub(crate) use status::{PRESENT_RESOURCES, PresentState, STATE_RESOURCE};
@@ -72,7 +77,7 @@ mod set {
         idempotent,
         example(args = "{}"),
     )]
-    fn present_output_list(
+    pub(crate) fn present_output_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<OutputList, CommandError> {
@@ -101,7 +106,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{\"output\":\"0v1\"}"),
     )]
-    fn present_output_reread(
+    pub(crate) fn present_output_reread(
         args: &OutputArgs,
         result: &mut OutputAsked,
         ctx: &mut ControlCtx<'_>,
@@ -155,7 +160,7 @@ mod set {
         errors(UNKNOWN_OUTPUT),
         example(args = "{\"output\":\"0v1\"}"),
     )]
-    fn present_output_run(
+    pub(crate) fn present_output_run(
         args: &RunArgs,
         result: &mut OutputAsked,
         ctx: &mut ControlCtx<'_>,
@@ -215,4 +220,24 @@ mod set {
     /// carried by the surface); `present.status` says both by name.
     #[event_topic(name = "present.mode_changed")]
     pub(crate) type ModeChanged;
+}
+
+/// The public names of the commands `present.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 5] = [
+        "present.output.list",
+        "present.output.reread",
+        "present.output.run",
+        "present.path.list",
+        "present.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
+    }
 }

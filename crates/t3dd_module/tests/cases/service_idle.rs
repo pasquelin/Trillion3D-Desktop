@@ -20,6 +20,7 @@ use super::offers::{Keeps, Offerer, Seen, Taker};
 use super::service_due::{DueRule, DueSeen, Timed};
 use t3dd_base::{EngineError, NanoDuration};
 use t3dd_module::commands::HostStatus;
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
     ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule, PresentModule,
     RunningModule, ServeReport, ServiceContext,
@@ -67,7 +68,7 @@ fn a_due_in_the_past_is_served_once_per_gap() -> Outcome {
         "{} services in {SERVED_FOR:?}, at most {most}",
         served
     );
-    let status: HostStatus = result(&commands, "module.status", "{}")?;
+    let status: HostStatus = result(&commands, ModuleStatusCommand::NAME, "{}")?;
     let counted: u64 = status.dues_in_past.iter().map(|entry| entry.count).sum();
     assert!(counted >= 1, "{status:?}");
     assert_eq!(

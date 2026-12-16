@@ -23,6 +23,7 @@ use t3dd_settings::{SettingSetDecl, Settings};
 
 use self::calls::{call, json};
 use self::common::{Project, alone, started};
+use t3dd_settings::commands::commands::{AllProjectsSetCommand, FileListCommand, GetCommand};
 
 /// The set a host passes in these tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -73,7 +74,11 @@ fn launching(project: &Project, profile: HostProfile, more: &[&str]) -> HostLaun
 
 /// The value of `name` as `setting.get` answers it, and its position.
 fn get(host: &mut RunningHost, name: &str) -> (String, String) {
-    let envelope = call(host, "setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let envelope = call(
+        host,
+        GetCommand::NAME,
+        &format!(r#"{{"names":["{name}"]}}"#),
+    );
     let value = json(host, &envelope);
     let state = &value["result"]["states"][0];
     (
@@ -84,7 +89,7 @@ fn get(host: &mut RunningHost, name: &str) -> (String, String) {
 
 /// The sources of the rows of `setting.file.list`.
 fn listed_sources(host: &mut RunningHost) -> Vec<String> {
-    let envelope = call(host, "setting.file.list", "{}");
+    let envelope = call(host, FileListCommand::NAME, "{}");
     let value = json(host, &envelope);
     value["result"]["files"]
         .as_array()
@@ -177,7 +182,7 @@ fn a_headless_settings_host_says_it_has_no_all_projects_source() {
     );
     let refused = call(
         &mut host,
-        "setting.all_projects.set",
+        AllProjectsSetCommand::NAME,
         r#"{"name":"probe.count","value":"9"}"#,
     );
     assert_eq!(
@@ -252,7 +257,7 @@ fn an_unreadable_all_projects_file_never_stops_a_strict_start() {
     let strict = ["--set", "setting.strict_files=true"];
     let mut host = launch(&project, HostProfile::Development, &strict);
     assert_eq!(get(&mut host, "probe.count").0, "3");
-    let envelope = call(&mut host, "setting.file.list", "{}");
+    let envelope = call(&mut host, FileListCommand::NAME, "{}");
     let value = json(&host, &envelope);
     let rows = value["result"]["files"]
         .as_array()

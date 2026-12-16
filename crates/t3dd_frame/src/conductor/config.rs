@@ -159,7 +159,7 @@ static OUT_OF_BOUNDS: MessageTemplate = MessageTemplate::checked(
     "{setting} is {value}, outside its bounds {least} to {most}",
     &["setting", "value", "least", "most"],
     Some("give a value within its bounds"),
-    Some("setting.describe"),
+    Some(t3dd_settings::commands::commands::DescribeCommand::NAME),
 );
 
 /// A value of a setting, as a message carries it.
@@ -233,7 +233,7 @@ static INITIAL_ABOVE_LIMIT: MessageTemplate = MessageTemplate::checked(
     "{initial} is {room}, above {limit}, which is {most}",
     &["initial", "room", "limit", "most"],
     Some("give a room at start within the most tracks"),
-    Some("setting.describe"),
+    Some(t3dd_settings::commands::commands::DescribeCommand::NAME),
 );
 
 /// The refusal of a room at start, `room` tracks, above the most tracks, `most`.

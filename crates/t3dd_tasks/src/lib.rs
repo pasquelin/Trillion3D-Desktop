@@ -44,6 +44,8 @@ mod wait;
 #[cfg(test)]
 mod wake_model;
 
+/// The marker of each command `task.*`: its name (`NAME`) and its reference (`REF`).
+pub use commands::markers::*;
 pub use commands::{
     AudioFallback, AutoOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
     GraphTableSettings, InPlayClass, KEPT_PLACES, OnPanic, PauseAtThermal, PreparationClass,

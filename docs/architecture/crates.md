@@ -68,7 +68,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 | `t3dd_command_macros` | P1 | `commandes.md` | Derive macros for t3dd_command. |
 | `t3dd_settings` | P1 | `reglages.md` | Settings registry: every tunable value is declared once with a default, bounds and a scope. |
 | `t3dd_settings_macros` | P1 | `reglages.md` | Derive macros for t3dd_settings. |
-| `t3dd_macro_support` | P1 | `workspace.md` | Shared parsing helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault. |
+| `t3dd_macro_support` | P1 | `workspace.md` | Shared helpers of the procedural macro crates: keys set once, flags, word lists, doc comments, one message per fault, and the pieces every expansion writes alike. |
 | `t3dd_scene` | P1 | `scene.md` | Scene document: the editable source of truth, serialized through reflection and projected into the ECS. |
 | `t3dd_module` | P1 | `core.md` | Module contract: descriptors, directory and lifecycle of the engine's modules. |
 

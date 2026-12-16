@@ -48,12 +48,17 @@
 //! declares it, `module = crate::MODULE_NAME`, so that a module whose name is declared writes
 //! it once.
 //!
+//! `#[command_set(…, markers)]` makes the marker of each command public, whatever the
+//! visibility of its function, and gathers them in a module `markers` of the set: a crate whose
+//! commands are named by other crates or by its tests re-exports them once,
+//! `pub use set::markers::*;`, its functions staying private to the set.
+//!
 //! # What it writes
 //!
 //! | Item | What it is |
 //! |------|------------|
 //! | `commands::SET` | the `CommandSet` of the module: its commands and topics, a static |
-//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track`, outside a background job, or a game action), `PlayInput` when it is a game action |
+//! | `commands::StepCommand` | the type of the command `frame.step`, named after its function in `UpperCamelCase` followed by `Command`, with the visibility of its function: `TypedCommand` (its arguments, its result, `DECL`), `StepCommand::NAME` (its name, `"frame.step"`, the one writing every other citation takes), `StepCommand::REF` (its `CommandRef`), `SystemSendable` for what a system may send (a `control` of scope `track`, outside a background job, or a game action), `PlayInput` when it is a game action |
 //! | a static `CommandDecl` per command | its address is the identity of the command, `StepCommand::DECL` and `SET` share it |
 //! | `commands::JOB_PROGRESS` | the `TopicDecl` of a topic, named after its type alias in `SCREAMING_SNAKE_CASE` |
 //!
@@ -242,30 +247,6 @@ pub fn command_result(arguments: TokenStream, item: TokenStream) -> TokenStream 
     types::command_type(types::Role::Result, arguments.into(), item.into())
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
-}
-
-/// The refusals of an expansion, gathered so that one compilation names them all.
-#[derive(Default)]
-pub(crate) struct Refusals(Option<syn::Error>);
-
-impl Refusals {
-    /// Adds a refusal at `span`.
-    pub(crate) fn at(&mut self, span: proc_macro2::Span, text: impl core::fmt::Display) {
-        self.push(syn::Error::new(span, text));
-    }
-
-    /// Adds `error`: a rule broken (by `at`), or an attribute that does not read.
-    pub(crate) fn push(&mut self, error: syn::Error) {
-        match &mut self.0 {
-            Some(all) => all.combine(error),
-            None => self.0 = Some(error),
-        }
-    }
-
-    /// The refusals, if any.
-    pub(crate) fn finish(self) -> syn::Result<()> {
-        self.0.map_or(Ok(()), Err)
-    }
 }
 
 /// The refusal of a mark used outside a set, the item kept so that nothing else fails with it.

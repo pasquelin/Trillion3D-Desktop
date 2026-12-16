@@ -82,7 +82,7 @@ pub fn published<T: Any>(registry: &Registry) -> Option<&T> {
 fn missing_state() -> CommandError {
     CommandError::new(
         codes::UNAVAILABLE,
-        t3dd_base::message!("the world of this track does not hold the state this command reads"; hint_command = "module.list"),
+        t3dd_base::message!("the world of this track does not hold the state this command reads"; hint_command = crate::grammar::cited_below::MODULE_LIST),
     )
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn files_in_job() -> CommandError {
 pub(crate) fn no_world() -> CommandError {
     CommandError::new(
         codes::UNAVAILABLE,
-        t3dd_base::message!("this command needs the world of a track; call it on a track"; hint_command = "frame.track.list"),
+        t3dd_base::message!("this command needs the world of a track; call it on a track"; hint_command = crate::grammar::cited_below::FRAME_TRACK_LIST),
     )
 }
 

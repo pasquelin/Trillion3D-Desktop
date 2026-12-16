@@ -14,6 +14,7 @@ use super::common::{
 };
 use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_ecs::AuthorityCheck;
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{ModuleHost, ModuleState, PresentModule, ServeReport, ServiceContext, codes};
 
 /// Serves until the outcome of the preparation of `log`'s module, asked on, is taken: the pass
@@ -217,7 +218,8 @@ fn a_recompilation_failing_without_a_module_is_said() -> Outcome {
 /// What `module.status` says of the refusal without a module: its generation and its code.
 fn refusal_status(host: &ModuleHost) -> Outcome {
     let registry = board_registry(host, NO_MODULES)?;
-    let status: t3dd_module::commands::HostStatus = result(&registry, "module.status", "{}")?;
+    let status: t3dd_module::commands::HostStatus =
+        result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(
         (status.refused_generation, status.refused_code.as_str()),
         (FAILED_ALONE, codes::GRAPHS_REFUSED.as_str())
@@ -557,7 +559,8 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
     host.board().give_recipe_back(launch);
     let mut ctx = ServiceContext::main(&mut world);
     let waited = |registry| -> Outcome<(String, bool)> {
-        let status: t3dd_module::commands::HostStatus = result(registry, "module.status", "{}")?;
+        let status: t3dd_module::commands::HostStatus =
+            result(registry, ModuleStatusCommand::NAME, "{}")?;
         Ok((status.authority_waited, status.authority_refused))
     };
     host.board().authority_waits(AuthorityCheck::Remote);

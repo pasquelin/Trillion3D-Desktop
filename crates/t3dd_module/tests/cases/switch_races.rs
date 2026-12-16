@@ -20,6 +20,7 @@ use t3dd_command::{
     CallRequest, CallTicket, CommandDecl, CommandSet, Registry, RegistryBuilder, Status,
 };
 use t3dd_module::commands::SwitchOutcomeEntry;
+use t3dd_module::commands::{ModuleEnableCommand, ModuleGetSwitchOutcomeCommand};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleHost, ModuleState, PrepareContext, PreparedModule,
     PresentModule, ServiceContext, Switch, SwitchSense, codes,
@@ -78,7 +79,7 @@ fn invocations(heard: &mut Heard, commands: &Registry, topic: usize, place: u64)
 fn outcome(commands: &Registry, invocation: u64) -> Outcome<SwitchOutcomeEntry> {
     Ok(result(
         commands,
-        "module.get_switch_outcome",
+        ModuleGetSwitchOutcomeCommand::NAME,
         &format!("{{\"invocation\":\"{invocation}\"}}"),
     )?)
 }
@@ -1009,8 +1010,11 @@ fn a_switch_posed_from_another_thread_keeps_its_answer() -> Outcome {
     let asked = AtomicBool::new(false);
     let waiting = std::thread::scope(|scope| {
         let sender = scope.spawn(|| {
-            let request = CallRequest::json("module.enable", r#"{"name":"from_another_thread"}"#)
-                .wait(LONG_WAIT_MS);
+            let request = CallRequest::json(
+                ModuleEnableCommand::NAME,
+                r#"{"name":"from_another_thread"}"#,
+            )
+            .wait(LONG_WAIT_MS);
             let ticket = commands.call(&mut source, request);
             asked.store(true, Ordering::Release);
             ticket
@@ -1059,8 +1063,8 @@ fn undeclared_enable() -> Outcome<&'static CommandSet> {
     let enable = t3dd_module::commands::SET
         .commands
         .iter()
-        .find(|decl| decl.name == "module.enable")
-        .ok_or("module.enable")?;
+        .find(|decl| decl.name == ModuleEnableCommand::NAME)
+        .ok_or(ModuleEnableCommand::NAME)?;
     let decl: &'static CommandDecl = Box::leak(Box::new(CommandDecl {
         name: "undeclared_end.enable",
         ending: None,
@@ -1120,7 +1124,7 @@ fn a_refused_ending_gives_its_place_back() -> Outcome {
     }
     let CallTicket::Ready(asked) = commands.call(
         &mut source,
-        CallRequest::json("module.enable", args).wait(LONG_WAIT_MS),
+        CallRequest::json(ModuleEnableCommand::NAME, args).wait(LONG_WAIT_MS),
     ) else {
         return Err("a switch is played on the thread of its caller".into());
     };

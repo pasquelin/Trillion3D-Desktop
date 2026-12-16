@@ -47,7 +47,7 @@ pub(crate) fn unknown_output() -> CommandError {
     CommandError::new(
         crate::codes::UNKNOWN_OUTPUT,
         t3dd_base::message!("no output shows images on this window";
-            hint_command = "present.output.list"),
+            hint_command = super::PresentOutputListCommand::NAME),
     )
 }
 

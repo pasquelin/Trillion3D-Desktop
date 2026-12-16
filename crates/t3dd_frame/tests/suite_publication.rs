@@ -34,8 +34,7 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{NanoDuration, Nanos, Rate, TrackId};
-use t3dd_command::CallRequest;
-use t3dd_command::test_support::{local_person, result_of, test_registry};
+use t3dd_command::test_support::{result_now, test_registry};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EntityHandle, Query, ReflectedValues, Resource,
@@ -56,7 +55,8 @@ use t3dd_tasks::{BoundGraph, ExclusiveOutcome, GraphSlot};
 
 use l2_common::settings::{TrialSettings, TrialTrack};
 use l2_common::{ImageProbe, MS, Rig, STEP_120, TestStage, graph_of, idle_service, within};
-use trial::{TestSettings, add_track_in, core, idle};
+use t3dd_frame::commands::FrameStatusCommand;
+use trial::{TestSettings, add_track_in, idle};
 
 /// The step an entity jumps at, once, by `HOP_METRES` on the first axis.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -336,7 +336,7 @@ fn scene_from(hops: u32, first: u64) -> (World, BTreeMap<u32, f64>, Vec<EntityHa
 
 /// The systems of the scene.
 fn systems() -> [StepSystem; 1] {
-    [core(&HOP)]
+    [StepSystem::core(&HOP)]
 }
 
 /// A rig of `settings` whose one track plays `world`, its steps those of the ordinary template
@@ -530,7 +530,7 @@ fn breaker(world: &mut World) -> Result<(), EcsError> {
 fn a_resume_lost_to_a_fault_is_sent_again() {
     within(|| {
         let (world, truth, _) = scene(0);
-        let systems = [core(&HOP), core(&BREAKER)];
+        let systems = [StepSystem::core(&HOP), StepSystem::core(&BREAKER)];
         let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems);
         let _first = add_view(&mut rig, "suite_first", 120, true, start);
         play(&mut rig, start, 0, 10);
@@ -812,8 +812,14 @@ fn a_track_that_owes_is_woken_and_paid() {
         };
         // Its level and echo keep it awake no longer than the jumps last: it falls asleep after
         // the last.
-        let (mut rig, track, start) =
-            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let (mut rig, track, start) = rig_of(
+            &settings,
+            world,
+            &[
+                StepSystem::core(&ECHO_AND_HOP),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
+        );
         let master = add_view(&mut rig, "suite_master", 120, true, start);
         let wall = add_view(&mut rig, "suite_wall", 15, false, start);
         play(&mut rig, start, 0, FIRST_HOP + u64::from(hops) + 120);
@@ -859,7 +865,7 @@ fn a_slow_view_is_never_hidden() {
 fn a_resume_kept_by_a_lot_without_a_step_is_sent_again_after_a_fault() {
     within(|| {
         let (world, truth, _) = scene(0);
-        let systems = [core(&HOP), core(&BREAKER)];
+        let systems = [StepSystem::core(&HOP), StepSystem::core(&BREAKER)];
         let (mut rig, track, start) = rig_of(&FrameSettings::default(), world, &systems);
         let _first = add_view(&mut rig, "suite_first", 120, true, start);
         play(&mut rig, start, 0, 10);
@@ -917,7 +923,7 @@ fn a_lot_in_fault_never_opens_a_view_on_its_resume() {
         // grow (amendment 9 point 27), so that a lot continues a slot.
         let hops = 60;
         let (world, _, _) = scene(hops);
-        let systems = [core(&HOP), core(&BREAKER)];
+        let systems = [StepSystem::core(&HOP), StepSystem::core(&BREAKER)];
         let settings = FrameSettings {
             pipeline_slots: 5,
             ..FrameSettings::default()
@@ -1058,8 +1064,14 @@ fn an_asleep_track_wakes_for_a_stage_back_from_hidden() {
             ..FrameSettings::default()
         };
         // Its level and echo keep it awake no longer than the jumps last.
-        let (mut rig, track, start) =
-            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let (mut rig, track, start) = rig_of(
+            &settings,
+            world,
+            &[
+                StepSystem::core(&ECHO_AND_HOP),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
+        );
         let _master = add_view(&mut rig, "suite_master", 120, true, start);
         let wall = add_view(&mut rig, "suite_wall", 120, false, start);
         play(&mut rig, start, 0, FIRST_HOP);
@@ -1470,12 +1482,8 @@ fn the_runs_are_read_by_command() {
         let registry = test_registry(&[&FRAME_SET], vec![Box::new(reader) as _])
             .unwrap_or_else(|said| panic!("{said}"));
         let status_of = |args: &str| -> FrameStatus {
-            let envelope = t3dd_command::test_support::call_now(
-                &registry,
-                &mut local_person(false),
-                CallRequest::json("frame.status", args),
-            );
-            result_of("frame.status", &envelope).unwrap_or_else(|said| panic!("{said}"))
+            result_now(&registry, FrameStatusCommand::NAME, args)
+                .unwrap_or_else(|said| panic!("{said}"))
         };
         // The runs of the main track alone, named.
         let main_args = format!("{{\"track\":\"{}\"}}", track.to_raw());
@@ -1573,8 +1581,14 @@ fn a_new_loss_keeps_the_debt() {
             pipeline_slots: 2,
             ..FrameSettings::default()
         };
-        let (mut rig, track, start) =
-            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let (mut rig, track, start) = rig_of(
+            &settings,
+            world,
+            &[
+                StepSystem::core(&ECHO_AND_HOP),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
+        );
         let _master = add_view(&mut rig, "suite_master", 120, true, start);
         let view = add_view(&mut rig, "suite_view", 15, false, start);
         let end = FIRST_HOP + 2 * u64::from(hops) + 120;
@@ -1599,8 +1613,14 @@ fn a_debt_lot_that_publishes_nothing_pays() {
             pipeline_slots: 16,
             ..FrameSettings::default()
         };
-        let (mut rig, track, start) =
-            rig_of(&settings, world, &[core(&ECHO_AND_HOP), core(&RAISE_LEVEL)]);
+        let (mut rig, track, start) = rig_of(
+            &settings,
+            world,
+            &[
+                StepSystem::core(&ECHO_AND_HOP),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
+        );
         let _master = add_view(&mut rig, "suite_master", 120, true, start);
         let b = add_view(&mut rig, "suite_b", 30, false, start);
         let c = add_view(&mut rig, "suite_c", 10, false, start);

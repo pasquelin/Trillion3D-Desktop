@@ -10,6 +10,7 @@ use super::common::{
     values, witness, world,
 };
 use t3dd_base::{MonotonicClock, NO_MODULES};
+use t3dd_module::commands::ModuleDescribeCommand;
 use t3dd_module::commands::ModuleDescription;
 use t3dd_module::{ModuleHost, ModuleHostValues, PresentModule, ServiceContext};
 
@@ -48,7 +49,7 @@ fn the_last_cause_outlives_the_history() -> Outcome {
     assert_eq!(recorded, [kept], "the history keeps the last change only");
     let described: ModuleDescription = result(
         &commands,
-        "module.describe",
+        ModuleDescribeCommand::NAME,
         r#"{"name":"forgotten_first"}"#,
     )?;
     assert_eq!(described.last_cause, "host_start");

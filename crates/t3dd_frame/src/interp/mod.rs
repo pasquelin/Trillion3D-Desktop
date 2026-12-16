@@ -77,7 +77,7 @@ pub(crate) mod errors {
         EngineError::new(
             codes::FOLLOW_SIM_UNAVAILABLE,
             message!("the display does not let an image leave as soon as it is ready: follow_sim is unavailable";
-                     hint = "choose auto, which takes follow_sim when the display allows it"; hint_command = "setting.set"),
+                     hint = "choose auto, which takes follow_sim when the display allows it"; hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
     }
 }

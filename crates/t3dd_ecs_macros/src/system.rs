@@ -14,6 +14,7 @@ use syn::meta::ParseNestedMeta;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Token, Type};
+use t3dd_macro_support::{TextOrPath, optional, text_or_path};
 
 use crate::names::{
     both, canonical, check_module, engine_check, flag, flag_at, is_segment, refuse_twice,
@@ -92,44 +93,19 @@ struct Attrs {
     touches: Option<Vec<Path>>,
     destroys_with: Option<Vec<Path>>,
     /// The key of the setting of the count of passes.
-    passes: Option<PassesKey>,
+    passes: Option<TextOrPath>,
 }
 
-/// The key of the setting of the count of passes: written, or the path of the constant that
-/// declares it (`passes = EcsSpatialSettings::DEPTH_PASSES_NAME`), so that the name is written
-/// once, by its declaration.
-enum PassesKey {
-    Text(LitStr),
-    Declared(Path),
-}
+/// The refusal of a value of `passes` that is neither a text nor a path.
+const PASSES_FORM: &str = "`passes` takes a text or the path of its constant: write \
+                           `passes = \"…\"` or `passes = Settings::NAME`";
 
-impl PassesKey {
-    fn span(&self) -> Span {
-        match self {
-            Self::Text(text) => text.span(),
-            Self::Declared(path) => path.span(),
-        }
-    }
-}
-
-/// Reads the key of the passes, a text or a path, refused twice.
-fn passes_key(slot: &mut Option<PassesKey>, meta: &ParseNestedMeta) -> syn::Result<()> {
+/// Reads the key of the passes, a text or a path (the name written once, by its declaration:
+/// `passes = EcsSpatialSettings::DEPTH_PASSES_NAME`), refused twice.
+fn passes_key(slot: &mut Option<TextOrPath>, meta: &ParseNestedMeta) -> syn::Result<()> {
     refuse_twice(slot.is_some(), meta)?;
-    if meta.input.peek(Token![=]) {
-        let value = meta.value()?;
-        if value.peek(LitStr) {
-            *slot = Some(PassesKey::Text(value.parse()?));
-            return Ok(());
-        }
-        if let Ok(path) = value.parse::<Path>() {
-            *slot = Some(PassesKey::Declared(path));
-            return Ok(());
-        }
-    }
-    Err(meta.error(
-        "`passes` takes a text or the path of its constant: write `passes = \"…\"` or \
-         `passes = Settings::NAME`",
-    ))
+    *slot = Some(text_or_path(meta, PASSES_FORM)?);
+    Ok(())
 }
 
 /// Reads `(A, B, …)`, the paths of types, refused twice; `()` is admitted and names no type.
@@ -272,7 +248,7 @@ impl Attrs {
         }
         // A key written is judged here; a key declared elsewhere, by the constant the expansion
         // writes, with the same words.
-        if let PassesKey::Text(text) = passes
+        if let TextOrPath::Text(text) = passes
             && !t3dd_base::is_dotted_name(&text.value())
         {
             return Err(syn::Error::new(text.span(), passes_key_refusal()));
@@ -385,9 +361,11 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let decl = format_ident!("{}", plain.to_uppercase(), span = ident.span());
     let after = attrs.after.iter();
     let before = attrs.before.iter();
-    let phase = attrs.phase.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |phase| quote!(::core::option::Option::Some(::t3dd_ecs::PhaseName(#phase))),
+    let phase = optional(
+        attrs
+            .phase
+            .as_ref()
+            .map(|phase| quote!(::t3dd_ecs::PhaseName(#phase))),
     );
     let exclusive = attrs.exclusive.is_some();
     let always = attrs.always;
@@ -458,24 +436,17 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             });
         }
     }
-    let family = attrs.family.as_ref().map_or_else(
-        || quote!(::core::option::Option::None),
-        |family| quote!(::core::option::Option::Some(#family)),
-    );
+    let family = optional(attrs.family.as_ref().map(|family| quote!(#family)));
     let touches = declared_types(attrs.touches.as_deref());
     let destroys_with = declared_types(attrs.destroys_with.as_deref());
-    let passes = match &attrs.passes {
-        None => quote!(::core::option::Option::None),
-        Some(PassesKey::Text(text)) => quote!(::core::option::Option::Some(#text)),
-        Some(PassesKey::Declared(path)) => {
-            checks.extend(engine_check(
-                path.span(),
-                &quote!(#support::is_dotted_name(#path)),
-                &passes_key_refusal(),
-            ));
-            quote!(::core::option::Option::Some(#path))
-        }
-    };
+    if let Some(TextOrPath::Declared(path)) = &attrs.passes {
+        checks.extend(engine_check(
+            path.span(),
+            &quote!(#support::is_dotted_name(#path)),
+            &passes_key_refusal(),
+        ));
+    }
+    let passes = optional(attrs.passes.as_ref().map(|passes| quote!(#passes)));
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
@@ -513,15 +484,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
 /// The declarations of the types of `paths`, each checked a component where it is written;
 /// `None` when the attribute is not given.
 fn declared_types(paths: Option<&[Path]>) -> TokenStream {
-    match paths {
-        None => quote!(::core::option::Option::None),
-        Some(paths) => {
-            let decls = paths.iter().map(|path| {
-                quote_spanned! {path.span()=> <#path as ::t3dd_ecs::Component>::DECL }
-            });
-            quote!(::core::option::Option::Some(&[#(#decls,)*]))
-        }
-    }
+    optional(paths.map(|paths| {
+        let decls = paths.iter().map(|path| {
+            quote_spanned! {path.span()=> <#path as ::t3dd_ecs::Component>::DECL }
+        });
+        quote!(&[#(#decls,)*])
+    }))
 }
 
 /// The call of the function on `arguments`: its result when it returns one, `Ok(())` after it

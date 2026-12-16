@@ -25,7 +25,7 @@
 //! Under the option `federation` only: a shipped game holds nothing of it.
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 
 use serde_json::Value;
 use t3dd_base::sync::{MutexThroughPoison, RwLockThroughPoison};
@@ -244,6 +244,20 @@ fn progress_of(line: &str) -> Option<u32> {
             .min(u64::from(crate::settings::PERMILLE_WHOLE));
         u32::try_from(permille).ok()
     })
+}
+
+/// What wakes the service of a registry when one of its providers answers: through a weak
+/// reference to the registry, its wake (`Registry::wake_service`); nothing once the registry is
+/// gone. The waker a program that holds the registry gives a provider it declares
+/// (docs/design/commandes.md amendment 110).
+pub struct WakeThroughRegistry(pub Weak<Registry>);
+
+impl ServiceWaker for WakeThroughRegistry {
+    fn wake(&self) {
+        if let Some(registry) = self.0.upgrade() {
+            registry.wake_service();
+        }
+    }
 }
 
 /// A provider as the program that holds the host declares it.
@@ -2062,6 +2076,9 @@ const WRITTEN_UNKNOWN: &str = "unknown";
 
 /// The commands of the federation (amendment 87 point B12).
 pub use declared::SET as FEDERATION_SET;
+/// The markers of the commands that inscribe and withdraw a provider, which the tests call.
+#[cfg(test)]
+pub(crate) use declared::{ProviderDisableCommand, ProviderEnableCommand};
 
 #[crate::command_set]
 mod declared {
@@ -2200,7 +2217,7 @@ mod declared {
         ),
         checked_by = check_enable,
     )]
-    fn provider_enable(
+    pub(crate) fn provider_enable(
         args: &ProviderArgs,
         out: &mut ProviderInscribed,
         ctx: &mut JobCtx<'_>,
@@ -2365,7 +2382,7 @@ mod declared {
         example(args = "{\"provider\":\"dev\"}"),
         errors(codes::NOT_FOUND),
     )]
-    fn provider_disable(
+    pub(crate) fn provider_disable(
         args: &ProviderArgs,
         out: &mut ProviderWithdrawn,
         ctx: &mut ControlCtx<'_>,
@@ -2541,5 +2558,23 @@ mod declared {
             format!("a reading of the catalogue of this provider is in flight: the job {job}"),
             vec![("job", t3dd_base::BuiltDetail::Text(job.to_string()))],
         )
+    }
+}
+
+/// The public names of the commands of the federation, `command.provider.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 3] = [
+        "command.provider.disable",
+        "command.provider.enable",
+        "command.provider.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        crate::test_support::assert_names_pinned(&super::declared::SET, &NAMES);
     }
 }

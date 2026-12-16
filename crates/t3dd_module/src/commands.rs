@@ -23,6 +23,8 @@ use crate::host::{
 };
 use crate::output::LeftOver;
 
+/// The marker of each command `module.*`: its name (`NAME`) and its reference (`REF`).
+pub use set::markers::*;
 pub use set::{
     AccountEntry, BLOCKED, BackgroundCancelArgs, BackgroundCancelled, BackgroundCountEntry,
     BackgroundEntry, BackgroundList, BackgroundListArgs, BlockedEntry, ChangeEntry, ChangeList,
@@ -30,6 +32,12 @@ pub use set::{
     ModuleList, NameArgs, OutcomeArgs, SET, START_FAILED, STARTED, STOP_CANCELLED, STOP_LEFT_OVER,
     STOPPED, SwitchOutcomeEntry, Switched, UNBLOCKED,
 };
+
+// The name of `module.list` that the crates below this one cite, held once by
+// `t3dd_command::grammar::cited_below`: it is the name declared here.
+t3dd_base::named_below! {
+    set::ModuleListCommand::NAME => t3dd_command::grammar::cited_below::MODULE_LIST,
+}
 
 /// The board of the modules, published with the registry of the commands of a host that runs
 /// modules; `command.unavailable` in a host that runs none: what the commands `module.*` and those
@@ -635,7 +643,7 @@ pub(crate) fn say_left_over(registry: &Registry, place: usize, name: ModuleName,
 /// The commands and topics of the domain `module`.
 ///
 /// The words of its events: the place of the module first; each topic says the rest.
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::fmt::Write as _;
 
@@ -1082,7 +1090,7 @@ mod set {
             done = "module.started",
             failed = "module.start_failed",
             answer = SWITCH_ANSWER,
-            after_pending = "module.get_switch_outcome"
+            after_pending = ModuleGetSwitchOutcomeCommand::NAME
         ),
         errors(ABSENT, UNKNOWN, PERMISSION_DENIED, MODULE_BLOCKED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\"}"),
@@ -1140,7 +1148,7 @@ mod set {
             done = "module.stopped",
             failed = "module.stop_cancelled",
             answer = SWITCH_ANSWER,
-            after_pending = "module.get_switch_outcome"
+            after_pending = ModuleGetSwitchOutcomeCommand::NAME
         ),
         errors(ABSENT, UNKNOWN, REQUIRED, PERMISSION_DENIED, SWITCHES_BUSY, HOST_STOPPED),
         example(args = "{\"name\":\"scene\",\"cascade\":false}"),
@@ -1650,4 +1658,28 @@ mod set {
     /// the head of the hash of its code.
     #[event_topic(name = "module.stop_cancelled")]
     pub type StopCancelled;
+}
+
+/// The public names of the commands `module.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 9] = [
+        "module.background.cancel",
+        "module.background.list",
+        "module.describe",
+        "module.disable",
+        "module.enable",
+        "module.get_switch_outcome",
+        "module.list",
+        "module.list_changes",
+        "module.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
+    }
 }

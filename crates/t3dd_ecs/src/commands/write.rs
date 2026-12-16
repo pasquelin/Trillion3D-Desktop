@@ -4,6 +4,7 @@
 //! replaced, so that calling it again with that puts the world back (docs/design/ecs.md
 //! amendment 32).
 
+use t3dd_command::grammar::cited_below;
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
 
@@ -263,7 +264,7 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
     published::<TypeRegistry>(registry).ok_or_else(|| {
         CommandError::new(
             t3dd_command::codes::UNAVAILABLE,
-            t3dd_base::message!("this host publishes no declarations of types to freeze again"; hint_command = "module.list"),
+            t3dd_base::message!("this host publishes no declarations of types to freeze again"; hint_command = cited_below::MODULE_LIST),
         )
     })
 }

@@ -51,7 +51,7 @@ mod errors {
         EngineError::new(
             codes::UNKNOWN_TRACK,
             message!("no track {track}", track = track;
-                     hint = "list the tracks"; hint_command = "frame.track.list"),
+                     hint = "list the tracks"; hint_command = crate::commands::FrameTrackListCommand::NAME),
         )
     }
 
@@ -61,7 +61,7 @@ mod errors {
             codes::TRACK_LIMIT,
             message!("the table of tracks holds its limit of {limit} tracks", limit = limit;
                      hint = joined_text!("raise ", FrameTracksSettings::LIMIT_NAME);
-                     hint_command = "setting.set"),
+                     hint_command = t3dd_settings::commands::commands::SetCommand::NAME),
         )
     }
 

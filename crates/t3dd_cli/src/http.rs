@@ -55,6 +55,7 @@ use crate::codes::{
     HTTP_BAD_REQUEST, HTTP_BODY_TIMEOUT, HTTP_BODY_TOO_LARGE, HTTP_FORBIDDEN, HTTP_ROUTE_UNKNOWN,
     HTTP_TOO_MANY_REQUESTS, HTTP_UNAUTHORIZED,
 };
+use crate::commands::tool_commands::{HttpStatusCommand, UtcpGetManualCommand};
 use crate::relay::ToolHost;
 use crate::remote::write_by_rename;
 use crate::settings::HttpSettings;
@@ -65,8 +66,6 @@ const MCP_ROUTE: &str = "/mcp";
 const COMMANDS_ROUTE: &str = t3dd_command::COMMANDS_ROUTE;
 /// Fixed (format): the route of the manual of UTCP.
 const MANUAL_ROUTE: &str = "/utcp";
-/// Fixed (format): the command that gives the manual of UTCP.
-const GET_MANUAL: &str = "utcp.get_manual";
 /// Fixed (format): the field of the manual in the result of `utcp.get_manual`.
 const MANUAL_FIELD: &str = "manual";
 /// Fixed (standard): the scheme of a bearer token (RFC 6750, §2.1).
@@ -508,7 +507,7 @@ static TOO_MANY: MessageTemplate = MessageTemplate::checked(
     "more than {most} requests in a second on this connection",
     &["most"],
     Some("wait a second, or raise http.max_requests_per_s"),
-    Some("http.status"),
+    Some(HttpStatusCommand::NAME),
 );
 
 /// The refusal of a request that does not come from the local loopback, or from an origin
@@ -519,7 +518,7 @@ static FORBIDDEN: MessageTemplate = MessageTemplate::checked(
     Some(
         "call 127.0.0.1 at the port of the server; admit the origin of a page by http.allowed_origins",
     ),
-    Some("http.status"),
+    Some(HttpStatusCommand::NAME),
 );
 
 /// The refusal of a request without the token of the server.
@@ -735,7 +734,7 @@ async fn serve(
     if method == Method::GET && path == MANUAL_ROUTE {
         let Some(envelope) = call_off_the_executor(
             Arc::clone(&gate.host),
-            GET_MANUAL.to_owned(),
+            UtcpGetManualCommand::NAME.to_owned(),
             "{}".to_owned(),
         )
         .await

@@ -100,7 +100,7 @@ pub(crate) fn device_of_job(ctx: &mut JobCtx<'_>) -> Result<Arc<GpuDevice>, Comm
                 t3dd_base::message!(
                     "{reason}",
                     reason = CLOSED_DETAIL;
-                    hint_command = "gpu.status"
+                    hint_command = crate::commands::GpuStatusCommand::NAME
                 ),
             )
         })
@@ -476,7 +476,7 @@ fn source_ready(device: &GpuDevice, what: ReadWhat) -> Result<bool, CommandError
 fn lost() -> CommandError {
     CommandError::new(
         t3dd_command::codes::UNAVAILABLE,
-        t3dd_base::message!("the device is lost: the read did not take place"; hint_command = "gpu.status"),
+        t3dd_base::message!("the device is lost: the read did not take place"; hint_command = crate::commands::GpuStatusCommand::NAME),
     )
 }
 
@@ -565,7 +565,7 @@ pub(crate) fn next_service_point(device: &GpuDevice, until: Instant) -> Result<(
 fn refused_at_queue(code: ErrorCode) -> CommandError {
     CommandError::new(
         code,
-        t3dd_base::message!("the copy of the read was refused at its queue"; hint_command = "gpu.status"),
+        t3dd_base::message!("the copy of the read was refused at its queue"; hint_command = crate::commands::GpuStatusCommand::NAME),
     )
 }
 
@@ -683,7 +683,7 @@ fn named(handle: &str) -> Result<DeviceObject, CommandError> {
             t3dd_base::message!(
                 "the handle {handle} is not of the form <buffer|texture>:<index>v<generation>",
                 handle = handle;
-                hint_command = "gpu.resource.list"
+                hint_command = crate::commands::memory::GpuResourceListCommand::NAME
             ),
         )
     })
@@ -700,7 +700,7 @@ fn role_named(name: &str) -> Result<QueueRole, CommandError> {
                 t3dd_base::message!(
                     "no logical queue is named {name}",
                     name = name;
-                    hint_command = "gpu.queue.list"
+                    hint_command = crate::commands::memory::GpuQueueListCommand::NAME
                 ),
             )
         })
@@ -834,7 +834,7 @@ mod set {
         prepared_at_boundary = queue_wait_prepare,
         example(args = "{\"queue\":\"main\",\"timeout_ms\":1000}"),
     )]
-    fn gpu_queue_wait(
+    pub(crate) fn gpu_queue_wait(
         args: &QueueWaitArgs,
         result: &mut QueueWaitResult,
         ctx: &mut JobCtx<'_>,
@@ -937,7 +937,7 @@ mod set {
         example(args = "{\"handle\":\"buffer:0v1\"}"),
         example(args = "{\"handle\":\"texture:0v1\",\"region\":{\"width\":4,\"height\":4}}"),
     )]
-    fn gpu_resource_read(
+    pub(crate) fn gpu_resource_read(
         args: &ResourceReadArgs,
         result: &mut ResourceReadResult,
         ctx: &mut JobCtx<'_>,
@@ -1044,7 +1044,7 @@ mod set {
         prepared_at_boundary = texture_export_prepare,
         example(args = "{\"handle\":\"texture:0v1\",\"path\":\"project:capture.png\"}"),
     )]
-    fn gpu_texture_export(
+    pub(crate) fn gpu_texture_export(
         args: &TextureExportArgs,
         result: &mut TextureExported,
         ctx: &mut JobCtx<'_>,
@@ -1100,7 +1100,24 @@ mod set {
 
 pub(crate) use set::SET;
 #[cfg(test)]
+pub(crate) use set::{GpuQueueWaitCommand, GpuResourceReadCommand, GpuTextureExportCommand};
+
+#[cfg(test)]
 pub(crate) use set::{QueueWaitResult, ResourceReadResult, TextureExported};
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// The public names of the commands that read the device of the module `gpu` back, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 3] = ["gpu.queue.wait", "gpu.resource.read", "gpu.texture.export"];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
+    }
+}

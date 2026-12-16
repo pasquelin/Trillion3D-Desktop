@@ -10,7 +10,15 @@ pub use set::{
     SourceEntry, StatusArgs, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
-#[t3dd_command::command_set]
+pub use set::markers;
+
+// The name of `frame.track.list` that the crates below this one cite, held once by
+// `t3dd_command::grammar::cited_below`: it is the name declared here.
+t3dd_base::named_below! {
+    set::FrameTrackListCommand::NAME => t3dd_command::grammar::cited_below::FRAME_TRACK_LIST,
+}
+
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::convert::Infallible;
     use core::ops::ControlFlow;
@@ -87,7 +95,7 @@ mod set {
         found.ok_or_else(|| {
             CommandError::new(
                 UNKNOWN_TRACK,
-                t3dd_base::message!("no track has this number or this name"; hint_command = "frame.track.list"),
+                t3dd_base::message!("no track has this number or this name"; hint_command = FrameTrackListCommand::NAME),
             )
         })
     }
@@ -493,7 +501,7 @@ mod set {
         CommandError::new(
             UNKNOWN_OUTPUT,
             t3dd_base::message!("no output stage {output}", output = output;
-                                hint = "read the stages"; hint_command = "frame.status"),
+                                hint = "read the stages"; hint_command = FrameStatusCommand::NAME),
         )
     }
 
@@ -1062,5 +1070,27 @@ mod set {
         let reader = reader_of(ctx)?;
         let main = conductor_of(&reader)?.main_track;
         Ok(TrackEntry::of(&find_track(&reader, &args.track)?, main))
+    }
+}
+
+/// The public names of the commands `frame.*`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 7] = [
+        "frame.channel.list",
+        "frame.consumer.list",
+        "frame.output.activity.clear",
+        "frame.output.activity.list",
+        "frame.status",
+        "frame.track.describe",
+        "frame.track.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
     }
 }

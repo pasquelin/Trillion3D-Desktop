@@ -217,6 +217,14 @@ The work is its own result: you take it back in its type, without a copy.
   possibly half done, never `Finished`, even if it answered `Done` after the cancel or panicked
   after it. `Interrupted`: a step panicked, or the engine let it go as it stopped; the work is
   dropped.
+- **Cancelling only what has not begun.** `cancel_background_idle(ticket)` cancels a work only
+  while no step of it has run: it answers `true`, the work never steps, and its end comes back
+  `Cancelled` with exactly what you gave it. Once a step has begun it answers `false` and the
+  work goes on to its end; use it when the result of a work that already began is still worth
+  having, and `cancel_background` when it is not.
+- **Reading a ticket.** `ticket.case()` and `ticket.sequence()` are the two numbers
+  `module.background.list` shows and `module.background.cancel` takes: say them in your own
+  status, and a person can find the work in the list and cancel it.
 - **Everything else happens in `background_done`.** Post the next work, open, publish a fact:
   at the service point, with the opener your running state keeps.
 - **The end of a life.** When your module stops, panics or is switched off, its works are

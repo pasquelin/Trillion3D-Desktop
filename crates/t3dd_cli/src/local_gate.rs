@@ -505,6 +505,7 @@ mod tests {
     use t3dd_command::test_support::surface_modules::registry;
 
     use super::*;
+    use t3dd_command::{CALL_BY_NAME, COMMAND_LIST};
 
     /// The status and the code of the error of an envelope written.
     fn read(written: &[u8]) -> (String, String) {
@@ -534,7 +535,7 @@ mod tests {
             (AuthorKind::Agent, 1),
             1,
         )?;
-        let listed = gate.call(&HostCall::new("command.list", "{}"));
+        let listed = gate.call(&HostCall::new(COMMAND_LIST, "{}"));
         assert_eq!(
             read(&listed).0,
             "done",
@@ -544,7 +545,7 @@ mod tests {
         // `gesture.open` is of the class `control`, under confirmation here: reached by a call by
         // name, it asks for a person all the same.
         let nested = gate.call(&HostCall::new(
-            "command.call",
+            CALL_BY_NAME,
             r#"{"name":"gesture.open","args":{"label":"drag"}}"#,
         ));
         assert_eq!(
@@ -568,7 +569,7 @@ mod tests {
             String::from_utf8_lossy(&refused)
         );
         gate.close();
-        let after = gate.call(&HostCall::new("command.list", "{}"));
+        let after = gate.call(&HostCall::new(COMMAND_LIST, "{}"));
         assert_eq!(read(&after).1, "link.interrupted");
         Ok(())
     }
@@ -616,7 +617,7 @@ mod tests {
         let (told, answered) = std::sync::mpsc::channel();
         let other = Arc::clone(&gate);
         let _listing = std::thread::spawn(move || {
-            let _sent = told.send(other.call(&HostCall::new("command.list", "{}")));
+            let _sent = told.send(other.call(&HostCall::new(COMMAND_LIST, "{}")));
         });
         let listed = answered.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT);
         *HELD.0.locked() = true;
@@ -722,7 +723,7 @@ mod tests {
         };
         // A call that gives its source back, and nothing of the registry: the pause runs out.
         let seen = gate.wakes_seen();
-        let _listed = gate.call(&HostCall::new("command.list", "{}"));
+        let _listed = gate.call(&HostCall::new(COMMAND_LIST, "{}"));
         let short = Duration::from_millis(20);
         let started = std::time::Instant::now();
         gate.pause(seen, short);

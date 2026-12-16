@@ -19,6 +19,11 @@ use t3dd_command::{
 };
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_module::commands::{ChangeList, HostStatus, ModuleDescription, ModuleList};
+use t3dd_module::commands::{
+    ModuleDescribeCommand, ModuleDisableCommand, ModuleEnableCommand,
+    ModuleGetSwitchOutcomeCommand, ModuleListChangesCommand, ModuleListCommand,
+    ModuleStatusCommand,
+};
 use t3dd_module::{
     ChangeCause, HeldResource, ModuleDeclarations, ModuleDefinition, ModuleHost, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServiceContext, StartOutput,
@@ -89,11 +94,11 @@ fn registry() -> Outcome<(Registry, ModuleHost)> {
 fn module_commands_enter_the_registry() -> Outcome {
     let (registry, host) = registry()?;
     for (name, has_plan) in [
-        ("module.list", false),
-        ("module.describe", false),
-        ("module.list_changes", false),
-        ("module.enable", true),
-        ("module.disable", true),
+        (ModuleListCommand::NAME, false),
+        (ModuleDescribeCommand::NAME, false),
+        (ModuleListChangesCommand::NAME, false),
+        (ModuleEnableCommand::NAME, true),
+        (ModuleDisableCommand::NAME, true),
     ] {
         let decl = registry
             .find(name)
@@ -115,7 +120,7 @@ fn module_commands_enter_the_registry() -> Outcome {
 #[test]
 fn module_list_and_describe_read_the_board() -> Outcome {
     let (registry, host) = registry()?;
-    let list: ModuleList = result(&registry, "module.list", "{}")?;
+    let list: ModuleList = result(&registry, ModuleListCommand::NAME, "{}")?;
     let seen: Vec<(&str, &str)> = list
         .modules
         .iter()
@@ -133,26 +138,37 @@ fn module_list_and_describe_read_the_board() -> Outcome {
     assert_eq!(list.modules[1].needs, ["device.gpu"]);
     assert!(list.modules.iter().all(|entry| entry.capability.is_empty()));
     assert_eq!(list.modules[2].domains, ["far_part", "far_extra"]);
-    let described: ModuleDescription =
-        result(&registry, "module.describe", r#"{"name":"top_part"}"#)?;
+    let described: ModuleDescription = result(
+        &registry,
+        ModuleDescribeCommand::NAME,
+        r#"{"name":"top_part"}"#,
+    )?;
     assert_eq!(described.requires, ["core_part"]);
     assert_eq!(described.rank, 1);
     assert_eq!(described.channels, ["top_part"]);
     assert_eq!(described.systems, ["witness.system"]);
     assert_eq!(described.last_cause, "", "no change yet");
-    let core: ModuleDescription = result(&registry, "module.describe", r#"{"name":"core_part"}"#)?;
+    let core: ModuleDescription = result(
+        &registry,
+        ModuleDescribeCommand::NAME,
+        r#"{"name":"core_part"}"#,
+    )?;
     assert_eq!(core.required_by, ["top_part"]);
     let absent = call(
         &registry,
-        CallRequest::json("module.describe", r#"{"name":"far_part"}"#),
+        CallRequest::json(ModuleDescribeCommand::NAME, r#"{"name":"far_part"}"#),
     )?;
     assert_eq!(absent.error_code(), Some(codes::ABSENT));
     let unknown = call(
         &registry,
-        CallRequest::json("module.describe", r#"{"name":"nowhere"}"#),
+        CallRequest::json(ModuleDescribeCommand::NAME, r#"{"name":"nowhere"}"#),
     )?;
     assert_eq!(unknown.error_code(), Some(codes::UNKNOWN));
-    let changes: ChangeList = result(&registry, "module.list_changes", r#"{"after":"0"}"#)?;
+    let changes: ChangeList = result(
+        &registry,
+        ModuleListChangesCommand::NAME,
+        r#"{"after":"0"}"#,
+    )?;
     assert!(changes.changes.is_empty());
     drop(registry);
     assert!(closed(host), "the host kept its board");
@@ -164,7 +180,7 @@ fn module_list_and_describe_read_the_board() -> Outcome {
 #[test]
 fn module_status_reads_the_host() -> Outcome {
     let (registry, mut host) = registry()?;
-    let before: HostStatus = result(&registry, "module.status", "{}")?;
+    let before: HostStatus = result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(before, HostStatus::default());
     ask(&host, "top_part", true, 4)?;
     // The pass applies the request: the generation wanted rises; no scheduler is given, so the
@@ -176,7 +192,7 @@ fn module_status_reads_the_host() -> Outcome {
     host.graphs_in_force(1);
     host.graphs_refused(2, codes::GRAPHS_REFUSED);
     host.board().authority_waits(AuthorityCheck::Remote);
-    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    let status: HostStatus = result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(
         (
             status.wanted_generation,
@@ -233,8 +249,11 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
         };
     for dry_run in [true, false] {
         for (name, args) in [
-            ("module.enable", r#"{"name":"guard_part"}"#),
-            ("module.disable", r#"{"name":"guard_part","cascade":false}"#),
+            (ModuleEnableCommand::NAME, r#"{"name":"guard_part"}"#),
+            (
+                ModuleDisableCommand::NAME,
+                r#"{"name":"guard_part","cascade":false}"#,
+            ),
         ] {
             let request = CallRequest::json(name, args);
             let envelope = answer(
@@ -262,11 +281,11 @@ fn switching_an_admin_module_follows_the_scope_of_its_caller() -> Outcome {
     // that reads its outcome by the number of its invocation.
     for (source, module) in [(&mut agent, "core_part"), (&mut interface, "guard_part")] {
         let args = format!("{{\"name\":\"{module}\"}}");
-        let switched = answer(source, CallRequest::json("module.enable", &args))?;
+        let switched = answer(source, CallRequest::json(ModuleEnableCommand::NAME, &args))?;
         assert_eq!(switched.status, Status::Pending, "{switched:?}");
         assert_eq!(
             switched.after_pending,
-            Some("module.get_switch_outcome"),
+            Some(ModuleGetSwitchOutcomeCommand::NAME),
             "{switched:?}"
         );
     }
@@ -338,7 +357,11 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
         clock,
     )?;
     let mut gate = Gate::open(registry)?;
-    let enable = plan(&mut gate, "module.enable", r#"{"name":"top_part"}"#)?;
+    let enable = plan(
+        &mut gate,
+        ModuleEnableCommand::NAME,
+        r#"{"name":"top_part"}"#,
+    )?;
     assert_eq!(enable.changes, ["core_part", "top_part"]);
     assert!(enable.starts_job, "{enable:?}");
     assert_eq!(
@@ -352,7 +375,11 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     serve(&mut host, &mut ctx);
     let refused = gate.answer(
-        CallRequest::json("module.disable", r#"{"name":"core_part","cascade":false}"#).dry_run(),
+        CallRequest::json(
+            ModuleDisableCommand::NAME,
+            r#"{"name":"core_part","cascade":false}"#,
+        )
+        .dry_run(),
     )?;
     assert_eq!(refused.error_code(), Some(codes::REQUIRED));
     let text = refused
@@ -363,7 +390,7 @@ fn module_switch_plans_and_refusals_through_the_gate() -> Outcome {
     assert!(text.contains("top_part"), "{text}");
     let cascade = plan(
         &mut gate,
-        "module.disable",
+        ModuleDisableCommand::NAME,
         r#"{"name":"core_part","cascade":true}"#,
     )?;
     assert_eq!(cascade.changes, ["top_part", "core_part"]);
@@ -385,7 +412,11 @@ fn a_module_name_is_bound_by_the_longest_name_of_the_engine() -> Outcome {
         (t3dd_base::NAME_MAX_BYTES + 1, true),
     ] {
         let args = format!("{{\"name\":\"{}\"}}", "m".repeat(bytes));
-        for command in ["module.describe", "module.enable", "module.disable"] {
+        for command in [
+            ModuleDescribeCommand::NAME,
+            ModuleEnableCommand::NAME,
+            ModuleDisableCommand::NAME,
+        ] {
             let envelope = gate.answer(CallRequest::json(command, &args).dry_run())?;
             assert_eq!(
                 envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS),
@@ -412,7 +443,7 @@ fn module_status_says_the_carried_authority() -> Outcome {
     let board = host.board();
     board.authority_waits(AuthorityCheck::Remote);
     board.authority_carried(TrackId::from_raw(CARRIED_TRACK), CARRIED_LOTS);
-    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    let status: HostStatus = result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(
         (
             status.authority_waited.as_str(),
@@ -422,7 +453,7 @@ fn module_status_says_the_carried_authority() -> Outcome {
         ("remote", u32::from(CARRIED_TRACK), CARRIED_LOTS)
     );
     board.authority_waits(AuthorityCheck::Off);
-    let status: HostStatus = result(&registry, "module.status", "{}")?;
+    let status: HostStatus = result(&registry, ModuleStatusCommand::NAME, "{}")?;
     assert_eq!(
         (
             status.authority_waited.as_str(),
@@ -449,8 +480,11 @@ fn module_describe_says_the_last_cause() -> Outcome {
     let mut world = world()?;
     let mut ctx = ServiceContext::main(&mut world);
     let cause = |commands| -> Outcome<String> {
-        let described: ModuleDescription =
-            result(commands, "module.describe", r#"{"name":"caused_part"}"#)?;
+        let described: ModuleDescription = result(
+            commands,
+            ModuleDescribeCommand::NAME,
+            r#"{"name":"caused_part"}"#,
+        )?;
         Ok(described.last_cause)
     };
     serve(&mut host, &mut ctx);

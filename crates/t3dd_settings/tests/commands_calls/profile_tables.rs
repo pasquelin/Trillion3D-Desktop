@@ -10,6 +10,10 @@ use t3dd_command::Status;
 use crate::host::{Host, Start, project_file_text, project_path, value};
 use crate::surface::plan_changes;
 use t3dd_settings::PROJECT_FILE;
+use t3dd_settings::commands::commands::{
+    ProfileCheckCommand, ProfileClearCommand, ProfileCreateCommand, ProfileDescribeCommand,
+    ProfileRemoveCommand, ProfileSetCommand, SetCommand,
+};
 
 /// A profile of the tier under the name of its group, with comments around it.
 const BY_GROUP: &str = "format = \"t3dd.settings.v1\"\n\n# The tiers of the project.\n[profiles.calls_tier.high]   # the strong machines\n# Kept high.\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";
@@ -32,7 +36,7 @@ fn chosen_high(text: &'static str) -> Host {
         project: Some(text),
         ..Start::default()
     });
-    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     host
 }
@@ -59,7 +63,7 @@ fn profile_tables(text: &str) -> usize {
 fn a_profile_set_writes_in_its_table_under_either_name() -> Outcome {
     for text in [BY_GROUP, BY_SETTING] {
         let mut host = chosen_high(text);
-        let set = host.run("setting.profile.set", SET_HIGH);
+        let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
         assert_eq!(set.status, Status::Done, "{set:?}");
         let written = project_text(&host)?;
         assert_eq!(profile_tables(&written), 1, "{written}");
@@ -81,7 +85,7 @@ fn a_profile_clear_removes_from_its_table_under_either_name() -> Outcome {
     for text in [BY_GROUP, BY_SETTING] {
         let mut host = chosen_high(text);
         let cleared = host.run(
-            "setting.profile.clear",
+            ProfileClearCommand::NAME,
             r#"{"selector":"calls.tier","profile":"high","names":["calls.detail"]}"#,
         );
         assert_eq!(cleared.status, Status::Done, "{cleared:?}");
@@ -104,7 +108,7 @@ fn a_profile_clear_removes_from_its_table_under_either_name() -> Outcome {
 fn a_profile_written_twice_is_edited_where_the_reader_reads_it() -> Outcome {
     let mut host = chosen_high(BOTH);
     assert_eq!(value(&mut host, "calls.quality")?, "6");
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let written = project_text(&host)?;
     assert_eq!(written, BOTH.replacen("= 6", "= 7", 1), "{written}");
@@ -122,7 +126,7 @@ fn a_profile_removed_leaves_no_table_under_another_name() -> Outcome {
         ..Start::default()
     });
     let removed = host.run(
-        "setting.profile.remove",
+        ProfileRemoveCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_eq!(removed.status, Status::Done, "{removed:?}");
@@ -134,7 +138,7 @@ fn a_profile_removed_leaves_no_table_under_another_name() -> Outcome {
         "the profile low stays: {written}"
     );
     let described = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_ne!(described.status, Status::Done, "{described:?}");
@@ -150,7 +154,7 @@ fn a_new_profile_is_written_under_the_name_of_its_group() -> Outcome {
         ..Start::default()
     });
     let created = host.run(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         &format!(
             r#"{{"selector":"calls.tier","profile":"top","file":"{}","values":[{{"name":"calls.quality","value":"3"}}]}}"#,
             project_file_text()
@@ -171,7 +175,7 @@ fn a_new_profile_is_written_under_the_name_of_its_group() -> Outcome {
 #[test]
 fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
     let mut host = chosen_high(BOTH);
-    let plan = plan_changes(&host.run_dry("setting.profile.set", SET_HIGH));
+    let plan = plan_changes(&host.run_dry(ProfileSetCommand::NAME, SET_HIGH));
     assert!(
         plan.iter().any(|line| line
             == &format!(
@@ -181,7 +185,7 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
-        "setting.profile.clear",
+        ProfileClearCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high","all":true}"#,
     ));
     assert!(
@@ -193,7 +197,7 @@ fn the_dry_run_of_a_profile_write_names_its_table() -> Outcome {
         "{plan:?}"
     );
     let plan = plan_changes(&host.run_dry(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         r#"{"selector":"calls.tier","profile":"top"}"#,
     ));
     assert!(
@@ -225,7 +229,7 @@ const BY_NAME: &[(&str, &str)] = &[
 
 /// The findings of `setting.profile.check` with the code `setting.profile_exists`.
 fn exists_findings(host: &mut Host) -> Result<Vec<String>, &'static str> {
-    let check = host.run("setting.profile.check", "{}");
+    let check = host.run(ProfileCheckCommand::NAME, "{}");
     let check = check
         .result_as::<t3dd_settings::commands::forms::CheckResult>()
         .ok_or("the findings")?;
@@ -250,7 +254,7 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
         files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
-    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     assert_eq!(
         value(&mut host, "calls.quality")?,
@@ -265,7 +269,7 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
             ))),
         "{said:?}"
     );
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     let tier = host
@@ -278,14 +282,14 @@ fn a_profile_written_in_two_files_is_kept_where_the_edit_writes() -> Outcome {
         files: BY_NAME,
         ..Start::default()
     });
-    let chosen = host.run("setting.set", r#"{"name":"calls.tier","value":"high"}"#);
+    let chosen = host.run(SetCommand::NAME, r#"{"name":"calls.tier","value":"high"}"#);
     assert_eq!(chosen.status, Status::Done, "{chosen:?}");
     assert_eq!(
         value(&mut host, "calls.quality")?,
         "4",
         "a.toml before b.toml"
     );
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     let a = host
@@ -305,7 +309,7 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
         project: Some(BOTH),
         ..Start::default()
     });
-    let plan = plan_changes(&host.run_dry("setting.profile.remove", remove));
+    let plan = plan_changes(&host.run_dry(ProfileRemoveCommand::NAME, remove));
     let tables: Vec<&String> = plan.iter().filter(|line| line.contains("table")).collect();
     assert_eq!(
         tables,
@@ -326,7 +330,7 @@ fn the_dry_run_of_a_profile_remove_names_its_table() -> Outcome {
         files: &[(crate::host::settings_file!(profiles "tier"), PROFILES_EARLY)],
         ..Start::default()
     });
-    let plan = plan_changes(&host.run_dry("setting.profile.remove", remove));
+    let plan = plan_changes(&host.run_dry(ProfileRemoveCommand::NAME, remove));
     let tables: Vec<&String> = plan.iter().filter(|line| line.contains("table")).collect();
     assert_eq!(
         tables,
@@ -360,14 +364,14 @@ const INLINE_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tie
 fn a_profile_written_without_a_header_first_is_the_one_edited() -> Outcome {
     let mut host = chosen_high(DOTTED_FIRST);
     assert_eq!(value(&mut host, "calls.quality")?, "6");
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let written = project_text(&host)?;
     assert_eq!(written, DOTTED_FIRST.replacen("= 6", "= 7", 1), "{written}");
     assert_eq!(value(&mut host, "calls.quality")?, "7");
     let mut host = chosen_high(INLINE_FIRST);
     assert_eq!(value(&mut host, "calls.quality")?, "6");
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(
         set.error_code(),
         Some(t3dd_settings::codes::FILE_INVALID),
@@ -381,7 +385,7 @@ fn a_profile_written_without_a_header_first_is_the_one_edited() -> Outcome {
 /// The row `setting.profile.describe` answers for `high`.
 fn described(host: &mut Host) -> Result<t3dd_settings::commands::forms::ProfileRow, &'static str> {
     host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     )
     .result_as::<t3dd_settings::commands::forms::ProfileRow>()
@@ -441,7 +445,7 @@ fn a_profile_removed_leaves_no_writing_in_another_file() -> Outcome {
         ..Start::default()
     });
     let removed = host.run(
-        "setting.profile.remove",
+        ProfileRemoveCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_eq!(removed.status, Status::Done, "{removed:?}");
@@ -451,7 +455,7 @@ fn a_profile_removed_leaves_no_writing_in_another_file() -> Outcome {
         .ok_or("the file of profiles")?;
     assert!(!tier.contains(".high]"), "{tier}");
     let described = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_ne!(described.status, Status::Done, "{described:?}");
@@ -470,7 +474,7 @@ fn a_writing_set_aside_does_not_hold_a_profile_in_use() -> Outcome {
         ..Start::default()
     });
     let removed = host.run(
-        "setting.profile.remove",
+        ProfileRemoveCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_eq!(removed.status, Status::Done, "{removed:?}");
@@ -483,7 +487,7 @@ fn a_writing_set_aside_does_not_hold_a_profile_in_use() -> Outcome {
 fn a_refused_profile_write_names_no_table() -> Outcome {
     let mut host = chosen_high(BOTH);
     let unknown = plan_changes(&host.run_dry(
-        "setting.profile.set",
+        ProfileSetCommand::NAME,
         r#"{"selector":"calls.tier","profile":"nowhere","values":[{"name":"calls.quality","value":"7"}]}"#,
     ));
     assert!(
@@ -491,7 +495,7 @@ fn a_refused_profile_write_names_no_table() -> Outcome {
         "{unknown:?}"
     );
     let exists = plan_changes(&host.run_dry(
-        "setting.profile.create",
+        ProfileCreateCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     ));
     assert!(
@@ -512,7 +516,7 @@ const ARRAY_FIRST: &str = "format = \"t3dd.settings.v1\"\n\n[[profiles.calls_tie
 fn an_array_of_tables_is_no_writing_of_a_profile() -> Outcome {
     let mut host = chosen_high(ARRAY_FIRST);
     assert_eq!(value(&mut host, "calls.quality")?, "2");
-    let set = host.run("setting.profile.set", SET_HIGH);
+    let set = host.run(ProfileSetCommand::NAME, SET_HIGH);
     assert_eq!(set.status, Status::Done, "{set:?}");
     assert_eq!(
         project_text(&host)?,
@@ -537,7 +541,7 @@ fn a_profile_removed_leaves_no_writing_of_any_form() -> Outcome {
         ..Start::default()
     });
     let removed = host.run(
-        "setting.profile.remove",
+        ProfileRemoveCommand::NAME,
         r#"{"selector":"calls.tier","profile":"high"}"#,
     );
     assert_eq!(removed.status, Status::Done, "{removed:?}");
@@ -557,13 +561,13 @@ fn a_refused_removal_names_no_table() -> Outcome {
         ..Start::default()
     });
     let remove = r#"{"selector":"calls.tier","profile":"high"}"#;
-    let refused = host.run("setting.profile.remove", remove);
+    let refused = host.run(ProfileRemoveCommand::NAME, remove);
     assert_eq!(
         refused.error_code(),
         Some(t3dd_settings::codes::PROFILE_IN_USE),
         "{refused:?}"
     );
-    let dry = host.run_dry("setting.profile.remove", remove);
+    let dry = host.run_dry(ProfileRemoveCommand::NAME, remove);
     let plan = plan_changes(&dry);
     assert!(
         !plan.iter().any(|line| line.contains("table")),
@@ -591,7 +595,7 @@ fn a_profile_of_another_name_under_a_free_selector_shows_no_values() -> Outcome 
         ..Start::default()
     });
     let described = host.run(
-        "setting.profile.describe",
+        ProfileDescribeCommand::NAME,
         r#"{"selector":"calls.night","profile":"other"}"#,
     );
     if let Some(row) = described.result_as::<t3dd_settings::commands::forms::ProfileRow>() {
@@ -617,7 +621,7 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
     });
     let row = host
         .run(
-            "setting.profile.describe",
+            ProfileDescribeCommand::NAME,
             r#"{"selector":"calls.tier","profile":"top"}"#,
         )
         .result_as::<t3dd_settings::commands::forms::ProfileRow>()
@@ -656,9 +660,9 @@ fn each_value_of_a_profile_names_its_own_file() -> Outcome {
 fn a_profile_kept_inline_is_refused_before_any_file_is_read() -> Outcome {
     let mut host = chosen_high(INLINE_FIRST);
     let calls = [
-        ("setting.profile.set", SET_HIGH),
+        (ProfileSetCommand::NAME, SET_HIGH),
         (
-            "setting.profile.clear",
+            ProfileClearCommand::NAME,
             r#"{"selector":"calls.tier","profile":"high","all":true}"#,
         ),
     ];

@@ -37,16 +37,11 @@ pub fn words() -> Words {
 }
 
 /// What this bench's rule says of its own: how the step of a path is given.
-const OWN_RULE: &str = "the step given is the resolution of the value of one image: the largest step of the clock the \
+pub const OWN_RULE: &str = "the step given is the resolution of the value of one image: the largest step of the clock the \
      launches wrote, times the readings of the clock that value sums (one for a plan or a \
      submission, the calls of the parts of an image for the parts); a path `*-submit` holds the \
      execution of the reference backend, and the kept paths read an upper bound of the gain of \
      line 8, a band kept never chosen";
-
-/// The rule as the result writes it: the common text, then what is this bench's own.
-pub fn noise_rule() -> String {
-    bench_runner::pair::noise_rule(OWN_RULE)
-}
 
 #[cfg(test)]
 mod tests {

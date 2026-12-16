@@ -17,6 +17,9 @@ use crate::history::StepSink;
 use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId, StepGroup, StepScope};
 use crate::jobs::JobState;
 use crate::persist::{MemoryStorage, StoragePath};
+use crate::{
+    CALL_BY_NAME, COMMAND_LIST, EVENT_READ, EVENT_SUBSCRIBE, JOB_CANCEL, JOB_WAIT, RUN_BATCH,
+};
 
 fn doc() -> DocumentId {
     DocumentId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN))
@@ -88,7 +91,7 @@ fn atomic_batch_rolls_back() -> Outcome {
         &registry,
         &mut track,
         &mut source,
-        CallRequest::json("command.run_batch", steps),
+        CallRequest::json(RUN_BATCH, steps),
     )?;
     assert_eq!(envelope.status, Status::Failed, "{envelope:?}");
     assert_eq!(doc_value(&mut track), Some(1));
@@ -112,7 +115,7 @@ fn batch_cites_earlier_step_and_returns_only_requested() -> Outcome {
         &registry,
         &mut track,
         &mut source,
-        CallRequest::json("command.run_batch", steps),
+        CallRequest::json(RUN_BATCH, steps),
     )?;
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let result = envelope
@@ -145,7 +148,7 @@ fn batch_checks_each_step_against_the_caller() -> Outcome {
         .call(
             &mut reader,
             CallRequest::json(
-                "command.run_batch",
+                RUN_BATCH,
                 r#"{"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
             ),
         )
@@ -154,10 +157,7 @@ fn batch_checks_each_step_against_the_caller() -> Outcome {
     assert_eq!(refused.error_code(), Some(codes::PERMISSION_DENIED));
     let accepted = registry.call(
         &mut reader,
-        CallRequest::json(
-            "command.run_batch",
-            r#"{"steps":[{"name":"demo.get","args":{}}]}"#,
-        ),
+        CallRequest::json(RUN_BATCH, r#"{"steps":[{"name":"demo.get","args":{}}]}"#),
     );
     assert!(
         matches!(accepted, CallTicket::Queued(_)),
@@ -175,19 +175,19 @@ fn command_call_runs_the_named_command() -> Outcome {
         .call(
             &mut source,
             CallRequest::json(
-                "command.call",
+                CALL_BY_NAME,
                 r#"{"name":"command.list","args":{"domain":"job"}}"#,
             ),
         )
         .ready()
         .ok_or("now")?;
     assert_eq!(envelope.status, Status::Done);
-    assert_eq!(envelope.command, registry.find("command.list"));
+    assert_eq!(envelope.command, registry.find(COMMAND_LIST));
     let mut reader = reader();
     let refused = registry
         .call(
             &mut reader,
-            CallRequest::json("command.call", r#"{"name":"demo.set","args":{"value":1}}"#),
+            CallRequest::json(CALL_BY_NAME, r#"{"name":"demo.set","args":{"value":1}}"#),
         )
         .ready()
         .ok_or("refused now")?;
@@ -348,7 +348,7 @@ fn capacities_of_zero_never_raised_to_one_place() -> Outcome {
     let refused = registry
         .call(
             &mut interface(),
-            CallRequest::json("event.subscribe", r#"{"topics":["job.paused"]}"#),
+            CallRequest::json(EVENT_SUBSCRIBE, r#"{"topics":["job.paused"]}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -780,7 +780,7 @@ fn job_end_applied_at_its_boundary() -> Outcome {
     let cancel = registry
         .call(
             &mut source,
-            CallRequest::json("job.cancel", &format!("{{\"id\":\"{job}\"}}")),
+            CallRequest::json(JOB_CANCEL, &format!("{{\"id\":\"{job}\"}}")),
         )
         .ready()
         .ok_or("now")?;
@@ -1301,7 +1301,7 @@ fn validator_agrees_with_schema() -> Outcome {
             ],
         ),
         (
-            "command.list",
+            COMMAND_LIST,
             &[
                 "{\"limit\":10}",
                 "{\"limit\":-1}",
@@ -1429,7 +1429,7 @@ fn job_wait_returns_running() -> Outcome {
     let answer = registry
         .call(
             &mut source,
-            CallRequest::json("job.wait", &format!("{{\"id\":\"{job}\",\"wait_ms\":0}}")),
+            CallRequest::json(JOB_WAIT, &format!("{{\"id\":\"{job}\",\"wait_ms\":0}}")),
         )
         .ready()
         .ok_or("now")?;
@@ -1892,7 +1892,7 @@ fn greying_follows_reason() -> Outcome {
     let listed = registry
         .call(
             &mut source,
-            CallRequest::json("command.list", "{\"domain\":\"gi\"}"),
+            CallRequest::json(COMMAND_LIST, "{\"domain\":\"gi\"}"),
         )
         .ready()
         .ok_or("now")?;
@@ -1930,9 +1930,9 @@ fn nested_args_are_objects_never_texts() -> Outcome {
     let _track = Track::open(&registry, TrackId::MAIN)?;
     let mut source = interface();
     for (name, args) in [
-        ("command.call", r#"{"name":"command.list","args":"{}"}"#),
+        (CALL_BY_NAME, r#"{"name":"command.list","args":"{}"}"#),
         (
-            "command.run_batch",
+            RUN_BATCH,
             r#"{"steps":[{"name":"command.list","args":"{}"}]}"#,
         ),
     ] {
@@ -1946,10 +1946,9 @@ fn nested_args_are_objects_never_texts() -> Outcome {
             "{name}"
         );
     }
-    let call: serde_json::Value = serde_json::from_slice(&registry.describe("command.call")?)?;
+    let call: serde_json::Value = serde_json::from_slice(&registry.describe(CALL_BY_NAME)?)?;
     assert_eq!(call["input_schema"]["properties"]["args"]["type"], "object");
-    let batch: serde_json::Value =
-        serde_json::from_slice(&registry.describe("command.run_batch")?)?;
+    let batch: serde_json::Value = serde_json::from_slice(&registry.describe(RUN_BATCH)?)?;
     assert_eq!(
         batch["input_schema"]["properties"]["steps"]["items"]["properties"]["args"]["type"],
         "object"
@@ -2231,7 +2230,7 @@ fn batch_never_holds_a_confirmation_nor_in_atomic_a_step_it_cannot_undo() -> Out
             &registry,
             &mut track,
             &mut source,
-            CallRequest::json("command.run_batch", steps),
+            CallRequest::json(RUN_BATCH, steps),
         )?;
         assert_eq!(
             refused.error_code(),
@@ -2246,7 +2245,7 @@ fn batch_never_holds_a_confirmation_nor_in_atomic_a_step_it_cannot_undo() -> Out
         &mut track,
         &mut source,
         CallRequest::json(
-            "command.run_batch",
+            RUN_BATCH,
             r#"{"steps":[{"name":"demo.set","args":{"value":1}}]}"#,
         ),
     )?;
@@ -2482,10 +2481,7 @@ fn event_wait_bounded_by_its_setting() -> Outcome {
     let read = registry
         .call(
             &mut source,
-            CallRequest::json(
-                "event.read",
-                r#"{"topics":["job.finished"],"wait_ms":1000}"#,
-            ),
+            CallRequest::json(EVENT_READ, r#"{"topics":["job.finished"],"wait_ms":1000}"#),
         )
         .ready()
         .ok_or("at once")?;
@@ -3106,7 +3102,7 @@ fn one_group_number_names_one_group_batch_or_gesture() -> Outcome {
         &mut track,
         &mut source,
         CallRequest::json(
-            "command.run_batch",
+            RUN_BATCH,
             r#"{"steps":[{"name":"demo.set_value","args":{"document":"0v1","value":5}}]}"#,
         ),
     )?;
@@ -3230,7 +3226,7 @@ fn batch_refuses_a_command_played_at_once() -> Outcome {
         &mut track,
         &mut source,
         CallRequest::json(
-            "command.run_batch",
+            RUN_BATCH,
             r#"{"steps":[{"name":"job.status","args":{"id":"0v1"}}]}"#,
         ),
     )?;

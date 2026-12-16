@@ -20,6 +20,7 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
 use t3dd_module::commands::HostStatus;
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::{
     ChangeCause, LeftOver, ModuleDeclarations, ModuleDefinition, ModuleHostValues, ModuleState,
     PrepareContext, PreparedModule, PresentModule, RunningModule, ServeReport, ServiceContext,
@@ -182,7 +183,7 @@ const THREAD_OUTLIVED: &str = "thread_outlived_stop";
 
 /// The threads of stopped modules the host watches, as `module.status` says.
 fn watched(commands: &Registry) -> Outcome<u32> {
-    let status: HostStatus = result(commands, "module.status", "{}")?;
+    let status: HostStatus = result(commands, ModuleStatusCommand::NAME, "{}")?;
     Ok(status.threads_watched)
 }
 

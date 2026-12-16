@@ -7,7 +7,9 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Scratch, git, write};
+use bench_runner::test_support::TestFolder;
+use bench_runner::test_support::isolated_git;
+use common::{git, write};
 
 /// The variable through which the test below gives the repository to read to the copy of this
 /// test binary it runs.
@@ -26,9 +28,9 @@ fn repository_following(folder: &Path, name: &str) -> Result<(), String> {
 
 #[test]
 fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<(), String> {
-    let scratch = Scratch::new("git-isolation")?;
-    let read = scratch.0.join("read");
-    let elsewhere = scratch.0.join("elsewhere");
+    let scratch = TestFolder::new("git-isolation");
+    let read = scratch.join("read");
+    let elsewhere = scratch.join("elsewhere");
     repository_following(&read, "read.md")?;
     repository_following(&elsewhere, "elsewhere.md")?;
     let binary = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -57,12 +59,7 @@ fn probe_lists_the_repository_it_is_given() -> Result<(), String> {
         .ok_or_else(|| format!("{PROBED_REPOSITORY} names no repository to probe"))?;
     let folder = Path::new(&folder);
     // None of the configuration of whoever runs the test, as the repositories were made.
-    let output = conformity_check::git_command(folder)
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            folder.join(".git-absent-configuration"),
-        )
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    let output = isolated_git(folder)
         .arg("ls-files")
         .output()
         .map_err(|error| error.to_string())?;

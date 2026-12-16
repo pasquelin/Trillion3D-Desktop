@@ -31,6 +31,7 @@ use l5_common::{one_level, registry, start};
 use l5_events::payloads;
 use t3dd_collections::name_head;
 use t3dd_tasks::test_support::{growing, test_config};
+use t3dd_tasks::{TaskPrimingListCommand, TaskStatusCommand, TaskWorkerListCommand};
 use wait::until;
 
 t3dd_base::error_code!(
@@ -546,7 +547,7 @@ impl Ends {
 
     /// The number `task.priming.list` gives the enlistment of the task `name`.
     fn number_of(&self, name: &str) -> u64 {
-        let list: PrimingList = result(&self.registry, "task.priming.list", "{}");
+        let list: PrimingList = result(&self.registry, TaskPrimingListCommand::NAME, "{}");
         list.primings
             .iter()
             .find(|entry| entry.task == name)
@@ -750,7 +751,7 @@ fn task_priming_list_reports_each_entry() {
             failed_one.state(),
             PrimingState::Failed { .. }
         )));
-        let list: PrimingList = result(registry, "task.priming.list", "{}");
+        let list: PrimingList = result(registry, TaskPrimingListCommand::NAME, "{}");
         let [first, second] = &list.primings[..] else {
             panic!("two entries: {list:?}");
         };
@@ -779,7 +780,7 @@ fn task_priming_list_reports_each_entry() {
         // worker again after its first play: waited for —; the status counts the live ones. The
         // place of the thread of the timekeeper, an attached participant, is listed apart.
         assert!(until(|| {
-            let workers: WorkerList = result(registry, "task.worker.list", "{}");
+            let workers: WorkerList = result(registry, TaskWorkerListCommand::NAME, "{}");
             let mut workers = workers
                 .workers
                 .iter()
@@ -788,7 +789,7 @@ fn task_priming_list_reports_each_entry() {
                 && workers
                     .all(|worker| worker.last_priming >= second.number && !worker.priming_asked)
         }));
-        let status: StatusReport = result(registry, "task.status", "{}");
+        let status: StatusReport = result(registry, TaskStatusCommand::NAME, "{}");
         assert_eq!((status.primings_live, status.primings_pending), (1, 0));
         // Each end told once: played by the two workers, failed.
         assert_eq!(ends.observe(&scheduler), 2);
@@ -897,7 +898,7 @@ fn two_enlistments_at_once_are_both_played_in_order() {
             )
         });
         assert!(played(&first) && played(&second));
-        let list: PrimingList = result(&registry, "task.priming.list", "{}");
+        let list: PrimingList = result(&registry, TaskPrimingListCommand::NAME, "{}");
         let number = |name: &str| {
             list.primings
                 .iter()
@@ -993,7 +994,7 @@ fn a_withdrawal_during_a_play_lets_it_end_and_plays_it_no_more() {
         assert!(until(|| live(&scheduler) == 3));
         assert!(all_asleep(&scheduler));
         assert_eq!(plays(at).len(), 1, "played again after its withdrawal");
-        let list: PrimingList = result(&registry, "task.priming.list", "{}");
+        let list: PrimingList = result(&registry, TaskPrimingListCommand::NAME, "{}");
         assert!(list.primings.is_empty(), "its case is free");
     });
 }

@@ -456,38 +456,13 @@ mod tests {
     use t3dd_gpu::{ApiFamily, LoadAction, StoreAction, TextureFormat};
 
     use super::*;
-    use crate::compile::{CompileInput, Footprint, FootprintSource, ResourceShape, compile};
+    use crate::compile::{CompileInput, compile};
     use crate::declare::{
         ContributionId, DeclaredTextureDesc, Extent, ImportedTexture, PassSetBuilder, ReadStage,
         Use,
     };
     use crate::image_tests::small_input;
-    use crate::record::{PassContext, PassRecord, RecordFault};
-
-    /// A pass that records nothing.
-    struct Nothing;
-
-    impl PassRecord for Nothing {
-        fn record(
-            &self,
-            _ctx: &mut PassContext<'_>,
-            _items: core::ops::Range<u32>,
-        ) -> Result<(), RecordFault> {
-            Ok(())
-        }
-    }
-
-    /// Every resource a kibibyte.
-    struct Flat;
-
-    impl FootprintSource for Flat {
-        fn footprint(&self, _shape: &ResourceShape) -> Footprint {
-            Footprint {
-                bytes: 1_024,
-                align: 256,
-            }
-        }
-    }
+    use crate::nodes_tests::{Flat, Nothing};
 
     /// The texture of rank `rank`.
     fn handle(rank: u32) -> TextureId {

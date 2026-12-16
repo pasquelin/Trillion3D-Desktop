@@ -27,6 +27,10 @@ pub const IMAGE_FACT: &str = "main: image by ";
 /// The package of the editor in the engine's workspace.
 const EDITOR_PACKAGE: &str = "t3dd_editor";
 
+/// The folder the editor is built into, relative to the root: one per bench, named after the
+/// package of the bench that takes this file.
+const BUILD_FOLDER: &str = bench_runner::timed_build_folder!("editor");
+
 /// The editor built for a bench: its program, the level it was built at, the line that builds it
 /// again from the root.
 pub struct BuiltEditor {
@@ -36,11 +40,11 @@ pub struct BuiltEditor {
 }
 
 /// Builds the editor in release, at the CPU level of the machine, with the pinned release profile,
-/// into `build_folder` (relative to the root), the log of the build in the raw folder.
-pub fn build_editor(context: &Context, build_folder: &str) -> Result<BuiltEditor, Stop> {
+/// into [`BUILD_FOLDER`], the log of the build in the raw folder.
+pub fn build_editor(context: &Context) -> Result<BuiltEditor, Stop> {
     let cpu = machine_cpu(&context.root).map_err(Stop::Failed)?;
     let mut args =
-        release_build_args_with(build_folder, cpu.rustflags_config(), &PINNED_RELEASE, "");
+        release_build_args_with(BUILD_FOLDER, cpu.rustflags_config(), &PINNED_RELEASE, "");
     args.extend(["-p".to_owned(), EDITOR_PACKAGE.to_owned()]);
     let replay = bench_runner::cargo_line(args.clone());
     logged_cargo(
@@ -50,7 +54,7 @@ pub fn build_editor(context: &Context, build_folder: &str) -> Result<BuiltEditor
         THE_EDITOR_BUILD,
     )?;
     Ok(BuiltEditor {
-        program: released_program(&context.root.join(build_folder), EDITOR),
+        program: released_program(&context.root.join(BUILD_FOLDER), EDITOR),
         cpu,
         replay,
     })

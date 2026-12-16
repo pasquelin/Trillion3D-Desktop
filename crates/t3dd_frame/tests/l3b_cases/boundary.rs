@@ -28,13 +28,14 @@ use t3dd_settings::{SettingSetDecl, SettingValue, SettingsVersion};
 
 use super::STEPS_TO_SLEEP;
 use super::global::{calls_source, served_tally_rig};
+use super::tally::calls::{AddDigitCommand, PlayDigitCommand, TotalCommand};
 use super::tally::{
     Row, SEND, SEND_BY_BLOCKS, SEND_TOO, SPENT_PERMILLE, TALLY_READER, Tally,
     TallyBoundarySettings, TallyPlaySettings, Total, read_boundary, read_spent, tally_commands,
     tally_commands_with, tally_registry,
 };
 use super::trial::node_names;
-use super::trial::{TestSettings, add_track_in, core, idle};
+use super::trial::{TestSettings, add_track_in, idle};
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, within, world_of};
@@ -283,13 +284,17 @@ const ORDER_ROWS: u32 = 20_000;
 /// recorded.
 fn order_on(workers: u32) -> (Tally, Played) {
     let mut bench = Bench::new(workers);
-    let systems = [core(&SEND), core(&SEND_TOO), core(&SEND_BY_BLOCKS)];
+    let systems = [
+        StepSystem::core(&SEND),
+        StepSystem::core(&SEND_TOO),
+        StepSystem::core(&SEND_BY_BLOCKS),
+    ];
     let world = tally_world_of(ORDER_ROWS);
     let track = bench.track_in("l3b.order", &systems, false, Some(TALLY_READER), world);
     bench.step();
-    bench.call(track, "tally.digit.add", r#"{"digit": 3}"#);
+    bench.call(track, AddDigitCommand::NAME, r#"{"digit": 3}"#);
     bench.step();
-    bench.call(track, "tally.digit.add", r#"{"digit": 4}"#);
+    bench.call(track, AddDigitCommand::NAME, r#"{"digit": 4}"#);
     bench.step();
     (
         tally_in(&mut bench.rig, track),
@@ -348,7 +353,12 @@ fn budget_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn boundary_budget_follows_settings_version() {
     within(|| {
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.budget", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let track = bench.track(
+            "l3b.budget",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "budget");
         bench.step();
@@ -383,8 +393,18 @@ fn per_tick_of(bench: &mut Bench, track: TrackId) -> u32 {
 fn play_limits_follow_track_settings() {
     within(|| {
         let mut bench = Bench::new(2);
-        let first = bench.track("l3b.limits_a", &[core(&AWAKE)], false, Some(TALLY_READER));
-        let second = bench.track("l3b.limits_b", &[core(&AWAKE)], false, Some(TALLY_READER));
+        let first = bench.track(
+            "l3b.limits_a",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
+        let second = bench.track(
+            "l3b.limits_b",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(TALLY_READER),
+        );
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, first, "limits_a");
         settings.born(&mut bench.rig, second, "limits_b");
@@ -427,7 +447,12 @@ fn boundary_settings_read_only_on_change() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.reads", &[core(&AWAKE)], false, Some(reader));
+        let track = bench.track(
+            "l3b.reads",
+            &[StepSystem::core(&AWAKE)],
+            false,
+            Some(reader),
+        );
         // Read once, at the opening of the table.
         assert_eq!(READS.load(Ordering::Relaxed), 1);
         for _ in 0..20 {
@@ -474,7 +499,7 @@ fn boundary_state_travels_with_the_lot() {
         for digit in 1..=5 {
             calls.push(bench.call(
                 track,
-                "tally.digit.add",
+                AddDigitCommand::NAME,
                 &format!(r#"{{"digit": {digit}}}"#),
             ));
             bench.step();
@@ -505,10 +530,10 @@ fn track_without_commands_skips_the_boundary() {
         // A track whose table is not opened: its steps play, its calls are refused at the gate,
         // its world is never touched.
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.closed", &[core(&AWAKE)], false, None);
+        let track = bench.track("l3b.closed", &[StepSystem::core(&AWAKE)], false, None);
         let request = CallRequest {
             track: Some(track),
-            ..CallRequest::json("tally.digit.add", r#"{"digit": 1}"#)
+            ..CallRequest::json(AddDigitCommand::NAME, r#"{"digit": 1}"#)
         };
         let CallTicket::Ready(refused) = bench.registry.call(&mut bench.source, request) else {
             panic!("refused at the gate");
@@ -552,8 +577,8 @@ fn boundary_reads_see_node_1_writes() {
             ..TALLY_READER
         };
         let track = bench.track("l3b.see", &[], false, Some(reader));
-        bench.call(track, "tally.digit.add", r#"{"digit": 5}"#);
-        let read = bench.call(track, "tally.total.get", "{}");
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 5}"#);
+        let read = bench.call(track, TotalCommand::NAME, "{}");
         bench.step();
         // Played by node 2 of step 0, after the write of node 1 of the same step.
         let answer = bench.answer(read);
@@ -580,7 +605,7 @@ fn asleep_track_wakes_for_a_call() {
         }
         assert!(asleep(&bench, track), "the track fell asleep");
         // A call in its table wakes it: played at its next boundary.
-        bench.call(track, "tally.digit.add", r#"{"digit": 5}"#);
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 5}"#);
         bench.step();
         assert_eq!(bench.tally(track), 5);
     });
@@ -593,7 +618,7 @@ fn lot_without_step_plays_the_surfaces() {
         let track = bench.track("l3b.paused", &[], true, Some(TALLY_READER));
         // A call alone, no version: the lot of no step of the paused track plays it, and plays
         // no step.
-        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 6}"#);
         bench.step();
         assert_eq!(bench.tally(track), 6);
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
@@ -619,7 +644,7 @@ fn a_paused_track_with_a_call_gets_its_lot() {
         assert_eq!(lots(&bench), before);
         // A call, and nothing else: no version, no setting. The call alone gives the track one
         // lot of no step (what it plays: `lot_without_step_plays_the_surfaces`).
-        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 6}"#);
         assert!(bench.registry.calls_waiting(track));
         bench.step();
         assert_eq!(lots(&bench), before + 1);
@@ -636,8 +661,8 @@ fn a_read_in_pause_is_answered() {
         assert_eq!(bench.deadline(track), BoundaryDeadline::default());
         // A write and a read for the paused track: its lot of no step plays both, the read
         // after the write, though no node 2 runs.
-        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
-        let read = bench.call(track, "tally.total.get", "{}");
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 6}"#);
+        let read = bench.call(track, TotalCommand::NAME, "{}");
         let answer = bench.step_until_answer(track, read);
         // The lot of no step wrote the deadline of the read it ranged: the end of a budget
         // with a limit, on the clock of the registry.
@@ -708,7 +733,7 @@ fn reads_over_budget_wait_next_step() {
             ..TALLY_READER
         };
         let mut bench = Bench::new(2);
-        let track = bench.track("l3b.late", &[core(&AWAKE)], false, Some(reader));
+        let track = bench.track("l3b.late", &[StepSystem::core(&AWAKE)], false, Some(reader));
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "late");
         let budget = "tally.boundary.budget_permille";
@@ -721,7 +746,7 @@ fn reads_over_budget_wait_next_step() {
         // Applied at step 0, read at the boundary of step 1: spent from there on.
         bench.step();
         let reads: [InvocationId; READS_OVER_BUDGET] =
-            core::array::from_fn(|_| bench.call(track, "tally.total.get", "{}"));
+            core::array::from_fn(|_| bench.call(track, TotalCommand::NAME, "{}"));
         // Ranged at step 1, past its deadline: node 2 begins the first whatever it, the others
         // wait, in the table, in their order.
         bench.step();
@@ -756,13 +781,13 @@ fn step_without_reads_touches_no_deadline() {
     within(|| {
         let mut bench = Bench::new(2);
         let track = bench.track("l3b.no_deadline", &[], false, Some(TALLY_READER));
-        let read = bench.call(track, "tally.total.get", "{}");
+        let read = bench.call(track, TotalCommand::NAME, "{}");
         assert_eq!(bench.step_until_answer(track, read).status, Status::Done);
         // The deadline of the boundary that ranged the read, past which nothing waits.
         let written = bench.deadline(track);
         assert_ne!(written, BoundaryDeadline::default());
         for _ in 0..5 {
-            bench.call(track, "tally.digit.add", r#"{"digit": 1}"#);
+            bench.call(track, AddDigitCommand::NAME, r#"{"digit": 1}"#);
             bench.step();
             assert_eq!(bench.deadline(track), written);
         }
@@ -815,7 +840,7 @@ fn a_dated_action_keeps_the_track_awake() {
         let at = TickIndex(next + LEAD);
         let action = bench.call_at(
             track,
-            "tally.action.run",
+            PlayDigitCommand::NAME,
             r#"{"digit": 7}"#,
             Some(DateTarget::Tick(at)),
         );
@@ -855,9 +880,9 @@ fn a_read_left_keeps_the_track_awake() {
         // Its boundary spends its budget at once: node 2 begins one read a step, the last waits
         // in the table, and the track stays awake for it.
         for _ in 0..STEPS_TO_SLEEP {
-            bench.call(track, "tally.total.get", "{}");
+            bench.call(track, TotalCommand::NAME, "{}");
         }
-        let read = bench.call(track, "tally.total.get", "{}");
+        let read = bench.call(track, TotalCommand::NAME, "{}");
         for _ in 0..STEPS_TO_SLEEP {
             bench.step();
             assert!(bench.unanswered(read));
@@ -883,7 +908,7 @@ fn a_track_sleeps_while_its_answers_wait_for_room() {
         // One write more than the outbound queue holds, and nobody takes the answers: the last
         // waits in the table of the track for a place.
         let calls: Vec<InvocationId> = (0..=OUTBOUND_PLACES)
-            .map(|_| bench.call(track, "tally.digit.add", r#"{"digit": 1}"#))
+            .map(|_| bench.call(track, AddDigitCommand::NAME, r#"{"digit": 1}"#))
             .collect();
         // The step that plays them writes the tally; the next ones write nothing.
         bench.step();
@@ -956,7 +981,7 @@ fn calls_behind_a_full_table(paused: bool) {
         let mut calls: Vec<InvocationId> = Vec::new();
         let mut send = |bench: &mut Bench| {
             for _ in 0..INBOUND_PLACES {
-                calls.push(bench.call(track, "tally.digit.add", r#"{"digit": 1}"#));
+                calls.push(bench.call(track, AddDigitCommand::NAME, r#"{"digit": 1}"#));
             }
         };
         // A first batch fills the outbound queue, a second the table of the track.
@@ -1020,10 +1045,10 @@ fn a_dated_action_waits_for_the_lot_that_opens_its_step() {
         let mut settings = TestSettings::new(&SETS);
         settings.born(&mut bench.rig, track, "dated");
         // A call of a surface, and a game action dated for step 0, the step still to open.
-        bench.call(track, "tally.digit.add", r#"{"digit": 6}"#);
+        bench.call(track, AddDigitCommand::NAME, r#"{"digit": 6}"#);
         let action = bench.call_at(
             track,
-            "tally.action.run",
+            PlayDigitCommand::NAME,
             r#"{"digit": 7}"#,
             Some(DateTarget::Tick(TickIndex(0))),
         );
@@ -1126,7 +1151,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         let request = CallRequest {
             track: Some(main),
             at: Some(DateTarget::Tick(TickIndex(u64::from(round)))),
-            ..CallRequest::json("tally.action.run", &args)
+            ..CallRequest::json(PlayDigitCommand::NAME, &args)
         };
         assert!(matches!(
             registry.call(&mut source, request),

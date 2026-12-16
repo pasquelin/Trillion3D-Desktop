@@ -18,14 +18,20 @@ use t3dd_settings::{FactSet, FactValue, SettingsEntry};
 use t3dd_base::NS_PER_MS;
 
 use crate::host::{Host, Start, queued, value};
+use t3dd_settings::commands::commands::{
+    ClearCommand, CoverageCheckCommand, DiffCommand, ExportCommand, FactClearCommand,
+    FactListCommand, FactSimulateCommand, FileListCommand, FileMigrateCommand, FileReloadCommand,
+    GetCommand, ImportCommand, MachineCheckCommand, ProfileCheckCommand, SetCommand,
+    UserSaveCommand, UserSetCommand,
+};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
     let mut host = Host::new(Start::default());
-    let set = host.run("setting.set", r#"{"name":"calls.count","value":"21"}"#);
+    let set = host.run(SetCommand::NAME, r#"{"name":"calls.count","value":"21"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     // Answered at S2 without a path.
-    let values = host.run("setting.export", r#"{"include":"explicit"}"#);
+    let values = host.run(ExportCommand::NAME, r#"{"include":"explicit"}"#);
     let exported = values.result_as::<ExportResult>().ok_or("the values")?;
     assert!(
         exported
@@ -36,7 +42,7 @@ fn export_import_and_diff_go_round() -> Outcome {
     );
     // Written by a job with one, in the form of the player's file.
     let written = host.run(
-        "setting.export",
+        ExportCommand::NAME,
         r#"{"path":"project:exports/settings.json","include":"explicit"}"#,
     );
     assert_eq!(written.status, Status::Done, "{written:?}");
@@ -44,10 +50,10 @@ fn export_import_and_diff_go_round() -> Outcome {
     let text = host.file(&path).ok_or("the export")?;
     assert!(text.contains("\"calls.count\": 21"), "{text}");
     // The session cleared, then the export imported back.
-    let cleared = host.run("setting.clear", r#"{"all":true}"#);
+    let cleared = host.run(ClearCommand::NAME, r#"{"all":true}"#);
     assert_eq!(cleared.status, Status::Done);
     let imported = host.run(
-        "setting.import",
+        ImportCommand::NAME,
         r#"{"path":"project:exports/settings.json"}"#,
     );
     assert_eq!(imported.status, Status::Done, "{imported:?}");
@@ -58,7 +64,7 @@ fn export_import_and_diff_go_round() -> Outcome {
     assert_eq!(value(&mut host, "calls.count")?, "21");
     // The file and the effective values agree on every value the file holds.
     let diff = host.run(
-        "setting.diff",
+        DiffCommand::NAME,
         r#"{"a":{"file":"project:exports/settings.json"},"b":{"source":"session"}}"#,
     );
     let differences = diff.result_as::<DiffResult>().ok_or("the differences")?;
@@ -71,7 +77,7 @@ fn export_import_and_diff_go_round() -> Outcome {
     );
     // Two sources compared at S2: the session differs from the defaults on the count.
     let diff = host.run(
-        "setting.diff",
+        DiffCommand::NAME,
         r#"{"a":{"source":"default"},"b":{"source":"effective"}}"#,
     );
     let differences = diff.result_as::<DiffResult>().ok_or("the differences")?;
@@ -90,7 +96,7 @@ fn export_import_and_diff_go_round() -> Outcome {
 #[test]
 fn machine_check_freezes_each_machine() -> Outcome {
     let mut host = Host::new(Start::default());
-    let envelope = host.run("setting.machine.check", r#"{"prefix":"calls."}"#);
+    let envelope = host.run(MachineCheckCommand::NAME, r#"{"prefix":"calls."}"#);
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let check = envelope.result_as::<MachineCheck>().ok_or("the machines")?;
     assert_eq!(
@@ -117,7 +123,7 @@ fn machine_check_needs_the_files_of_the_author() {
     // Without the option of the checks of the author, a shipped game has no table of the
     // synthetic machines: the command, declared in every build, says so.
     let mut host = Host::new(Start::default());
-    let check = host.run("setting.machine.check", "{}");
+    let check = host.run(MachineCheckCommand::NAME, "{}");
     assert_eq!(
         check.error_code(),
         Some(t3dd_settings::codes::AUTHOR_FILES_ABSENT),
@@ -138,9 +144,9 @@ fn common<'s>(states: &'s [SettingState], name: &str) -> Option<&'s SettingState
 fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let mut host = Host::new(Start::default());
     // Without facts, answered at S2 from the registry, without a job.
-    let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
+    let get = host.run(GetCommand::NAME, r#"{"names":["calls.workers"]}"#);
     let before = get.result_as::<GetResult>().ok_or("a state")?.clone();
-    assert_eq!(host.spawned("setting.get"), 0);
+    assert_eq!(host.spawned(GetCommand::NAME), 0);
     // The facts of the largest synthetic machine, given as on the command line, by the text
     // `Display` shows; its levels of cores are left out: that text is not the form `--fact`
     // reads for them (an array of objects, which `setting.fact.list` gives), and no setting
@@ -161,15 +167,15 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
         .map(|(name, value)| json!({"name": name, "value": value.to_string()}))
         .collect();
     let preview = host.run(
-        "setting.get",
+        GetCommand::NAME,
         &json!({"prefix": "calls.", "facts": facts}).to_string(),
     );
     assert_eq!(preview.status, Status::Done, "{preview:?}");
-    assert_eq!(host.spawned("setting.get"), 1, "a preview runs in a job");
+    assert_eq!(host.spawned(GetCommand::NAME), 1, "a preview runs in a job");
     let previewed = preview.result_as::<GetResult>().ok_or("the preview")?;
     // What `setting.machine.check` gives for the same machine, value by value.
     let check = host.run(
-        "setting.machine.check",
+        MachineCheckCommand::NAME,
         &json!({"machines": [machine.name], "prefix": "calls."}).to_string(),
     );
     let check = check.result_as::<MachineCheck>().ok_or("the machine")?;
@@ -191,7 +197,7 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
     let workers = common(&previewed.states, "calls.workers").ok_or("the workers")?;
     assert_ne!(workers.value, before.states[0].value);
     // Nothing changed: the registry, its facts and its values are as they were.
-    let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
+    let get = host.run(GetCommand::NAME, r#"{"names":["calls.workers"]}"#);
     assert_eq!(get.result_as::<GetResult>().ok_or("a state")?, &before);
     assert!(matches!(
         host.lent
@@ -207,10 +213,10 @@ fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
 #[test]
 fn profile_check_compiles_in_a_job() -> Outcome {
     let mut host = Host::new(Start::default());
-    let call = queued(host.call("setting.profile.check", "{}"));
+    let call = queued(host.call(ProfileCheckCommand::NAME, "{}"));
     // At S2 the call is prepared: a job is started, nothing is compiled nor answered.
     host.lot();
-    assert_eq!(host.spawned("setting.profile.check"), 1);
+    assert_eq!(host.spawned(ProfileCheckCommand::NAME), 1);
     assert!(
         host.answers
             .iter()
@@ -234,7 +240,7 @@ fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
     // and the coverage says it at once.
     let mut host = Host::new(Start::default());
     let lacks = |host: &mut Host| -> Result<Vec<String>, String> {
-        let check = host.run("setting.coverage.check", "{}");
+        let check = host.run(CoverageCheckCommand::NAME, "{}");
         let result = check
             .result_as::<t3dd_settings::commands::forms::CoverageResult>()
             .ok_or_else(|| format!("{check:?}"))?;
@@ -246,9 +252,13 @@ fn coverage_answers_for_the_facts_of_the_moment() -> Outcome {
             .collect())
     };
     assert_eq!(lacks(&mut host)?, Vec::<String>::new());
-    assert_eq!(host.spawned("setting.coverage.check"), 0, "answered at S2");
+    assert_eq!(
+        host.spawned(CoverageCheckCommand::NAME),
+        0,
+        "answered at S2"
+    );
     let simulate = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[{"name":"cpu.allowed_units","value":"4000"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
@@ -269,7 +279,7 @@ fn a_simulated_topology_gives_its_levels() -> Outcome {
     // `cpu.levels`, an array of levels, simulates the cores of another machine.
     let mut host = Host::new(Start::default());
     let simulate = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
@@ -298,7 +308,7 @@ fn a_simulated_topology_gives_its_levels() -> Outcome {
 fn a_simulated_fact_stays_until_cleared() -> Outcome {
     let mut host = Host::new(Start::default());
     let simulate = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[{"name":"cpu.allowed_units","value":"2"}]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
@@ -312,7 +322,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
         fact(&mut host, fact_names::CPU_ALLOWED_UNITS),
         FactValue::Unsigned(2)
     );
-    let list = host.run("setting.fact.list", "{}");
+    let list = host.run(FactListCommand::NAME, "{}");
     let list = list.result_as::<FactList>().ok_or("the facts")?;
     assert!(
         list.facts
@@ -321,7 +331,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
         "{list:?}"
     );
     // Given back: the value the provider pushed, not the one before the simulation.
-    let clear = host.run("setting.fact.clear", "{}");
+    let clear = host.run(FactClearCommand::NAME, "{}");
     assert_eq!(clear.status, Status::Done, "{clear:?}");
     // Units given back wait `setting.fact_settle_ms` before they apply.
     let settle_ms = host.lent.0.registry().registry_settings().fact_settle_ms;
@@ -334,7 +344,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
         FactValue::Unsigned(12)
     );
     // Nothing simulated: giving back changes nothing.
-    let again = host.run("setting.fact.clear", "{}");
+    let again = host.run(FactClearCommand::NAME, "{}");
     assert_eq!(again.status, Status::Unchanged, "{again:?}");
     Ok(())
 }
@@ -343,7 +353,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
 fn an_unknown_fact_is_not_kept_simulated() -> Outcome {
     let mut host = Host::new(Start::default());
     let simulate = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[{"name":"nope","value":"1"}]}"#,
     );
     let result = simulate.result_as::<FactsResult>().ok_or("the facts")?;
@@ -358,7 +368,7 @@ fn get_pages_a_prefix() -> Outcome {
     let mut host = Host::new(Start::default());
     // A name given is not repeated by the prefix; the prefix goes a page at a time.
     let first = host.run(
-        "setting.get",
+        GetCommand::NAME,
         r#"{"names":["calls.count"],"prefix":"calls.","limit":2}"#,
     );
     let first = first.result_as::<GetResult>().ok_or("a page")?;
@@ -375,13 +385,13 @@ fn get_pages_a_prefix() -> Outcome {
     );
     let next = first.next.clone().ok_or("a next page")?;
     let second = host.run(
-        "setting.get",
+        GetCommand::NAME,
         &json!({"prefix": "calls.", "limit": 2, "cursor": next}).to_string(),
     );
     let second = second.result_as::<GetResult>().ok_or("a page")?;
     let more = names(second);
     // The settings under the prefix, in the order of their names, in one page.
-    let whole = host.run("setting.get", r#"{"prefix":"calls."}"#);
+    let whole = host.run(GetCommand::NAME, r#"{"prefix":"calls."}"#);
     let whole = whole.result_as::<GetResult>().ok_or("a page")?;
     assert!(whole.next.is_none(), "{whole:?}");
     let all = names(whole);
@@ -408,12 +418,15 @@ fn file_list_names_the_file_of_the_player() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     // Written, never read again: its write names it, with the hash of what it wrote.
-    let list = host.run("setting.file.list", "{}");
+    let list = host.run(FileListCommand::NAME, "{}");
     let list = list.result_as::<FileList>().ok_or("the files")?;
     assert!(
         list.files
@@ -442,7 +455,7 @@ fn an_import_counts_each_refusal_once() -> Outcome {
         names.sort();
         names
     };
-    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = host.run(ImportCommand::NAME, r#"{"path":"user:player/import.json"}"#);
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(import.posed, 1, "{import:?}");
     assert_eq!(
@@ -451,7 +464,7 @@ fn an_import_counts_each_refusal_once() -> Outcome {
         "{import:?}"
     );
     // The same file again: nothing changes, nothing is posed, each refusal said once again.
-    let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let again = host.run(ImportCommand::NAME, r#"{"path":"user:player/import.json"}"#);
     let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(again.posed, 0, "{again:?}");
     assert_eq!(refused(again), ["calls.count", "calls.steps"], "{again:?}");
@@ -466,7 +479,7 @@ fn a_setting_written_twice_is_named_by_its_refusal() -> Outcome {
     host.storage
         .write(&path, text.as_bytes())
         .map_err(|_| "the file is written")?;
-    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = host.run(ImportCommand::NAME, r#"{"path":"user:player/import.json"}"#);
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     let names: Vec<&str> = import
         .refused
@@ -488,13 +501,16 @@ fn an_import_counts_what_its_swap_poses() -> Outcome {
     host.storage
         .write(&path, text.as_bytes())
         .map_err(|_| "the file is written")?;
-    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = host.run(ImportCommand::NAME, r#"{"path":"user:player/import.json"}"#);
     let import = import
         .result_as::<ImportResult>()
         .ok_or("what was posed")?
         .clone();
     // What it says posed is what the session now gives, and what it refused is not there.
-    let get = host.run("setting.get", r#"{"names":["calls.tier","calls.count"]}"#);
+    let get = host.run(
+        GetCommand::NAME,
+        r#"{"names":["calls.tier","calls.count"]}"#,
+    );
     let get = get.result_as::<GetResult>().ok_or("the states")?;
     let from_session = get
         .states
@@ -516,11 +532,14 @@ fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
     assert_eq!(reload.changed, 0, "{reload:?}");
@@ -533,14 +552,20 @@ fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     // A change not written yet: the file still says 6.
-    let later = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    let later = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"7"}"#,
+    );
     assert_eq!(later.status, Status::Done, "{later:?}");
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     // Read again, the registry holds what the file says.
     assert_eq!(value(&mut host, "calls.count")?, "6");
@@ -554,11 +579,14 @@ fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"7"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
     // Read again before the write: the file says nothing, the change goes, and with it the
     // write that was due.
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "4");
     assert!(
@@ -576,9 +604,12 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
         user_file: Some("player/prefs.cfg"),
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     // Changed by hand on the disk: read again, as JSON, whatever its name.
     let path = StoragePath::new(StorageRoot::User, "player/prefs.cfg").ok_or("a path")?;
@@ -588,17 +619,17 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
             b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
         )
         .map_err(|_| "the file is written")?;
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
     let migrate = host.run(
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         r#"{"path":"user:player/prefs.cfg"}"#,
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
     // Listed as what it is.
-    let list = host.run("setting.file.list", "{}");
+    let list = host.run(FileListCommand::NAME, "{}");
     let list = list.result_as::<FileList>().ok_or("the files")?;
     assert!(
         list.files
@@ -618,9 +649,12 @@ fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Ou
         user_file: Some("player/settings.toml"),
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     // Changed by hand on the disk: read again, as JSON.
     let path = StoragePath::new(StorageRoot::User, "player/settings.toml").ok_or("a path")?;
@@ -630,7 +664,7 @@ fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Ou
             b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
         )
         .map_err(|_| "the file is written")?;
-    let reload = host.run("setting.file.reload", "{}");
+    let reload = host.run(FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
     Ok(())
@@ -642,11 +676,14 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
         user_place: true,
         ..Start::default()
     });
-    let first = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    let first = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"7"}"#,
+    );
     assert_eq!(first.status, Status::Done, "{first:?}");
     // The reading prepared with that change due, then a change of another setting before its
     // end is applied.
-    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
+    let reload = with_a_change_during(&mut host, FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(
         reload
@@ -669,9 +706,12 @@ fn player_file_changed_by_hand() -> Outcome<Host> {
         user_place: true,
         ..Start::default()
     });
-    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    let set = host.run(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.count","value":"6"}"#,
+    );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.user.save", "{}");
+    let save = host.run(UserSaveCommand::NAME, "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
     let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
     host.storage
@@ -689,7 +729,10 @@ fn player_file_changed_by_hand() -> Outcome<Host> {
 fn with_a_change_during(host: &mut Host, name: &str, args: &str) -> t3dd_command::Envelope {
     let first = queued(host.call(name, args));
     host.lot();
-    let change = queued(host.call("setting.user.set", r#"{"name":"calls.detail","value":"6"}"#));
+    let change = queued(host.call(
+        UserSetCommand::NAME,
+        r#"{"name":"calls.detail","value":"6"}"#,
+    ));
     host.lot();
     host.settle();
     assert_eq!(host.answer(change).status, Status::Done);
@@ -699,7 +742,7 @@ fn with_a_change_during(host: &mut Host, name: &str, args: &str) -> t3dd_command
 #[test]
 fn a_change_made_while_a_player_file_with_nothing_due_is_read_stays() -> Outcome {
     let mut host = player_file_changed_by_hand()?;
-    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
+    let reload = with_a_change_during(&mut host, FileReloadCommand::NAME, "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(
         reload
@@ -720,7 +763,7 @@ fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Out
     let mut host = player_file_changed_by_hand()?;
     let migrate = with_a_change_during(
         &mut host,
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         r#"{"path":"user:player/settings.json"}"#,
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
@@ -745,13 +788,13 @@ fn a_migration_dropped_for_a_change_during_it_says_it_once() -> Outcome {
     let mut host = player_file_changed_by_hand()?;
     // A write due as well: the file is migrated whole, against nothing.
     let due = host.run(
-        "setting.user.set",
+        UserSetCommand::NAME,
         r#"{"name":"calls.quality","value":"3"}"#,
     );
     assert_eq!(due.status, Status::Done, "{due:?}");
     let migrate = with_a_change_during(
         &mut host,
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         r#"{"path":"user:player/settings.json"}"#,
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
@@ -780,13 +823,13 @@ fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
     let mut host = Host::new(Start::default());
     host.main_world_born();
     let get = host.run(
-        "setting.get",
+        GetCommand::NAME,
         r#"{"names":["calls.steps@0"],"prefix":"calls.steps"}"#,
     );
     let get = get.result_as::<GetResult>().ok_or("the states")?;
     // Every row of the setting, its common value included, each once: those the setting named
     // alone gives.
-    let whole = host.run("setting.get", r#"{"names":["calls.steps"]}"#);
+    let whole = host.run(GetCommand::NAME, r#"{"names":["calls.steps"]}"#);
     let whole = whole.result_as::<GetResult>().ok_or("the states")?;
     let targets = |page: &GetResult| {
         let mut targets: Vec<String> = page
@@ -808,7 +851,7 @@ fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
 fn a_build_without_author_files_refuses_one_before_any_job() {
     let mut host = Host::new(Start::default());
     let migrate = host.run(
-        "setting.file.migrate",
+        FileMigrateCommand::NAME,
         &crate::host::path_args(&crate::host::project_file_text()),
     );
     assert_eq!(
@@ -817,7 +860,7 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
         "{migrate:?}"
     );
     // Refused at its preparation: no job ran for it.
-    assert_eq!(host.spawned("setting.file.migrate"), 0);
+    assert_eq!(host.spawned(FileMigrateCommand::NAME), 0);
 }
 
 #[test]
@@ -828,7 +871,7 @@ fn a_listed_fact_reads_back() -> Outcome {
     // absent is not held by the registry, so not listed; its text is tested by its writer.
     let mut host = Host::new(Start::default());
     let simulate = host.run(
-        "setting.fact.simulate",
+        FactSimulateCommand::NAME,
         r#"{"facts":[
             {"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}, {\"name\": \"little\", \"available\": 4, \"max\": 6, \"l1d_bytes\": 32768, \"l2_bytes\": 2097152, \"cores_per_l2\": 3}]"},
             {"name":"os","value":"\"8\""},
@@ -838,7 +881,7 @@ fn a_listed_fact_reads_back() -> Outcome {
         ]}"#,
     );
     assert_eq!(simulate.status, Status::Done, "{simulate:?}");
-    let list = host.run("setting.fact.list", "{}");
+    let list = host.run(FactListCommand::NAME, "{}");
     let list = list.result_as::<FactList>().ok_or("the facts")?;
     let arguments: Vec<String> = list
         .facts

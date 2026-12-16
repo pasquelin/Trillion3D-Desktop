@@ -21,7 +21,17 @@ use t3dd_frame::conductor::ConductorStop;
 use crate::service_only::LoopWaker;
 use crate::settings::foundation::RoleChoice;
 
+pub use set::markers;
 pub(crate) use set::{LOADING_DONE, LOADING_OPENED, SET as FOUNDATION_SET};
+
+// The names of the commands of the foundation that crates below it cite, held once by
+// `t3dd_command::grammar::cited_below`: each is the name declared here.
+t3dd_base::named_below! {
+    set::JournalReadCommand::NAME => t3dd_command::grammar::cited_below::JOURNAL_READ,
+    set::NameStatusCommand::NAME => t3dd_command::grammar::cited_below::NAME_STATUS,
+    set::MemoryStatusCommand::NAME => t3dd_command::grammar::cited_below::MEMORY_STATUS,
+    set::EngineLoadingStatusCommand::NAME => t3dd_command::grammar::cited_below::ENGINE_LOADING_STATUS,
+}
 
 /// The declaration of `engine.stop`: the command the registry gives a place of its own on its
 /// way to node S2 (`RegistryBuilder::stop_command`).
@@ -301,7 +311,7 @@ pub(crate) fn stop_on_panic(commands: &Registry, source: PanicSource, words: [u6
     }
 }
 
-#[t3dd_command::command_set]
+#[t3dd_command::command_set(markers)]
 mod set {
     use core::fmt::Write as _;
 
@@ -826,7 +836,7 @@ mod set {
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
     )]
-    pub(super) fn engine_stop(
+    fn engine_stop(
         _args: &EngineStopArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<EngineStopResult, CommandError> {
@@ -992,5 +1002,35 @@ mod tests {
             (ExitCause::StoppedOnPanic, true),
             "the next run ends on the panic, in failure, told in it"
         );
+    }
+}
+
+/// The public names of the commands of the foundation, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 15] = [
+        "engine.info",
+        "engine.loading.open",
+        "engine.loading.status",
+        "engine.stop",
+        "error.list",
+        "journal.channel.list",
+        "journal.clear",
+        "journal.read",
+        "memory.info",
+        "memory.pressure.get",
+        "memory.status",
+        "memory.tag.list",
+        "name.get",
+        "name.status",
+        "profiling.status",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
     }
 }

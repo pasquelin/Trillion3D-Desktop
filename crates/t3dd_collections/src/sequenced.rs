@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 
+use crate::atomics::Word64;
+
 /// A record of a fixed number of words, which turns into words and back. It holds no
 /// reference: a text is copied into its words, a site or a module is written by its rank in
 /// a table that only grows.
@@ -253,39 +255,15 @@ fn debug_ring<R: FixedRecord>(
         .finish()
 }
 
-/// An atomic word of a memory model.
-trait AtomicWord: Send + Sync {
-    fn new(value: u64) -> Self;
-    fn load(&self, order: Ordering) -> u64;
-    fn store(&self, value: u64, order: Ordering);
-}
-
 /// The atomics and the fence the ring is written with: the machine's, or, in the tests, a
 /// model checker's that explores every interleaving.
 trait MemoryModel {
-    type Word: AtomicWord;
+    type Word: Word64;
     fn fence(order: Ordering);
 }
 
 /// The machine's atomics.
 struct Hardware;
-
-impl AtomicWord for AtomicU64 {
-    #[inline]
-    fn new(value: u64) -> Self {
-        AtomicU64::new(value)
-    }
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        AtomicU64::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, value: u64, order: Ordering) {
-        AtomicU64::store(self, value, order);
-    }
-}
 
 impl MemoryModel for Hardware {
     type Word = AtomicU64;
@@ -488,8 +466,7 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use super::{
-        AtomicWord, FixedRecord, MemoryModel, ReadAfter, RingRead, SequencedRing, SlotRead, Slots,
-        WriterCursor,
+        FixedRecord, MemoryModel, ReadAfter, RingRead, SequencedRing, SlotRead, Slots, WriterCursor,
     };
 
     /// A record whose two words say the same number in two ways: a record copied half from
@@ -683,20 +660,6 @@ mod tests {
     /// The atomics of the model checker: every interleaving of the threads, and the values a
     /// relaxed load may see, are explored.
     struct Explored;
-
-    impl AtomicWord for loom::sync::atomic::AtomicU64 {
-        fn new(value: u64) -> Self {
-            loom::sync::atomic::AtomicU64::new(value)
-        }
-
-        fn load(&self, order: Ordering) -> u64 {
-            loom::sync::atomic::AtomicU64::load(self, order)
-        }
-
-        fn store(&self, value: u64, order: Ordering) {
-            loom::sync::atomic::AtomicU64::store(self, value, order);
-        }
-    }
 
     impl MemoryModel for Explored {
         type Word = loom::sync::atomic::AtomicU64;

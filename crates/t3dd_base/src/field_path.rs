@@ -98,6 +98,14 @@ impl FieldPath {
         if bytes == 0 { 1 } else { bytes as usize }
     }
 
+    /// The bytes the step of rank `index`, a rank counted as an index, takes in a path:
+    /// [`Self::step_bytes`] of that rank, past `u32::MAX` taken as `u32::MAX` (the most bytes).
+    /// The one writing of that reading (docs/design/core.md amendment 107).
+    #[inline]
+    pub const fn step_bytes_at(index: usize) -> usize {
+        Self::step_bytes(crate::saturated_u32(index))
+    }
+
     /// Adds a step. Refused when its bytes do not fit; the path is then unchanged.
     pub fn push(&mut self, rank: u32) -> Result<(), FieldPathFull> {
         let count = Self::step_bytes(rank);

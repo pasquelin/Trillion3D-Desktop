@@ -471,7 +471,10 @@ fn a_read_waits(test: &TestHost, topic: &str, after: u64) -> CallSource {
     let waiting = test
         .host
         .commands()
-        .call(&mut reader, CallRequest::json("event.read", &read))
+        .call(
+            &mut reader,
+            CallRequest::json(t3dd_command::EVENT_READ, &read),
+        )
         .ready();
     assert!(
         waiting.is_some_and(|envelope| envelope.status == Status::Pending),
@@ -514,7 +517,10 @@ fn a_waiting_event_read_is_served_before_its_deadline() {
     let mut writer = interface_person_numbered(2);
     let written = commands.call(
         &mut writer,
-        CallRequest::json("setting.set", r#"{"name":"name.max_bytes","value":"200"}"#),
+        CallRequest::json(
+            t3dd_settings::commands::commands::SetCommand::NAME,
+            r#"{"name":"name.max_bytes","value":"200"}"#,
+        ),
     );
     assert!(
         matches!(written, CallTicket::Queued(_)),

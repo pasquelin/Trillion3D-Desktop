@@ -571,12 +571,13 @@ pub(crate) fn refusal_without_device(missing: NoDevice, state: &GpuState) -> Com
     CommandError::built(code, &NO_DEVICE, reason, Vec::new())
 }
 
-/// Fixed (format): the command that says the state of the device.
-const SAY_THE_STATUS: &str = "gpu.status";
-
 /// A state of the module that reaches no device: the reason `gpu.status` says.
-static NO_DEVICE: MessageTemplate =
-    MessageTemplate::checked("{reason}", &["reason"], None, Some(SAY_THE_STATUS));
+static NO_DEVICE: MessageTemplate = MessageTemplate::checked(
+    "{reason}",
+    &["reason"],
+    None,
+    Some(crate::commands::GpuStatusCommand::NAME),
+);
 
 /// Runs `read` on the device the state of the module reaches, from a command at node S2; the
 /// device dropped before the answer, never kept. Without a state, or without a device, the
@@ -929,7 +930,7 @@ fn account_named(name: &str) -> Result<MemoryAccount, CommandError> {
                 t3dd_base::message!(
                     "no account of memory is named {account}; gpu.memory.status with by = account says those that hold resources",
                     account = name;
-                    hint_command = "gpu.memory.status"
+                    hint_command = set::GpuMemoryStatusCommand::NAME
                 ),
             )
         })
@@ -1141,7 +1142,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"by\":\"account\"}"),
     )]
-    fn gpu_memory_status(
+    pub(crate) fn gpu_memory_status(
         args: &MemoryStatusArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<MemoryStatusResult, CommandError> {
@@ -1162,7 +1163,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_queue_list(
+    pub(crate) fn gpu_queue_list(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<QueueListResult, CommandError> {
@@ -1187,7 +1188,7 @@ mod set {
         example(args = "{}"),
         example(args = "{\"kind\":\"texture\",\"limit\":20}"),
     )]
-    fn gpu_resource_list(
+    pub(crate) fn gpu_resource_list(
         args: &ResourceListArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceListResult, CommandError> {
@@ -1212,7 +1213,7 @@ mod set {
         requires(gpu),
         example(args = "{\"handle\":\"buffer:0v1\"}"),
     )]
-    fn gpu_resource_get(
+    pub(crate) fn gpu_resource_get(
         args: &ResourceGetArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<ResourceEntryResult, CommandError> {
@@ -1233,7 +1234,7 @@ mod set {
                     t3dd_base::message!(
                         "the device holds no {handle}: never made, or given back",
                         handle = handle;
-                        hint_command = "gpu.resource.list"
+                        hint_command = GpuResourceListCommand::NAME
                     ),
                 )
             })
@@ -1304,7 +1305,7 @@ mod set {
         requires(gpu),
         example(args = "{}"),
     )]
-    fn gpu_memory_trim(
+    pub(crate) fn gpu_memory_trim(
         _args: &NoArgs,
         result: &mut TrimReport,
         ctx: &mut ControlCtx<'_>,
@@ -1358,4 +1359,28 @@ mod set {
     }
 }
 
-pub(crate) use set::{EPOCH_STALLED, PRESSURE_CHANGED, SET, TRIMMED};
+pub(crate) use set::{
+    EPOCH_STALLED, GpuQueueListCommand, GpuResourceListCommand, PRESSURE_CHANGED, SET, TRIMMED,
+};
+#[cfg(test)]
+pub(crate) use set::{GpuMemoryStatusCommand, GpuMemoryTrimCommand, GpuResourceGetCommand};
+
+/// The public names of the commands of the memory and the queues of the module `gpu`, written in clear: besides their declarations, the
+/// one place they are written, since every other citation takes `<Function>Command::NAME`; a
+/// renaming fails here.
+#[cfg(test)]
+mod declared_names {
+    /// The names of the set, in their order.
+    const NAMES: [&str; 5] = [
+        "gpu.memory.status",
+        "gpu.memory.trim",
+        "gpu.queue.list",
+        "gpu.resource.get",
+        "gpu.resource.list",
+    ];
+
+    #[test]
+    fn the_names_of_the_set_are_pinned() {
+        t3dd_command::test_support::assert_names_pinned(&super::set::SET, &NAMES);
+    }
+}

@@ -23,6 +23,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::StepTemplate;
 use t3dd_frame::track::{TrackRole, TrackSpec};
+use t3dd_module::commands::ModuleStatusCommand;
 use t3dd_module::commands::{DueEntry, HostStatus};
 use t3dd_module::{
     ChangeCause, ModuleDefinition, ModuleHost, ModuleOpener, PrepareContext, PreparedModule,
@@ -174,7 +175,7 @@ impl RunningModule for TimedRunning {
 
 /// The dues `module.status` says, as pairs of the module and the instant.
 fn dues_said(commands: &t3dd_command::Registry) -> Outcome<Vec<DueEntry>> {
-    let status: HostStatus = result(commands, "module.status", "{}")?;
+    let status: HostStatus = result(commands, ModuleStatusCommand::NAME, "{}")?;
     Ok(status.dues)
 }
 

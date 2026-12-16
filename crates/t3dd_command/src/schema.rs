@@ -1054,7 +1054,7 @@ mod tests {
         assert!(checked > 0);
         // A field a call must give has none, and is listed in `required`: the name
         // `command.call` calls.
-        let call: Value = serde_json::from_slice(&registry.describe("command.call")?)?;
+        let call: Value = serde_json::from_slice(&registry.describe(crate::CALL_BY_NAME)?)?;
         let input = &call["input_schema"];
         let properties = &input["properties"];
         assert!(properties["name"].get("default").is_none(), "{call}");

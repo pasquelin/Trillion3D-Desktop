@@ -111,9 +111,7 @@ fn rate_of(view: &FactView<'_>, name: &str) -> Option<f64> {
 /// `HISTORY_RATE_UNTIL_CEILING`. `gpu.timing.history_ms` absent, its default.
 pub(crate) fn history_images_rule(view: &FactView<'_>) -> u32 {
     let history_ms = view
-        .setting(GpuTimingSettings::HISTORY_MS_NAME)
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|ms| u32::try_from(ms).ok())
+        .setting_u32(GpuTimingSettings::HISTORY_MS_NAME)
         .unwrap_or(GpuTimingSettings::HISTORY_MS_DEFAULT);
     let rate = rate_of(view, DISPLAY_MAX_REFRESH_HZ)
         .or_else(|| rate_of(view, IMAGE_RATE_CEILING))

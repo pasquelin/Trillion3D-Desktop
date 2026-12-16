@@ -24,7 +24,7 @@ use t3dd_base::{HostKind, HostProfile, exit_status};
 use t3dd_command::grammar::{DEV_DOMAIN, TOOL_ALIAS};
 use t3dd_command::{
     AuthorKind, CallOrigin, CallSource, CommandError, EVENT_SUBSCRIBE, Grants, JobState, Registry,
-    ServiceWaker, Status, WrittenEnvelope,
+    Status, WakeThroughRegistry, WrittenEnvelope,
 };
 use t3dd_engine::{
     HostLaunch, LaunchGrants, MainTrackHolder, ProgramCommands, ServedBy, error_text, start,
@@ -195,8 +195,6 @@ const SERVE: &str = "serve";
 const HTTP: &str = "http";
 /// Fixed (structure): its identifier in the tree of `clap`.
 const HTTP_ID: &str = "t3dd:http";
-/// Fixed (format): the command that switches the server of HTTP on.
-const HTTP_ENABLE: &str = "http.enable";
 /// Fixed (structure): the entry point that serves MCP.
 pub(crate) const MCP: &str = "mcp";
 /// Fixed (structure): the option, of the terminal and of `mcp`, that launches a host.
@@ -207,9 +205,6 @@ pub(crate) const LAUNCH_ID: &str = "t3dd:launch";
 const LAUNCH_ARGS_ID: &str = "t3dd:host-args";
 /// Fixed (format): the name the tool gives itself when it greets a host.
 const CLIENT_NAME: &str = t3dd_command::grammar::TOOL_NAME;
-/// Fixed (format): the command that stops a host, called on the host `t3dd mcp` launched when its
-/// client leaves.
-const ENGINE_STOP: &str = "engine.stop";
 /// Fixed (format): the name of the provider of the tooling of the repository.
 const DEV_PROVIDER: &str = "dev";
 /// Fixed (structure): the domains of the provider of the tooling.
@@ -529,17 +524,6 @@ fn resolved<T: Reflect + Clone + Default>(served: &ServedBy, decl: &'static Sett
         .unwrap_or_default()
 }
 
-/// What wakes the service of the tool's registry when a provider answers.
-struct WakeTheService(Weak<Registry>);
-
-impl ServiceWaker for WakeTheService {
-    fn wake(&self) {
-        if let Some(registry) = self.0.upgrade() {
-            registry.wake_service();
-        }
-    }
-}
-
 /// How the provider `dev` is launched: `cargo xtask` in the folder of the tooling above the
 /// current folder, by the program `project.cargo.program`, with `cli.provider.*` as they are at
 /// each call.
@@ -681,7 +665,7 @@ fn serve(
             provider: Arc::clone(&context.provider),
             _told: transport_told,
         }),
-        Box::new(WakeTheService(Arc::downgrade(&registry))),
+        Box::new(WakeThroughRegistry(Arc::downgrade(&registry))),
     ));
     if let Err(refused) = declared {
         t3dd_journal::journal!(
@@ -832,7 +816,7 @@ fn serve_server(
         // `--http` is the word of the person who launched the tool: called with the scopes of a
         // person, through a source of the registry of its own.
         let envelope = match person_gate(served) {
-            Ok(gate) => gate.call(&HostCall::new(HTTP_ENABLE, "{}")),
+            Ok(gate) => gate.call(&HostCall::new(tool_commands::HttpEnableCommand::NAME, "{}")),
             Err(refused) => refused_envelope(served, refused),
         };
         output.write(&envelope);
@@ -1312,7 +1296,7 @@ fn served_terminal(
 }
 
 /// Fixed (format): the command a terminal waits for a job with, its fields.
-const JOB_WAIT: (&str, &str, &str, &str) = ("job.wait", "id", "wait_ms", "state");
+const JOB_WAIT: (&str, &str, &str, &str) = (t3dd_command::JOB_WAIT, "id", "wait_ms", "state");
 /// Fixed (structure): the states of a job that has not ended (`JobState::is_over` false):
 /// `finishing` too, whose result is not written yet.
 const JOB_GOES_ON: [&str; 3] = [
@@ -1507,7 +1491,9 @@ fn stop_launched(host: LaunchedHost, cli: &CliSettings) {
             let remaining = left();
             !remaining.is_zero()
                 && client.set_read_timeout(Some(remaining)).is_ok()
-                && client.call(&ClientCall::new(ENGINE_STOP, "{}")).is_ok()
+                && client
+                    .call(&ClientCall::new(t3dd_engine::EngineStopCommand::NAME, "{}"))
+                    .is_ok()
         })
     });
     let mut host = host;

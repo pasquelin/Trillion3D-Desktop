@@ -16,6 +16,10 @@ use t3dd_ecs::{Component, Name, ReflectedValues, StableIdentity};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 
 use crate::support::{Bench, Health, Visible, text};
+use t3dd_ecs::commands::{
+    EntityDestroyCommand, EntityListCommand, EntityRelationAddCommand, EntityRelationListCommand,
+    EntityRelationRemoveCommand, EntitySearchCommand, EntitySetParentCommand,
+};
 
 /// A placement at `x` on the first axis, turned by `turn` around the second, scaled by
 /// `scale`.
@@ -41,19 +45,21 @@ fn entity_list_pages_by_filter_on_world_and_share() -> Outcome {
             (Visible::DECL, &Visible),
         ]))?;
     }
-    let first: EntityListResult =
-        bench.call("entity.list", r#"{"with":["game.health"],"limit":3}"#)?;
+    let first: EntityListResult = bench.call(
+        EntityListCommand::NAME,
+        r#"{"with":["game.health"],"limit":3}"#,
+    )?;
     assert_eq!(
         (first.entities.len(), first.total, first.next),
         (3, 8, Some(3))
     );
     let second: EntityListResult = bench.call(
-        "entity.list",
+        EntityListCommand::NAME,
         r#"{"with":["game.health"],"limit":3,"cursor":"3"}"#,
     )?;
     assert_eq!((second.entities.len(), second.next), (3, Some(6)));
     let last: EntityListResult = bench.call(
-        "entity.list",
+        EntityListCommand::NAME,
         r#"{"with":["game.health"],"limit":3,"cursor":"6"}"#,
     )?;
     assert_eq!((last.entities.len(), last.next), (2, None));
@@ -64,13 +70,15 @@ fn entity_list_pages_by_filter_on_world_and_share() -> Outcome {
     every.dedup();
     assert_eq!(every.len(), 8, "no entity twice, none left out");
     let without: EntityListResult = bench.call(
-        "entity.list",
+        EntityListCommand::NAME,
         r#"{"with":["game.health"],"without":["game.visible"],"limit":100}"#,
     )?;
     assert_eq!(without.total, 5);
     // The same answer read on a share of the storage, as node 2 of a step reads.
-    let shared: EntityListResult =
-        bench.call_on_share("entity.list", r#"{"with":["game.health"],"limit":3}"#)?;
+    let shared: EntityListResult = bench.call_on_share(
+        EntityListCommand::NAME,
+        r#"{"with":["game.health"],"limit":3}"#,
+    )?;
     assert_eq!(shared, first);
     Ok(())
 }
@@ -90,7 +98,7 @@ fn entity_list_reads_switches_and_changes() -> Outcome {
     bench.world.set_enabled_now(seen, visible, true)?;
     bench.world.set_enabled_now(hidden, visible, false)?;
     let on: EntityListResult = bench.call(
-        "entity.list",
+        EntityListCommand::NAME,
         r#"{"with":["game.health"],"enabled":"game.visible","limit":10}"#,
     )?;
     assert_eq!(on.entities, vec![text(seen)]);
@@ -101,21 +109,30 @@ fn entity_list_reads_switches_and_changes() -> Outcome {
     crate::track::track_step(&mut bench.world, step)?;
     bench.world.insert_now(hidden, Health(9))?;
     let changed: EntityListResult = bench.call(
-        "entity.list",
+        EntityListCommand::NAME,
         &format!(r#"{{"with":["game.health"],"changed_since":"{since}","limit":10}}"#),
     )?;
     assert_eq!(changed.entities, vec![text(hidden)]);
     assert_eq!(
-        bench.refusal("entity.list", r#"{"changed_since":"0","limit":10}"#)?,
+        bench.refusal(
+            EntityListCommand::NAME,
+            r#"{"changed_since":"0","limit":10}"#
+        )?,
         "command.invalid_arguments"
     );
     assert_eq!(
-        bench.refusal("entity.list", r#"{"with":["game.follows"],"limit":10}"#)?,
+        bench.refusal(
+            EntityListCommand::NAME,
+            r#"{"with":["game.follows"],"limit":10}"#
+        )?,
         "ecs.query_refused",
         "a link lives outside the archetypes"
     );
     assert_eq!(
-        bench.refusal("entity.list", r#"{"enabled":"game.health","limit":10}"#)?,
+        bench.refusal(
+            EntityListCommand::NAME,
+            r#"{"enabled":"game.health","limit":10}"#
+        )?,
         "ecs.not_toggle"
     );
     Ok(())
@@ -134,22 +151,26 @@ fn entity_search_finds_by_identity_and_name() -> Outcome {
         .world
         .create_now(&mut ReflectedValues(&[(Name::DECL, &Name(door))]))?;
     let by_id: EntitySearchResult = bench.call(
-        "entity.search",
+        EntitySearchCommand::NAME,
         &format!(r#"{{"stable_id":"{id}","limit":10}}"#),
     )?;
     assert_eq!(by_id.entities, vec![text(first)]);
     let by_name: EntitySearchResult =
-        bench.call("entity.search", r#"{"name":"Door","limit":1}"#)?;
+        bench.call(EntitySearchCommand::NAME, r#"{"name":"Door","limit":1}"#)?;
     assert_eq!((by_name.entities.len(), by_name.more), (1, true));
     let both: EntitySearchResult =
-        bench.call_on_share("entity.search", r#"{"name":"Door","limit":10}"#)?;
+        bench.call_on_share(EntitySearchCommand::NAME, r#"{"name":"Door","limit":10}"#)?;
     assert_eq!(both.entities, vec![text(first), text(second)]);
-    let none: EntitySearchResult =
-        bench.call("entity.search", r#"{"name":"Never given","limit":10}"#)?;
+    let none: EntitySearchResult = bench.call(
+        EntitySearchCommand::NAME,
+        r#"{"name":"Never given","limit":10}"#,
+    )?;
     assert!(none.entities.is_empty());
     // An entity is named by its stable identity too.
-    let by_identity: SetParentResult =
-        bench.call("entity.set_parent", &format!(r#"{{"entity":"{id}"}}"#))?;
+    let by_identity: SetParentResult = bench.call(
+        EntitySetParentCommand::NAME,
+        &format!(r#"{{"entity":"{id}"}}"#),
+    )?;
     assert_eq!(by_identity.parent, None);
     Ok(())
 }
@@ -162,13 +183,13 @@ fn entity_destroy_detaches_children_keeping_their_place() -> Outcome {
     let grandchild = bench.spawn(at(1.0, 0.0, 1.0), Some(child))?;
     let place = reflected::<GlobalPlacement>(&bench.world, child)?;
     let plan = bench.plan(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"]}}"#, text(root)),
     )?;
     assert_eq!(plan.changes.len(), 2, "{plan:?}");
     assert!(bench.world.contains(root), "a dry run changes nothing");
     let done: EntityDestroyResult = bench.call(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"]}}"#, text(root)),
     )?;
     assert_eq!(done.destroyed, vec![text(root)]);
@@ -180,7 +201,7 @@ fn entity_destroy_detaches_children_keeping_their_place() -> Outcome {
     let kept = reflected::<Placement>(&bench.world, child)?;
     assert_eq!(kept.position, place.position);
     let gone = bench.refusal(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"]}}"#, text(root)),
     )?;
     assert_eq!(gone, "command.stale_reference");
@@ -195,7 +216,7 @@ fn entity_destroy_recursive_takes_the_tree() -> Outcome {
     let grandchild = bench.spawn(at(1.0, 0.0, 1.0), Some(child))?;
     let other = bench.spawn(at(5.0, 0.0, 1.0), None)?;
     let done: EntityDestroyResult = bench.call(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"],"recursive":true}}"#, text(root)),
     )?;
     assert_eq!(
@@ -219,7 +240,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     let other = bench.spawn(at(9.0, 0.0, 1.0), None)?;
     let moved = children[2];
     let set: SetParentResult = bench.call(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","position":0}}"#,
             text(moved),
@@ -231,7 +252,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
         (0, 2, true)
     );
     let order: RelationListResult = bench.call(
-        "entity.relation.list",
+        EntityRelationListCommand::NAME,
         &format!(
             r#"{{"entity":"{}","side":"target","limit":10}}"#,
             text(parent)
@@ -250,7 +271,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     );
     // Given back by the parent and the rank before.
     let back: SetParentResult = bench.call(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","position":{}}}"#,
             text(moved),
@@ -262,7 +283,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     // Moved under another parent, keeping its place in the world.
     let before = reflected::<GlobalPlacement>(&bench.world, children[0])?;
     let kept: SetParentResult = bench.call(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","keep_global":true}}"#,
             text(children[0]),
@@ -277,7 +298,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
     assert_eq!(
         bench.refusal(
-            "entity.set_parent",
+            EntitySetParentCommand::NAME,
             &format!(
                 r#"{{"entity":"{}","parent":"{}"}}"#,
                 text(parent),
@@ -306,14 +327,14 @@ fn relations_made_replaced_undone_and_listed() -> Outcome {
             text(target)
         )
     };
-    let made: RelationResult = bench.call("entity.relation.add", &args(first))?;
+    let made: RelationResult = bench.call(EntityRelationAddCommand::NAME, &args(first))?;
     assert_eq!((made.changed, made.replaced_target), (true, None));
-    let replaced: RelationResult = bench.call("entity.relation.add", &args(second))?;
+    let replaced: RelationResult = bench.call(EntityRelationAddCommand::NAME, &args(second))?;
     assert_eq!(replaced.replaced_target, Some(text(first)));
-    let again: RelationResult = bench.call("entity.relation.add", &args(second))?;
+    let again: RelationResult = bench.call(EntityRelationAddCommand::NAME, &args(second))?;
     assert!(!again.changed, "a pair made already changes nothing");
     let listed: RelationListResult = bench.call_on_share(
-        "entity.relation.list",
+        EntityRelationListCommand::NAME,
         &format!(
             r#"{{"entity":"{}","side":"source","limit":10}}"#,
             text(source)
@@ -328,20 +349,20 @@ fn relations_made_replaced_undone_and_listed() -> Outcome {
         ("game.follows", text(second))
     );
     let sources: RelationListResult = bench.call(
-        "entity.relation.list",
+        EntityRelationListCommand::NAME,
         &format!(
             r#"{{"entity":"{}","side":"target","type":"game.follows","limit":10}}"#,
             text(second)
         ),
     )?;
     assert_eq!(sources.pairs[0].other, text(source));
-    let undone: RelationResult = bench.call("entity.relation.remove", &args(second))?;
+    let undone: RelationResult = bench.call(EntityRelationRemoveCommand::NAME, &args(second))?;
     assert!(undone.changed);
-    let twice: RelationResult = bench.call("entity.relation.remove", &args(second))?;
+    let twice: RelationResult = bench.call(EntityRelationRemoveCommand::NAME, &args(second))?;
     assert!(!twice.changed);
     assert_eq!(
         bench.refusal(
-            "entity.relation.add",
+            EntityRelationAddCommand::NAME,
             &format!(
                 r#"{{"type":"game.health","source":"{}","target":"{}"}}"#,
                 text(source),
@@ -361,7 +382,7 @@ fn destroy_counts_and_pages_a_big_tree() -> Outcome {
         bench.spawn(at(f64::from(leaf), 0.0, 1.0), Some(root))?;
     }
     let done: EntityDestroyResult = bench.call(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"],"recursive":true}}"#, text(root)),
     )?;
     assert_eq!(done.destroyed_count, 151);
@@ -380,7 +401,8 @@ fn entity_list_without_limit_takes_the_default_page() -> Outcome {
             .world
             .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(at))]))?;
     }
-    let page: EntityListResult = bench.call("entity.list", r#"{"with":["game.health"]}"#)?;
+    let page: EntityListResult =
+        bench.call(EntityListCommand::NAME, r#"{"with":["game.health"]}"#)?;
     assert_eq!(page.total, 150);
     assert!(
         page.entities.len() < 150,
@@ -403,7 +425,7 @@ fn set_parent_at_its_own_place_writes_nothing() -> Outcome {
         .log_since(t3dd_ecs::change::WorldVersion(0), &mut |_, _| records += 1)?;
     let fingerprint = bench.world.fingerprint(t3dd_ecs::FingerprintForm::Layout)?;
     let plan = bench.plan(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","position":0,"keep_global":true}}"#,
             text(first),
@@ -412,7 +434,7 @@ fn set_parent_at_its_own_place_writes_nothing() -> Outcome {
     )?;
     assert!(plan.summary.contains("nothing would change"), "{plan:?}");
     let same: SetParentResult = bench.call(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","position":0,"keep_global":true}}"#,
             text(first),
@@ -433,7 +455,7 @@ fn set_parent_at_its_own_place_writes_nothing() -> Outcome {
     );
     // A parent refused by the plan as by the write.
     let refused = bench.plan_refusal(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}"}}"#,
             text(parent),
@@ -455,7 +477,7 @@ fn keep_global_reads_the_chain_before_any_propagation() -> Outcome {
     let child = bench.spawn(at(1.0, 0.0, 1.0), None)?;
     let before = reflected::<GlobalPlacement>(&bench.world, child)?;
     let kept: SetParentResult = bench.call(
-        "entity.set_parent",
+        EntitySetParentCommand::NAME,
         &format!(
             r#"{{"entity":"{}","parent":"{}","keep_global":true}}"#,
             text(child),
@@ -480,7 +502,7 @@ fn the_hierarchy_is_changed_by_set_parent_only() -> Outcome {
     let child = bench.spawn(at(1.0, 0.0, 1.0), None)?;
     assert_eq!(
         bench.refusal(
-            "entity.relation.add",
+            EntityRelationAddCommand::NAME,
             &format!(
                 r#"{{"type":"spatial.parent","source":"{}","target":"{}"}}"#,
                 text(child),
@@ -500,12 +522,12 @@ fn destroy_goes_deepest_first_and_counts_a_cascade() -> Outcome {
     let leaf = bench.spawn(at(1.0, 0.0, 1.0), Some(child))?;
     // Named the root first: the leaf, deeper, goes first.
     let plan = bench.plan(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(leaf)),
     )?;
     assert_eq!(plan.changes[0], format!("destroy {}", text(leaf)));
     let done: EntityDestroyResult = bench.call(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(leaf)),
     )?;
     assert_eq!(done.destroyed, vec![text(leaf), text(root)]);
@@ -526,7 +548,7 @@ fn destroy_goes_deepest_first_and_counts_a_cascade() -> Outcome {
         .world
         .relate_now(tethered, source, target, &crate::support::Tethered)?;
     let cascade: EntityDestroyResult = bench.call(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}"]}}"#, text(target)),
     )?;
     assert_eq!(cascade.destroyed_count, 2);
@@ -551,7 +573,7 @@ fn a_plan_of_destroy_refuses_no_other_read() -> Outcome {
     let health = bench.world.types().key_of::<Health>().ok_or("declared")?;
     let held = share.read_store(health)?;
     let plan = bench.plan(
-        "entity.destroy",
+        EntityDestroyCommand::NAME,
         &format!(r#"{{"entities":["{}","{}"]}}"#, text(root), text(entity)),
     )?;
     assert!(plan.summary.starts_with("2 entities"), "{plan:?}");

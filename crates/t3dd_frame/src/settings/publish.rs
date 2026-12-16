@@ -166,10 +166,7 @@ pub const COPY_SATURATION_FACT: &str = fact_names::MEMORY_COPY_SATURATION_THREAD
 
 /// The rule of `frame.publish.threads` on what `view` reads.
 fn publish_threads_rule(view: &FactView<'_>) -> SettingValue {
-    let workers = view
-        .setting(TaskSettings::FRAME_WORKERS_NAME)
-        .and_then(SettingValue::as_unsigned)
-        .and_then(|workers| u32::try_from(workers).ok());
+    let workers = view.setting_u32(TaskSettings::FRAME_WORKERS_NAME);
     let saturation = view
         .unsigned(COPY_SATURATION_FACT)
         .and_then(|threads| u32::try_from(threads).ok());

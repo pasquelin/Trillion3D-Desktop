@@ -3,7 +3,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::{MemoryModel, RankStock, Stock, Word32, Word64, top_bits_of};
+use super::{MemoryModel, RankStock, Stock, top_bits_of};
 
 #[test]
 fn a_new_stock_hands_out_fresh_ranks_in_order() {
@@ -109,58 +109,6 @@ fn the_top_takes_the_bits_of_its_capacity() {
 /// The atomics of the model checker: every interleaving of the threads, and the values a relaxed
 /// load may see, are explored.
 struct Explored;
-
-impl Word64 for loom::sync::atomic::AtomicU64 {
-    fn new(value: u64) -> Self {
-        loom::sync::atomic::AtomicU64::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u64 {
-        loom::sync::atomic::AtomicU64::load(self, order)
-    }
-
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        loom::sync::atomic::AtomicU64::compare_exchange(self, current, new, success, failure)
-    }
-}
-
-impl Word32 for loom::sync::atomic::AtomicU32 {
-    fn new(value: u32) -> Self {
-        loom::sync::atomic::AtomicU32::new(value)
-    }
-
-    fn load(&self, order: Ordering) -> u32 {
-        loom::sync::atomic::AtomicU32::load(self, order)
-    }
-
-    fn store(&self, value: u32, order: Ordering) {
-        loom::sync::atomic::AtomicU32::store(self, value, order);
-    }
-
-    fn compare_exchange(
-        &self,
-        current: u32,
-        new: u32,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u32, u32> {
-        loom::sync::atomic::AtomicU32::compare_exchange(self, current, new, success, failure)
-    }
-
-    fn fetch_add(&self, value: u32, order: Ordering) -> u32 {
-        loom::sync::atomic::AtomicU32::fetch_add(self, value, order)
-    }
-
-    fn fetch_sub(&self, value: u32, order: Ordering) -> u32 {
-        loom::sync::atomic::AtomicU32::fetch_sub(self, value, order)
-    }
-}
 
 impl MemoryModel for Explored {
     type Wide = loom::sync::atomic::AtomicU64;

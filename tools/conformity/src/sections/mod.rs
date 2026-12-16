@@ -435,7 +435,6 @@ pub fn in_crate(path: &str) -> Option<(&str, &str)> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
 
     use super::*;
 
@@ -443,9 +442,8 @@ mod tests {
     /// from the disk once, the two read before the pass included (amendment 15, point 9).
     #[test]
     fn each_file_is_read_once() -> Result<(), String> {
-        let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+        let repository = Repository::open(bench_runner::test_support::repository_root())
             .map_err(|error| error.to_string())?;
-        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let outcome = run(&repository, Section::ALL, &Settings::default(), |path| {
             path.starts_with("tools/conformity/")
         });
@@ -460,9 +458,8 @@ mod tests {
     /// are all there (second review of LT4, M1).
     #[test]
     fn a_defect_on_one_file_is_said_and_the_pass_goes_on() -> Result<(), String> {
-        let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+        let repository = Repository::open(bench_runner::test_support::repository_root())
             .map_err(|error| error.to_string())?;
-        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
         let whole = run(
             &repository,
@@ -500,9 +497,8 @@ mod tests {
     /// (docs/design/workspace.md §15.7).
     #[test]
     fn the_threads_and_the_batches_give_the_same_report() -> Result<(), String> {
-        let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+        let repository = Repository::open(bench_runner::test_support::repository_root())
             .map_err(|error| error.to_string())?;
-        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
         let sections = [Section::Provenance];
         let per_core = run(&repository, &sections, &Settings::default(), fingerprinted);

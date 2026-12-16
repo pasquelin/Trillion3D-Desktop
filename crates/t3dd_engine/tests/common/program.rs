@@ -27,6 +27,7 @@ use t3dd_engine::{
 };
 
 use crate::common::Project;
+use counter_commands::AddCommand;
 
 /// What `test.counter.add` adds to the counter of the window.
 #[command_args]
@@ -401,7 +402,7 @@ fn window_thread(
                 Ok(Order::Deposit(said)) => {
                     let ticket = match registry.call(
                         &mut source,
-                        CallRequest::json("test.counter.add", r#"{"by": 1}"#),
+                        CallRequest::json(AddCommand::NAME, r#"{"by": 1}"#),
                     ) {
                         CallTicket::Queued(invocation) => Ok(invocation),
                         CallTicket::Ready(answer) => Err(format!("answered at once: {answer:?}")),
