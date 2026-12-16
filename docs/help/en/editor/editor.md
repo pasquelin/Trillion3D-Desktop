@@ -178,8 +178,9 @@ self-test fails when it changes with no command. A gesture shows its result at o
 keeps it at the next image (a handle or a scroll bar dragged sends one call an image). The one
 exception: a gesture left half done when a world starts to be made (a value dragged, a handle
 pulled, a colour picked) is put back on the world without a command (until a later step makes a
-gesture a transaction the engine cancels). Only the window plays the commands: no terminal, MCP nor UTCP opens the
-registry yet (both come in a later step of the editor).
+gesture a transaction the engine cancels). The window plays the commands at its boundary, and so does a terminal,
+an agent (MCP) or a tool (UTCP): they reach the same commands by the entry point of the host (see « From a
+terminal » below).
 
 | Command | Plays |
 |---|---|
@@ -246,6 +247,22 @@ chosen as Delete does, from the same places, and Cmd+Z gives it back.
 Undo keeps `editor.history.depth` edits (64 by default; `--history` writes it for the session). A world made again (the swarm) carries over the
 entities that do not move, under new handles: their edits are kept; those of the boxes of the swarm
 are forgotten, and the editor says how many.
+
+## From a terminal
+
+The editor has one registry of commands: the one of the host of the engine it carries. Its own
+commands (`editor.*`) are written in it beside those of the engine (`setting.*`, `command.*`…),
+and the host opens its entry point (the module `link`) once the window holds the main track. A
+terminal, an agent (MCP) or a tool (UTCP) reaches both by that one entry point, as it reaches any
+host: `t3dd editor.state.get` (with `--attach <pid>` when several hosts answer) says what the editor
+shows and holds now — the entity chosen, the tool, the document in front, the readout, the window of
+settings and its page. `t3dd command.list --domain editor` lists the commands of the editor. A call
+from a terminal is played at the boundary of the next image of the window, as a key is: the window
+wakes for it, and draws nothing more when nothing changes.
+
+Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
+of the windows, the layout read and applied, the history listed, a capture and the export of a
+session come in later steps; the log of the engine does not yet write who called each command.
 
 ## The file of a scene
 
@@ -329,7 +346,9 @@ The editor starts the host of the engine at its launch, on a thread of its own
 (`t3dd-editor-engine-host`), on the project `--project` names (else the sample beside the editor).
 The host reads the machine, the files of settings of the project, the file of the player of this
 project and the command line; it knows the settings of every module the editor links (the GPU, the
-input, the window, the presentation, the link), which it declares without running them. The editor
+input, the window, the presentation), which it declares without running them, and the settings of
+the entry point a terminal reaches (`link.*`). The editor
+
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
 default 10 000). At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin

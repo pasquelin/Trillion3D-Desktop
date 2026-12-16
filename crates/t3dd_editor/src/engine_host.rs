@@ -7,11 +7,19 @@
 //! commands, the resolved values of the sets the editor follows and their followers to the main
 //! thread, then waits for the close.
 //!
-//! The window of settings calls the registry by a source of calls of its own (origin `Local`,
-//! author `Person`); the answers come back through the outbound queue, which wakes the loop of the
-//! window by an event of its loop ([`HostWake`]): a permit kept, never lost while the bridge works
-//! (amendment 1 point 9). Nothing here reads the memory of the registry of settings: commands
-//! only, no lock, no shared reference.
+//! The window of settings calls the registry by a local source of its own (origin `Local`, author
+//! `Person`); its answers come back in the queue of that source, apart from the outbound queue the
+//! entry point of the host reads, and wake the loop of the window by an event of its loop
+//! ([`HostWake`]): a permit kept, never lost while the bridge works (amendment 1 point 9).
+//! Nothing here reads the memory of the registry of settings: commands only, no lock, no shared
+//! reference.
+//!
+//! **One registry in the process** (docs/design/editeur.md, step 3; core.md amendment 68): the
+//! host inscribes the commands of the editor (`EDITOR_PROGRAM`) and leaves the main track to it.
+//! The session of the window opens that track on the window thread ([`TrackOpener`]) and plays its
+//! boundary there; a close or a restart plays it alone while it waits for the host. Once the track
+//! is held, the bridge opens the entry point of the host ([`crate::link`]): a terminal, MCP and
+//! UTCP reach `editor.*` and `setting.*` by it.
 
 use std::any::Any;
 use std::path::Path;
@@ -22,11 +30,15 @@ use std::time::Duration;
 
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, EventsRead, Grants,
-    OutboundWaker, Registry, SubscriptionId, TopicId,
+    AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Envelope, EventsRead, Grants,
+    LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, SubscriptionId, TopicId,
+    WorldAccess, WorldRead,
 };
-use t3dd_engine::{HostLaunch, ServedBy, error_text, start_declaring};
-use t3dd_module::{InitialState, PresentModule};
+use t3dd_engine::{
+    HostLaunch, MainTrackHolder, ProgramCommands, ProgramStep, ProgramTrack, ProgramTrackOpener,
+    ServedBy, error_text, start_declaring,
+};
+use t3dd_module::PresentModule;
 use t3dd_reflect::Reflect;
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{FILE_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
@@ -37,6 +49,15 @@ use crate::engine_settings::FollowBox;
 /// (docs/design/editeur-reglages.md §3.2, §5), until the facade opens the loop of service on a
 /// thread of its own scheduler (the demand H to core.md).
 pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
+
+/// Fixed (structure): what the editor brings to the one registry of its host (core.md amendment
+/// 68, point 3): its commands, its codes and those of the entry point it opens ([`crate::link`]),
+/// and the main track, which its window holds.
+pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
+    sets: &[&crate::command::commands::SET],
+    codes: &[&crate::command::codes::LIST, &t3dd_link::codes::LIST],
+    main_track: MainTrackHolder::Program,
+};
 
 /// Fixed (structure): the topics the window follows: what an agent, a terminal or a file read again changes while it
 /// is open.
@@ -68,7 +89,7 @@ static GPU_MODULE: t3dd_gpu::GpuModule = t3dd_gpu::GpuModule::new(&[], None);
 
 // The modules of the engine the editor links, declared to its host, never run: what each requires
 // and the hosts it lives on as its manifest says; on at the launch as the manifests say
-// (`initial-state`), which the test of their names reads: all of them, save `link`.
+// (`initial-state`), which the test of their names reads: all of them.
 static GPU: PresentModule = PresentModule::new(
     t3dd_gpu::MODULE_NAME,
     &[],
@@ -93,23 +114,12 @@ static PRESENT: PresentModule = PresentModule::new(
     HostSet::of(&[HostKind::Game, HostKind::Editor]),
     &t3dd_present::MODULE,
 );
-static LINK: PresentModule = PresentModule {
-    initial_state: InitialState {
-        development: true,
-        shipped: false,
-    },
-    ..PresentModule::new(
-        t3dd_link::MODULE_NAME,
-        &[],
-        HostSet::of(&[HostKind::Game, HostKind::Editor, HostKind::Server]),
-        &t3dd_link::MODULE,
-    )
-};
-
 /// Fixed (structure): the modules of the engine the editor links, in the order of their
 /// requirements, declared to its host (`core.md` amendment 63): their sets, their keys, the
-/// channels of their journal.
-pub(crate) static MODULES: [&PresentModule; 5] = [&GPU, &INPUT, &WINDOW, &PRESENT, &LINK];
+/// channels of their journal. Not `link`: the editor opens its entry point itself
+/// ([`crate::link`]), and passes its settings and its codes ([`passed_sets`], [`EDITOR_PROGRAM`]),
+/// whose values a host that declares a module never gives (docs/design/editeur.md, amendment 28).
+pub(crate) static MODULES: [&PresentModule; 4] = [&GPU, &INPUT, &WINDOW, &PRESENT];
 
 /// The directory of the modules of the engine the editor knows: none beyond those it links.
 static DIRECTORY: [KnownModule; 0] = [];
@@ -137,6 +147,8 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .copied(),
             )
             .chain([t3dd_mcp::McpSettings::DECL])
+            // The values its entry point opens with, and their changes (crate::link).
+            .chain([t3dd_link::LinkSettings::DECL])
             .chain(t3dd_render_graph::settings::SETTING_SETS.iter().copied())
             .collect()
     })
@@ -222,12 +234,118 @@ impl HostWake {
     }
 }
 
-/// The waker of the endpoint the registry calls: the wake of the loop.
-struct BridgeWaker(Arc<HostWake>);
+/// What the registry calls when an answer comes to a local source of the window, or a call to the
+/// main track the window holds from another thread (the entry point, the service): the wake of the
+/// loop of the window.
+pub(crate) struct WindowWaker(pub(crate) Arc<HostWake>);
 
-impl OutboundWaker for BridgeWaker {
+impl ServiceWaker for WindowWaker {
     fn wake(&self) {
         self.0.wake();
+    }
+}
+
+/// What the bridge is told by the window, on the channel whose end stops it.
+enum BridgeOrder {
+    /// The session of the window took the main track: the entry point of the host opens.
+    TrackTaken,
+}
+
+/// What opens the main track of the host for the window, when the editor holds it (core.md
+/// amendment 68, point 6 (i)): handed by the bridge with the registry, sent to the window, opened
+/// there by its session ([`crate::session::Host::open`]), on the thread that plays it.
+pub(crate) struct TrackOpener {
+    opener: ProgramTrackOpener,
+    /// Tells the bridge to open the entry point once the track is held.
+    opens_link: Sender<BridgeOrder>,
+    registry: Arc<Registry>,
+}
+
+impl TrackOpener {
+    /// Opens the main track on the calling thread, which becomes its holder, with the bounds of
+    /// play `limits`; a call that reaches it from another thread (the entry point, the service)
+    /// wakes the loop of the window by `wake`. The registry it is a track of, and its guard; why
+    /// it did not open otherwise. At the opening: it allocates.
+    pub(crate) fn open(
+        self,
+        limits: &PlayLimits,
+        wake: &Arc<HostWake>,
+    ) -> Result<(Arc<Registry>, HeldTrack), String> {
+        let waker = Box::new(WindowWaker(Arc::clone(wake)));
+        let track = self.opener.open(limits, waker).map_err(|refused| {
+            format!("the main track of the host: {}", error_text(&refused.error))
+        })?;
+        Ok((
+            self.registry,
+            HeldTrack {
+                track,
+                opens_link: Some(self.opens_link),
+            },
+        ))
+    }
+}
+
+/// The main track of the host, held by the window that opened it ([`TrackOpener::open`]), with
+/// what opens the entry point of the host once the session plays it.
+pub(crate) struct HeldTrack {
+    /// The guard of the track: its boundary is played on the thread of the window alone.
+    pub(crate) track: ProgramTrack,
+    /// Tells the bridge to open the entry point, once.
+    opens_link: Option<Sender<BridgeOrder>>,
+}
+
+impl HeldTrack {
+    /// Tells the bridge that the session holds the track: the entry point of the host opens, and a
+    /// call from a terminal or an agent finds the commands of the editor served. Once.
+    pub(crate) fn open_link(&mut self) {
+        if let Some(order) = self.opens_link.take() {
+            let _ = order.send(BridgeOrder::TrackTaken);
+        }
+    }
+
+    /// Plays the boundary of the step `tick` of the track on no world, within the bounds `limits`
+    /// and the budget `budget`: what the editor does while it waits for its host outside of the
+    /// loop of its window (the settings of a host about to be stopped read first), so that a call
+    /// of its window to the host crosses the track to the service. A command of the editor that
+    /// comes then is refused: no session is lent.
+    pub(crate) fn play_alone(&mut self, limits: PlayLimits, budget: BoundaryBudget, tick: u64) {
+        let _report = self.track.play(
+            &mut NoWorld,
+            ProgramStep {
+                steps: &mut NoDocuments,
+                tick: t3dd_base::TickIndex(tick),
+                budget,
+                limits,
+            },
+        );
+    }
+}
+
+/// The world of the boundaries played without a session ([`HeldTrack::play_alone`]): none. A call
+/// of the window's settings crosses it to the service.
+struct NoWorld;
+
+impl WorldRead for NoWorld {
+    fn with_resource(&self, _id: std::any::TypeId, _f: &mut dyn FnMut(&dyn Any)) -> bool {
+        false
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldAccess for NoWorld {
+    fn with_resource_mut(
+        &mut self,
+        _id: std::any::TypeId,
+        _f: &mut dyn FnMut(&mut dyn Any),
+    ) -> bool {
+        false
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
     }
 }
 
@@ -241,6 +359,9 @@ pub(crate) struct Served {
     /// The lines of the window, made from the schema on the thread of the host once it serves:
     /// handed to the link of the window by its join.
     schema: Option<Receiver<Result<crate::engine_settings::Schema, String>>>,
+    /// What opens the main track, when the editor holds it: taken by the session of the window
+    /// ([`crate::session::Host::open`]); none when the facade holds it.
+    pub(crate) track: Option<TrackOpener>,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
@@ -267,7 +388,9 @@ pub(crate) struct Absent {
 /// joined. Its join waits at most `bound` ([`stop_bound`], and what is left of its start for a host
 /// not joined yet): a host that does not end in time is left to the end of the process, and said.
 pub(crate) struct HostEnd {
-    stop: Option<Sender<()>>,
+    /// Dropped, it stops the bridge: the window holds the other end of its orders only until it
+    /// sent its one order.
+    stop: Option<Sender<BridgeOrder>>,
     thread: Option<std::thread::JoinHandle<()>>,
     /// Disconnected when the body of the thread ends: what its end waits on, woken at once.
     done: Receiver<()>,
@@ -368,8 +491,9 @@ pub(crate) fn arguments(project: &Path, given: &[(&str, String)], more: &[String
 
 impl HostStart {
     /// Starts the host on its thread with `arguments`, following the sets of `follow` (each with
-    /// its copier), waking the editor by `wake`. Returns at once: the start goes on beside what
-    /// the editor opens. At the opening: it allocates.
+    /// its copier), waking the editor by `wake`, the program `program` inscribed in its registry
+    /// ([`EDITOR_PROGRAM`] for the editor: its commands, its codes, its main track). Returns at
+    /// once: the start goes on beside what the editor opens. At the opening: it allocates.
     pub(crate) fn begin(
         arguments: Vec<String>,
         (bound, stop_wait): (Duration, Duration),
@@ -378,13 +502,16 @@ impl HostStart {
             &'static t3dd_reflect::TypeDesc,
             Copier,
         )],
-        wake: Arc<HostWake>,
+        (wake, program): (Arc<HostWake>, ProgramCommands),
     ) -> Self {
         let (ready_given, ready) = channel();
-        let (stop, stopped) = channel::<()>();
+        let (stop, orders) = channel::<BridgeOrder>();
         let (ending, done) = channel::<()>();
         let woken = Arc::clone(&wake);
         let refused = ready_given.clone();
+        // The window's end of the orders, handed with the opener of the track: dropped once its
+        // one order is sent, so that the end of the host alone stops the bridge.
+        let opens_link = stop.clone();
         let thread = std::thread::Builder::new()
             .name(HOST_THREAD.to_owned())
             .spawn(move || {
@@ -395,7 +522,7 @@ impl HostStart {
                     profile: HostProfile::Development,
                     arguments,
                     sets: passed_sets(),
-                    program: t3dd_engine::ProgramCommands::NONE,
+                    program,
                 };
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {
                     Ok(host) => host,
@@ -405,9 +532,22 @@ impl HostStart {
                     }
                 };
                 let bridge = Box::new(move |served: ServedBy| {
-                    serve_the_editor(&served, follow, &woken, &ready_given);
-                    // Until the editor closes, or drops its end.
-                    let _ = stopped.recv();
+                    serve_the_editor(&served, follow, (&woken, opens_link), &ready_given);
+                    // Until the editor closes, or drops its end: the entry point opened once the
+                    // session holds the main track, and stopped with the bridge.
+                    let mut entry = None;
+                    while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
+                        if entry.is_none() {
+                            entry = crate::link::LinkServing::open(&served)
+                                .map_err(|why| {
+                                    eprintln!(
+                                        "t3dd-editor: the host of the engine opens no entry point: {why}"
+                                    );
+                                })
+                                .ok();
+                        }
+                    }
+                    drop(entry);
                     Ok(())
                 });
                 let (_code, _report) = host.serve_and_report(bridge);
@@ -479,8 +619,9 @@ impl HostStart {
     }
 }
 
-/// On the thread of the server: the followers of the sets the editor follows given, the waker of
-/// the endpoint installed, then the registry and the resolved values handed to the editor.
+/// On the thread of the server: the followers of the sets the editor follows given, then the
+/// registry, the resolved values and, when the program holds the main track, its opener handed to
+/// the editor; then the schema read.
 fn serve_the_editor(
     served: &ServedBy,
     follow: &'static [(
@@ -488,7 +629,7 @@ fn serve_the_editor(
         &'static t3dd_reflect::TypeDesc,
         Copier,
     )],
-    wake: &Arc<HostWake>,
+    (wake, opens_link): (&Arc<HostWake>, Sender<BridgeOrder>),
     ready: &Sender<Result<Served, String>>,
 ) {
     let commands = served.commands();
@@ -517,25 +658,31 @@ fn serve_the_editor(
             follows.post_first(set, values);
         }
     }
-    if !commands.set_waker(Box::new(BridgeWaker(Arc::clone(wake)))) {
-        let _ = ready.send(Err(String::from(
-            "the host has a waker of its endpoint already",
-        )));
-        return;
-    }
+    // The opener of the main track, given once, when the program holds it; none when the facade
+    // does (a host of the tests that serves the settings alone).
+    let track = served
+        .program_track_opener()
+        .ok()
+        .map(|opener| TrackOpener {
+            opener,
+            opens_link,
+            registry: Arc::clone(&commands),
+        });
     let (schema_given, schema) = channel();
     let _ = ready.send(Ok(Served {
         commands: Arc::clone(&commands),
         follows,
         schema: Some(schema),
+        track,
     }));
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.
     // A source that reads, and nothing else: the schema and the budget of the stop.
     let reads = Grants::NONE.grant(t3dd_command::Effect::Observe);
-    let read = local_source(&commands, reads).and_then(|mut source| {
+    let read = local_source(&commands, reads, wake).and_then(|mut source| {
         let read = crate::engine_settings::read_schema(&commands, &mut source);
-        commands.end_source(&mut source);
+        // Its answers all read: its place given back at once.
+        let _closed = source.close(&commands);
         read
     });
     if schema_given.send(read).is_ok() {
@@ -543,72 +690,36 @@ fn serve_the_editor(
     }
 }
 
-/// A local source of calls of the person on `commands`, with `grants`.
-fn local_source(commands: &Registry, grants: Grants) -> Result<CallSource, String> {
-    let number = commands
-        .take_source_number()
-        .ok_or("the host gives no number of a source of calls")?;
-    Ok(CallSource::new(
-        number,
-        CallOrigin::Local,
-        grants,
-        (AuthorKind::Person, 0),
-        false,
-    ))
-}
-
-/// Forgets the answers kept for the windows of a host of the tests that stopped.
-#[cfg(test)]
-pub(crate) fn forget_kept_answers() {
-    test_mail::forget();
-}
-
-/// The answers of the other windows of a test on the host of its program, kept for them: in a test,
-/// two windows (one an agent) share the one outbound queue of the host, which the editor alone
-/// reads otherwise.
-#[cfg(test)]
-mod test_mail {
-    use std::sync::Mutex;
-
-    use t3dd_base::sync::MutexThroughPoison;
-    use t3dd_command::{Envelope, SourceId};
-
-    #[expect(
-        clippy::vec_box,
-        reason = "the box of an answer moves from the outbound queue to its window, never copied"
-    )]
-    static KEPT: Mutex<Vec<Box<Envelope>>> = Mutex::new(Vec::new());
-
-    /// Keeps `envelope` for its source.
-    pub(super) fn keep(envelope: Box<Envelope>) {
-        KEPT.locked().push(envelope);
-    }
-
-    /// Forgets every answer kept.
-    pub(super) fn forget() {
-        KEPT.locked().clear();
-    }
-
-    /// The first answer kept for `source`.
-    pub(super) fn take(source: SourceId) -> Option<Box<Envelope>> {
-        let mut kept = KEPT.locked();
-        let at = kept
-            .iter()
-            .position(|envelope| envelope.invocation.source == source)?;
-        Some(kept.remove(at))
-    }
+/// A local source of calls of the person on `commands`, with `grants`, its answers waking the loop
+/// of the window by `wake` (docs/design/commandes.md, amendment 82 point 9): they come to it apart,
+/// never through the outbound queue the entry point of the host reads.
+fn local_source(
+    commands: &Registry,
+    grants: Grants,
+    wake: &Arc<HostWake>,
+) -> Result<LocalSource, String> {
+    commands
+        .open_local_source(
+            CallOrigin::Local,
+            grants,
+            (AuthorKind::Person, 0),
+            Box::new(WindowWaker(Arc::clone(wake))),
+        )
+        .map_err(|error| format!("a source of calls of the window: {error}"))
 }
 
 /// The answers the window holds for a later read in its look, each in the box it came in: the
-/// box moves from the outbound queue to the window and back to the reserve of its source, never
-/// copied.
+/// box moves from the queue of its source to the window and back to the reserve of its source,
+/// never copied.
 pub(crate) type HeldAnswers = Vec<Box<Envelope>>;
 
 /// The window's side of the host: its source of calls, its subscription to the topics, and the end
 /// of the host when the editor owns it.
 pub(crate) struct EngineHostLink {
     commands: Arc<Registry>,
-    source: CallSource,
+    /// A local source: its answers come to it apart, never through the outbound queue the entry
+    /// point of the host reads.
+    source: LocalSource,
     subscription: Option<SubscriptionId>,
     /// The topic `setting.changed`: the one whose events carry a value of a setting.
     changed: Option<TopicId>,
@@ -654,10 +765,12 @@ impl EngineHostLink {
         wake: Arc<HostWake>,
         ending: Option<HostEnd>,
     ) -> Result<Self, String> {
-        let mut source = local_source(&commands, Grants::NONE.grant_all())?;
+        let mut source = local_source(&commands, Grants::NONE.grant_all(), &wake)?;
         // The window gives back what it reads: its reserve and its journal of arguments made now,
         // before any call (docs/design/commandes.md, amendment 82 point 4).
-        source.reserve_envelopes(&commands);
+        source
+            .reserve_envelopes(&commands)
+            .map_err(|error| format!("the reserve of the window: {error}"))?;
         let topics: Vec<TopicId> = FOLLOWED_TOPICS
             .iter()
             .filter_map(|name| commands.topic(name))
@@ -696,12 +809,12 @@ impl EngineHostLink {
     }
 
     /// Calls `name` with the JSON `args`, never waiting: an answer ready now is given back, else
-    /// it comes through the outbound queue ([`Self::next_answer`]).
+    /// it comes in the queue of the source of the window ([`Self::next_answer`]).
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
         self.note_call(name, args);
-        self.commands
-            .call(&mut self.source, CallRequest::json(name, args))
+        self.source
+            .call(&self.commands, CallRequest::json(name, args))
     }
 
     /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
@@ -716,8 +829,8 @@ impl EngineHostLink {
                 Err(error) => panic!("the arguments of {name} in JSON: {error}"),
             }
         }
-        self.commands
-            .call(&mut self.source, CallRequest::lent(name, args))
+        self.source
+            .call(&self.commands, CallRequest::lent(name, args))
     }
 
     /// Gives back `envelope`, read: the reserve of the source of the window keeps it, with its
@@ -783,8 +896,8 @@ impl EngineHostLink {
     /// answer says what the call would do (the warning that a stronger level masks the value,
     /// `docs/design/editeur-reglages.md` §3.4).
     pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
-        self.commands
-            .call(&mut self.source, CallRequest::json(name, args).dry_run())
+        self.source
+            .call(&self.commands, CallRequest::json(name, args).dry_run())
     }
 
     /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
@@ -811,21 +924,14 @@ impl EngineHostLink {
         self.wake.wait_raised(until)
     }
 
-    /// The next answer of a call of the window in the outbound queue; the answers of another
-    /// source (none: the window is the one endpoint of the host) are dropped.
-    pub(crate) fn next_answer(&self) -> Option<Box<Envelope>> {
-        #[cfg(test)]
-        if let Some(kept) = test_mail::take(self.source.id()) {
-            return Some(kept);
-        }
-        while let Some(envelope) = self.commands.take_outbound() {
-            if envelope.invocation.source == self.source.id() {
-                return Some(envelope);
-            }
-            #[cfg(test)]
-            test_mail::keep(envelope);
-        }
-        None
+    /// The next answer of a call of the window, in the queue of its source.
+    pub(crate) fn next_answer(&mut self) -> Option<Box<Envelope>> {
+        self.source.next_answer(&self.commands)
+    }
+
+    /// What wakes the loop of the window when the host answers or calls come to its track.
+    pub(crate) fn wake(&self) -> &Arc<HostWake> {
+        &self.wake
     }
 
     /// The schema the thread of the host reads, waited for at most `wait` when it has not come:
@@ -976,13 +1082,12 @@ impl EngineHostLink {
 }
 
 impl Drop for EngineHostLink {
-    /// The source ends with the link; and the host when the link owns it, in its order: a link
-    /// dropped without its stop (a failure, a test that panics) stops its host all the same, the
-    /// end of the channel releasing the bridge.
+    /// The source ends with the link (its place given back as it drops); and the host when the
+    /// link owns it, in its order: a link dropped without its stop (a failure, a test that panics)
+    /// stops its host all the same, the end of the channel releasing the bridge.
     fn drop(&mut self) {
         #[cfg(test)]
         self.clear_what_a_test_wrote();
-        self.commands.end_source(&mut self.source);
         // The host this link owns stops and its thread is joined ([`HostEnd`]).
         self.ending = None;
     }
@@ -1120,7 +1225,7 @@ mod tests {
             arguments(&missing, &[], &folder.facts()),
             (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
             &crate::engine_settings::FOLLOWED,
-            HostWake::new(),
+            (HostWake::new(), EDITOR_PROGRAM),
         )
         .join(TEST_WAIT_LIMIT);
         let Err(absent) = refused else {
@@ -1142,9 +1247,10 @@ mod tests {
                 arguments(&folder.project(), &[], &folder.facts()),
                 (TEST_WAIT_LIMIT, TEST_WAIT_LIMIT),
                 &crate::engine_settings::FOLLOWED,
-                HostWake::new(),
+                (HostWake::new(), EDITOR_PROGRAM),
             )
         };
+
         // Dropped unjoined.
         drop(start());
         // Its wait run out at once: its end kept, then dropped.

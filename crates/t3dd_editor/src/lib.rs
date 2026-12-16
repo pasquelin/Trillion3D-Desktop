@@ -50,6 +50,9 @@ mod editor_windows;
 // The host of the engine the editor opens, on its thread, and the window's link to it.
 #[cfg(target_os = "macos")]
 mod engine_host;
+// The entry point of that host: a terminal, MCP and UTCP reach the commands of the editor by it.
+#[cfg(target_os = "macos")]
+mod link;
 // The engine's settings the window of settings reads and writes.
 #[cfg(target_os = "macos")]
 mod engine_settings;

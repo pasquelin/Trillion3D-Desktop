@@ -496,13 +496,14 @@ pub(crate) fn begin_host(
         crate::engine_host::arguments(project, &given, more),
         (options.host_wait(), stop),
         &crate::engine_settings::FOLLOWED,
-        wake,
+        (wake, crate::engine_host::EDITOR_PROGRAM),
     )
 }
 
 /// The engine's settings once the host `start` serves, waited for at most as long as
-/// `editor.engine_host.start_wait_ms` says on the command line of `options`; without a host, the
-/// declared defaults and why, said once (D11): the editor opens all the same.
+/// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
+/// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
+/// host, the declared defaults and why, said once (D11): the editor opens all the same.
 pub(crate) fn join_host(
     start: crate::engine_host::HostStart,
     options: &Options,
@@ -510,13 +511,15 @@ pub(crate) fn join_host(
     crate::engine_settings::EngineSettings,
     Option<crate::engine_host::EngineHostLink>,
     Option<crate::engine_host::HostEnd>,
+    Option<crate::engine_host::TrackOpener>,
 ) {
     match start.join(options.host_wait()) {
-        Ok((mut link, served)) => {
+        Ok((mut link, mut served)) => {
+            let track = served.track.take();
             let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
             // What came before the loop could hear it.
             settings.serve(&mut link);
-            (settings, Some(link), None)
+            (settings, Some(link), None, track)
         }
         Err(absent) => {
             eprintln!(
@@ -528,7 +531,7 @@ pub(crate) fn join_host(
                 absent.why,
                 &options.given,
             );
-            (settings, None, absent.end)
+            (settings, None, absent.end, None)
         }
     }
 }
@@ -549,7 +552,7 @@ pub(crate) fn open_settings(
         more,
         crate::engine_host::HostWake::new(),
     );
-    let (mut settings, mut link, _end) = join_host(start, options);
+    let (mut settings, mut link, _end, _track) = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
         let came = crate::test_kit::until(|| {
@@ -2494,8 +2497,9 @@ impl Running {
     }
 
     /// The boundary of the image: the calls waiting are applied on the session; their answers
-    /// are written in the log; what the commands asked of the window is done.
-    fn boundary(&mut self, event_loop: &ActiveEventLoop) {
+    /// are written in the log; what the commands asked of the window is done. How many calls were
+    /// applied or answered.
+    fn boundary(&mut self, event_loop: &ActiveEventLoop) -> u32 {
         // An end that moved since (a content shrunk or grown): the places follow it.
         let ends_moved = self.session.editor.scroll_ends != self.inputs.scroll_ends;
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
@@ -2558,7 +2562,7 @@ impl Running {
             self.log.clear();
         }
         if applied == 0 && !moved_outside {
-            return;
+            return applied;
         }
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
         // it was typed for, and the field shows the name of the one chosen now. The one it was
@@ -2622,6 +2626,7 @@ impl Running {
                 self.session.recent_projects_shown(),
             ),
         );
+        applied
     }
 
     /// Applies the calls waiting on the session and writes their answers in the log: how many were
@@ -8981,20 +8986,39 @@ impl App {
             .host
             .take()
             .ok_or("the host of the engine is joined once")?;
-        let (settings, host_link, host_end) = join_host(host, &self.options);
+        let (settings, host_link, host_end, track) = join_host(host, &self.options);
         self.options.adopt(&settings);
         // One project for the editor and for its host: the one the command line gives, else
         // `editor.project.path` as the host read it, else the sample. A host started on another
         // one is started again on it (amendment 1 point 6).
-        let (settings, host_link, host_end) = if self.options.host_project_differs() {
+        let (settings, host_link, host_end, track) = if self.options.host_project_differs() {
             // The first host waited for until it ends, said in the journal, within
             // `editor.engine_host.restart_wait_factor` times the bound of its stop: the next one
             // starts only once none runs; one that does not stop leaves the editor without a host,
             // said as a start that failed.
             let mut settings = settings;
             let mut host_link = host_link;
-            let bound = settings.stop_wait(host_link.as_mut(), self.options.host_wait())
-                * settings.followed().engine_host.now().restart_wait_factor;
+            // The main track of the first host, held by the window while it waits for its
+            // settings, played on no world so that they are answered; closed before it stops.
+            let mut held = track.zip(host_link.as_ref()).and_then(|(opener, link)| {
+                let limits = crate::session::track_limits_of_any_rate().ok()?;
+                let (_, held) = opener.open(&limits, link.wake()).ok()?;
+                Some((held, limits))
+            });
+            // Its steps numbered at the rate assumed: no screen is read yet.
+            let budget = t3dd_command::BoundaryBudget::with_defaults(
+                t3dd_base::NS_PER_SECOND
+                    / u64::from(settings.followed().present.now().assumed_rate_hz.max(1)),
+            );
+            let mut tick = 0_u64;
+            let bound =
+                settings.stop_wait(host_link.as_mut(), self.options.host_wait(), &mut || {
+                    if let Some((held, limits)) = held.as_mut() {
+                        held.play_alone(*limits, budget, tick);
+                        tick += 1;
+                    }
+                }) * settings.followed().engine_host.now().restart_wait_factor;
+            drop(held);
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -9039,6 +9063,7 @@ impl App {
                     ),
                     None,
                     None,
+                    None,
                 )
             };
             // What the editor opens with comes from the project kept: its size, its language, its
@@ -9046,7 +9071,7 @@ impl App {
             self.options.adopt_keeping_project(&joined.0, project);
             joined
         } else {
-            (settings, host_link, host_end)
+            (settings, host_link, host_end, track)
         };
         let language = self.options.language.unwrap_or_else(Language::of_system);
         window.set_title(TITLE.text(language));
@@ -9138,7 +9163,16 @@ impl App {
             },
         );
         let swarm = Swarm::new(self.options.swarm, Some(rate.hz))?;
-        let (mut host, mut session) = Host::open(swarm, rate, settings)?;
+        // One registry in the process: the host's, its main track opened here by the session, on
+        // the thread that plays it, the entry point of the host opened then; without a host, the
+        // editor's own (docs/design/editeur.md, step 3).
+        let wake = host_link
+            .as_ref()
+            .map_or_else(crate::engine_host::HostWake::new, |link| {
+                std::sync::Arc::clone(link.wake())
+            });
+        let (mut host, mut session) = Host::open(swarm, (rate, settings), track, &wake)?;
+
         // The scene of the launch (`editor.scene_file.open_at_start`, `--scene`), in the folder
         // of the project, by its command: applied at the first boundary, refused as a call is.
         let project = std::path::absolute(&self.options.project)
@@ -11355,10 +11389,15 @@ impl App {
         }
         // The host of the engine stopped in its order: what the files of the person wait for is
         // written before it returns (`engine.stop.user_files_budget_ms`).
-        let bound = running
-            .session
-            .settings
-            .stop_wait(running.host_link.as_mut(), self.options.host_wait());
+        // The main track the session holds, played on no world while the window waits: what it
+        // asked of the host crosses it (docs/design/editeur.md, step 3).
+        let host = &mut running.host;
+        let bound = running.session.settings.stop_wait(
+            running.host_link.as_mut(),
+            self.options.host_wait(),
+            &mut || host.play_alone(),
+        );
+
         let mut ended = running
             .host_link
             .take()
@@ -12384,6 +12423,19 @@ impl ApplicationHandler<Wake> for App {
             event_loop.exit();
             return;
         }
+        // The calls that reached the main track from another thread (a terminal, an agent, the
+        // service, whose call woke the loop) or that the window deposited outside of an image:
+        // played at once, without waiting for an image nor asking one; an image is asked only when
+        // a call was applied or answered, for what it changed to show (core.md amendment 68,
+        // point 6 (iii)). One atomic read when none waits.
+        if let Some(running) = self.running.as_mut()
+            && !running.woken
+            && running.host.calls_waiting()
+            && running.boundary(event_loop) > 0
+        {
+            running.woken = true;
+        }
+
         #[cfg(feature = "self-test")]
         let wake = self.self_test_turn(event_loop, now);
         #[cfg(not(feature = "self-test"))]

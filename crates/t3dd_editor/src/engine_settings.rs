@@ -681,11 +681,11 @@ pub(crate) fn schema_of(text: &str) -> Result<Schema, String> {
 /// of the host, and makes its lines.
 pub(crate) fn read_schema(
     commands: &t3dd_command::Registry,
-    source: &mut t3dd_command::CallSource,
+    source: &mut t3dd_command::LocalSource,
 ) -> Result<Schema, String> {
-    let envelope = commands
+    let envelope = source
         .call(
-            source,
+            commands,
             t3dd_command::CallRequest::json(SCHEMA_CALL.0, SCHEMA_CALL.1),
         )
         .ready()
@@ -806,6 +806,7 @@ impl EngineSettings {
         &mut self,
         link: Option<&mut EngineHostLink>,
         wait: std::time::Duration,
+        turn: &mut dyn FnMut(),
     ) -> std::time::Duration {
         self.take_follows();
         if let Some(link) = link
@@ -824,7 +825,11 @@ impl EngineSettings {
                 if std::time::Instant::now() >= until {
                     break;
                 }
+                // The main track the window holds, if it holds one, played before the answers
+                // are read: what the window asked crosses it to the host.
+                turn();
                 self.serve(link);
+
                 if self.stop_budget().is_some() || !link.wait_wake(until) {
                     break;
                 }
@@ -4080,9 +4085,24 @@ mod tests {
         let mut asked = Vec::with_capacity(switches.len());
         for (_, named, _, other) in &switches {
             let args = serde_json::json!({"name": named, "value": other}).to_string();
-            if let CallTicket::Queued(invocation) = agent_link.call("setting.set", &args) {
-                asked.push(invocation);
-            }
+            // A local source never waits: a call refused while the queue of the track is full is
+            // sent again once the host took some, as an agent by the entry point would wait.
+            let queued = crate::test_kit::until(|| {
+                match agent_link.call("setting.set", &args) {
+                    CallTicket::Queued(invocation) => {
+                        asked.push(invocation);
+                        true
+                    }
+                    CallTicket::Ready(_) => {
+                        // The answers read meanwhile, as the agent would read them.
+                        while let Some(answer) = agent_link.next_answer() {
+                            asked.retain(|invocation| *invocation != answer.invocation);
+                        }
+                        false
+                    }
+                }
+            });
+            assert!(queued, "{named} is queued");
         }
         let answered = crate::test_kit::until(|| {
             while let Some(answer) = agent_link.next_answer() {
@@ -4270,7 +4290,7 @@ mod tests {
         // Stopped at once, before its schema came to the window: waited for.
         assert!(settings.schema_pending());
         assert_eq!(
-            settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT),
+            settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT, &mut || {}),
             std::time::Duration::from_millis(5_123 + 7_321),
             "the budget the host resolves, the margin of the command line"
         );
@@ -4289,7 +4309,10 @@ mod tests {
         assert!(settings.serve_until(&mut link, |settings| {
             !settings.waits() && settings.stop_bound_now() == wanted
         }));
-        assert_eq!(settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT), wanted);
+        assert_eq!(
+            settings.stop_wait(Some(&mut link), TEST_WAIT_LIMIT, &mut || {}),
+            wanted
+        );
         assert_eq!(
             link.stop_bound(),
             Some(wanted),
@@ -4714,7 +4737,6 @@ mod tests {
             "t3dd_input",
             "t3dd_platform",
             "t3dd_present",
-            "t3dd_link",
         ];
         assert_eq!(folders.len(), crate::engine_host::MODULES.len());
         for (folder, module) in folders.iter().zip(crate::engine_host::MODULES) {
