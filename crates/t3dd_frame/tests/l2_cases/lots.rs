@@ -82,10 +82,8 @@ fn output_stall_bounded() {
         rig.add_stage(MAIN_OUTPUT, stage);
         let mut step = 0;
         let mut run = |rig: &mut Rig, count: u64| {
-            for _ in 0..count {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, count);
+            step += count;
         };
         run(&mut rig, 10);
         let dropped = |rig: &Rig| rig.track_clock(track).dropped().events;
@@ -976,7 +974,7 @@ enum WhileWaiting {
 /// Plays two tracks in lockstep, A and B, until the image of a turn that follows A's lot is
 /// refused; `change` happens while that image waits; the image leaves, and turns follow. The
 /// next steps of A and of the track `change` acted on, and the steps that track skipped.
-fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<TickIndex>, u64) {
+fn while_the_image_waits(change: WhileWaiting) -> (TickIndex, TickIndex, u64) {
     within(move || {
         let config = short_queues();
         let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
@@ -1003,9 +1001,8 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
             cycle(&mut rig);
             rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
         });
-        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep)
-            && let Some(track) = rig.conductor.tracks_mut().get_mut(b)
-        {
+        if matches!(change, WhileWaiting::MailWakes | WhileWaiting::PausedAsleep) {
+            let track = rig.sim_mut(b);
             let since = track.clock.next_tick();
             track.state = TrackState::Asleep { since, until: None };
         }
@@ -1052,12 +1049,7 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                 && !rig.conductor.in_flight_of(watched)
                 && both_home(&rig)
         });
-        let next = |id| {
-            rig.conductor
-                .tracks()
-                .get(id)
-                .map(|track| track.clock.next_tick())
-        };
+        let next = |id| rig.track_clock(id).next_tick();
         let skipped = rig.conductor.steps_slept(watched).unwrap_or(0);
         (next(a), next(watched), skipped)
     })
@@ -1539,17 +1531,17 @@ fn the_period_follows_a_new_main_track() {
         let first = rig.add_track("l2.first_main", Rate::whole(120), false, &probe, service);
         let service = idle_service(&rig.scheduler);
         let second = rig.add_track("l2.second_main", Rate::whole(30), false, &probe, service);
-        let step_of = |rig: &Rig, track| Some(rig.track_clock(track).step().duration_ns);
+        let step_of = |rig: &Rig, track| rig.track_clock(track).step().duration_ns;
         let period = |rig: &Rig| rig.conductor.target_frame_period().map(|period| period.0);
         assert_ne!(step_of(&rig, first), step_of(&rig, second));
-        assert_eq!(period(&rig), step_of(&rig, first));
+        assert_eq!(period(&rig), Some(step_of(&rig, first)));
         if let Err(error) = rig.conductor.set_main_track(second) {
             panic!("{error}");
         }
         let start = rig.conductor.time();
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
-        assert_eq!(period(&rig), step_of(&rig, second));
+        assert_eq!(period(&rig), Some(step_of(&rig, second)));
     });
 }
 
@@ -1617,13 +1609,11 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the service refused: {status:?}"
         );
         // By the rule of the conductor itself: no slot free, to continue or to take back.
-        let conductor = &rig.conductor;
+        let next = rig.track_clock(main).next_tick();
         assert!(
-            conductor
-                .tracks()
-                .get(main)
-                .zip(conductor.ring(main))
-                .is_some_and(|(track, ring)| !ring.can_take_for_steps(track.clock.next_tick())),
+            rig.conductor
+                .ring(main)
+                .is_some_and(|ring| !ring.can_take_for_steps(next)),
             "no slot for the steps: {status:?}"
         );
         assert_eq!(probe.count_of(main), played, "no step");

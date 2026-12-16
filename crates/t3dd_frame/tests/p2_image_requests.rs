@@ -465,9 +465,7 @@ fn an_image_request_does_not_wake_a_sleeping_track() {
             "the image shows the last step published"
         );
         assert!(asleep(&rig), "the track still sleeps");
-        for step in 1..10 {
-            rig.settle(Nanos(later + step * STEP_120));
-        }
+        rig.play_steps(Nanos(later), 1, 9);
         assert_eq!(probe.count_of(track), played);
         assert_eq!(shown.count(), before + 1);
     });

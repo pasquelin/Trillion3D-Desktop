@@ -4,7 +4,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::Rate;
 use t3dd_ecs::{World, system};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
@@ -17,7 +17,7 @@ use t3dd_tasks::OrderConstraint;
 
 use super::trial::{idle, trial_world};
 use crate::l2_common::facts::{named_session_write, registry_of};
-use crate::l2_common::{Rig, STEP_120, spec, within};
+use crate::l2_common::{Rig, spec, within};
 
 /// The count of passes of the tests.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -137,11 +137,9 @@ fn passes_system_runs_n_nodes_in_order() {
         if let Err(error) = rig.conductor.add_track(&rig.scheduler, spec, world, graphs) {
             panic!("the track: {error}");
         }
-        let start = rig.conductor.time().0;
+        let start = rig.conductor.time();
         let steps = 4;
-        for step in 0..steps {
-            rig.settle(Nanos(start + step * STEP_120));
-        }
+        rig.play_steps(start, 0, steps);
         assert_eq!(
             SPREAD_RUNS.load(Ordering::Relaxed),
             steps * u64::from(PASSES)

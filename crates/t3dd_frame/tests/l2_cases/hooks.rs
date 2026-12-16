@@ -467,10 +467,8 @@ fn steps_refused_for_their_graph_never_hold_the_service_back() {
         for value in 1..=3 {
             script.write("trial.track.weight@other", value);
             rig.ask_service(main);
-            for _ in 0..3 {
-                step += 1;
-                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-            }
+            rig.play_steps(start, step + 1, 3);
+            step += 3;
         }
         assert!(
             rig.conductor.status().run_refused[0] >= 3,

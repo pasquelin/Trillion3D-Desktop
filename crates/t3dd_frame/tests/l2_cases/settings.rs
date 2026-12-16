@@ -585,10 +585,8 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         // one after the master's image lets it play, though images leave.
         rig.ask_service(main);
         let (played, made) = (main_probe.count_of(main), images.images_count());
-        for _ in 0..6 {
-            step += 1;
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, step + 1, 6);
+        step += 6;
         assert!(images.images_count() > made, "images left");
         assert_eq!(
             main_probe.count_of(main),
@@ -598,10 +596,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         // Let go, the held track empties its mailbox, the service passes, and the main track
         // plays again.
         holding.store(false, Ordering::Release);
-        for _ in 0..12 {
-            step += 1;
-            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
-        }
+        rig.play_steps(start, step + 1, 12);
         assert!(script.lots.locked().len() >= 4, "the service passed");
         assert!(
             main_probe.count_of(main) > played,
