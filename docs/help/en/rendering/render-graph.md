@@ -92,8 +92,9 @@ holds an image.
 - **Only the memory changed.** When another output made the working memory of the graphics card
   anew, or `render_graph.memory.trim` gave some back, the graph in place is bound again on it,
   nothing compiled.
-- **A compilation that fails, panics or is cancelled** leaves the graph in place; it is not tried
-  again until a contribution is deposited or the shape changes again.
+- **A compilation that fails, panics or is cancelled by `module.background.cancel`** leaves the
+  graph in place; it is not tried again until a contribution is deposited or the shape changes
+  again.
 - **A post refused.** When the module holds as many works as `module.background_per_module`
   allows, the demand waits for the end of one of them; when the reserve of the jobs is full, it is
   posted again after `render_graph.compile.retry_after_ms` (20 ms by default). When the scheduler
@@ -104,12 +105,14 @@ holds an image.
 a newer demand waits, and the code of the last refused post while that demand stands: it goes once
 a post is taken, or once the demand goes away (the graph in place or the compilation in flight
 answers the shape again); after a refusal for good (the scheduler stopping), its demand is gone
-already and the code stays. `render_graph.stats.read` counts the compilations posted, cancelled,
-interrupted, refused, stale (`compilations_stale`: finished, their graph dropped because the shape
-had gone back) and let go (`compilations_let_go`: finished while no board of the outputs was there
-to make their graph, posted again), and the time of the last one (`last_compile_us`). The work is named `render_graph.compile` in `module.background.list`; to
-stop it, give its ticket to `module.background.cancel`: the graph in place stays until the shape
-changes again.
+already and the code stays. `render_graph.stats.read` counts, for each output, the compilations
+posted (`compilations_posted`), cancelled (`compilations_cancelled`), interrupted
+(`compilations_interrupted`), refused at their post (`compilations_refused_to_post`, once per
+demand), stale (`compilations_stale`: finished, their graph dropped because the shape had gone
+back) and let go (`compilations_let_go`: finished while no board of the outputs was there to make
+their graph, posted again), and the time of the last one (`last_compile_us`). The work is named
+`render_graph.compile` in `module.background.list`; to stop it, give its ticket to
+`module.background.cancel`: the graph in place stays until the shape changes again.
 
 ## Events
 

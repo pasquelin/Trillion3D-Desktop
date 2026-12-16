@@ -12,4 +12,4 @@ Texte intact, rangé par amendement ; un amendement long est coupé en suites (`
 | [003.md](003.md) | 50 | Amendement 3 — la compilation en travail de fond, telle que le lot graphe-compilation-de-fond la code (validé par l'agent qui conduit le 2026-12-15 … |
 | [003-2.md](003-2.md) | 62 | suite : État de l'art (DEC-313), vérifié sur internet le 2026-12-15 : comment recompiler en fond sans |
 | [003-3.md](003-3.md) | 34 | suite : Alternatives rejetées. (A) Annuler à chaque demande, commencé ou non (la lecture littérale de |
-| [004.md](004.md) | 31 | Amendement 4 — les déclarations partagées avec la compilation en vol, et les règles de vol que la relecture complète a précisées (2026-12-16 ; validé par l'agent qui conduit le 2026-12-16, DEC-233) |
+| [004.md](004.md) | 69 | Amendement 4 — les déclarations partagées avec la compilation en vol, et les règles de vol que la relecture complète a précisées (2026-12-16 ; validé par l'agent qui conduit le 2026-12-16, DEC-233) |

@@ -207,7 +207,7 @@ pub struct OutputFacts {
 
 /// Where the compilation of an output stands.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CompilationState {
+pub(crate) enum CompilationState {
     /// Nothing asked: the form in place is the one its shape asks.
     Idle,
     /// A compilation runs or waits in the background.
@@ -218,23 +218,23 @@ pub enum CompilationState {
 
 /// What `render_graph.status` reads of the compilation of one output (amendment 3 point 8).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CompilationFacts {
+pub(crate) struct CompilationFacts {
     /// Where it stands.
-    pub state: CompilationState,
+    pub(crate) state: CompilationState,
     /// The priority of the work in flight, or of the demand waiting; `None` at rest.
-    pub priority: Option<JobPriority>,
+    pub(crate) priority: Option<JobPriority>,
     /// Since its post, or since its demand began to wait, in nanoseconds; 0 at rest.
-    pub age_ns: u64,
+    pub(crate) age_ns: u64,
     /// The ticket of the work in flight.
-    pub ticket: Option<BackgroundTicket>,
+    pub(crate) ticket: Option<BackgroundTicket>,
     /// Whether the module asked the work in flight to be cancelled at rest.
-    pub cancel_asked: bool,
+    pub(crate) cancel_asked: bool,
     /// The priority of a newer demand waiting for the end of the work in flight.
-    pub waiting: Option<JobPriority>,
+    pub(crate) waiting: Option<JobPriority>,
     /// When a post refused for the reserve is tried again, in nanoseconds from now; 0 otherwise.
-    pub retry_in_ns: u64,
+    pub(crate) retry_in_ns: u64,
     /// The code of the last refusal of a post, while it stands.
-    pub refused: Option<ErrorCode>,
+    pub(crate) refused: Option<ErrorCode>,
 }
 
 /// What the commands read of the arena of one device.
@@ -599,17 +599,24 @@ struct FlightCounts {
     last_ns: u64,
 }
 
-/// The rank of posting of a priority: `Interactive`, then `Normal`, then `Background`.
-const fn rank(priority: JobPriority) -> u8 {
-    match priority {
-        JobPriority::Interactive => 0,
-        JobPriority::Normal => 1,
-        JobPriority::Background => 2,
-    }
+/// Fixed (structure): the order the demands waiting are posted in, by their priority — a person
+/// waits first, then what is seen, then the rest (amendment 3 point 4 (h)).
+const POST_ORDER: &[JobPriority] = &[
+    JobPriority::Interactive,
+    JobPriority::Normal,
+    JobPriority::Background,
+];
+
+/// The rank of posting of a priority: its place in `POST_ORDER`.
+fn rank(priority: JobPriority) -> usize {
+    POST_ORDER
+        .iter()
+        .position(|&listed| listed == priority)
+        .unwrap_or(POST_ORDER.len())
 }
 
 /// The higher of two priorities: a person waits as soon as one of the causes says so.
-const fn higher(first: JobPriority, second: JobPriority) -> JobPriority {
+fn higher(first: JobPriority, second: JobPriority) -> JobPriority {
     if rank(second) < rank(first) {
         second
     } else {
@@ -720,6 +727,9 @@ pub struct RenderGraphs {
     /// comes back — each holds a case of the module until then —, and whether their cancel at
     /// rest was asked, once, at the next point of service.
     orphans: Vec<(BackgroundTicket, bool)>,
+    /// The demands due at the last point of service, by rank of priority, age and place: room
+    /// kept from one point of service to the next.
+    due: Vec<(usize, u64, usize)>,
     /// Every case of the module taken by its own works at the last post: no post is tried again
     /// before one of them ends (amendment 3 point 6 (a)).
     wait_for_end: bool,
@@ -785,6 +795,7 @@ impl RenderGraphs {
             module,
             clock,
             orphans: Vec::new(),
+            due: Vec::new(),
             wait_for_end: false,
             said: Vec::new(),
             now_ns: 0,
@@ -839,7 +850,7 @@ impl RenderGraphs {
 
     /// Where the compilation of the output `id` stands at `now_ns`, on the clock of the engine;
     /// `None` for an output not open.
-    pub fn compilation(&self, id: RenderOutputId, now_ns: u64) -> Option<CompilationFacts> {
+    pub(crate) fn compilation(&self, id: RenderOutputId, now_ns: u64) -> Option<CompilationFacts> {
         let output = self.output(id).ok()?;
         let flight = output.in_flight;
         let waiting = output.waiting;
@@ -1658,49 +1669,44 @@ impl RenderGraphs {
         output.tried = Some(Tried { words, interrupted });
     }
 
-    /// The output whose demand is posted next: no compilation of its own in flight, its retry
-    /// due; by priority, then by the age of its wait — never by its place (amendment 3 point 4
-    /// (h)).
-    fn next_to_post(&self) -> Option<usize> {
-        let now = self.now_ns;
-        self.outputs
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, output)| {
-                let output = output.as_ref()?;
-                let waiting = output.waiting?;
-                let due = waiting.retry_at_ns.is_none_or(|at| at <= now);
-                (output.in_flight.is_none() && due).then_some((
-                    slot,
-                    waiting.priority,
-                    waiting.since_ns,
-                ))
-            })
-            .min_by(|first, second| {
-                rank(first.1)
-                    .cmp(&rank(second.1))
-                    .then(first.2.cmp(&second.2))
-                    .then(first.0.cmp(&second.0))
-            })
-            .map(|(slot, _, _)| slot)
-    }
-
-    /// Posts the demands waiting, by priority then by age, until one is refused for the cases of
-    /// the module or the reserve of the jobs: those still due then wait for what that refusal
-    /// asks (amendment 3 point 6).
+    /// Posts the demands waiting — no compilation of their own in flight, their retry due — by
+    /// priority, then by the age of their wait, never by their place (amendment 3 point 4 (h)),
+    /// sorted once, until one is refused for the cases of the module or the reserve of the jobs:
+    /// those still due then wait for what that refusal asks (amendment 3 point 6).
     fn post_waiting(&mut self, poster: &mut dyn CompilePoster, report: &mut ServeReport) {
         if self.wait_for_end {
             return;
         }
-        while let Some(slot) = self.next_to_post() {
+        let now = self.now_ns;
+        // The list of the last point of service, its room kept.
+        let mut due = core::mem::take(&mut self.due);
+        due.clear();
+        due.extend(
+            self.outputs
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, output)| {
+                    let output = output.as_ref()?;
+                    let waiting = output.waiting?;
+                    let ready = waiting.retry_at_ns.is_none_or(|at| at <= now);
+                    (output.in_flight.is_none() && ready).then_some((
+                        rank(waiting.priority),
+                        waiting.since_ns,
+                        slot,
+                    ))
+                }),
+        );
+        due.sort_unstable();
+        for &(_, _, slot) in &due {
             let Some(refusal) = self.post(slot, poster, report) else {
                 continue;
             };
             if refusal != Refusal::Final {
                 self.hold_due(refusal);
-                return;
+                break;
             }
         }
+        self.due = due;
     }
 
     /// Every demand still due waits after a refusal of the kind `refusal` of a post: for the next
