@@ -2575,6 +2575,13 @@ impl Registry {
             }
             std::thread::yield_now();
         }
+        // The next generation starts at its first step, without the changes of players dated
+        // for the table before (whose table answers the calls it held, `close_track_for_good`):
+        // both set before the exchange that opens it, so that a deposit that sees it open never
+        // reads the step of the generation before, nor finds its places taken by changes gone.
+        inbound.next_tick.store(0, Ordering::Release);
+        #[cfg(feature = "paired-tracks")]
+        inbound.dated_changes.forget();
         // Then, in one exchange, from the generation closed to the next one, open: no state of
         // the next generation is ever closed during an opening.
         let next = state_of(generation_of(closed).saturating_add(1), true);
@@ -2583,6 +2590,10 @@ impl Registry {
             .compare_exchange(closed, next, Ordering::SeqCst, Ordering::Relaxed)
             .is_ok();
         inbound.opening.store(false, Ordering::SeqCst);
+        #[cfg(test)]
+        if opened {
+            crate::boundary::test_pause(&crate::boundary::AFTER_OPENING);
+        }
         opened.then_some(inbound)
     }
 

@@ -104,7 +104,9 @@ impl BoundaryHook for GroupHook<'_> {
         call: InvocationId,
         change: &PlayerChange,
     ) -> Result<ChangeRoute, CommandError> {
+        // The calls of these tests come to the main track.
         let receipt = self.registry.date_player_change(
+            TrackId::MAIN,
             self.group,
             DatedPlayerChange {
                 call,
@@ -223,6 +225,7 @@ fn dated_player_change_applies_at_its_step() -> Outcome {
     // Held by the boundary: `pending`, marked that its answer follows, no player yet.
     assert_eq!(pending.status, Status::Pending, "{pending:?}");
     assert!(pending.answer_follows);
+    assert_eq!(pending.applied_at_tick, None, "no step applied it");
     let mut other = GroupHook::new(&registry, &group, routing);
     second.step_with(&registry, Some(&mut other));
     let mut answers = KeptAnswers::default();
@@ -289,17 +292,6 @@ fn a_group_ends_the_call_once() -> Outcome {
     let mut first = Track::open(&registry, TrackId::MAIN)?;
     let mut second = Track::open(&registry, SECOND)?;
     let group = [TrackId::MAIN, SECOND];
-    // Answered by the second track, though the first received it.
-    let routing = (TickIndex(1), SECOND);
-    let mut hook = GroupHook::new(&registry, &group, routing);
-    let pending = routed(
-        &registry,
-        &mut first,
-        CallRequest::json("play.player.add", "{}"),
-        &mut hook,
-    )?;
-    // The receipt names another track: the first fails the call, never holds it.
-    assert_eq!(pending.error_code(), Some(codes::INTERNAL), "{pending:?}");
     // Answered by the track that received it, ended there only.
     let routing = (TickIndex(2), TrackId::MAIN);
     let mut hook = GroupHook::new(&registry, &group, routing);
@@ -319,9 +311,50 @@ fn a_group_ends_the_call_once() -> Outcome {
         .filter(|envelope| envelope.invocation == pending.invocation)
         .count();
     assert_eq!(ends, 1);
-    // The first change, deposited in both, applied in both; the second too.
-    assert_eq!(playing(&mut first)?, [0, 1, 2]);
-    assert_eq!(playing(&mut second)?, [0, 1, 2]);
+    // One record of its end in the rings of the group, beside its `pending`.
+    let records: Vec<u8> = [TrackId::MAIN, SECOND]
+        .into_iter()
+        .flat_map(|track| registry.calls(track))
+        .filter(|entry| entry.seq == pending.invocation.seq)
+        .map(|entry| entry.status)
+        .collect();
+    assert_eq!(
+        records,
+        [Status::Pending as u8, Status::Done as u8],
+        "{records:?}"
+    );
+    assert_eq!(playing(&mut first)?, [0, 1]);
+    assert_eq!(playing(&mut second)?, [0, 1]);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn another_track_to_answer_is_refused_before_any_deposit() -> Outcome {
+    let registry = registry()?;
+    let mut first = Track::open(&registry, TrackId::MAIN)?;
+    let mut second = Track::open(&registry, SECOND)?;
+    let group = [TrackId::MAIN, SECOND];
+    // Answered by the second track, though the first received it: refused by the deposit, the
+    // call failed by the refusal of the hook, never `command.internal` after a deposit made.
+    let mut hook = GroupHook::new(&registry, &group, (TickIndex(1), SECOND));
+    let refused = routed(
+        &registry,
+        &mut first,
+        CallRequest::json("play.player.add", "{}"),
+        &mut hook,
+    )?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::INVALID_ARGUMENTS),
+        "{refused:?}"
+    );
+    for _ in 0..2 {
+        first.step(&registry);
+        second.step(&registry);
+    }
+    assert_eq!(playing(&mut first)?, [0]);
+    assert_eq!(playing(&mut second)?, [0]);
     Ok(())
 }
 
@@ -363,10 +396,11 @@ fn a_full_table_refuses_the_whole_group() -> Outcome {
         answered_by: SECOND,
     };
     for seq in 0..few {
-        registry.date_player_change(&[SECOND], dated(seq))?;
+        registry.date_player_change(SECOND, &[SECOND], dated(seq))?;
     }
     let refused = registry
         .date_player_change(
+            TrackId::MAIN,
             &[TrackId::MAIN, SECOND],
             DatedPlayerChange {
                 answered_by: TrackId::MAIN,
@@ -380,6 +414,7 @@ fn a_full_table_refuses_the_whole_group() -> Outcome {
     // The place taken in the first track given back: all its places free.
     for seq in 0..few {
         registry.date_player_change(
+            TrackId::MAIN,
             &[TrackId::MAIN],
             DatedPlayerChange {
                 answered_by: TrackId::MAIN,
@@ -404,12 +439,18 @@ fn a_date_already_begun_is_refused() -> Outcome {
         answered_by: TrackId::MAIN,
     };
     let refused = registry
-        .date_player_change(&[TrackId::MAIN], dated(1))
+        .date_player_change(TrackId::MAIN, &[TrackId::MAIN], dated(1))
         .err()
         .ok_or("a step already open")?;
     assert_eq!(refused.0.code, codes::INVALID_STATE);
     // The step still to open is accepted.
-    registry.date_player_change(&[TrackId::MAIN], dated(2))?;
+    registry.date_player_change(TrackId::MAIN, &[TrackId::MAIN], dated(2))?;
+    // A track that answers other than the one that received the call.
+    let refused = registry
+        .date_player_change(SECOND, &[TrackId::MAIN, SECOND], dated(3))
+        .err()
+        .ok_or("another track answers")?;
+    assert_eq!(refused.0.code, codes::INVALID_ARGUMENTS);
     // A group refused as a whole: a track twice, an answerer out of it, a track unknown.
     for (group, code) in [
         (
@@ -420,7 +461,7 @@ fn a_date_already_begun_is_refused() -> Outcome {
         (&[TrackId::MAIN, SECOND][..], codes::NOT_FOUND),
     ] {
         let refused = registry
-            .date_player_change(group, dated(3))
+            .date_player_change(TrackId::MAIN, group, dated(3))
             .err()
             .ok_or("refused")?;
         assert_eq!(refused.0.code, code, "{group:?}");
@@ -445,10 +486,10 @@ fn two_changes_of_a_step_apply_in_one_order() -> Outcome {
     };
     // Deposited in the opposite orders in the two tracks.
     for seq in [5, 3] {
-        registry.date_player_change(&[TrackId::MAIN], dated(seq, TrackId::MAIN))?;
+        registry.date_player_change(TrackId::MAIN, &[TrackId::MAIN], dated(seq, TrackId::MAIN))?;
     }
     for seq in [3, 5] {
-        registry.date_player_change(&[SECOND], dated(seq, SECOND))?;
+        registry.date_player_change(SECOND, &[SECOND], dated(seq, SECOND))?;
     }
     let group = [TrackId::MAIN, SECOND];
     let mut heard = GroupHook::new(&registry, &group, (TickIndex(1), TrackId::MAIN));
@@ -680,22 +721,55 @@ fn a_dated_change_allocates_nothing_past_its_route() -> Outcome {
     let registry = registry()?;
     let mut first = Track::open(&registry, TrackId::MAIN)?;
     let mut second = Track::open(&registry, SECOND)?;
+    allocates_nothing_past_its_route(&registry, (&mut first, &mut second), Status::Done)?;
+    assert_eq!(playing(&mut first)?, [0, 1]);
+    assert_eq!(playing(&mut second)?, [0, 1, 2]);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_dated_change_that_fails_allocates_nothing_past_its_route() -> Outcome {
+    // The world that answers has no place for a player more: the end of the call is a failure.
+    let registry = registry()?;
+    let mut first = track_with(
+        &registry,
+        TrackId::MAIN,
+        crate::play::PLAY_MAX_PLAYERS_LEAST,
+    )?;
+    let mut second = Track::open(&registry, SECOND)?;
+    allocates_nothing_past_its_route(&registry, (&mut first, &mut second), Status::Failed)?;
+    assert_eq!(playing(&mut first)?, [0]);
+    assert_eq!(playing(&mut second)?, [0, 1, 2]);
+    Ok(())
+}
+
+/// A change of players routed to the group of `first` and `second`, answered by `first`, then a
+/// deposit and the boundaries that take, apply and end both: nothing allocated past the route;
+/// the call ends `ends`.
+#[cfg(feature = "paired-tracks")]
+fn allocates_nothing_past_its_route(
+    registry: &Registry,
+    (first, second): (&mut Track, &mut Track),
+    ends: Status,
+) -> Outcome {
     let group = [TrackId::MAIN, SECOND];
     let routing = (TickIndex(2), TrackId::MAIN);
-    let mut hook = GroupHook::new(&registry, &group, routing);
-    let mut other = GroupHook::new(&registry, &group, routing);
-    first.step(&registry);
-    second.step(&registry);
+    let mut hook = GroupHook::new(registry, &group, routing);
+    let mut other = GroupHook::new(registry, &group, routing);
+    first.step(registry);
+    second.step(registry);
     let pending = routed(
-        &registry,
-        &mut first,
+        registry,
+        first,
         CallRequest::json("play.player.add", "{}"),
         &mut hook,
     )?;
     // A deposit, then the boundaries that take, apply and end it: nothing allocated.
     let deposit = allocation_counter::measure(|| {
         let _ = registry.date_player_change(
-            &group,
+            SECOND,
+            &[SECOND],
             DatedPlayerChange {
                 call: InvocationId::NONE,
                 change: PlayerChange::Add,
@@ -708,17 +782,16 @@ fn a_dated_change_allocates_nothing_past_its_route() -> Outcome {
     assert_eq!(deposit, 0);
     for _ in 0..2 {
         let counted = allocation_counter::measure(|| {
-            first.step_with(&registry, Some(&mut hook));
-            second.step_with(&registry, Some(&mut other));
+            first.step_with(registry, Some(&mut hook));
+            second.step_with(registry, Some(&mut other));
         })
         .count_total;
         assert_eq!(counted, 0);
     }
-    assert_eq!(playing(&mut first)?, [0, 1, 2]);
     let ended = KeptAnswers::default()
-        .take(&registry, pending.invocation)
+        .take(registry, pending.invocation)
         .ok_or(NO_ANSWER)?;
-    assert_eq!(ended.status, Status::Done);
+    assert_eq!(ended.status, ends, "{ended:?}");
     Ok(())
 }
 
@@ -740,6 +813,155 @@ fn a_replaced_table_answers_what_it_held() -> Outcome {
     let ended = KeptAnswers::default()
         .take_final(&registry, pending.invocation)
         .ok_or("the call held answered")?;
-    assert_eq!(ended.error_code(), Some(codes::NOT_FOUND), "{ended:?}");
+    assert_eq!(ended.error_code(), Some(codes::CANCELLED), "{ended:?}");
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_held_call_of_a_local_source_keeps_a_place_for_its_end() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (mut local, _) = super::local_source::open_local(&registry)?;
+    let CallTicket::Queued(invocation) =
+        local.call(&registry, CallRequest::json("play.player.add", "{}"))
+    else {
+        return Err("a change of players waits for a boundary".into());
+    };
+    let group = [TrackId::MAIN];
+    let mut hook = GroupHook::new(&registry, &group, (TickIndex(1), TrackId::MAIN));
+    track.step_with(&registry, Some(&mut hook));
+    track.step_with(&registry, Some(&mut hook));
+    let answers: Vec<Box<Envelope>> =
+        core::iter::from_fn(|| local.next_answer(&registry)).collect();
+    let statuses: Vec<(Status, bool)> = answers
+        .iter()
+        .filter(|envelope| envelope.invocation == invocation)
+        .map(|envelope| (envelope.status, envelope.answer_follows))
+        .collect();
+    // Its `pending`, then its end, each in a place of the source: none to its overflow.
+    assert_eq!(statuses, [(Status::Pending, true), (Status::Done, false)]);
+    let place = registry.local_place_of(local.id()).ok_or("its place")?;
+    assert_eq!(
+        place.unplaced.load(core::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(place.held(), 0, "every place taken given back");
+    local.close(&registry)?;
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_track_opened_again_starts_from_its_first_step_without_the_changes_before() -> Outcome {
+    let registry = std::sync::Arc::new(registry()?);
+    let mut before = Track::open(&registry, TrackId::MAIN)?;
+    for _ in 0..3 {
+        before.step(&registry);
+    }
+    // A change dated for the table before, which the opening forgets.
+    registry.date_player_change(
+        TrackId::MAIN,
+        &[TrackId::MAIN],
+        DatedPlayerChange {
+            call: InvocationId::NONE,
+            change: PlayerChange::Add,
+            at: TickIndex(8),
+            answered_by: TrackId::MAIN,
+        },
+    )?;
+    // A deposit made as soon as the place is open again, before its opening goes on: it is of
+    // the new generation, dated from its first step.
+    let shared = std::sync::Arc::clone(&registry);
+    let deposited = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let kept = std::sync::Arc::clone(&deposited);
+    crate::boundary::AFTER_OPENING.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            let receipt = shared.date_player_change(
+                TrackId::MAIN,
+                &[TrackId::MAIN],
+                DatedPlayerChange {
+                    call: InvocationId::NONE,
+                    change: PlayerChange::Remove(PlayerId::from_raw(0)),
+                    at: TickIndex(0),
+                    answered_by: TrackId::MAIN,
+                },
+            );
+            if let Ok(mut kept) = kept.lock() {
+                *kept = Some(receipt.map(|_| ()).map_err(|error| error.0.code));
+            }
+        }));
+    });
+    let track = Track::open(&registry, TrackId::MAIN);
+    crate::boundary::AFTER_OPENING.with(|pause| *pause.borrow_mut() = None);
+    let mut track = track?;
+    let deposited = deposited.lock().map_err(|_| "the deposit")?.take();
+    assert_eq!(deposited, Some(Ok(())));
+    for _ in 0..9 {
+        track.step(&registry);
+    }
+    // The removal of the new generation applied at its first step; the addition of the table
+    // before never.
+    assert_eq!(playing(&mut track)?, Vec::<u32>::new());
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_change_waiting_for_its_step_leaves_the_queue_unread() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    registry.date_player_change(
+        TrackId::MAIN,
+        &[TrackId::MAIN],
+        DatedPlayerChange {
+            call: InvocationId::NONE,
+            change: PlayerChange::Add,
+            at: TickIndex(64),
+            answered_by: TrackId::MAIN,
+        },
+    )?;
+    // Taken by the first boundary, then held in its table until its step.
+    track.step(&registry);
+    let before = crate::probe::counted(crate::probe::Probe::DatedChangePop);
+    for _ in 0..8 {
+        track.step(&registry);
+    }
+    assert_eq!(
+        crate::probe::counted(crate::probe::Probe::DatedChangePop),
+        before
+    );
+    assert_eq!(playing(&mut track)?, [0]);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_change_dated_at_the_step_to_open_applies_on_time() -> Outcome {
+    // The least date a deposit admits: the step the track has still to open. How far past it a
+    // group dates its changes, so that no track opens that step between the check of the date
+    // and the deposit, is the margin the loop of the group sets.
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    track.step(&registry);
+    track.step(&registry);
+    registry.date_player_change(
+        TrackId::MAIN,
+        &[TrackId::MAIN],
+        DatedPlayerChange {
+            call: InvocationId::NONE,
+            change: PlayerChange::Add,
+            at: TickIndex(track.tick),
+            answered_by: TrackId::MAIN,
+        },
+    )?;
+    let group = [TrackId::MAIN];
+    let mut hook = GroupHook::new(&registry, &group, (TickIndex(0), TrackId::MAIN));
+    track.step_with(&registry, Some(&mut hook));
+    let [(dated, step, Ok(_))] = hook.told.as_slice() else {
+        return Err(format!("{:?}", hook.told).into());
+    };
+    assert_eq!(*step, dated.at, "applied at its own step, not late");
+    assert_eq!(playing(&mut track)?, [0, 1]);
     Ok(())
 }

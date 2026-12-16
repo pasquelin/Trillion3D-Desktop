@@ -711,14 +711,19 @@ impl TrackCommands {
     /// started at the boundary. The call is handed over to an envelope that keeps its arguments
     /// and its result and waits in the table of the calls held, for its end when its change
     /// applies in this world; the envelope given back goes out `pending`, marked that its answer
-    /// follows. A receipt that does not name this call and this track, or no place left to hold
-    /// it, fails the call (`command.internal`): never a call that waits without end. The one
-    /// allocation of the path: the envelope handed over, on a change routed to a group only.
+    /// follows, and says no step applied. A call of a local source takes one more place of answer
+    /// for its end, as a call that goes on as a job does (`Registry::one_more_answer_place`):
+    /// otherwise that end, coming after the `pending` took the place, would find none. A receipt
+    /// that does not name this call and this track, or no place left to hold it, fails the call
+    /// (`command.internal`): never a call that waits without end; a deposit refuses a track that
+    /// answers other than the one that received the call (`Registry::date_player_change`), so a
+    /// receipt of a deposit made for this call is never refused here. The one allocation of the
+    /// path: the envelope handed over, on a change routed to a group only.
     fn hold_for_its_change(
         &mut self,
+        registry: &Registry,
         mut envelope: Box<Envelope>,
-        receipt: crate::play::DepositedChange,
-        track: TrackId,
+        (receipt, track): (crate::play::DepositedChange, TrackId),
     ) -> Box<Envelope> {
         #[cfg(feature = "paired-tracks")]
         {
@@ -727,14 +732,16 @@ impl TrackCommands {
                 && receipt.answered_by == track
                 && held.len() < held.capacity()
             {
+                registry.one_more_answer_place(&mut envelope);
                 held.push(envelope.hand_over());
                 finish(&mut envelope, Ok(crate::decl::Applied::Pending));
                 envelope.answer_follows = true;
+                envelope.applied_at_tick = None;
                 return envelope;
             }
         }
         #[cfg(not(feature = "paired-tracks"))]
-        let _ = (receipt, track);
+        let _ = (registry, receipt, track);
         envelope.fail(route_without_its_receipt());
         envelope
     }
@@ -769,7 +776,7 @@ impl TrackCommands {
         &mut self,
         registry: &Registry,
         (dated, tick): (&crate::play::DatedPlayerChange, TickIndex),
-        outcome: &Result<crate::play::PlayerChangeOutcome, CommandError>,
+        outcome: Result<crate::play::PlayerChangeOutcome, CommandError>,
         woke: &mut bool,
     ) -> bool {
         let held = &mut self.dated_changes.held;
@@ -780,7 +787,7 @@ impl TrackCommands {
             return false;
         };
         let mut envelope = held.swap_remove(rank);
-        let written = outcome.as_ref().map_err(Clone::clone).and_then(|outcome| {
+        let written = outcome.and_then(|outcome| {
             let result = envelope
                 .result
                 .as_deref_mut()
@@ -996,12 +1003,7 @@ impl Registry {
             .ok_or_else(|| crate::gate::unknown_track(track))?;
         let places = inbound.places;
         let generation = inbound.generation();
-        inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
-        // The changes dated for the world of the table replaced go with it, which answers the
-        // calls it held (`close_track_for_good`): the count starts again from zero.
-        #[cfg(feature = "paired-tracks")]
-        inbound.dated_changes.forget();
         inbound.history_bytes.store(0, Ordering::Release);
         inbound
             .retry_after_ms
@@ -1172,20 +1174,23 @@ impl Registry {
                 self.send_out(read);
             }
         }
-        // The calls held for the end of a change of players dated for a group, by the same rule
-        // as every other list (docs/design/commandes.md, amendment 37 point 28).
-        #[cfg(feature = "paired-tracks")]
-        let held_for_changes = dated_changes.held;
-        #[cfg(not(feature = "paired-tracks"))]
-        let held_for_changes: Vec<Box<Envelope>> = Vec::new();
         let held = deferred
             .into_iter()
             .chain(again)
             .chain(dated)
-            .chain(order.into_iter().map(|(_, envelope)| envelope))
-            .chain(held_for_changes);
+            .chain(order.into_iter().map(|(_, envelope)| envelope));
         for envelope in held {
             self.answer_gone(envelope, &gone);
+        }
+        // The calls held for the end of a change of players dated for a group: refused
+        // `command.cancelled`, their track replaced (docs/design/commandes.md, amendment 37 point
+        // 28); the change, deposited, is never taken back.
+        #[cfg(feature = "paired-tracks")]
+        if !dated_changes.held.is_empty() {
+            let replaced = held_change_cancelled();
+            for envelope in dated_changes.held {
+                self.answer_gone(envelope, &replaced);
+            }
         }
         for envelope in waiting {
             self.send_out(envelope);
@@ -1688,7 +1693,8 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 Ok(ChangeRoute::Here) => {}
                 Ok(ChangeRoute::DatedForGroup(receipt)) => {
                     // Not counted in `applied`: nothing is applied to this world at this step.
-                    let envelope = commands.hold_for_its_change(envelope, receipt, track);
+                    let envelope =
+                        commands.hold_for_its_change(registry, envelope, (receipt, track));
                     record_call(registry, commands, &envelope, tick);
                     put_out(registry, &mut commands.waiting, envelope, &mut woke);
                     continue;
@@ -2000,14 +2006,27 @@ fn apply_dated_changes(
         if let Some(hook) = lend(&mut hook) {
             hook.player_changed(&dated, tick, &outcome);
         }
+        // Last: the outcome moves into the end of the call, its error never copied.
         if dated.answered_by == track
-            && commands.end_dated_call(registry, (&dated, tick), &outcome, woke)
+            && commands.end_dated_call(registry, (&dated, tick), outcome, woke)
         {
             ended += 1;
         }
     }
     commands.dated_changes.changes.drain(..due);
     ended
+}
+
+/// What a call held for the end of its change of players dated for a group answers when the table
+/// of its track is replaced or let go before the change applied there.
+#[cfg(feature = "paired-tracks")]
+fn held_change_cancelled() -> CommandError {
+    CommandError::new(
+        codes::CANCELLED,
+        t3dd_base::message!(
+            "the track was replaced before the change of players of the call applied in it"
+        ),
+    )
 }
 
 /// A change of players routed to a group without the receipt of its deposit for this call and
@@ -4096,6 +4115,9 @@ thread_local! {
     /// A pause of the tests, on the thread of node S2, each time its pass took an envelope of
     /// the global queue, before it runs it (`apply_global_writes`).
     pub(crate) static IN_GLOBAL_PASS: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that opens a track, once the exchange opened its
+    /// place, before the opening goes on (`open_inbound`).
+    pub(crate) static AFTER_OPENING: TestPause = const { core::cell::RefCell::new(None) };
 }
 
 /// Calls the pause `at` of this thread, if a test set one.

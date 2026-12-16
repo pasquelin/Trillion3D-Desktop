@@ -983,6 +983,11 @@ pub(crate) struct DatedChanges {
     /// The places taken: changes deposited and not yet applied in this world, in `queue` or in
     /// the table of the boundary. Never past `places`.
     taken: core::sync::atomic::AtomicU32,
+    /// The changes in `queue`, counted before each enters and after each leaves: what the
+    /// boundary reads, once, to know whether it has anything to take (amendment 37 point 26 (e)).
+    /// A change counted not yet in the queue makes the boundary find it empty, and take it at
+    /// its next pass.
+    queued: core::sync::atomic::AtomicU32,
     /// The places, as the queue was made.
     places: u32,
 }
@@ -997,6 +1002,7 @@ impl DatedChanges {
         Self {
             queue: t3dd_collections::BoundedQueue::new(queue_places),
             taken: core::sync::atomic::AtomicU32::new(0),
+            queued: core::sync::atomic::AtomicU32::new(0),
             places: places.get(),
         }
     }
@@ -1036,30 +1042,55 @@ impl DatedChanges {
             });
     }
 
-    /// Whether a change waits in this world, deposited and not yet applied: one atomic read
-    /// without order, which the boundary makes at each of its passes.
+    /// Whether a change waits in the queue, deposited and not yet taken by the boundary: one
+    /// atomic read without order, which the boundary makes at each of its passes. A change taken
+    /// already and waiting for its step in the table of the boundary is not counted: a boundary
+    /// that has nothing new to take reads the queue no more.
     pub(crate) fn any(&self) -> bool {
-        self.taken.load(core::sync::atomic::Ordering::Relaxed) > 0
+        self.queued.load(core::sync::atomic::Ordering::Relaxed) > 0
     }
 
     /// Puts `dated` in the queue, its place taken: whether it entered, which it always does but
     /// past an opening that set the count back to zero while the place was held.
     pub(crate) fn push(&self, dated: DatedPlayerChange) -> bool {
-        self.queue.push(dated).is_ok()
+        use core::sync::atomic::Ordering;
+        self.queued.fetch_add(1, Ordering::Release);
+        let entered = self.queue.push(dated).is_ok();
+        if !entered {
+            self.unqueue();
+        }
+        entered
     }
 
     /// The next change deposited, taken by the boundary of the track.
     pub(crate) fn pop(&self) -> Option<DatedPlayerChange> {
         #[cfg(test)]
         crate::probe::count(crate::probe::Probe::DatedChangePop);
-        self.queue.pop()
+        let change = self.queue.pop();
+        if change.is_some() {
+            self.unqueue();
+        }
+        change
     }
 
-    /// A table opened again: its queue emptied, its count back to zero. The changes it held are
-    /// those of the table replaced, which answers what it held.
+    /// One change counted in the queue left it. Never below zero: a change taken after an
+    /// opening set the count back to zero is not counted twice.
+    fn unqueue(&self) {
+        use core::sync::atomic::Ordering;
+        let _left = self
+            .queued
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |queued| {
+                queued.checked_sub(1)
+            });
+    }
+
+    /// A place opened again, before it opens: its queue emptied, its counts back to zero. The
+    /// changes it held are those of the table replaced, which answers what it held.
     pub(crate) fn forget(&self) {
+        use core::sync::atomic::Ordering;
         while self.queue.pop().is_some() {}
-        self.taken.store(0, core::sync::atomic::Ordering::Release);
+        self.queued.store(0, Ordering::Release);
+        self.taken.store(0, Ordering::Release);
     }
 }
 
@@ -1073,8 +1104,13 @@ impl crate::registry::Registry {
     /// group, those taken given back before the return when one refuses, and nothing is
     /// deposited; then the change enters the queue of each track, which can no longer be full.
     ///
-    /// Refused: a track unknown or closed (`command.not_found`); `answered_by` out of the group,
-    /// or a track twice in it (`command.invalid_arguments`); `at` before the step a track of the
+    /// `received_by` is the track whose boundary asks the hook, the one that received the call:
+    /// `dated.answered_by` must name it, so that the call held there is the one the change ends,
+    /// checked before anything is deposited; the boundary then never fails a call whose change
+    /// was deposited.
+    ///
+    /// Refused: a track unknown or closed (`command.not_found`); `answered_by` other than
+    /// `received_by`, or a track twice in the group (`command.invalid_arguments`); `at` before the step a track of the
     /// group has still to open, the one the gate gives an action without a date
     /// (`command.invalid_state`); a track whose changes in flight take every place
     /// (`play.too_many_pending`, worth retrying). A change deposited is never taken back. Cost,
@@ -1082,10 +1118,19 @@ impl crate::registry::Registry {
     /// allocation, no lock.
     pub fn date_player_change(
         &self,
+        received_by: TrackId,
         group: &[TrackId],
         dated: DatedPlayerChange,
     ) -> Result<DepositedChange, CommandError> {
         use core::sync::atomic::Ordering;
+        if dated.answered_by != received_by {
+            return Err(CommandError::new(
+                crate::codes::INVALID_ARGUMENTS,
+                t3dd_base::message!(
+                    "the track that answers the change is not the one that received its call"
+                ),
+            ));
+        }
         if !group.contains(&dated.answered_by) {
             return Err(CommandError::new(
                 crate::codes::INVALID_ARGUMENTS,

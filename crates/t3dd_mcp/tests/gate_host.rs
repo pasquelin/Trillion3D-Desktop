@@ -2664,6 +2664,7 @@ impl t3dd_command::BoundaryHook for DatingHook<'_> {
         change: &t3dd_command::PlayerChange,
     ) -> Result<t3dd_command::ChangeRoute, t3dd_command::CommandError> {
         let receipt = self.registry.date_player_change(
+            TrackId::MAIN,
             &[TrackId::MAIN],
             t3dd_command::DatedPlayerChange {
                 call,
@@ -2741,33 +2742,91 @@ fn a_held_answer_past_its_deadline_answers_pending_without_mark() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn a_cancelled_held_call_gives_its_place_back_at_once() -> Outcome {
-    // One wait at most for the source: the place the held call took.
+/// A registry whose source holds one wait at most, its gate, and a hook that dates for the main
+/// track alone: the place a call held takes, given back or not.
+fn one_wait() -> Outcome<(Arc<Registry>, Boundary, GateHost)> {
     let mut settings = command_settings();
     settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS_LEAST;
-    let (registry, mut boundary) = registry_with(&settings)?;
+    let (registry, boundary) = registry_with(&settings)?;
     let gate = gate(&registry)?;
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let caller = player_added(&gate, &cancelled);
-    let mut hook = DatingHook::new(&registry);
-    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
-    // Cancelled while held, or before its marked answer came: it leaves without a boundary
-    // more, and without an answer.
-    cancel_held(&gate, &cancelled);
-    let answer = joined(caller, "the cancelled call leaves")?;
-    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
-    // Its wait gone from the source: the next call is held in its place, until its end.
-    let next = player_added(&gate, &Arc::default());
-    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_AHEAD)?;
+    Ok((registry, boundary, gate))
+}
+
+/// The next change of players through `gate` is held in the one place of wait of its source
+/// until its end: the place was given back.
+fn the_next_change_is_held_to_its_end(
+    registry: &Registry,
+    boundary: &mut Boundary,
+    gate: &GateHost,
+) -> Outcome {
+    let next = player_added(gate, &Arc::default());
+    let mut hook = DatingHook::new(registry);
+    routed_to_the_group(boundary, registry, &mut hook, STEPS_AHEAD)?;
     until("the end of the next change of players", || {
-        boundary.step(&registry);
+        boundary.step(registry);
         next.is_finished()
     })?;
     let answer = json_of(&joined(next, "the answer of the next change")?)?;
     assert_eq!(answer["status"], "done", "{answer}");
-    assert_eq!(answer["result"]["player"], 1, "{answer}");
     Ok(())
+}
+
+#[test]
+fn a_cancelled_held_call_gives_its_place_back_at_once() -> Outcome {
+    let (registry, mut boundary, gate) = one_wait()?;
+    asleep_at_rest(&gate)?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let caller = player_added(&gate, &cancelled);
+    until("the call queued for the boundary", || {
+        registry.calls_waiting(TrackId::MAIN)
+    })?;
+    // A call queued for a boundary wakes no router: the next sleep follows the round that hands
+    // its marked answer.
+    let asleep = gate.router_sleeps();
+    let mut hook = DatingHook::new(&registry);
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
+    // Its marked answer handed: the router asleep again, the call held for its end.
+    until("the router asleep after the marked answer", || {
+        gate.router_sleeps() > asleep
+    })?;
+    // Cancelled while held: it leaves without a boundary more, and without an answer.
+    cancel_held(&gate, &cancelled);
+    let answer = joined(caller, "the cancelled call leaves")?;
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    // The marked answer was its call's; nothing went to no call.
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    the_next_change_is_held_to_its_end(&registry, &mut boundary, &gate)
+}
+
+#[test]
+fn an_end_before_its_deadline_takes_its_wait_out_at_once() -> Outcome {
+    let (registry, mut boundary, gate) = one_wait()?;
+    // The end of the first call takes its wait out of the source as it is handed: the second
+    // call finds the one place of wait free, and is held to its end too.
+    the_next_change_is_held_to_its_end(&registry, &mut boundary, &gate)?;
+    the_next_change_is_held_to_its_end(&registry, &mut boundary, &gate)?;
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    Ok(())
+}
+
+#[test]
+fn a_call_cancelled_before_its_boundary_leaves_at_its_marked_answer() -> Outcome {
+    let (registry, mut boundary, gate) = one_wait()?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let caller = player_added(&gate, &cancelled);
+    until("the call queued for the boundary", || {
+        registry.calls_waiting(TrackId::MAIN)
+    })?;
+    // Cancelled while queued: it keeps its place until its envelope comes (amendment 33 point 11
+    // (c)), then leaves without holding a wait of the source.
+    cancel_held(&gate, &cancelled);
+    let mut hook = DatingHook::new(&registry);
+    routed_to_the_group(&mut boundary, &registry, &mut hook, STEPS_NEVER)?;
+    let answer = joined(caller, "the cancelled call leaves")?;
+    assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+    // Its marked answer went to no call, counted.
+    assert_eq!(gate.unclaimed_envelopes(), 1);
+    the_next_change_is_held_to_its_end(&registry, &mut boundary, &gate)
 }
 
 #[test]
