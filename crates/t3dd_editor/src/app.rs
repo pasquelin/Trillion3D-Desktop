@@ -504,6 +504,16 @@ pub(crate) fn begin_host(
 /// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
 /// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
 /// host, the declared defaults and why, said once (D11): the editor opens all the same.
+/// What a wake of the host does to `window`, in its order: what came read first (`serve`, which
+/// lowers the permit of the wake, whether anything moved), then whether the entry point serves read
+/// (`follow_link`). A change of the link told before the lowering is read after it; one told after
+/// it raises the permit again and wakes the loop: never lost.
+fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut W)) -> bool {
+    let moved = serve(window);
+    follow_link(window);
+    moved
+}
+
 pub(crate) fn join_host(
     start: crate::engine_host::HostStart,
     options: &Options,
@@ -6738,9 +6748,6 @@ impl Running {
         }
     }
 
-    /// Sends what the window asked of the host of the engine and reads what came from it
-    /// ([`Session::serve_settings`]); whether anything moved. A write the host refused is said in
-    /// the log. Nothing without a host.
     /// Follows whether the entry point of the host serves: the status bar painted again when it
     /// opens or is cut; nothing otherwise. Without a host, it never serves.
     fn follow_link(&mut self) {
@@ -6757,6 +6764,9 @@ impl Running {
         self.woken = true;
     }
 
+    /// Sends what the window asked of the host of the engine and reads what came from it
+    /// ([`Session::serve_settings`]); whether anything moved. A write the host refused is said in
+    /// the log. Nothing without a host.
     fn serve_settings(&mut self) -> bool {
         let Some(link) = self.host_link.as_mut() else {
             return false;
@@ -12132,8 +12142,7 @@ impl ApplicationHandler<Wake> for App {
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => {
-                running.follow_link();
-                if running.serve_settings() {
+                if host_woken(running, Running::serve_settings, Running::follow_link) {
                     // The language the host holds now, written from the window, a terminal or a
                     // program: the window follows it at once, whether a command was applied or
                     // not.
@@ -13577,6 +13586,33 @@ mod gesture_tests;
 mod tests {
     use super::*;
     use t3dd_controls::widgets::test_kit::canvas as test_canvas;
+
+    /// A window of the test: the wake of its host, and what its status bar says of the link.
+    struct LinkWindow {
+        wake: std::sync::Arc<crate::engine_host::HostWake>,
+        shown: bool,
+    }
+
+    /// A wake of the host whose entry point opens while the window reads: the permit raised by an
+    /// earlier answer (no new event when the link opens), the link opened during the read, then
+    /// the permit lowered as the read does. The status bar says the link open. Fault caught: the
+    /// link read before the lowering, its change swallowed, the bar left on « bridge off ».
+    #[test]
+    fn a_link_opened_while_the_window_reads_is_shown() {
+        let wake = crate::engine_host::HostWake::new();
+        // An answer came: the permit is up, its one event of the loop on its way.
+        wake.wake();
+        let mut window = LinkWindow { wake, shown: false };
+        let serve = |window: &mut LinkWindow| {
+            // The entry point opens as the window reads: the permit is up, no event comes.
+            window.wake.set_link_open(true);
+            window.wake.lower();
+            false
+        };
+        let follow = |window: &mut LinkWindow| window.shown = window.wake.link_open();
+        assert!(!host_woken(&mut window, serve, follow));
+        assert!(window.shown, "the status bar says the link open");
+    }
 
     /// Closing a scene with changes not saved asks first; with `editor.scene_file.ask_on_close`
     /// off, it saves then closes, as macOS does, and never forgets the changes; with nothing to
