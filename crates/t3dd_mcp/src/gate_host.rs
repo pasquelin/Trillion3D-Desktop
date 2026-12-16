@@ -1006,8 +1006,11 @@ fn take_place(table: &mut Table) -> Option<PlaceAsked> {
 /// cancelled: one look at the places, for a call again joined under its key alone.
 fn awaited(table: &Table, invocation: InvocationId) -> bool {
     table.slots.iter().any(|slot| {
-        matches!(slot, Slot::Waiting { invocation: waits, .. } | Slot::Left { invocation: waits, .. }
-            if *waits == invocation)
+        matches!(
+            slot,
+            Slot::Waiting { invocation: waits, .. } | Slot::Left { invocation: waits, .. }
+                if *waits == invocation
+        )
     })
 }
 

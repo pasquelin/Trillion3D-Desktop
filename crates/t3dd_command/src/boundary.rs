@@ -355,7 +355,7 @@ struct DatedChangeTables {
     /// The calls answered `pending` whose change this world answers, each waiting for its end.
     #[expect(
         clippy::vec_box,
-        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+        reason = "a call's box moves between queues and tables, never copied or freed on the frame"
     )]
     held: Vec<Box<Envelope>>,
 }
@@ -717,10 +717,9 @@ impl TrackCommands {
     /// that does not name this call and this track, or no place left to hold it, fails the call
     /// (`command.internal`): never a call that waits without end. A deposit refuses a track that
     /// answers other than the one the hook says received the call
-    /// (`Registry::date_player_change`): a hook that passes its own track there never sees a
-    /// receipt of a deposit made for this call refused here; one that passes another track can
-    /// still have its call failed after its deposit was made, until `frame-L9` checks the track
-    /// at the boundary or gives it to the hook (amendment 108 point 3). The one allocation of the
+    /// (`Registry::date_player_change`): a hook that passes its own track there, as the hook of
+    /// `frame-L9` always does (amendment 108 point 3), never sees a receipt of a deposit made
+    /// for this call refused here. The one allocation of the
     /// path: the envelope handed over, on a change routed to a group only.
     fn hold_for_its_change(
         &mut self,
@@ -751,22 +750,34 @@ impl TrackCommands {
 
     /// Takes into the table of the boundary the changes of players dated for a group deposited
     /// for this world since the last boundary: one atomic read when none is in flight. Its table
-    /// has a place for every change whose place is taken; a change past it (only after an
-    /// opening set the count back to zero while a deposit held a place) is dropped, its place
-    /// given back.
+    /// has a place for every change whose place its generation counts. A change of another
+    /// generation, deposited for the table this one replaced and pushed after its opening
+    /// (amendment 108 point 4), is dropped, its place given back in its own generation, which
+    /// counts nothing any more; a call of it held here (never, but by a hook that deposits for
+    /// a table it does not run in) is answered as those of a table replaced.
     #[cfg(feature = "paired-tracks")]
-    fn take_dated_changes(&mut self, inbound: &TrackInbound) {
+    fn take_dated_changes(&mut self, registry: &Registry, inbound: &TrackInbound) {
         let queue = &inbound.dated_changes;
         if !queue.any() {
             return;
         }
-        let tables = &mut self.dated_changes;
-        while let Some(change) = queue.pop() {
-            if tables.changes.len() < tables.changes.capacity() {
-                tables.changes.push(change);
+        while let Some(queued) = queue.pop() {
+            let tables = &mut self.dated_changes;
+            if queued.generation == self.generation
+                && tables.changes.len() < tables.changes.capacity()
+            {
+                tables.changes.push(queued.dated);
                 tables.sorted = false;
-            } else {
-                queue.give_place();
+                continue;
+            }
+            queue.give_place(queued.generation);
+            if let Some(rank) = tables
+                .held
+                .iter()
+                .position(|envelope| envelope.invocation == queued.dated.call)
+            {
+                let envelope = tables.held.swap_remove(rank);
+                registry.answer_gone(envelope, &held_change_cancelled());
             }
         }
     }
@@ -1539,7 +1550,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     // The changes of players dated for a group deposited for this world since the last
     // boundary, taken into its table: one atomic read when none waits.
     #[cfg(feature = "paired-tracks")]
-    commands.take_dated_changes(inbound);
+    commands.take_dated_changes(registry, inbound);
     // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget;
     // none in a lot without a step, whose step is still to open. Before them, the changes of
     // players dated for this step, so that a player added at a step plays its actions of that
@@ -2002,7 +2013,7 @@ fn apply_dated_changes(
             crate::play::change_players(table, dated.change)
         })
         .and_then(|outcome| outcome);
-        inbound.dated_changes.give_place();
+        inbound.dated_changes.give_place(commands.generation);
         if let Ok(outcome) = &outcome {
             crate::commands::emit_player_change(registry, (track, tick, dated.call), outcome);
         }
@@ -2026,9 +2037,10 @@ fn apply_dated_changes(
 fn held_change_cancelled() -> CommandError {
     CommandError::new(
         codes::CANCELLED,
-        t3dd_base::message!(
-            "the track was closed or replaced before the change of players of the call applied in it"
-        ),
+        t3dd_base::message!(concat!(
+            "the track was closed or replaced before the change of players of the call applied ",
+            "in it"
+        )),
     )
 }
 
@@ -2037,9 +2049,10 @@ fn held_change_cancelled() -> CommandError {
 fn route_without_its_receipt() -> CommandError {
     CommandError::new(
         codes::INTERNAL,
-        t3dd_base::message!(
-            "the hook routed a change of players to its group without the receipt of its deposit for this call and this track"
-        ),
+        t3dd_base::message!(concat!(
+            "the hook routed a change of players to its group without the receipt of its ",
+            "deposit for this call and this track"
+        )),
     )
 }
 

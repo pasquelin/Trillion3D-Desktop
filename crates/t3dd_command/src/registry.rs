@@ -2487,8 +2487,9 @@ impl Registry {
         self.track_open(track).map(|(inbound, _)| inbound)
     }
 
-    /// The place of a track, open or not, once a first opening made it.
-    #[cfg(feature = "paired-tracks")]
+    /// The place of a track, open or not, once a first opening made it: what the tests read
+    /// while an opening is under way.
+    #[cfg(all(test, feature = "paired-tracks"))]
     pub(crate) fn track_place(&self, track: TrackId) -> Option<&TrackInbound> {
         self.tracks.get(usize::from(track.to_raw()))
     }
@@ -2579,12 +2580,13 @@ impl Registry {
         // for the table before (whose table answers the calls it held, `close_track_for_good`):
         // both set before the exchange that opens it, so that a deposit that sees it open never
         // reads the step of the generation before, nor finds its places taken by changes gone.
+        let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
         #[cfg(feature = "paired-tracks")]
-        inbound.dated_changes.forget();
+        inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
         // the next generation is ever closed during an opening.
-        let next = state_of(generation_of(closed).saturating_add(1), true);
+        let next = state_of(next_generation, true);
         let opened = inbound
             .state
             .compare_exchange(closed, next, Ordering::SeqCst, Ordering::Relaxed)
