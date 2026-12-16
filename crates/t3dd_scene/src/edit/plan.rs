@@ -1,0 +1,216 @@
+//! The plan of an edit: a pure function of the document and the edit, which says what the edit
+//! would change, or why it is refused, before anything changes (docs/design/scene.md §3.14).
+//! The dry run shows it; the application starts from it.
+
+use t3dd_base::StableId;
+use t3dd_ecs::{ComponentKey, FrozenTypes};
+use t3dd_reflect::resolve;
+
+use crate::document::{Document, DocumentError, ObjectSlot};
+use crate::edit::changes::{Change, ChangeKind, ChangeSet, Edit, change_key};
+use crate::edit::error::EditError;
+use crate::format::KeptReason;
+
+/// Fills `changes` (emptied first, its capacity kept) with what `edit` would change in
+/// `document`, whose component types are `types`; nothing changes. The validation reads only
+/// the objects the edit names, and the ancestors of a new parent: never the whole document
+/// (§3.14, the table of the long edits).
+///
+/// # Errors
+///
+/// What the edit refuses: an object or a component absent, an object read only, a block kept
+/// read only of the type edited (amendment 21 point 12), a field the component does not have,
+/// a parent under the object it would hold, an identity already taken.
+pub fn plan(
+    document: &Document,
+    types: &FrozenTypes,
+    edit: &Edit<'_>,
+    changes: &mut ChangeSet,
+) -> Result<(), EditError> {
+    changes.clear();
+    match *edit {
+        Edit::SetField {
+            object,
+            component,
+            field,
+            value,
+        } => {
+            let slot = writable(document, object)?;
+            let name = type_name(types, component)?;
+            not_kept_read_only(document, slot, object, name)?;
+            let current = document
+                .component(slot, component)
+                .ok_or(EditError::ComponentNotFound(object))?;
+            let place = resolve(current, &field)?;
+            if !place.type_desc().same_type(value.type_desc())
+                && !place.type_desc().value_kind.is_scalar()
+            {
+                return Err(EditError::ValueRefused(
+                    t3dd_reflect::ReflectError::TypeMismatch,
+                ));
+            }
+            changes.push(Change {
+                kind: if field.is_empty() {
+                    ChangeKind::ComponentReplaced
+                } else {
+                    ChangeKind::FieldSet
+                },
+                key: change_key(object, Some(name), Some(&field)),
+                component: Some(component),
+                objects: 0,
+            });
+        }
+        Edit::SetComponent { object, value } => {
+            let slot = writable(document, object)?;
+            let name = value.type_desc().stable_name;
+            let component = types.type_by_name(name)?;
+            not_kept_read_only(document, slot, object, name)?;
+            let kind = if document.component(slot, component).is_some() {
+                ChangeKind::ComponentReplaced
+            } else {
+                ChangeKind::ComponentAdded
+            };
+            changes.push(Change {
+                kind,
+                key: change_key(object, Some(name), None),
+                component: Some(component),
+                objects: 0,
+            });
+        }
+        Edit::RemoveComponent { object, component } => {
+            let slot = writable(document, object)?;
+            let name = type_name(types, component)?;
+            not_kept_read_only(document, slot, object, name)?;
+            if document.component(slot, component).is_none() {
+                return Err(EditError::ComponentNotFound(object));
+            }
+            changes.push(Change {
+                kind: ChangeKind::ComponentRemoved,
+                key: change_key(object, Some(name), None),
+                component: Some(component),
+                objects: 0,
+            });
+        }
+        Edit::Rename { object, .. } => {
+            writable(document, object)?;
+            changes.push(object_change(ChangeKind::ObjectRenamed, object, 0));
+        }
+        Edit::Move {
+            object,
+            parent,
+            after,
+        } => {
+            let slot = writable(document, object)?;
+            let parent = parent.map(|parent| found(document, parent)).transpose()?;
+            if let Some(parent) = parent
+                && is_at_or_under(document, parent, slot)
+            {
+                return Err(DocumentError::Cycle.into());
+            }
+            sibling_of(document, after, parent)?;
+            changes.push(object_change(ChangeKind::ObjectMoved, object, 0));
+        }
+        Edit::CreateObject {
+            id,
+            parent,
+            after,
+            components,
+            ..
+        } => {
+            if document.find(id).is_some() {
+                return Err(DocumentError::IdTaken(id).into());
+            }
+            let parent = parent
+                .map(|parent| writable(document, parent))
+                .transpose()?;
+            sibling_of(document, after, parent)?;
+            for value in components {
+                types.type_by_name(value.type_desc().stable_name)?;
+            }
+            changes.push(object_change(ChangeKind::ObjectCreated, id, 1));
+        }
+        Edit::DestroyObject { object } => {
+            let slot = writable(document, object)?;
+            let under = document.descendants(slot).unwrap_or(0);
+            changes.push(object_change(
+                ChangeKind::ObjectRemoved,
+                object,
+                under.saturating_add(1),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A change of a whole object.
+fn object_change(kind: ChangeKind, object: StableId, objects: u32) -> Change {
+    Change {
+        kind,
+        key: change_key(object, None, None),
+        component: None,
+        objects,
+    }
+}
+
+/// The slot of `object`.
+pub(crate) fn found(document: &Document, object: StableId) -> Result<ObjectSlot, EditError> {
+    document
+        .find(object)
+        .ok_or(EditError::ObjectNotFound(object))
+}
+
+/// The slot of `object`, when it can change.
+pub(crate) fn writable(document: &Document, object: StableId) -> Result<ObjectSlot, EditError> {
+    let slot = found(document, object)?;
+    if document.is_read_only(slot) {
+        return Err(DocumentError::ReadOnly.into());
+    }
+    Ok(slot)
+}
+
+/// The slot of the sibling `after`, which must be a child of `parent`.
+fn sibling_of(
+    document: &Document,
+    after: Option<StableId>,
+    parent: Option<ObjectSlot>,
+) -> Result<(), EditError> {
+    if let Some(after) = after
+        && document.parent(found(document, after)?) != parent
+    {
+        return Err(DocumentError::OrderAnchor.into());
+    }
+    Ok(())
+}
+
+/// The stable name of the type `component`.
+fn type_name(types: &FrozenTypes, component: ComponentKey) -> Result<&'static str, EditError> {
+    Ok(types.decl(component)?.desc.stable_name)
+}
+
+/// Refuses an edit of the type `name` on `slot` when the object keeps a block of that type read
+/// only: more recent than the code, or older without a step of migration (§3.5).
+fn not_kept_read_only(
+    document: &Document,
+    slot: ObjectSlot,
+    object: StableId,
+    name: &str,
+) -> Result<(), EditError> {
+    for (reason, kept, _) in document.kept_blocks(slot) {
+        if kept == name && matches!(reason, KeptReason::TooNew | KeptReason::MigrationMissing) {
+            return Err(EditError::ComponentReadOnly(object, reason));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `slot` is `ancestor` or lies under it: a walk up from `slot`, its depth long.
+fn is_at_or_under(document: &Document, slot: ObjectSlot, ancestor: ObjectSlot) -> bool {
+    let mut at = Some(slot);
+    while let Some(current) = at {
+        if current == ancestor {
+            return true;
+        }
+        at = document.parent(current);
+    }
+    false
+}

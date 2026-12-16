@@ -1,0 +1,799 @@
+//! A document open for edition (`EditedDocument`): the document, the types of its world, the
+//! buffers of its edits, and the redo stack of its steps. It is the side of the document the
+//! generic history reaches (`DocumentAccess`): the history undoes and redoes the steps of the
+//! scene on it.
+
+use core::any::Any;
+use std::sync::Arc;
+
+use t3dd_base::{FieldPath, StableId};
+use t3dd_command::{
+    ChangeKey, CommandError, DocumentAccess, EditExpectations, GestureId, Revision, UndoEntry,
+};
+use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
+use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
+
+use crate::document::{Document, ObjectSlot, OrderKeys, Removed, Replaced};
+use crate::edit::changes::{ChangeSet, Edit};
+use crate::edit::error::EditError;
+use crate::edit::kept::KeptValue;
+use crate::edit::plan::{found, plan, writable};
+use crate::edit::step::{Before, GestureGoesOn, OneOrMore, Place, SceneStep};
+use crate::settings::SceneEditSettings;
+
+/// What the redo of one change needs: the state of the document when its step was undone.
+enum After {
+    /// A value of a field, or of a whole component.
+    Value(KeptValue),
+    /// A component, or none.
+    Component(Option<KeptValue>),
+    /// A name.
+    Name(Option<Box<str>>),
+    /// An object added, taken away by the undo.
+    Subtree(Box<Removed>),
+}
+
+/// One entry of the redo stack: the step it belongs to, and what it holds.
+struct Redo {
+    step: u64,
+    after: After,
+}
+
+/// The gesture whose step the next edit may join.
+struct OpenGesture {
+    gesture: GestureId,
+    step: u64,
+}
+
+/// What an edit applied gives to record: nothing, a new step, or the marker of a gesture that
+/// goes on.
+pub enum Applied {
+    /// The edit changed nothing: no step (`unchanged`).
+    Unchanged,
+    /// A new step, or the old values of new fields a gesture joins to its step.
+    Step(Box<SceneStep>),
+    /// A gesture wrote again the fields its step holds: nothing to keep.
+    GestureGoesOn,
+}
+
+impl Applied {
+    /// The entry to record in the history (`EditCtx::record_step`); `None` for an edit that
+    /// changed nothing. The marker of a gesture has no size: its box allocates nothing.
+    pub fn into_entry(self) -> Option<Box<dyn UndoEntry>> {
+        match self {
+            Self::Unchanged => None,
+            Self::Step(step) => Some(step),
+            Self::GestureGoesOn => Some(Box::new(GestureGoesOn)),
+        }
+    }
+}
+
+/// The buffers of the edits, kept from one edit to the next.
+#[derive(Default)]
+struct Work {
+    /// One column per type written by a field: the copy of a component being written.
+    scratch: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
+    /// What a change of a component took away.
+    replaced: Replaced,
+    /// The text of an order key.
+    order: String,
+    /// Subtrees removed, their buffers kept for the next.
+    removed: Vec<Removed>,
+}
+
+/// A scene document open for edition (docs/design/scene.md §3.14, §3.15).
+pub struct EditedDocument {
+    document: Document,
+    types: Arc<FrozenTypes>,
+    work: Work,
+    redo: Vec<Redo>,
+    /// The redo entries the stack reserves room for when it first grows, and grows by.
+    redo_block: usize,
+    next_step: u64,
+    gesture: Option<OpenGesture>,
+    /// The keys of the open gesture's step.
+    gesture_keys: Vec<ChangeKey>,
+}
+
+impl EditedDocument {
+    /// `document`, open for edition with the component types `types` of its world, under the
+    /// settings `settings`.
+    pub fn new(document: Document, types: Arc<FrozenTypes>, settings: &SceneEditSettings) -> Self {
+        let block = usize::try_from(settings.step_arena_block_bytes).unwrap_or(usize::MAX);
+        Self {
+            document,
+            types,
+            work: Work::default(),
+            redo: Vec::new(),
+            redo_block: (block / size_of::<Redo>()).max(1),
+            next_step: 1,
+            gesture: None,
+            gesture_keys: Vec::new(),
+        }
+    }
+
+    /// The document.
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    /// What `edit` would change, into `changes`: the plan, nothing changed (the dry run).
+    ///
+    /// # Errors
+    ///
+    /// What the edit refuses (`plan`).
+    pub fn plan(&self, edit: &Edit<'_>, changes: &mut ChangeSet) -> Result<(), EditError> {
+        plan(&self.document, &self.types, edit, changes)
+    }
+
+    /// Applies `edit`, made by the command `label`, inside the gesture `gesture` when one is
+    /// open on this document; `changes` holds what it changed. What to record in the history
+    /// comes back. All or nothing: a refusal leaves the document as it was.
+    ///
+    /// # Errors
+    ///
+    /// What the edit refuses (`plan`), or a value the type of its place does not take.
+    pub fn apply(
+        &mut self,
+        edit: &Edit<'_>,
+        label: &'static str,
+        gesture: Option<GestureId>,
+        changes: &mut ChangeSet,
+    ) -> Result<Applied, EditError> {
+        plan(&self.document, &self.types, edit, changes)?;
+        if self.unchanged(edit)? {
+            return Ok(Applied::Unchanged);
+        }
+        // The gesture goes on over the fields its step already holds: write, keep nothing.
+        let open = self.open_gesture(gesture);
+        if let Some(step) = open
+            && changes
+                .changes()
+                .iter()
+                .all(|change| self.gesture_keys.contains(&change.key))
+            && matches!(edit, Edit::SetField { .. } | Edit::Rename { .. })
+        {
+            self.document.advance_revision();
+            self.redo.clear();
+            self.change(edit, false)?;
+            debug_assert!(self.gesture.as_ref().is_some_and(|open| open.step == step));
+            return Ok(Applied::GestureGoesOn);
+        }
+        self.document.advance_revision();
+        let before = self.change(edit, true)?;
+        let Some(before) = before else {
+            return Ok(Applied::Unchanged);
+        };
+        // A new step drops what could be redone: the history drops those steps too.
+        self.redo.clear();
+        let joins = open.filter(|_| before.joins_gesture());
+        let number = match joins {
+            Some(step) => step,
+            None => {
+                let number = self.next_step;
+                self.next_step += 1;
+                number
+            }
+        };
+        let keys = match changes.changes() {
+            [one] => OneOrMore::One([one.key]),
+            more => OneOrMore::More(more.iter().map(|change| change.key).collect()),
+        };
+        match (gesture, joins) {
+            (Some(gesture), None) => {
+                self.gesture = Some(OpenGesture {
+                    gesture,
+                    step: number,
+                });
+                self.gesture_keys.clear();
+                self.gesture_keys.extend_from_slice(keys.as_slice());
+            }
+            (Some(_), Some(_)) => {
+                for key in keys.as_slice() {
+                    if !self.gesture_keys.contains(key) {
+                        self.gesture_keys.push(*key);
+                    }
+                }
+            }
+            (None, _) => self.gesture = None,
+        }
+        Ok(Applied::Step(Box::new(SceneStep {
+            label,
+            number,
+            joins,
+            keys,
+            changes: OneOrMore::One([before]),
+        })))
+    }
+
+    /// The step a gesture `gesture` may join: its own, still applied.
+    fn open_gesture(&self, gesture: Option<GestureId>) -> Option<u64> {
+        let gesture = gesture?;
+        self.gesture
+            .as_ref()
+            .filter(|open| open.gesture == gesture)
+            .map(|open| open.step)
+    }
+
+    /// Whether `edit` would leave the document as it is: the same value, the same name, the
+    /// same place.
+    fn unchanged(&self, edit: &Edit<'_>) -> Result<bool, EditError> {
+        let document = &self.document;
+        Ok(match *edit {
+            Edit::SetField {
+                object,
+                component,
+                field,
+                value,
+            } => {
+                let slot = found(document, object)?;
+                let current = document
+                    .component(slot, component)
+                    .ok_or(EditError::ComponentNotFound(object))?;
+                let place = resolve(current, &field)?;
+                match (KeptValue::plain(place), KeptValue::plain(value)) {
+                    (Some(current), Some(new)) => current == new,
+                    _ => false,
+                }
+            }
+            Edit::Rename { object, name } => document.name(found(document, object)?) == name,
+            Edit::Move {
+                object,
+                parent,
+                after,
+            } => {
+                let slot = found(document, object)?;
+                let place = self.place_of(slot);
+                place.parent == parent && place.after == after
+            }
+            _ => false,
+        })
+    }
+
+    /// Where `slot` lies.
+    fn place_of(&self, slot: ObjectSlot) -> Place {
+        let document = &self.document;
+        Place {
+            parent: document.parent(slot).and_then(|parent| document.id(parent)),
+            after: document
+                .sibling_before(slot)
+                .and_then(|sibling| document.id(sibling)),
+        }
+    }
+
+    /// Makes the change of `edit`; with `keep`, gives back what it was before. The plan
+    /// passed.
+    fn change(&mut self, edit: &Edit<'_>, keep: bool) -> Result<Option<Before>, EditError> {
+        match *edit {
+            Edit::SetField {
+                object,
+                component,
+                field,
+                value,
+            } => {
+                let slot = writable(&self.document, object)?;
+                let old = if keep {
+                    let current = self
+                        .document
+                        .component(slot, component)
+                        .ok_or(EditError::ComponentNotFound(object))?;
+                    Some(KeptValue::of(resolve(current, &field)?)?)
+                } else {
+                    None
+                };
+                self.write(slot, object, component, &field, &mut |place| {
+                    write_value(place, value)
+                })?;
+                Ok(old.map(|old| Before::Field {
+                    object,
+                    component,
+                    field,
+                    old,
+                    replaced: self.take_replaced(),
+                }))
+            }
+            Edit::SetComponent { object, value } => {
+                let slot = writable(&self.document, object)?;
+                let component = self.types.type_by_name(value.type_desc().stable_name)?;
+                let old = self
+                    .document
+                    .component(slot, component)
+                    .map(KeptValue::copied)
+                    .transpose()?;
+                self.document
+                    .set_component(slot, &self.types, value, &mut self.work.replaced)?;
+                Ok(Some(Before::Component {
+                    object,
+                    component,
+                    added: old.is_none(),
+                    old,
+                    replaced: self.take_replaced(),
+                }))
+            }
+            Edit::RemoveComponent { object, component } => {
+                let slot = writable(&self.document, object)?;
+                let old = self
+                    .document
+                    .component(slot, component)
+                    .map(KeptValue::copied)
+                    .transpose()?;
+                self.document
+                    .remove_component(slot, component, &mut self.work.replaced)?;
+                Ok(Some(Before::Component {
+                    object,
+                    component,
+                    old,
+                    added: false,
+                    replaced: self.take_replaced(),
+                }))
+            }
+            Edit::Rename { object, name } => {
+                let slot = writable(&self.document, object)?;
+                let old = self.document.name(slot).map(Box::from);
+                self.document.set_name(slot, name)?;
+                Ok(keep.then_some(Before::Name { object, old }))
+            }
+            Edit::Move {
+                object,
+                parent,
+                after,
+            } => {
+                let slot = writable(&self.document, object)?;
+                let old = self.place_of(slot);
+                let old_order = Box::from(self.document.order(slot).unwrap_or_default());
+                let new = Place { parent, after };
+                let renewed = self.move_to(slot, new)?;
+                Ok(Some(Before::Place {
+                    object,
+                    old,
+                    old_order,
+                    new,
+                    renewed,
+                }))
+            }
+            Edit::CreateObject {
+                id,
+                parent,
+                after,
+                name,
+                components,
+            } => {
+                let place = Place { parent, after };
+                let renewed = self.create(id, place, name, components)?;
+                Ok(Some(Before::Created {
+                    object: id,
+                    place,
+                    renewed,
+                }))
+            }
+            Edit::DestroyObject { object } => {
+                let slot = writable(&self.document, object)?;
+                let mut removed = self.work.removed.pop().unwrap_or_default();
+                if let Err(error) = self
+                    .document
+                    .remove_subtree(slot, &self.types, &mut removed)
+                {
+                    self.work.removed.push(removed);
+                    return Err(error.into());
+                }
+                Ok(Some(Before::Removed {
+                    removed: Box::new(removed),
+                }))
+            }
+        }
+    }
+
+    /// The things a change of a component took away, moved out of the buffer when there are
+    /// some (the buffer then grows again at the next such change), an empty one otherwise.
+    fn take_replaced(&mut self) -> Replaced {
+        if self.work.replaced.is_empty() {
+            Replaced::default()
+        } else {
+            core::mem::take(&mut self.work.replaced)
+        }
+    }
+
+    /// Writes into the field `field` of the component `component` of `slot` by `put`, through
+    /// a copy of the component: the document takes the copy whole, its bounds checked, or
+    /// nothing changes. What the write took away is in `work.replaced`.
+    fn write(
+        &mut self,
+        slot: ObjectSlot,
+        object: StableId,
+        component: ComponentKey,
+        field: &FieldPath,
+        put: &mut dyn FnMut(&mut dyn Reflect) -> Result<(), ReflectError>,
+    ) -> Result<(), EditError> {
+        let Self {
+            document,
+            types,
+            work,
+            ..
+        } = self;
+        let rank = match work.scratch.iter().position(|(key, _)| *key == component) {
+            Some(rank) => rank,
+            None => {
+                work.scratch
+                    .push((component, types.decl(component)?.detached()));
+                work.scratch.len() - 1
+            }
+        };
+        let column = &mut work.scratch[rank].1;
+        column.clear();
+        let current = document
+            .component(slot, component)
+            .ok_or(EditError::ComponentNotFound(object))?;
+        let row = column.push_reflected(current)?;
+        let written = column
+            .row_mut(row)
+            .ok_or(EditError::ComponentNotFound(object))
+            .and_then(|copy| Ok(put(resolve_mut(copy, field)?)?));
+        let done = written.and_then(|()| {
+            let copy = column
+                .row(row)
+                .ok_or(EditError::ComponentNotFound(object))?;
+            Ok(document.set_component(slot, types, copy, &mut work.replaced)?)
+        });
+        column.clear();
+        done
+    }
+
+    /// Moves `slot` to `place`, with an order key made for it: the keys of the siblings it
+    /// renewed come back.
+    fn move_to(&mut self, slot: ObjectSlot, place: Place) -> Result<OrderKeys, EditError> {
+        let (parent, after) = self.slots_of(place)?;
+        let renewed = self.order_key(parent, after)?;
+        if let Err(error) = self
+            .document
+            .move_object(slot, parent, after, &self.work.order)
+        {
+            self.document.restore_order_keys(&renewed)?;
+            return Err(error.into());
+        }
+        Ok(renewed)
+    }
+
+    /// Adds the object `id` at `place`, named `name`, with `components`: all or nothing.
+    fn create(
+        &mut self,
+        id: StableId,
+        place: Place,
+        name: Option<&str>,
+        components: &[&dyn Reflect],
+    ) -> Result<OrderKeys, EditError> {
+        let (parent, after) = self.slots_of(place)?;
+        let renewed = self.order_key(parent, after)?;
+        let made = self
+            .document
+            .insert_object(id, parent, after, name, &self.work.order);
+        let slot = match made {
+            Ok(slot) => slot,
+            Err(error) => {
+                self.document.restore_order_keys(&renewed)?;
+                return Err(error.into());
+            }
+        };
+        for value in components {
+            if let Err(error) =
+                self.document
+                    .set_component(slot, &self.types, *value, &mut self.work.replaced)
+            {
+                let mut removed = self.work.removed.pop().unwrap_or_default();
+                let undone = self
+                    .document
+                    .remove_subtree(slot, &self.types, &mut removed);
+                removed.clear();
+                self.work.removed.push(removed);
+                undone?;
+                self.document.restore_order_keys(&renewed)?;
+                return Err(error.into());
+            }
+        }
+        Ok(renewed)
+    }
+
+    /// The slots of the parent and the sibling of `place`.
+    fn slots_of(
+        &self,
+        place: Place,
+    ) -> Result<(Option<ObjectSlot>, Option<ObjectSlot>), EditError> {
+        let parent = place
+            .parent
+            .map(|parent| found(&self.document, parent))
+            .transpose()?;
+        let after = place
+            .after
+            .map(|after| found(&self.document, after))
+            .transpose()?;
+        Ok((parent, after))
+    }
+
+    /// Makes in `work.order` an order key for a new child of `parent` right after `after`;
+    /// the former keys of the siblings it renewed come back, to give back on undo.
+    fn order_key(
+        &mut self,
+        parent: Option<ObjectSlot>,
+        after: Option<ObjectSlot>,
+    ) -> Result<OrderKeys, EditError> {
+        let mut order = core::mem::take(&mut self.work.order);
+        let made = self.document.order_key_for(parent, after, &mut order);
+        self.work.order = order;
+        made?;
+        let mut renewed = OrderKeys::default();
+        for (slot, key) in self.document.renewed_order_keys() {
+            renewed.push(slot, key);
+        }
+        Ok(renewed)
+    }
+
+    // ---- undo and redo ----
+
+    /// Undoes `step`: each change, the last first, gives back what it was, and what it was
+    /// after goes to the redo stack.
+    pub(crate) fn revert(&mut self, step: &SceneStep) -> Result<(), EditError> {
+        self.document.advance_revision();
+        for before in step.changes().iter().rev() {
+            if let Some(after) = self.undo_change(before)? {
+                if self.redo.capacity() == self.redo.len() {
+                    self.redo.reserve(self.redo_block);
+                }
+                self.redo.push(Redo {
+                    step: step.number,
+                    after,
+                });
+            }
+        }
+        if self
+            .gesture
+            .as_ref()
+            .is_some_and(|open| open.step == step.number)
+        {
+            self.gesture = None;
+        }
+        Ok(())
+    }
+
+    /// Redoes `step`, from the redo stack: each change, the first first.
+    pub(crate) fn reapply(&mut self, step: &SceneStep) -> Result<(), EditError> {
+        self.document.advance_revision();
+        for before in step.changes() {
+            self.redo_change(step.number, before)?;
+        }
+        Ok(())
+    }
+
+    /// Gives back what `before` was; what it was after, when the redo needs it.
+    fn undo_change(&mut self, before: &Before) -> Result<Option<After>, EditError> {
+        match before {
+            Before::Field {
+                object,
+                component,
+                field,
+                old,
+                replaced,
+            } => {
+                let slot = writable(&self.document, *object)?;
+                let current = self
+                    .document
+                    .component(slot, *component)
+                    .ok_or(EditError::ComponentNotFound(*object))?;
+                let after = KeptValue::of(resolve(current, field)?)?;
+                self.write(slot, *object, *component, field, &mut |place| {
+                    old.put(place)
+                })?;
+                if !replaced.is_empty() {
+                    self.document.restore_component(slot, replaced)?;
+                }
+                Ok(Some(After::Value(after)))
+            }
+            Before::Component {
+                object,
+                component,
+                old,
+                added,
+                replaced,
+            } => {
+                let slot = writable(&self.document, *object)?;
+                let after = self
+                    .document
+                    .component(slot, *component)
+                    .map(KeptValue::copied)
+                    .transpose()?;
+                self.put_component(slot, *component, old.as_ref())?;
+                if !replaced.is_empty() {
+                    self.document.restore_component(slot, replaced)?;
+                }
+                debug_assert_eq!(*added, old.is_none());
+                Ok(Some(After::Component(after)))
+            }
+            Before::Name { object, old } => {
+                let slot = writable(&self.document, *object)?;
+                let after = self.document.name(slot).map(Box::from);
+                self.document.set_name(slot, old.as_deref())?;
+                Ok(Some(After::Name(after)))
+            }
+            Before::Place {
+                object,
+                old,
+                old_order,
+                renewed,
+                ..
+            } => {
+                let slot = writable(&self.document, *object)?;
+                let (parent, after) = self.slots_of(*old)?;
+                self.document.move_object(slot, parent, after, old_order)?;
+                self.document.restore_order_keys(renewed)?;
+                Ok(None)
+            }
+            Before::Created {
+                object, renewed, ..
+            } => {
+                let slot = writable(&self.document, *object)?;
+                let mut removed = self.work.removed.pop().unwrap_or_default();
+                if let Err(error) = self
+                    .document
+                    .remove_subtree(slot, &self.types, &mut removed)
+                {
+                    self.work.removed.push(removed);
+                    return Err(error.into());
+                }
+                self.document.restore_order_keys(renewed)?;
+                Ok(Some(After::Subtree(Box::new(removed))))
+            }
+            Before::Removed { removed } => {
+                let after = removed
+                    .after()
+                    .map(|after| found(&self.document, after))
+                    .transpose()?;
+                self.document.restore_subtree(removed, after, &self.types)?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Redoes `before`, a change of the step `number`.
+    fn redo_change(&mut self, number: u64, before: &Before) -> Result<(), EditError> {
+        match before {
+            Before::Field {
+                object,
+                component,
+                field,
+                ..
+            } => {
+                let After::Value(after) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let slot = writable(&self.document, *object)?;
+                self.write(slot, *object, *component, field, &mut |place| {
+                    after.put(place)
+                })?;
+            }
+            Before::Component {
+                object, component, ..
+            } => {
+                let After::Component(after) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let slot = writable(&self.document, *object)?;
+                self.put_component(slot, *component, after.as_ref())?;
+            }
+            Before::Name { object, .. } => {
+                let After::Name(after) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let slot = writable(&self.document, *object)?;
+                self.document.set_name(slot, after.as_deref())?;
+            }
+            Before::Place { object, new, .. } => {
+                let slot = writable(&self.document, *object)?;
+                self.move_to(slot, *new)?;
+            }
+            Before::Created { place, .. } => {
+                let After::Subtree(removed) = self.pop_redo(number)? else {
+                    return Err(EditError::StepLost);
+                };
+                let (parent, after) = self.slots_of(*place)?;
+                // The siblings take the keys the edit gave them, the same again.
+                let renewed = self.order_key(parent, after)?;
+                let restored = self.document.restore_subtree(&removed, after, &self.types);
+                self.work.removed.push(*removed);
+                if let Err(error) = restored {
+                    self.document.restore_order_keys(&renewed)?;
+                    return Err(error.into());
+                }
+            }
+            Before::Removed { removed } => {
+                let id = removed.ids().next().ok_or(EditError::StepLost)?;
+                let slot = writable(&self.document, id)?;
+                let mut again = self.work.removed.pop().unwrap_or_default();
+                let done = self.document.remove_subtree(slot, &self.types, &mut again);
+                again.clear();
+                self.work.removed.push(again);
+                done?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The last entry of the redo stack, which must belong to the step `number`: entries of
+    /// steps the history dropped since (a clear) lie under the entries of the steps undone
+    /// after them, never above.
+    fn pop_redo(&mut self, number: u64) -> Result<After, EditError> {
+        match self.redo.pop() {
+            Some(redo) if redo.step == number => Ok(redo.after),
+            _ => Err(EditError::StepLost),
+        }
+    }
+
+    /// Gives `slot` the component `value` (`None`: no such component).
+    fn put_component(
+        &mut self,
+        slot: ObjectSlot,
+        component: ComponentKey,
+        value: Option<&KeptValue>,
+    ) -> Result<(), EditError> {
+        match value {
+            Some(value) => {
+                let value = value.reflect().ok_or(EditError::StepLost)?;
+                self.document
+                    .set_component(slot, &self.types, value, &mut self.work.replaced)?;
+            }
+            None => {
+                self.document
+                    .remove_component(slot, component, &mut self.work.replaced)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Writes `value` into `place`: by `set_from` for a scalar or a value of the type that carries
+/// its kind, by a copy through the reflection for a composite.
+fn write_value(place: &mut dyn Reflect, value: &dyn Reflect) -> Result<(), ReflectError> {
+    if place.type_desc().same_type(value.type_desc()) {
+        t3dd_reflect::copy_value(place, value)
+    } else {
+        place.set_from(value)
+    }
+}
+
+impl DocumentAccess for EditedDocument {
+    fn revision(&self) -> Revision {
+        self.document.revision()
+    }
+
+    fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError> {
+        let revision = self.document.revision();
+        if expect.revision.is_some_and(|expected| expected != revision) {
+            return Err(CommandError::new(
+                t3dd_command::codes::CONFLICT,
+                t3dd_base::message!(
+                    "the document is at revision {revision}, not the one expected",
+                    revision = revision.0;
+                    hint_command = "history.list"
+                ),
+            ));
+        }
+        for &(object, expected) in &expect.objects {
+            let current = self
+                .document
+                .find(object)
+                .and_then(|slot| self.document.object_revision(slot));
+            if current != Some(expected) {
+                return Err(CommandError::new(
+                    t3dd_command::codes::CONFLICT,
+                    t3dd_base::message!(
+                        "the object {object} changed since the revision expected",
+                        object = object;
+                        hint_command = "scene.object.get"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+}

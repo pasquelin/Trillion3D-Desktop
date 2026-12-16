@@ -1,0 +1,214 @@
+//! The edits, as data, and the set of changes an edit makes: what the plan gives, what the
+//! dry run shows, what the projection of the other worlds follows.
+
+use t3dd_base::{FieldPath, Fnv, StableId};
+use t3dd_command::ChangeKey;
+use t3dd_ecs::ComponentKey;
+use t3dd_reflect::Reflect;
+
+/// One edit of a document (docs/design/scene.md §3.14, §4). The objects are named by their
+/// identity: the command resolves the reference it receives (an identity, a path, a handle)
+/// before it builds the edit. The values are borrowed from the caller: building an edit
+/// allocates nothing.
+#[derive(Clone, Copy)]
+pub enum Edit<'a> {
+    /// Writes `value` into the field `field` of the component `component` of `object`.
+    SetField {
+        /// The object.
+        object: StableId,
+        /// The type of the component.
+        component: ComponentKey,
+        /// The path of the field in the component; empty, the whole component.
+        field: FieldPath,
+        /// The value, of the type of the field.
+        value: &'a dyn Reflect,
+    },
+    /// Gives `object` the component `value`: added, or in place of the one it has.
+    SetComponent {
+        /// The object.
+        object: StableId,
+        /// The value of the component, of a type of the world.
+        value: &'a dyn Reflect,
+    },
+    /// Takes the component `component` off `object`.
+    RemoveComponent {
+        /// The object.
+        object: StableId,
+        /// The type of the component.
+        component: ComponentKey,
+    },
+    /// Names `object` `name` (`None`: no name).
+    Rename {
+        /// The object.
+        object: StableId,
+        /// The new name.
+        name: Option<&'a str>,
+    },
+    /// Moves `object` under `parent` (`None`: a root), right after its sibling `after`
+    /// (`None`: first).
+    Move {
+        /// The object.
+        object: StableId,
+        /// The new parent.
+        parent: Option<StableId>,
+        /// The sibling it comes after.
+        after: Option<StableId>,
+    },
+    /// Adds the object `id` under `parent`, right after `after`, named `name`, holding
+    /// `components`.
+    CreateObject {
+        /// Its identity, drawn by the caller (the same on replay, §3.8).
+        id: StableId,
+        /// Its parent.
+        parent: Option<StableId>,
+        /// The sibling it comes after.
+        after: Option<StableId>,
+        /// Its name.
+        name: Option<&'a str>,
+        /// Its components.
+        components: &'a [&'a dyn Reflect],
+    },
+    /// Removes `object` and every object under it.
+    DestroyObject {
+        /// The object.
+        object: StableId,
+    },
+}
+
+/// What a change does.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ChangeKind {
+    /// A field written.
+    FieldSet,
+    /// A component added.
+    ComponentAdded,
+    /// A component replaced whole.
+    ComponentReplaced,
+    /// A component taken off.
+    ComponentRemoved,
+    /// An object named again.
+    ObjectRenamed,
+    /// An object moved.
+    ObjectMoved,
+    /// An object added.
+    ObjectCreated,
+    /// An object removed, with the objects under it.
+    ObjectRemoved,
+}
+
+/// The count of kinds of change, the length of `ChangeCounts`.
+const KINDS: usize = 8;
+
+impl ChangeKind {
+    /// Its rank among the kinds.
+    const fn rank(self) -> usize {
+        match self {
+            Self::FieldSet => 0,
+            Self::ComponentAdded => 1,
+            Self::ComponentReplaced => 2,
+            Self::ComponentRemoved => 3,
+            Self::ObjectRenamed => 4,
+            Self::ObjectMoved => 5,
+            Self::ObjectCreated => 6,
+            Self::ObjectRemoved => 7,
+        }
+    }
+}
+
+/// One change, with what it touches.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Change {
+    /// What it does.
+    pub kind: ChangeKind,
+    /// The object, the component and the field it touches.
+    pub key: ChangeKey,
+    /// The type of the component, for a change of a component or of a field.
+    pub component: Option<ComponentKey>,
+    /// The objects it adds or removes, the object itself included: the count of descendants
+    /// of the object plus one, read without walking them (§3.14).
+    pub objects: u32,
+}
+
+/// The changes of one edit, in order, with their counts per kind (docs/design/scene.md §3.14).
+/// Its buffer keeps its capacity from one edit to the next.
+#[derive(Clone, Debug, Default)]
+pub struct ChangeSet {
+    changes: Vec<Change>,
+    counts: [u32; KINDS],
+}
+
+impl ChangeSet {
+    /// An empty set.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Empties the set, its capacity kept.
+    pub fn clear(&mut self) {
+        self.changes.clear();
+        self.counts = [0; KINDS];
+    }
+
+    /// The changes, in order.
+    pub fn changes(&self) -> &[Change] {
+        &self.changes
+    }
+
+    /// Whether the edit changes nothing.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+    }
+
+    /// How many changes of `kind`.
+    pub fn count(&self, kind: ChangeKind) -> u32 {
+        self.counts[kind.rank()]
+    }
+
+    /// The objects the edit adds or removes, every object under them counted.
+    pub fn objects(&self) -> u64 {
+        self.changes
+            .iter()
+            .filter(|change| {
+                matches!(
+                    change.kind,
+                    ChangeKind::ObjectCreated | ChangeKind::ObjectRemoved
+                )
+            })
+            .map(|change| u64::from(change.objects))
+            .sum()
+    }
+
+    pub(crate) fn push(&mut self, change: Change) {
+        self.counts[change.kind.rank()] = self.counts[change.kind.rank()].saturating_add(1);
+        self.changes.push(change);
+    }
+}
+
+/// The key of what a change touches: the object, the fingerprint of the stable name of the
+/// type, the fingerprint of the path of the field (`t3dd_base::Fnv`, folded on 32 bits); a
+/// change of the whole object or component leaves the finer parts at zero.
+pub(crate) fn change_key(
+    object: StableId,
+    type_name: Option<&str>,
+    field: Option<&FieldPath>,
+) -> ChangeKey {
+    let component = type_name.map_or(0, |name| folded(Fnv::start().bytes(name.as_bytes())));
+    let field = field.filter(|path| !path.is_empty()).map_or(0, |path| {
+        let mut hash = Fnv::start();
+        for rank in path.steps() {
+            hash = hash.whole(u64::from(rank));
+        }
+        folded(hash)
+    });
+    ChangeKey {
+        object,
+        component,
+        field,
+    }
+}
+
+/// A fingerprint of 64 bits folded on 32, by exclusive or of its halves.
+fn folded(hash: Fnv) -> u32 {
+    let hash = hash.value();
+    t3dd_base::high_half(hash) ^ t3dd_base::low_half(hash)
+}
