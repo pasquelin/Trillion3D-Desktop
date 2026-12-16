@@ -6,4 +6,4 @@ Un amendement nouveau est un fichier neuf `NNN.md` et une ligne ici. L'amendemen
 
 | Fichier | Lignes | Contenu |
 |---|---|---|
-| [002.md](002.md) | 16 | Amendement 2, « La forme et l'écrivain de la table signée dans `t3dd_gpu_words`, derrière l'option `write` » — à valider par le mainteneur (questionnaire) … |
+| [002.md](002.md) | 16 | Amendement 2, « La forme et l'écrivain de la table signée dans `t3dd_gpu_words`, derrière l'option `write` » — validé par le mainteneur le 2026-12-16 (questionnaire). … |
