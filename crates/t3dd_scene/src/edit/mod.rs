@@ -23,10 +23,14 @@ mod document;
 mod error;
 mod kept;
 mod plan;
+mod projection;
 mod step;
+mod track;
 
 pub use changes::{Change, ChangeKind, ChangeSet, Edit};
 pub use document::{Applied, EditedDocument};
 pub use error::{EditError, codes};
 pub use plan::plan;
+pub use projection::Projected;
 pub use step::{GestureGoesOn, SceneStep};
+pub use track::{EditDone, edit_in_track};

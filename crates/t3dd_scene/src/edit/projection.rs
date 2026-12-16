@@ -1,0 +1,320 @@
+//! What the world of the edit track learns of an edit (docs/design/scene.md §3.15): the
+//! document marks what it changed, by an edit, an undo or a redo (`Mark`); the next projection
+//! copies the values of what is marked into a buffer the document keeps (`Projection`), taken
+//! out of the document, applied to the world, then given back emptied, its room kept. The world
+//! and the document are never borrowed together, and no buffer is made again once warm.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{RawHandle, StableId};
+use t3dd_collections::NameId;
+use t3dd_ecs::spatial::ParentLink;
+use t3dd_ecs::{ComponentKey, DetachedColumn, EntityHandle, FrozenTypes, Name, Role, World};
+
+use crate::document::walk::renumber_held;
+use crate::document::{Document, DocumentKey};
+use crate::edit::changes::ChangeSet;
+use crate::edit::error::EditError;
+use crate::project::{TrackWork, deposit, entity_of};
+
+/// What an edit, an undo or a redo changed of one object, for the world to follow.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Mark {
+    /// A component set, replaced or removed.
+    Component {
+        object: StableId,
+        component: ComponentKey,
+    },
+    /// The name.
+    Name(StableId),
+    /// The parent.
+    Parent(StableId),
+    /// An object added, with what lies under it.
+    Created(StableId),
+    /// An object taken away, with what lies under it.
+    Removed(StableId),
+}
+
+/// What the world does for one object.
+enum What {
+    /// The component, a row of a column of the buffer.
+    Value {
+        component: ComponentKey,
+        column: u32,
+        row: u32,
+    },
+    /// The component is gone.
+    Absent(ComponentKey),
+    /// The name, or none.
+    Name(Option<NameId>),
+    /// The parent, or none: the object at the top.
+    Parent(Option<StableId>),
+    /// Added: projected by the scene node of the track, not by the boundary.
+    Created,
+    /// Taken away, with what lies under it: by the scene node of the track, by slices.
+    Removed,
+}
+
+/// One change for the world.
+struct Op {
+    object: StableId,
+    what: What,
+    /// Its entity in the world, read before the world changes.
+    entity: Option<EntityHandle>,
+    /// The entity of its new parent, for a change of parent.
+    parent: Option<EntityHandle>,
+}
+
+/// Fixed (structure): the generation of the references a value holds while it waits in the
+/// buffer: each names, by its index, an identity of `Projection::ids`.
+const BUFFERED: NonZeroU32 = NonZeroU32::MIN;
+
+/// The buffer of the projection of a document's changes: what the world must take, the values
+/// copied out of the document, their references numbered in the buffer.
+#[derive(Default)]
+pub(crate) struct Projection {
+    /// What the edit under way changes: its plan.
+    pub(crate) changes: ChangeSet,
+    /// The document the changes belong to.
+    document: Option<DocumentKey>,
+    ops: Vec<Op>,
+    /// One column per type of the values copied.
+    columns: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
+    /// The identities the values copied refer to.
+    ids: Vec<StableId>,
+    /// The handle in the world of each identity of `ids`.
+    handles: Vec<RawHandle>,
+    /// The objects taken away, for the scene node.
+    removed: Vec<StableId>,
+}
+
+/// What a projection did.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Projected {
+    /// The changes the world took.
+    pub applied: u32,
+    /// The objects added the scene node of the track projects (`TrackWork::Add` once the
+    /// edited document is its source; amendment 29).
+    pub waiting: u32,
+}
+
+impl Projection {
+    /// Copies into the buffer what `marks` say of `document`, then forgets the marks. A
+    /// value is copied as the document holds it now: two marks of one component cost one copy
+    /// when they follow each other.
+    pub(crate) fn fill(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        marks: &mut Vec<Mark>,
+    ) -> Result<(), EditError> {
+        self.document = document.key();
+        for mark in marks.drain(..) {
+            let (object, what) = match mark {
+                Mark::Component { object, component } => {
+                    (object, self.copy(document, types, object, component)?)
+                }
+                Mark::Name(object) => {
+                    let name = document
+                        .find(object)
+                        .and_then(|slot| document.name(slot))
+                        // A name the table refuses (too long) leaves the entity without one,
+                        // as the projection of the document does.
+                        .and_then(|name| t3dd_collections::intern(name).ok());
+                    (object, What::Name(name))
+                }
+                Mark::Parent(object) => {
+                    let parent = document
+                        .find(object)
+                        .and_then(|slot| document.parent(slot))
+                        .and_then(|parent| document.id(parent));
+                    (object, What::Parent(parent))
+                }
+                Mark::Created(object) => (object, What::Created),
+                Mark::Removed(object) => (object, What::Removed),
+            };
+            self.ops.push(Op {
+                object,
+                what,
+                entity: None,
+                parent: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// The value of `component` of `object` in a column of the buffer, its references
+    /// numbered in the buffer; `Absent` when the object has none.
+    fn copy(
+        &mut self,
+        document: &Document,
+        types: &FrozenTypes,
+        object: StableId,
+        component: ComponentKey,
+    ) -> Result<What, EditError> {
+        let Some(value) = document
+            .find(object)
+            .and_then(|slot| document.component(slot, component))
+        else {
+            return Ok(What::Absent(component));
+        };
+        let column = match self.columns.iter().position(|(key, _)| *key == component) {
+            Some(rank) => rank,
+            None => {
+                self.columns
+                    .push((component, types.decl(component)?.detached()));
+                self.columns.len() - 1
+            }
+        };
+        let Some((_, held)) = self.columns.get_mut(column) else {
+            return Err(EditError::StepLost);
+        };
+        let row = held.push_reflected(value)?;
+        if types.may_hold_references(component)
+            && let Some(copy) = held.row_mut(row)
+        {
+            let ids = &mut self.ids;
+            renumber_held(copy, true, &mut |handle| {
+                document
+                    .referenced(handle)
+                    .map_or(EntityHandle::DANGLING.raw(), |id| {
+                        let index = ids.iter().position(|held| *held == id).unwrap_or_else(|| {
+                            ids.push(id);
+                            ids.len() - 1
+                        });
+                        RawHandle::new(t3dd_base::saturated_u32(index), BUFFERED)
+                    })
+            });
+        }
+        Ok(What::Value {
+            component,
+            column: t3dd_base::saturated_u32(column),
+            row,
+        })
+    }
+
+    /// Applies the buffer to `world`, where the document is projected, then empties it. A
+    /// world that does not hold the document's projection takes nothing: nothing of it is
+    /// shown there.
+    pub(crate) fn apply(&mut self, world: &mut World) -> Result<Projected, EditError> {
+        let done = self.apply_held(world);
+        self.clear();
+        done
+    }
+
+    /// Empties the buffer for a track without a world of entities: nothing to show.
+    pub(crate) fn apply_nowhere(&mut self) -> Projected {
+        self.clear();
+        Projected::default()
+    }
+
+    fn apply_held(&mut self, world: &mut World) -> Result<Projected, EditError> {
+        let mut projected = Projected::default();
+        let Some(document) = self.document else {
+            return Ok(projected);
+        };
+        // The entities, read before the world changes.
+        self.handles.clear();
+        for id in &self.ids {
+            let entity = entity_of(world, document, *id).unwrap_or(EntityHandle::DANGLING);
+            self.handles.push(entity.raw());
+        }
+        for op in &mut self.ops {
+            op.entity = entity_of(world, document, op.object);
+            if let What::Parent(Some(parent)) = op.what {
+                op.parent = entity_of(world, document, parent);
+            }
+        }
+        let name_key = world.types().key_of::<Name>();
+        let parent_key = world.types().key_of::<ParentLink>();
+        for op in &self.ops {
+            let Some(entity) = op.entity else {
+                if matches!(op.what, What::Created) {
+                    projected.waiting = projected.waiting.saturating_add(1);
+                }
+                continue;
+            };
+            match op.what {
+                What::Value {
+                    component,
+                    column,
+                    row,
+                } => {
+                    if !projects(world.types(), component) {
+                        continue;
+                    }
+                    let Some((_, held)) = self.columns.get_mut(column as usize) else {
+                        continue;
+                    };
+                    let Some(value) = held.row_mut(row) else {
+                        continue;
+                    };
+                    let handles = &self.handles;
+                    renumber_held(
+                        value,
+                        world.types().may_hold_references(component),
+                        &mut |handle| {
+                            handles
+                                .get(handle.index() as usize)
+                                .copied()
+                                .unwrap_or(EntityHandle::DANGLING.raw())
+                        },
+                    );
+                    world.insert_reflected(entity, component, &*value)?;
+                }
+                What::Absent(component) => {
+                    if projects(world.types(), component) && world.has(entity, component)? {
+                        world.remove_now(entity, component)?;
+                    }
+                }
+                What::Name(name) => match (name, name_key) {
+                    (Some(name), _) => world.insert_now(entity, Name(name))?,
+                    (None, Some(key)) if world.has(entity, key)? => {
+                        world.remove_now(entity, key)?
+                    }
+                    (None, _) => {}
+                },
+                What::Parent(_) => match (op.parent, parent_key) {
+                    (Some(parent), _) => world.insert_now(entity, ParentLink { parent })?,
+                    (None, Some(key)) if world.has(entity, key)? => {
+                        world.remove_now(entity, key)?;
+                    }
+                    (None, _) => {}
+                },
+                What::Created => continue,
+                What::Removed => self.removed.push(op.object),
+            }
+            projected.applied = projected.applied.saturating_add(1);
+        }
+        if !self.removed.is_empty() {
+            // A structural change: the list goes to the scene node, which takes the entities
+            // out by slices under its budget.
+            let objects = core::mem::take(&mut self.removed);
+            deposit(world, TrackWork::Remove { document, objects })?;
+        }
+        Ok(projected)
+    }
+
+    /// Empties the buffer, its room kept.
+    fn clear(&mut self) {
+        self.ops.clear();
+        for (_, column) in &mut self.columns {
+            column.clear();
+        }
+        self.ids.clear();
+        self.handles.clear();
+        self.removed.clear();
+        self.changes.clear();
+    }
+}
+
+/// Whether the world holds components of the type of `key` for the objects of a document: a
+/// type the document authors, with a starting value, and no type of link (what the projection
+/// of a document writes too).
+fn projects(types: &FrozenTypes, key: ComponentKey) -> bool {
+    types.decl(key).is_ok_and(|decl| {
+        matches!(decl.role, Role::Authored)
+            && decl.desc.default_value.is_some()
+            && decl.relation.is_none()
+    })
+}

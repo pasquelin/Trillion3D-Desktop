@@ -61,6 +61,9 @@ pub enum EditError {
     ValueRefused(ReflectError),
     /// `scene.step_lost`.
     StepLost,
+    /// `scene.wrong_track`: the document is not edited in the world of this track (closed, or
+    /// open in another track).
+    WrongTrack,
     /// A refusal of the document, with its own code.
     Document(DocumentError),
 }
@@ -91,6 +94,7 @@ impl HasErrorCode for EditError {
             Self::ComponentReadOnly(..) => codes::COMPONENT_READ_ONLY,
             Self::ValueRefused(_) => codes::VALUE_REFUSED,
             Self::StepLost => codes::STEP_LOST,
+            Self::WrongTrack => crate::project::codes::WRONG_TRACK,
             Self::Document(error) => error.code(),
         }
     }
@@ -117,6 +121,10 @@ impl EditError {
             Self::StepLost => {
                 t3dd_base::message!("the step is no longer known to the document"; hint_command = "history.list")
             }
+            Self::WrongTrack => t3dd_base::message!(
+                "the document is not edited in this track: send the command to its edit track";
+                hint_command = "scene.list"
+            ),
             Self::Document(_) => t3dd_base::message!("the document refused the change"),
         };
         CommandError::new(code, message)
@@ -138,6 +146,7 @@ impl fmt::Display for EditError {
             ),
             Self::ValueRefused(error) => write!(f, "the value does not fit its place: {error}"),
             Self::StepLost => f.write_str("the step is no longer known to the document"),
+            Self::WrongTrack => f.write_str("the document is not edited in this track"),
             Self::Document(error) => write!(f, "{error}"),
         }
     }

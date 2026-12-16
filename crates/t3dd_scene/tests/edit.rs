@@ -14,6 +14,9 @@ mod placement;
 #[path = "common/written.rs"]
 mod written;
 
+#[path = "edit/track.rs"]
+mod track;
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 

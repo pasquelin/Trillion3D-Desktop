@@ -18,6 +18,7 @@ use crate::edit::changes::{ChangeSet, Edit};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, writable};
+use crate::edit::projection::{Mark, Projection};
 use crate::edit::step::{Before, GestureGoesOn, OneOrMore, Place, SceneStep};
 use crate::settings::SceneEditSettings;
 
@@ -93,6 +94,10 @@ pub struct EditedDocument {
     gesture: Option<OpenGesture>,
     /// The keys of the open gesture's step.
     gesture_keys: Vec<ChangeKey>,
+    /// What changed since the world of the track last followed: by edits, undos and redos.
+    marks: Vec<Mark>,
+    /// The buffer of the projection, taken out while the world takes it.
+    projection: Projection,
 }
 
 impl EditedDocument {
@@ -109,6 +114,8 @@ impl EditedDocument {
             next_step: 1,
             gesture: None,
             gesture_keys: Vec::new(),
+            marks: Vec::new(),
+            projection: Projection::default(),
         }
     }
 
@@ -156,6 +163,7 @@ impl EditedDocument {
             self.document.advance_revision();
             self.redo.clear();
             self.change(edit, false)?;
+            self.mark_edit(edit)?;
             debug_assert!(self.gesture.as_ref().is_some_and(|open| open.step == step));
             return Ok(Applied::GestureGoesOn);
         }
@@ -164,6 +172,7 @@ impl EditedDocument {
         let Some(before) = before else {
             return Ok(Applied::Unchanged);
         };
+        self.mark_edit(edit)?;
         // A new step drops what could be redone: the history drops those steps too.
         self.redo.clear();
         let joins = open.filter(|_| before.joins_gesture());
@@ -526,6 +535,81 @@ impl EditedDocument {
         Ok(renewed)
     }
 
+    // ---- what the world follows ----
+
+    /// Marks what `edit`, applied, changed.
+    fn mark_edit(&mut self, edit: &Edit<'_>) -> Result<(), EditError> {
+        let mark = match *edit {
+            Edit::SetField {
+                object, component, ..
+            }
+            | Edit::RemoveComponent { object, component } => Mark::Component { object, component },
+            Edit::SetComponent { object, value } => Mark::Component {
+                object,
+                component: self.types.type_by_name(value.type_desc().stable_name)?,
+            },
+            Edit::Rename { object, .. } => Mark::Name(object),
+            Edit::Move { object, .. } => Mark::Parent(object),
+            Edit::CreateObject { id, .. } => Mark::Created(id),
+            Edit::DestroyObject { object } => Mark::Removed(object),
+        };
+        self.mark(mark);
+        Ok(())
+    }
+
+    /// Marks what undoing (`undone`) or redoing `before` changed.
+    fn mark_before(&mut self, before: &Before, undone: bool) {
+        let mark = match before {
+            Before::Field {
+                object, component, ..
+            }
+            | Before::Component {
+                object, component, ..
+            } => Mark::Component {
+                object: *object,
+                component: *component,
+            },
+            Before::Name { object, .. } => Mark::Name(*object),
+            Before::Place { object, .. } => Mark::Parent(*object),
+            Before::Created { object, .. } if undone => Mark::Removed(*object),
+            Before::Created { object, .. } => Mark::Created(*object),
+            Before::Removed { removed } => {
+                let Some(object) = removed.ids().next() else {
+                    return;
+                };
+                if undone {
+                    Mark::Created(object)
+                } else {
+                    Mark::Removed(object)
+                }
+            }
+        };
+        self.mark(mark);
+    }
+
+    /// Adds `mark`, unless it repeats the last one: a gesture over one field marks it once.
+    fn mark(&mut self, mark: Mark) {
+        if self.marks.last() != Some(&mark) {
+            self.marks.push(mark);
+        }
+    }
+
+    /// The buffer of the projection, taken out of the document: what the edit under way
+    /// changes goes into its change set.
+    pub(crate) fn take_projection(&mut self) -> Projection {
+        core::mem::take(&mut self.projection)
+    }
+
+    /// Copies into `projection` what changed since the world last followed.
+    pub(crate) fn fill_projection(&mut self, projection: &mut Projection) -> Result<(), EditError> {
+        projection.fill(&self.document, &self.types, &mut self.marks)
+    }
+
+    /// Gives the buffer of the projection back, emptied.
+    pub(crate) fn put_projection(&mut self, projection: Projection) {
+        self.projection = projection;
+    }
+
     // ---- undo and redo ----
 
     /// Undoes `step`: each change, the last first, gives back what it was, and what it was
@@ -533,7 +617,9 @@ impl EditedDocument {
     pub(crate) fn revert(&mut self, step: &SceneStep) -> Result<(), EditError> {
         self.document.advance_revision();
         for before in step.changes().iter().rev() {
-            if let Some(after) = self.undo_change(before)? {
+            let after = self.undo_change(before)?;
+            self.mark_before(before, true);
+            if let Some(after) = after {
                 if self.redo.capacity() == self.redo.len() {
                     self.redo.reserve(self.redo_block);
                 }
@@ -558,6 +644,7 @@ impl EditedDocument {
         self.document.advance_revision();
         for before in step.changes() {
             self.redo_change(step.number, before)?;
+            self.mark_before(before, false);
         }
         Ok(())
     }
