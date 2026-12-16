@@ -500,10 +500,6 @@ pub(crate) fn begin_host(
     )
 }
 
-/// The engine's settings once the host `start` serves, waited for at most as long as
-/// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
-/// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
-/// host, the declared defaults and why, said once (D11): the editor opens all the same.
 /// What a wake of the host does to `window`, in its order: what came read first (`serve`, which
 /// lowers the permit of the wake, whether anything moved), then whether the entry point serves read
 /// (`follow_link`). A change of the link told before the lowering is read after it; one told after
@@ -514,6 +510,10 @@ fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut
     moved
 }
 
+/// The engine's settings once the host `start` serves, waited for at most as long as
+/// `editor.engine_host.start_wait_ms` says on the command line of `options`, and what opens its
+/// main track, which the session of the window takes (docs/design/editeur.md, step 3); without a
+/// host, the declared defaults and why, said once (D11): the editor opens all the same.
 pub(crate) fn join_host(
     start: crate::engine_host::HostStart,
     options: &Options,
@@ -524,14 +524,11 @@ pub(crate) fn join_host(
     Option<crate::engine_host::TrackOpener>,
 ) {
     match start.join(options.host_wait()) {
-        Ok((mut link, mut served)) => {
+        Ok((link, mut served)) => {
             let track = served.track.take();
-            let mut settings = crate::engine_settings::EngineSettings::of_host(served.follows);
-            // What came before the loop could hear it; while the window has still to open the
-            // main track, read once it does (its first page asked then crosses the track).
-            if track.is_none() {
-                settings.serve(&mut link);
-            }
+            // What came before the loop is read once the session holds the main track
+            // ([`App::start`]): its first page asked then crosses the track.
+            let settings = crate::engine_settings::EngineSettings::of_host(served.follows);
             (settings, Some(link), None, track)
         }
         Err(absent) => {

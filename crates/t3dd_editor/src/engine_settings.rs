@@ -608,10 +608,14 @@ pub(crate) struct EngineSettings {
     kept_steps: KeptSteps,
     /// The calls of the window in flight, by their invocation.
     asked: Vec<(InvocationId, Asked)>,
-    /// A page refused because the main track of the host was not open yet (or closed before it
-    /// was played): asked again from the first at the next look of the link ([`Self::serve`]),
-    /// once a look, never at once, so that a track still closed never turns the window round.
+    /// A page refused by the main track of the host, not by `setting.list`: the track not open yet,
+    /// or closed before it played the call. Asked again from the first once the track is open, at
+    /// a look of the link ([`Self::serve`]), never before: an asking that cannot be played is not
+    /// repeated.
     page_refused: bool,
+    /// Whether the main track of the host was open when the answers being read were taken: a
+    /// refusal read while it was not came from the track.
+    main_open: bool,
     /// Why there is no host, when there is none: none when a host serves the editor (its link is
     /// the window's, `EngineHostLink`, kept beside these settings by the loop of the editor, never
     /// in the session, which threads read).
@@ -740,6 +744,7 @@ impl EngineSettings {
             kept_steps: KeptSteps::default(),
             asked: Vec::new(),
             page_refused: false,
+            main_open: false,
             absent: Some(absent),
             version: 0,
             reread: Vec::new(),
@@ -1892,6 +1897,7 @@ impl EngineSettings {
     /// turn), else when it comes. The step of a line is lent: a value sent during a gesture
     /// allocates nothing once its command has its envelope kept (docs/design/editeur.md, step 1b).
     fn flush(&mut self, link: &mut EngineHostLink) {
+        self.main_open = link.main_track_open();
         while let Some((name, carried, asked, dry)) = self.outbox.pop_front() {
             // A write of the trial: the version the line holds as it goes, which its answer,
             // without a version of its own, stands for.
@@ -1927,6 +1933,10 @@ impl EngineSettings {
 
     /// Asks the page of `setting.list` after `cursor`, of the size `setting.list_page_size` says.
     fn ask_page(&mut self, cursor: Option<&str>) {
+        // The list read again from the first: a page refused before is asked by it, not twice.
+        if cursor.is_none() {
+            self.page_refused = false;
+        }
         let args = match cursor {
             Some(cursor) => serde_json::json!({"cursor": cursor}).to_string(),
             None => String::from("{}"),
@@ -1942,7 +1952,7 @@ impl EngineSettings {
         let before = (self.version, self.seen);
         link.lower();
         self.take_schema(link);
-        if std::mem::take(&mut self.page_refused) {
+        if self.page_refused && link.main_track_open() {
             self.ask_page(None);
         }
         self.flush(link);
@@ -1971,6 +1981,7 @@ impl EngineSettings {
     /// caller, which reads them after the events read with them: a change of another writer they
     /// hold is seen before the keeping is judged. Allocates nothing for a scalar answered.
     fn take_answers(&mut self, link: &mut EngineHostLink) {
+        self.main_open = link.main_track_open();
         while let Some(envelope) = link.next_answer() {
             let at = self.asked_at(envelope.invocation);
             // A job started: the call waits for the answer of its end.
@@ -2166,13 +2177,19 @@ impl EngineSettings {
     fn answer(&mut self, asked: Asked, envelope: &Envelope) {
         match asked {
             Asked::Page => {
-                if envelope.error_code().is_some_and(|code| {
-                    code == t3dd_command::codes::NOT_FOUND
-                        || code == t3dd_command::codes::UNAVAILABLE
-                }) {
-                    // No main track open to play it yet, or closed before it was played: the
-                    // values of the host are read again once the track is held.
-                    self.page_refused = true;
+                if envelope.error.is_some() {
+                    // Refused while the main track was not open: no track to play it yet, or
+                    // closed before it played it; the values of the host are read again once it
+                    // is open. A refusal of `setting.list` itself, the track open, is not asked
+                    // again.
+                    if !self.main_open
+                        && envelope.error_code().is_some_and(|code| {
+                            code == t3dd_command::codes::NOT_FOUND
+                                || code == t3dd_command::codes::UNAVAILABLE
+                        })
+                    {
+                        self.page_refused = true;
+                    }
                 } else if let Some(page) = envelope.result_as::<ListResult>() {
                     let (mut moved, mut unknown) = (false, false);
                     for row in &page.rows {
@@ -4431,6 +4448,58 @@ mod tests {
         let budget =
             crate::session::step_budget(crate::settings::PresentSettings::ASSUMED_RATE_HZ_DEFAULT);
         (held, limits, budget)
+    }
+
+    /// A page refused while the main track is open is a refusal of `setting.list` itself: never
+    /// asked again, whatever its code; the same code read while the track was not open asks it
+    /// again, once the track opens; the list asked again from the first asks it no second time.
+    /// Fault caught: a refusal of the command taken for one of the track, the page asked again at
+    /// every look, without end.
+    #[test]
+    fn a_page_refused_by_the_list_itself_is_not_asked_again() {
+        let mut turn = host_turn();
+        let (mut settings, mut link) = turn.settings();
+        let refused = {
+            let ticket = link.call("event.read", r#"{"topics":["no.such.topic"]}"#);
+            let envelope = match ticket {
+                CallTicket::Ready(envelope) => Some(envelope),
+                CallTicket::Queued(_) => {
+                    let mut answered = None;
+                    crate::test_kit::until(|| {
+                        answered = link.next_answer();
+                        answered.is_some()
+                    });
+                    answered
+                }
+            };
+            match envelope {
+                Some(envelope) => envelope,
+                None => panic!("event.read answers"),
+            }
+        };
+        assert_eq!(
+            refused.error_code(),
+            Some(t3dd_command::codes::NOT_FOUND),
+            "a refusal of the code a track gives too"
+        );
+        // The track open: the command refused it, not the track.
+        settings.main_open = true;
+        settings.answer(Asked::Page, &refused);
+        assert!(
+            !settings.page_refused,
+            "a refusal of the list is not asked again"
+        );
+        // The track not open: refused by it, asked again once it opens.
+        settings.main_open = false;
+        settings.answer(Asked::Page, &refused);
+        assert!(
+            settings.page_refused,
+            "a refusal of the track is asked again"
+        );
+        // The list read again from the first: that asking stands for it.
+        settings.ask_page(None);
+        assert!(!settings.page_refused, "the list asked once");
+        link.give_back(refused);
     }
 
     /// The values of the host reach the window even when its first page was asked before the

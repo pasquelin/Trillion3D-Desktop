@@ -838,10 +838,7 @@ impl EngineHostLink {
     pub(crate) fn call(&mut self, name: &str, args: &str) -> CallTicket {
         #[cfg(test)]
         self.note_call(name, args);
-        match self.source.as_mut() {
-            Some(source) => source.call(&self.commands, CallRequest::json(name, args)),
-            None => link_gone(),
-        }
+        self.send(CallRequest::json(name, args))
     }
 
     /// Calls `name` with `args`, lent, never waiting, as [`Self::call`]: the registry copies them
@@ -856,9 +853,15 @@ impl EngineHostLink {
                 Err(error) => panic!("the arguments of {name} in JSON: {error}"),
             }
         }
+        self.send(CallRequest::lent(name, args))
+    }
+
+    /// Sends `request` through the source of the window. Once its source is closed, which happens
+    /// only as the link goes, the answer says the link to the host gone.
+    fn send(&mut self, request: CallRequest<'_>) -> CallTicket {
         match self.source.as_mut() {
-            Some(source) => source.call(&self.commands, CallRequest::lent(name, args)),
-            None => link_gone(),
+            Some(source) => source.call(&self.commands, request),
+            None => CallTicket::Ready(Box::new(Envelope::link_interrupted(InvocationId::NONE))),
         }
     }
 
@@ -930,10 +933,7 @@ impl EngineHostLink {
     /// answer says what the call would do (the warning that a stronger level masks the value,
     /// `docs/design/editeur-reglages.md` §3.4).
     pub(crate) fn call_dry(&mut self, name: &str, args: &str) -> CallTicket {
-        match self.source.as_mut() {
-            Some(source) => source.call(&self.commands, CallRequest::json(name, args).dry_run()),
-            None => link_gone(),
-        }
+        self.send(CallRequest::json(name, args).dry_run())
     }
 
     /// The answer `envelope` as JSON, read by its registry: what a test reads of a result the
@@ -963,6 +963,12 @@ impl EngineHostLink {
     /// The next answer of a call of the window, in the queue of its source.
     pub(crate) fn next_answer(&mut self) -> Option<Box<Envelope>> {
         self.source.as_mut()?.next_answer(&self.commands)
+    }
+
+    /// Whether the main track of the host is open and plays the calls that reach it: two atomic
+    /// reads.
+    pub(crate) fn main_track_open(&self) -> bool {
+        self.commands.track_ready(t3dd_base::TrackId::MAIN)
     }
 
     /// What wakes the loop of the window when the host answers or calls come to its track.
@@ -1136,12 +1142,6 @@ impl Drop for EngineHostLink {
         // The host this link owns stops and its thread is joined ([`HostEnd`]).
         self.ending = None;
     }
-}
-
-/// What a call of a link whose source is closed answers: the link to the host gone. Never once the
-/// link is in use: its source is closed only as it goes.
-fn link_gone() -> CallTicket {
-    CallTicket::Ready(Box::new(Envelope::link_interrupted(InvocationId::NONE)))
 }
 
 #[cfg(test)]

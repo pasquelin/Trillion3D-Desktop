@@ -738,10 +738,11 @@ pub struct EditorState {
     /// The tool of the mouse in the view: `move` (it moves the entity chosen) or `choose`.
     #[reflect(trusted)]
     pub tool: String,
-    /// The document in front, by its name; empty for the welcome (no document open).
+    /// The document in front, by its name; `calibrator` when the tab of the calibrator is in
+    /// front; empty for the welcome (no document open).
     pub document: String,
-    /// Its place among the documents of the project, as `editor.document.open` takes it; 0, and
-    /// `document` empty, for the welcome.
+    /// Its place, as `editor.document.open` takes it: among the documents of the project, or, for
+    /// the calibrator, the place that follows them; 0, and `document` empty, for the welcome.
     pub document_rank: u32,
     /// How the readout of the header counts: `image` or `period`.
     #[reflect(trusted)]
@@ -7267,15 +7268,12 @@ mod tests {
     fn the_state_names_the_calibrator_in_front() {
         let (mut host, mut session) = crate::test_kit::opened(0);
         let document = |host: &mut crate::session::Host, session: &mut crate::session::Session| {
-            let envelope = match host.call_json("editor.state.get", "{}") {
-                Some(envelope) => envelope,
-                None => {
-                    host.boundary(session);
-                    match host.answer() {
-                        Some(envelope) => envelope,
-                        None => panic!("editor.state.get answers"),
-                    }
-                }
+            let answered = host.call_json("editor.state.get", "{}").or_else(|| {
+                host.boundary(session);
+                host.answer()
+            });
+            let Some(envelope) = answered else {
+                panic!("editor.state.get answers");
             };
             match envelope.result_as::<EditorState>() {
                 Some(state) => state.document.clone(),
