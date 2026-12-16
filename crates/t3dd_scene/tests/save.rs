@@ -1074,3 +1074,73 @@ fn a_file_past_the_warning_size_is_said() -> Outcome {
     assert!(quiet.oversized.is_empty());
     Ok(())
 }
+
+/// The step that brings a crate of version 1 (`weight`) to version 2 (`mass`).
+static CRATE_WEIGHT_IS_MASS: &[t3dd_scene::migrate::MigrationStep] = t3dd_scene::scene_migrations! {
+    "test.crate": 1 => 2, "the weight is the mass",
+        ops: [RenameField { from: "weight", to: "mass" }],
+        fixture: ("weight = 1.0", "mass = 1.0");
+};
+
+/// Two crates written at version 1, each with a comment before its block and on a field.
+fn old_crates() -> String {
+    let mut text =
+        String::from("format = \"t3dd.scene.v1\"\nid = \"0aa0aa0aa0aa0aa0-0000000000000003\"\n");
+    for rank in 1..=2 {
+        let _ = write!(
+            text,
+            "\n[[object]]\nid = \"1f2c4a1b7e3d5f60-{rank:016x}\"\nname = \"Crate {rank}\"\n\
+             \n# the old crate {rank}\n[object.\"test.crate@1\"]\nlabel = \"c{rank}\"\n\
+             weight = {rank}.5 # in kilograms\ntags = []\ncount = {rank}\n"
+        );
+    }
+    text
+}
+
+/// The blocks of each object of `text`, from its `[[object]]` on.
+fn objects_of(text: &str) -> Vec<&str> {
+    text.split("[[object]]").skip(1).collect()
+}
+
+/// With `scene.save.migrate = touched`, an object the session did not touch keeps the text of
+/// its old block, its comments with it; a touched object is written at the version of the code.
+/// With `all`, every block is.
+#[test]
+fn save_migrates_only_touched_objects() -> Outcome {
+    let types = types()?;
+    let mut migrations = MigrationRegistry::new();
+    migrations.declare(CRATE_WEIGHT_IS_MASS)?;
+    let text = old_crates();
+    let (mut document, report) = open_document(&text, &types, &migrations)?;
+    assert_eq!(report.migrated, 2);
+    // Opened and written without a touch: the file as it was.
+    assert_eq!(written(&document)?, text);
+    let second = document
+        .find(StableId::parse("1f2c4a1b7e3d5f60-0000000000000002")?)
+        .ok_or("the second crate")?;
+    document.advance_revision();
+    let changed = Crate {
+        label: "changed".to_owned(),
+        mass: 2.5,
+        ..Crate::default()
+    };
+    document.set_component(second, &types, &changed, &mut Replaced::default())?;
+    let mut serializer = SaveSerializer::new();
+    let (touched, _) = serializer.serialize(&document, limits())?;
+    let touched = touched.to_owned();
+    let before = objects_of(&text);
+    let after = objects_of(&touched);
+    assert_eq!(after.first(), before.first(), "{touched}");
+    let second_block = after.get(1).ok_or("the second object")?;
+    assert!(second_block.contains("test.crate@2"), "{touched}");
+    assert!(second_block.contains("mass = 2.5"), "{touched}");
+    assert!(!second_block.contains("weight"), "{touched}");
+    let all = SaveLimits {
+        migrate_all: true,
+        ..limits()
+    };
+    let (every, _) = serializer.serialize(&document, all)?;
+    assert!(!every.contains("test.crate@1"), "{every}");
+    assert!(every.contains("mass = 1.5"), "{every}");
+    Ok(())
+}

@@ -9,6 +9,7 @@
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 
 use crate::document::read::RECORD_KEYS;
+use crate::document::snapshot::write_origin;
 use crate::document::splice::splice_unknown;
 use crate::document::store::{
     CommentEntry, Document, KeptEntry, NONE, ObjectRecord, UnknownEntry, flag, id_text, slice,
@@ -50,12 +51,24 @@ pub struct DocumentWriter {
     /// The blocks kept outside any object, by the object they follow, and whether written.
     loose: Vec<(StableId, u32)>,
     loose_written: Vec<bool>,
+    /// Writes every block at the version of the code (`scene.save.migrate = all`); otherwise,
+    /// a migrated block of an object not touched since the reading as the file had it.
+    migrate_all: bool,
+    /// The stable names of the blocks of the object being written kept as the file had them.
+    origin_names: Vec<&'static str>,
 }
 
 impl DocumentWriter {
     /// A writer with empty buffers.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// `scene.save.migrate`: `true` (`all`) writes every block at the version of the code;
+    /// `false` (`touched`, the default) writes a migrated block of an object not touched since
+    /// the reading as the file had it.
+    pub fn migrate_all(&mut self, all: bool) {
+        self.migrate_all = all;
     }
 
     /// Writes `document` in canonical text into `out`.
@@ -182,6 +195,7 @@ impl DocumentWriter {
         }
         let unknown = aux.map_or((0, 0), |aux| aux.unknown);
         let comments = aux.map_or((0, 0), |aux| aux.comments);
+        self.origin_names.clear();
         for link in document.links_of(record) {
             let Some(value) = document
                 .column(link.key)
@@ -189,6 +203,15 @@ impl DocumentWriter {
             else {
                 continue;
             };
+            if !self.migrate_all
+                && record.revision == 0
+                && let Some((text, version)) = document.origins.of(to_u32(at), link.key)
+            {
+                let mine = slice(&document.comments, comments);
+                write_origin(document, mine, link.key, (text, version), out);
+                self.origin_names.push(value.type_desc().stable_name);
+                continue;
+            }
             let report = self
                 .components
                 .write_component(value, &document.references, out)?;
@@ -305,7 +328,7 @@ impl DocumentWriter {
     /// stable type name then version, as the order of a file read by syntax has them: the
     /// tree sorts them before the others, knowing only their text.
     fn order_kept(&mut self, document: &Document, kept: &[KeptEntry], out: &mut SourceTree) {
-        if kept.is_empty() {
+        if kept.is_empty() && self.origin_names.is_empty() {
             return;
         }
         let Some((first, end)) = out.objects.last().map(|object| object.tables) else {
@@ -319,6 +342,7 @@ impl DocumentWriter {
             stop += 1;
         }
         self.run.clear();
+        let origins = to_u32(self.origin_names.len());
         let mut next_kept = 0_u32;
         for table in out
             .tables
@@ -332,10 +356,19 @@ impl DocumentWriter {
                 self.run.push((*table, NONE));
             }
         }
+        let origin_names = &self.origin_names;
         let name = |(table, rank): &(Table, u32)| -> &str {
-            match kept.get(*rank as usize) {
-                Some(block) if *rank != NONE => document.text(block.type_name),
-                _ => out.name(table),
+            if *rank == NONE {
+                return out.name(table);
+            }
+            match rank.checked_sub(origins) {
+                None => origin_names
+                    .get(*rank as usize)
+                    .copied()
+                    .unwrap_or_default(),
+                Some(at) => kept
+                    .get(at as usize)
+                    .map_or_else(|| out.name(table), |block| document.text(block.type_name)),
             }
         };
         self.run.sort_by(|a, b| {

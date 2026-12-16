@@ -26,5 +26,6 @@ pub use load::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, ScenePlaySettings, StableIds,
 };
 pub use save::{
-    SceneFileSettings, SceneInlineArraySettings, SceneSaveSettingSets, SceneSaveSettings,
+    SaveMigrate, SceneFileSettings, SceneInlineArraySettings, SceneSaveSettingSets,
+    SceneSaveSettings,
 };

@@ -9,7 +9,7 @@ use t3dd_reflect::{CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc};
 use crate::document::{Document, DocumentWriter, DocumentWritten};
 use crate::format::syntax::{SourceTree, TreeWriter};
 use crate::save::error::SaveError;
-use crate::settings::SceneSaveSettingSets;
+use crate::settings::{SaveMigrate, SceneSaveSettingSets};
 
 /// What a save reads of its settings, once per save.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,6 +18,8 @@ pub struct SaveLimits {
     pub inline_max_values: u32,
     /// `scene.file.shard_warn_bytes`.
     pub warn_bytes: u64,
+    /// `scene.save.migrate = all`.
+    pub migrate_all: bool,
 }
 
 impl SaveLimits {
@@ -26,6 +28,7 @@ impl SaveLimits {
         Self {
             inline_max_values: settings.inline_array.max_values,
             warn_bytes: settings.file.shard_warn_bytes,
+            migrate_all: settings.save.migrate == SaveMigrate::All,
         }
     }
 }
@@ -58,6 +61,7 @@ impl SaveSerializer {
     ) -> Result<(&str, DocumentWritten), SaveError> {
         self.refuse_heavy_inline(document, limits)?;
         self.text.clear();
+        self.writer.migrate_all(limits.migrate_all);
         let written = self.writer.write_text(document, &mut self.text)?;
         Ok((&self.text, written))
     }
@@ -74,6 +78,7 @@ impl SaveSerializer {
     ) -> Result<(&str, &[String]), SaveError> {
         document.keep_only_shards(count, dirty);
         self.refuse_heavy_inline(document, limits)?;
+        self.writer.migrate_all(limits.migrate_all);
         self.writer.write_tree(document, &mut self.tree)?;
         self.text.clear();
         self.trees.write_head(&self.tree, &mut self.text);

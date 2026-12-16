@@ -20,16 +20,17 @@
 use t3dd_base::{IdSource, STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::FastMap;
 use t3dd_command::Revision;
-use t3dd_ecs::FrozenTypes;
+use t3dd_ecs::{ComponentKey, FrozenTypes};
 
 use crate::document::compact::{WithTexts, moved};
 use crate::document::error::DocumentError;
 use crate::document::store::{
-    Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag, id_text, slice,
+    CommentEntry, Document, DocumentKey, Link, NONE, ObjectAux, ObjectSlot, TextRange, flag,
+    id_text, slice,
 };
 use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{SourceTree, shard_of};
+use crate::format::syntax::{SourceTree, TableKind, shard_of};
 use crate::settings::SceneSaveSettings;
 
 /// The snapshot of a document for a save: its copy, filled page by page.
@@ -281,6 +282,69 @@ impl Renewed {
     }
 }
 
+/// The text of each block a reading brought to the version of the code by its steps, as the
+/// file had it, by the record of its object (`scene.save.migrate = touched`, docs/design/scene.md
+/// §3.18): the writer writes it again while the object is not touched since the reading. Only
+/// migrated blocks have one: a document at the version of its code keeps nothing here.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MigratedOrigins {
+    by_record: FastMap<u32, Vec<(ComponentKey, u32, Box<str>)>>,
+}
+
+impl MigratedOrigins {
+    /// Keeps the text of the block `key` of the record `at`, read at `version`.
+    pub(crate) fn keep(&mut self, at: u32, key: ComponentKey, version: u32, text: &str) {
+        self.by_record
+            .entry(at)
+            .or_default()
+            .push((key, version, text.into()));
+    }
+
+    /// The text of the block `key` of the record `at` as the file had it, and its version.
+    pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32)> {
+        self.by_record
+            .get(&at)?
+            .iter()
+            .find(|(of, _, _)| *of == key)
+            .map(|(_, version, text)| (&**text, *version))
+    }
+
+    /// Copies those of the record `at` of `from`.
+    fn copy_record(&mut self, from: &Self, at: u32) {
+        if let Some(blocks) = from.by_record.get(&at) {
+            self.by_record.insert(at, blocks.clone());
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.by_record.clear();
+    }
+}
+
+/// Writes the block `key` of an object not touched since the reading as the file had it
+/// (`text`, at `version`), as a kept table, its comments before its header with it; the
+/// comments of its fields are in its text.
+pub(crate) fn write_origin(
+    document: &Document,
+    comments: &[CommentEntry],
+    key: ComponentKey,
+    (text, version): (&str, u32),
+    out: &mut SourceTree,
+) {
+    out.begin_table(TableKind::Kept, text, version);
+    let first = to_u32(out.comments.len());
+    for comment in comments
+        .iter()
+        .filter(|comment| comment.key == key && comment.field.is_none() && !comment.trailing)
+    {
+        out.store_comment(document.text(comment.text));
+    }
+    let leading = (first, to_u32(out.comments.len()));
+    if let Some(last) = out.tables.last_mut() {
+        last.leading = leading;
+    }
+}
+
 /// Copies the record `at` of `from` to the end of the records of `to`, at the same place: a free
 /// slot stays free, a live object takes its texts, its values and its auxiliary record.
 fn copy_record(
@@ -302,6 +366,7 @@ fn copy_record(
         to.records.push(copy);
         return Ok(());
     }
+    to.origins.copy_record(&from.origins, at);
     copy.name = moved(&from.texts, record.name, &mut to.texts);
     copy.order = moved(&from.texts, record.order, &mut to.texts);
     let first_link = to_u32(to.links.len());

@@ -14,6 +14,7 @@ use t3dd_ecs::{ComponentKey, DetachedColumn, EcsError, FrozenTypes};
 use t3dd_reflect::Reflect;
 
 use crate::document::referrers::Referrers;
+use crate::document::snapshot::MigratedOrigins;
 use crate::document::walk::renumber_held;
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
@@ -362,6 +363,8 @@ pub struct Document {
     /// For each identity a value names, the values that name it.
     pub(crate) referrers: Referrers,
     pub(crate) revision: u64,
+    /// The text of each block migrated at the reading, as the file had it.
+    pub(crate) origins: MigratedOrigins,
     /// The room no live object uses any more.
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
@@ -406,6 +409,7 @@ impl Document {
             waste: Waste::default(),
             work: Work::default(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
+            origins: MigratedOrigins::default(),
             #[cfg(test)]
             steps: StepCount::default(),
         }
@@ -442,6 +446,7 @@ impl Document {
         self.references.clear();
         self.referrers.clear();
         self.revision = 0;
+        self.origins.clear();
         self.waste = Waste::default();
         self.work.renewed.clear();
         self.work.renewed_text.clear();

@@ -239,6 +239,11 @@ pub trait RecordSink {
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
         let _ = (place, text);
     }
+    /// The next component was brought by its steps from `version`: its block as the file had
+    /// it, which a save writes again while the object is not touched (`scene.save.migrate`).
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
+        let _ = (component, version, text);
+    }
 }
 
 // ---- the pieces of a block, kept ----
@@ -580,6 +585,8 @@ struct Component {
     /// Whether a step ran on the block, read through the tree: its text is no longer that of
     /// the file.
     migrated: bool,
+    /// The text of a block its steps brought to the version of the code, as the file had it.
+    origin: Place,
 }
 
 impl Component {
@@ -604,6 +611,7 @@ impl Component {
             comments: (0, 0),
             last_field: None,
             migrated: false,
+            origin: Place::Own(0, 0),
         }
     }
 }
@@ -1793,6 +1801,10 @@ impl RecordReader {
         let mut from_file = !component.migrated && !*stepped;
         if migrate && component.version < desc.version {
             from_file = false;
+            let origin = table_text(file, values, node, walk, texts);
+            if let Some(found) = components.get_mut(rank) {
+                found.origin = origin;
+            }
             let mut block = BlockValue::new(values, node);
             let migrated = context.migrations.migrate_block(
                 &mut block,
@@ -2363,6 +2375,10 @@ impl RecordReader {
                     trailing: comment.trailing,
                 };
                 sink.comment(place_of, place(comment.text));
+            }
+            let origin = place(component.origin);
+            if !origin.is_empty() {
+                sink.migrated_from(component.key, component.version, origin);
             }
             sink.component(component.key, value)?;
             report.components += 1;

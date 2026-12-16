@@ -14,7 +14,22 @@ use crate::format::syntax::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
 use crate::format::{SceneError, Unwritable};
 use t3dd_settings::{SettingSetDecl, Settings};
 
-/// The settings of the domain `scene.save`: the snapshot a save takes of a document.
+/// Which old blocks a save brings to the version of the code (`scene.save.migrate`).
+#[derive(
+    Clone, Copy, PartialEq, Eq, Hash, Debug, Default, t3dd_settings::SettingChoice, Reflect,
+)]
+#[reflect(name = "scene.save_migrate_choice")]
+pub enum SaveMigrate {
+    /// Only those of the objects the session touched: an object not touched since the reading
+    /// keeps the text of its old blocks.
+    #[default]
+    Touched,
+    /// Every block.
+    All,
+}
+
+/// The settings of the domain `scene.save`: the snapshot a save takes of a document, and the
+/// migration of its old blocks.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "scene.save_settings", version = 1, default)]
 #[settings(domain = "scene.save", group = none)]
@@ -35,6 +50,13 @@ pub struct SceneSaveSettings {
               origin = "to_measure: bench/scene-document B7; a size of structure, a page of a few hundred KiB",
               sources = "project", writer = author)]
     pub snapshot_page_objects: u32,
+
+    /// Which old blocks a save writes at the version of the code: those of the objects the
+    /// session touched, or every one.
+    #[setting(default = SaveMigrate::Touched, machine = none,
+              origin = "reasoning: a save rewrites only what the session touched, so that the diff and the merge stay small",
+              sources = "project, session", writer = author)]
+    pub migrate: SaveMigrate,
 }
 
 /// The settings of the domain `scene.inline_array`: the arrays of values written in the text

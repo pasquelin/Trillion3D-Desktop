@@ -522,6 +522,11 @@ impl RecordSink for Builder<'_> {
         });
     }
 
+    fn migrated_from(&mut self, component: ComponentKey, version: u32, text: &str) {
+        let open = self.reading.open;
+        self.document.origins.keep(open, component, version, text);
+    }
+
     fn comment(&mut self, place: CommentPlace<'_>, text: &str) {
         let document = &mut *self.document;
         let field = place.field.map(|field| document.store_text(field));

@@ -965,6 +965,7 @@ setting scene.load.resume
 setting scene.load.reveal
 setting scene.play.stable_ids
 setting scene.query.ancestor_window
+setting scene.save.migrate
 setting scene.save.snapshot_budget_fraction
 setting scene.save.snapshot_page_objects
 setting scene.source_key.max_bytes
