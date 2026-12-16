@@ -48,7 +48,7 @@ Le texte de ce design est rangé en parties (texte intact, rien de retiré) ; ce
 | [13-01-p1-13-ecarts-risques-questions-ouvertes.md](scene/13-01-p1-13-ecarts-risques-questions-ouvertes.md) | 192 | 13. Écarts, risques, questions ouvertes … Troisième passe (2026-11-17) : la relecture de conformité de 35b7bf8 |
 | [13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md](scene/13-01-p2-seconde-passe-2026-11-17-ce-qui-a-ch.md) | 397 | Seconde passe (2026-11-17) : ce qui a changé, et où … Ce qui n'a pas pu être vérifié |
 | [14-01-14-decoupage-en-lots.md](scene/14-01-14-decoupage-en-lots.md) | 97 | 14. Découpage en lots |
-| [amendements/README.md](scene/amendements/README.md) | 352 | amendements 1-27 : un fichier par amendement, une ligne chacun dans cet index (28 fichiers) |
+| [amendements/README.md](scene/amendements/README.md) | 369 | amendements 1-28 : un fichier par amendement, une ligne chacun dans cet index (29 fichiers) |
 
 ## 1. Objectifs et non-objectifs
 
@@ -624,7 +624,7 @@ Les amendements sont rangés un par fichier (texte intact), un amendement long e
 
 | Fichier | Amendements | Lignes |
 |---|---|---|
-| [amendements/README.md](scene/amendements/README.md) | 1-27 | 352 |
+| [amendements/README.md](scene/amendements/README.md) | 1-28 | 369 |
 
 Renvoi : le canal du journal de la scène, `CHANNEL` (`pub(crate)`, sous l'option `engine`), est
 décrit par l'amendement 102 de `core.md`, point 5 ([core/amendements/102.md](core/amendements/102.md)).
