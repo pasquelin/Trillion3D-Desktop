@@ -467,8 +467,9 @@ pub(crate) const fn place_generation(state: u64) -> u64 {
 /// Fixed (format): the bits of the count in a word of `LocalPlace::taken`.
 const TAKEN_COUNT: u64 = u32::MAX as u64;
 
-/// The word of `LocalPlace::taken` of `count` places in the generation `generation`: its low 32
-/// bits above the count (a place opened four billion times would see an old generation again).
+/// The word of `LocalPlace::taken` (and of `DatedChanges::taken`, the places of the changes of
+/// players dated for a track) of `count` places in the generation `generation`: its low 32 bits
+/// above the count (a place opened four billion times would see an old generation again).
 pub(crate) const fn taken_word(generation: u64, count: u32) -> u64 {
     (generation & TAKEN_COUNT) << 32 | count as u64
 }
@@ -2487,9 +2488,8 @@ impl Registry {
         self.track_open(track).map(|(inbound, _)| inbound)
     }
 
-    /// The place of a track, open or not, once a first opening made it: what the tests read
-    /// while an opening is under way.
-    #[cfg(all(test, feature = "paired-tracks"))]
+    /// The place of a track, open or not, once a first opening made it.
+    #[cfg(feature = "paired-tracks")]
     pub(crate) fn track_place(&self, track: TrackId) -> Option<&TrackInbound> {
         self.tracks.get(usize::from(track.to_raw()))
     }
@@ -2580,6 +2580,16 @@ impl Registry {
         // for the table before (whose table answers the calls it held, `close_track_for_good`):
         // both set before the exchange that opens it, so that a deposit that sees it open never
         // reads the step of the generation before, nor finds its places taken by changes gone.
+        // The deposits of changes of players dated for a group in flight, counted before the
+        // flag rose, are waited for too, by the same total order (`DatedChanges::enter_deposit`):
+        // their change is in the queue before it is emptied, never pushed after. A deposit holds
+        // no lock and waits for nothing: the wait lasts a few pushes, at a birth, never in a frame.
+        #[cfg(feature = "paired-tracks")]
+        while inbound.dated_changes.deposits_in_flight() {
+            #[cfg(test)]
+            crate::boundary::test_pause(&crate::boundary::WHILE_DEPOSITS_IN_FLIGHT);
+            std::thread::yield_now();
+        }
         let next_generation = generation_of(closed).saturating_add(1);
         inbound.next_tick.store(0, Ordering::Release);
         #[cfg(feature = "paired-tracks")]

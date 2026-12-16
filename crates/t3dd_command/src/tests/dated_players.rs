@@ -616,6 +616,9 @@ fn each_world_tells_its_hook_its_outcome() -> Outcome {
 struct RacedHook<'r> {
     registry: &'r Registry,
     at: TickIndex,
+    /// The change pushed marked with the generation before the one open, no place taken: as a
+    /// hook that deposits for a table it does not run in.
+    stale: bool,
 }
 
 #[cfg(feature = "paired-tracks")]
@@ -635,17 +638,20 @@ impl BoundaryHook for RacedHook<'_> {
             .registry
             .track_open(TrackId::MAIN)
             .ok_or_else(crate::gate::internal)?;
-        let (changes, generation) = (
-            &inbound.dated_changes,
-            crate::registry::generation_of(state),
-        );
+        let changes = &inbound.dated_changes;
+        let generation = crate::registry::generation_of(state);
         let dated = DatedPlayerChange {
             call,
             change: *change,
             at: self.at,
             answered_by: TrackId::MAIN,
         };
-        if !(changes.take_place(generation) && changes.push(dated, generation)) {
+        let pushed = if self.stale {
+            changes.push(dated, generation.saturating_sub(1))
+        } else {
+            changes.take_place(generation) && changes.push(dated, generation)
+        };
+        if !pushed {
             return Err(crate::gate::internal());
         }
         Ok(ChangeRoute::DatedForGroup(DepositedChange {
@@ -665,6 +671,7 @@ fn a_late_change_applies_at_the_first_step_opened() -> Outcome {
     let mut hook = RacedHook {
         registry: &registry,
         at: TickIndex(0),
+        stale: false,
     };
     let pending = routed(
         &registry,
@@ -1045,59 +1052,27 @@ fn changes_of(registry: &Registry, track: TrackId) -> Option<&crate::play::Dated
         .map(|inbound| &inbound.dated_changes)
 }
 
-/// Opens `track` again, of `max_players`, while `stale` deposits of the table it replaces, each
-/// holding a place there, push their change just after the opening emptied its queue
-/// (amendment 108 point 4).
-#[cfg(feature = "paired-tracks")]
-fn opened_again_with_stale_pushes(
-    registry: &std::sync::Arc<Registry>,
-    (track, max_players): (TrackId, u32),
-    stale: u32,
-) -> Outcome<Track> {
-    let replaced = generation_open(registry, track)?;
-    for _ in 0..stale {
-        assert!(
-            changes_of(registry, track)
-                .ok_or("the place")?
-                .take_place(replaced)
-        );
-    }
-    let shared = std::sync::Arc::clone(registry);
-    crate::boundary::AFTER_FORGETTING.with(|pause| {
-        *pause.borrow_mut() = Some(Box::new(move || {
-            if let Some(changes) = changes_of(&shared, track) {
-                for _ in 0..stale {
-                    let pushed = changes.push(
-                        DatedPlayerChange {
-                            call: InvocationId::NONE,
-                            change: PlayerChange::Add,
-                            at: TickIndex(0),
-                            answered_by: track,
-                        },
-                        replaced,
-                    );
-                    assert!(pushed);
-                }
-            }
-        }));
-    });
-    let opened = track_with(registry, track, max_players);
-    crate::boundary::AFTER_FORGETTING.with(|pause| *pause.borrow_mut() = None);
-    opened
-}
-
 #[cfg(feature = "paired-tracks")]
 #[test]
 fn a_change_of_a_replaced_generation_is_dropped_with_its_place() -> Outcome {
-    let registry = std::sync::Arc::new(registry()?);
+    let registry = registry()?;
     let _before = track_with(&registry, TrackId::MAIN, 4)?;
-    let mut track = opened_again_with_stale_pushes(&registry, (TrackId::MAIN, 4), 1)?;
+    let replaced = generation_open(&registry, TrackId::MAIN)?;
+    let mut track = track_with(&registry, TrackId::MAIN, 4)?;
+    // A change marked with the table replaced, in the queue of the new one.
+    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
+    let dated = DatedPlayerChange {
+        call: InvocationId::NONE,
+        change: PlayerChange::Add,
+        at: TickIndex(0),
+        answered_by: TrackId::MAIN,
+    };
+    assert!(changes.push(dated, replaced));
     for _ in 0..2 {
         track.step(&registry);
     }
     // Dropped by the boundary of the new generation: never applied, no place of it counted.
     assert_eq!(playing(&mut track)?, [0]);
-    let changes = &registry.track(TrackId::MAIN).ok_or("open")?.dated_changes;
     assert_eq!(changes.taken(), 0);
     assert!(!changes.any());
     Ok(())
@@ -1105,20 +1080,116 @@ fn a_change_of_a_replaced_generation_is_dropped_with_its_place() -> Outcome {
 
 #[cfg(feature = "paired-tracks")]
 #[test]
-fn changes_of_a_replaced_generation_never_fill_the_places_of_the_new_one() -> Outcome {
-    let registry = std::sync::Arc::new(registry()?);
-    let _before = track_with(&registry, TrackId::MAIN, 4)?;
-    // As many changes of the table replaced as it had places, pushed after the opening.
-    let mut track = opened_again_with_stale_pushes(&registry, (TrackId::MAIN, 4), 4)?;
-    // Every change the new generation counts still enters its queue, and applies.
-    for _ in 0..3 {
-        deposit_on_main(&registry, PlayerChange::Add, TickIndex(0))?;
-    }
+fn a_held_call_whose_change_is_of_a_replaced_generation_is_cancelled() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let mut hook = RacedHook {
+        registry: &registry,
+        at: TickIndex(1),
+        stale: true,
+    };
+    let pending = routed(
+        &registry,
+        &mut track,
+        CallRequest::json("play.player.add", "{}"),
+        &mut hook,
+    )?;
+    assert!(pending.answer_follows, "{pending:?}");
     for _ in 0..2 {
         track.step(&registry);
     }
-    assert_eq!(playing(&mut track)?, [0, 1, 2, 3]);
-    let changes = &registry.track(TrackId::MAIN).ok_or("open")?.dated_changes;
+    // Its change dropped: the call answered as those of a table replaced, held no more.
+    let mut kept = KeptAnswers::default();
+    let ended = kept.take(&registry, pending.invocation).ok_or(NO_ANSWER)?;
+    assert_eq!(ended.error_code(), Some(codes::CANCELLED), "{ended:?}");
+    for _ in 0..2 {
+        track.step(&registry);
+    }
+    assert!(
+        kept.take(&registry, pending.invocation).is_none(),
+        "answered once"
+    );
+    assert_eq!(playing(&mut track)?, [0]);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn an_opening_waits_for_the_deposits_in_flight() -> Outcome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let registry = std::sync::Arc::new(registry()?);
+    let _before = track_with(&registry, TrackId::MAIN, 4)?;
+    let (in_flight, flying) = std::sync::mpsc::channel();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    // A deposit held between the take of its place and its push.
+    let depositing = std::sync::Arc::clone(&registry);
+    let depositor = std::thread::spawn(move || {
+        crate::boundary::BEFORE_DATED_PUSH.with(|pause| {
+            *pause.borrow_mut() = Some(Box::new(move || {
+                let _ = in_flight.send(());
+                let _ = gone.recv();
+            }));
+        });
+        deposit_on_main(&depositing, PlayerChange::Add, TickIndex(0))
+            .map(|_| ())
+            .map_err(|error| error.0.code)
+    });
+    flying.recv().map_err(|_| "the deposit in flight")?;
+    // The opening of the track again, meanwhile: it waits for the deposit.
+    let waited = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = std::sync::Arc::clone(&waited);
+    let opening = std::sync::Arc::clone(&registry);
+    let opener = std::thread::spawn(move || {
+        crate::boundary::WHILE_DEPOSITS_IN_FLIGHT.with(|pause| {
+            *pause.borrow_mut() = Some(Box::new(move || seen.store(true, Ordering::Release)));
+        });
+        track_with(&opening, TrackId::MAIN, 4)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !waited.load(Ordering::Acquire)
+        && !opener.is_finished()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::yield_now();
+    }
+    assert!(waited.load(Ordering::Acquire), "the opening waits");
+    go.send(()).map_err(|_| "the push")?;
+    assert_eq!(depositor.join().map_err(|_| "the depositor")?, Ok(()));
+    opener.join().map_err(|_| "the opener")??;
+    // The change went with the table replaced, emptied by the opening: nothing of it in the
+    // queue of the new one, no place of it taken.
+    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
+    assert!(!changes.any());
+    assert_eq!(changes.taken(), 0);
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_new_generation_takes_a_change_in_each_of_its_places() -> Outcome {
+    let registry = registry()?;
+    let _before = track_with(&registry, TrackId::MAIN, 4)?;
+    // The table replaced left as many changes as it had places, never applied.
+    for _ in 0..4 {
+        deposit_on_main(&registry, PlayerChange::Add, TickIndex(8))?;
+    }
+    let mut track = track_with(&registry, TrackId::MAIN, 4)?;
+    // Each of the four places of the new generation takes a change, and each applies.
+    for _ in 0..3 {
+        deposit_on_main(&registry, PlayerChange::Add, TickIndex(0))?;
+    }
+    deposit_on_main(
+        &registry,
+        PlayerChange::Remove(PlayerId::from_raw(0)),
+        TickIndex(1),
+    )?;
+    for _ in 0..3 {
+        track.step(&registry);
+    }
+    assert_eq!(playing(&mut track)?, [1, 2, 3]);
+    let changes = changes_of(&registry, TrackId::MAIN).ok_or("the place")?;
     assert_eq!(changes.taken(), 0);
     Ok(())
 }

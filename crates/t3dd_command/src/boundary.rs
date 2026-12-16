@@ -717,9 +717,10 @@ impl TrackCommands {
     /// that does not name this call and this track, or no place left to hold it, fails the call
     /// (`command.internal`): never a call that waits without end. A deposit refuses a track that
     /// answers other than the one the hook says received the call
-    /// (`Registry::date_player_change`): a hook that passes its own track there, as the hook of
-    /// `frame-L9` always does (amendment 108 point 3), never sees a receipt of a deposit made
-    /// for this call refused here. The one allocation of the
+    /// (`Registry::date_player_change`): a hook that passes its own track there never sees a
+    /// receipt of a deposit made for this call refused here. The hook of `frame-L9` must pass its
+    /// own track; `frame-L9` writes the test `the_group_hook_passes_its_own_track` (amendment 108
+    /// point 3). The one allocation of the
     /// path: the envelope handed over, on a change routed to a group only.
     fn hold_for_its_change(
         &mut self,
@@ -750,34 +751,45 @@ impl TrackCommands {
 
     /// Takes into the table of the boundary the changes of players dated for a group deposited
     /// for this world since the last boundary: one atomic read when none is in flight. Its table
-    /// has a place for every change whose place its generation counts. A change of another
-    /// generation, deposited for the table this one replaced and pushed after its opening
-    /// (amendment 108 point 4), is dropped, its place given back in its own generation, which
-    /// counts nothing any more; a call of it held here (never, but by a hook that deposits for
-    /// a table it does not run in) is answered as those of a table replaced.
+    /// has a place for every change whose place its generation counts. A table the place no
+    /// longer holds takes nothing. A change of another generation than this table's (never from
+    /// a deposit, which an opening waits for, but from a hook that deposits for a table it does
+    /// not run in, amendment 108 point 4) is dropped, its place given back in its own
+    /// generation, and a call of it held here is answered as those of a table replaced.
     #[cfg(feature = "paired-tracks")]
     fn take_dated_changes(&mut self, registry: &Registry, inbound: &TrackInbound) {
         let queue = &inbound.dated_changes;
-        if !queue.any() {
+        // A table the place no longer holds (opened again since) leaves the queue to the table
+        // of the place: the read of its generation, only when a change waits.
+        if !queue.any() || inbound.generation() != self.generation {
             return;
         }
         while let Some(queued) = queue.pop() {
             let tables = &mut self.dated_changes;
-            if queued.generation == self.generation
-                && tables.changes.len() < tables.changes.capacity()
-            {
-                tables.changes.push(queued.dated);
-                tables.sorted = false;
+            if queued.generation != self.generation {
+                // Of the table this one replaced: dropped, its place given back in its own
+                // generation, and a call of it held here answered as those of a table replaced.
+                queue.give_place(queued.generation);
+                if let Some(rank) = tables
+                    .held
+                    .iter()
+                    .position(|envelope| envelope.invocation == queued.dated.call)
+                {
+                    let envelope = tables.held.swap_remove(rank);
+                    registry.answer_gone(envelope, &held_change_cancelled());
+                }
                 continue;
             }
-            queue.give_place(queued.generation);
-            if let Some(rank) = tables
-                .held
-                .iter()
-                .position(|envelope| envelope.invocation == queued.dated.call)
-            {
-                let envelope = tables.held.swap_remove(rank);
-                registry.answer_gone(envelope, &held_change_cancelled());
+            // A place of the table for every change its generation counts.
+            debug_assert!(
+                tables.changes.len() < tables.changes.capacity(),
+                "a change of players dated past the places of its generation"
+            );
+            if tables.changes.len() < tables.changes.capacity() {
+                tables.changes.push(queued.dated);
+                tables.sorted = false;
+            } else {
+                queue.give_place(queued.generation);
             }
         }
     }
@@ -4139,6 +4151,15 @@ thread_local! {
     /// (`DatedChanges::forget`).
     #[cfg(feature = "paired-tracks")]
     pub(crate) static AFTER_FORGETTING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that opens a track, at each look of its wait for the
+    /// deposits of changes of players dated in flight (`open_inbound`).
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) static WHILE_DEPOSITS_IN_FLIGHT: TestPause =
+        const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that deposits a change of players dated for a group,
+    /// once its places are taken, before its pushes (`Registry::date_player_change`).
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) static BEFORE_DATED_PUSH: TestPause = const { core::cell::RefCell::new(None) };
 }
 
 /// Calls the pause `at` of this thread, if a test set one.
