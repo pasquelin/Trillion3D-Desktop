@@ -9083,7 +9083,9 @@ impl App {
                     }
                 }) * settings.followed().engine_host.now().restart_wait_factor;
             // Closed before the host is told to stop: every call it holds answered.
-            drop(held);
+            if let Some((held, _)) = held {
+                held.close();
+            }
             eprintln!(
                 "t3dd-editor: waiting at most {} ms for the end of the host of the engine before another starts on {}",
                 bound.as_millis(),
@@ -11453,8 +11455,8 @@ impl App {
             .close_boundaries;
         if running.host.play_waiting(&mut running.session, turns) {
             running.events.fact(format_args!(
-                "calls still waited on the main track after {turns} boundaries at the close: \
-                 answered by its closing"
+                "calls or reads still waited on the main track after {turns} boundaries at the \
+                 close: answered by its closing"
             ));
         }
         // The layout and the shortcuts kept for the next session, where the person's preferences

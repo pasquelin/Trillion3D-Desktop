@@ -5131,7 +5131,8 @@ mod tests {
         assert_eq!(found, expected);
     }
 
-    /// The name, the requirements, the hosts and the state at the launch the editor gives each
+    /// The name, the requirements, the hosts, the state at the launch and whether its switch is kept
+    /// to an administrator (`switch-scope = "admin"`) the editor gives each
     /// module it declares are those its manifest gives. The manifests are read as text: the editor
     /// links no reader of the catalog.
     #[test]
@@ -5184,6 +5185,11 @@ mod tests {
                 on(module.initial_state.shipped)
             );
             assert_eq!(value("initial-state = "), Some(&*state), "{folder}");
+            assert_eq!(
+                value("switch-scope = ") == Some("\"admin\""),
+                module.switch_needs_admin,
+                "{folder}: the switch kept to an administrator"
+            );
             let hosts = value("hosts = ").unwrap_or_default();
             for kind in [
                 t3dd_base::HostKind::Game,

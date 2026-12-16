@@ -336,6 +336,12 @@ impl HeldTrack {
         }
     }
 
+    /// Closes the track for good (`ProgramTrack::close`): every call it holds answered, then the
+    /// service of the host woken, which releases a stop held at its next lot.
+    pub(crate) fn close(self) {
+        self.track.close();
+    }
+
     /// Plays the boundary of the step `tick` of the track on no world, within the bounds `limits`
     /// and the budget `budget`: what the editor does while it waits for its host outside of the
     /// loop of its window (the settings of a host about to be stopped read first), so that a call

@@ -19,7 +19,7 @@ Index : [editeur.md](../editeur.md)
 | quatre images en vol | T-LAT-2 | pas 1 si sa mesure le permet, au plus tard pas 9 (§8) |
 | les fenêtres autres que la principale (réglages, fenêtres de l'éditeur, panneaux détachés, surfaces) envoient encore leur image entière à chaque image ; le présentateur commun est prêt pour leurs rectangles (`Presenter::present_changed`) | §6, « Ce qui coûte trop » ; amendement 11, point 1 | pas 9 `editeur-affichage`, qui possède `panes.rs` et le présentateur (§14.2) |
 | le chemin Metal 3 forcé | T-GPU-2 | pas 9 (§8) |
-| les commandes de l'éditeur s'ouvrent au terminal, à MCP et à UTCP par le lien de l'hôte (pas 3, lot `editeur-lien`) ; il manque encore les évènements `editor.*.changed`, `editor.window.list`, `editor.layout.get` / `editor.layout.apply`, `editor.history.list`, `editor.capture`, `editor.session.export` et l'auteur de chaque appel au journal (amendement 28, point 8) | règle 09, T-PIL-3, C-8 | lot `editeur-lien-suite`, juste après le pas 3 (§14.2) |
+| les commandes ne s'ouvrent pas encore au terminal, à MCP, à UTCP | règle 09, T-PIL-3 | pas 3 |
 | pas de mode sans fenêtre | EX-7, T-PIL-2 | pas 4 |
 | l'historique est celui de l'éditeur, sans budget en octets ni historique par document | EX-4, EX-8, EX-10, T-EDI-4 | pas 6 |
 | la disposition dans un fichier propre, pas en réglages ; la place des fenêtres non retenue | T-EDI-6, EX-22 | pas 5 (en Global) |

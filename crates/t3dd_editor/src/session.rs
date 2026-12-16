@@ -1387,6 +1387,12 @@ impl Host {
         self.budget
     }
 
+    /// Gives the next boundaries `budget` in place of the one of the rate.
+    #[cfg(test)]
+    pub(crate) fn set_budget(&mut self, budget: BoundaryBudget) {
+        self.budget = budget;
+    }
+
     /// The boundary of the main track: the calls waiting are applied on `session` (those of the
     /// window, of a terminal, of an agent alike), then the reads they ranged are played; how many
     /// calls were applied.
@@ -1462,7 +1468,8 @@ impl Host {
     /// again while calls wait on the track or reads are left, `turns` at most
     /// (`editor.engine_host.close_boundaries`), each held by its budget; so a call of a terminal or
     /// an agent still waiting (`editor.*` among them, a burst too) is played, not refused. Whether
-    /// calls still wait past the bound: the closing of the track answers them.
+    /// work is left past the bound, calls waiting on the track or left by the budget of the last
+    /// boundary, or reads not begun: the closing of the track answers them.
     pub(crate) fn play_waiting(&mut self, session: &mut Session, turns: u32) -> bool {
         self.boundary(session);
         for _ in 1..turns {
@@ -1471,7 +1478,7 @@ impl Host {
             }
             self.boundary(session);
         }
-        self.calls_waiting()
+        self.calls_waiting() || self.reads_left
     }
 
     /// Lets go of the main track at the close of the editor, in the order of core.md amendment 68,
@@ -1485,8 +1492,9 @@ impl Host {
         wait: impl FnOnce(&mut Session, &mut Self) -> T,
     ) -> T {
         let waited = wait(session, &mut self);
-        // The track closed by its guard let go.
-        drop(self);
+        if let MainTrack::Held(held) = self.track {
+            held.close();
+        }
         waited
     }
 

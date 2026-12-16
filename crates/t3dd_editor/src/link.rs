@@ -540,16 +540,22 @@ mod tests {
         assert!(entry_point_opened("on", true), "switched on, it opens");
     }
 
-    /// Fixed (structure): the calls of the burst of the test of the close.
+    /// Fixed (structure): the calls of the burst of the tests of the close.
     const BURST: usize = 8;
 
-    /// Calls of a terminal still waiting on the main track when the editor closes, a burst, are
-    /// played on the session, not refused (core.md amendment 68, point 6 (iv)): its last
-    /// boundaries, as many as calls wait within `editor.engine_host.close_boundaries`, then the
-    /// track closed, then the host told to stop. Fault caught: a track closed before its last
-    /// boundaries, a call answered `command.unavailable`.
-    #[test]
-    fn a_call_waiting_at_the_close_is_played_not_refused() {
+    /// Fixed (structure): the budget of a boundary at its least, one nanosecond (a thousandth of
+    /// a step of a microsecond): each boundary plays one call of the burst, the first, whatever
+    /// the speed of the machine, so that the burst needs `BURST` boundaries.
+    const LEAST_BUDGET: t3dd_command::BoundaryBudget = t3dd_command::BoundaryBudget {
+        budget_permille: 1,
+        ..t3dd_command::BoundaryBudget::with_defaults(1_000)
+    };
+
+    /// What the close of the editor did with a burst of `BURST` calls of a terminal waiting on
+    /// the main track, each boundary held by the least budget: whether calls were left past
+    /// `turns` boundaries, the answer of each call, in the order asked, and whether the panel
+    /// the calls open is open.
+    fn burst_at_the_close(turns: u32) -> (bool, Vec<Option<t3dd_base::ErrorCode>>, bool) {
         let mut turn = crate::test_kit::host_turn();
         let folder = turn.alone();
         let Window {
@@ -570,10 +576,9 @@ mod tests {
             }
         }
         let mut host = host;
-        let turns = crate::settings::EngineHostSettings::default().close_boundaries;
+        host.set_budget(LEAST_BUDGET);
         let left = host.play_waiting(&mut session, turns);
         host.close_after(&mut session, |_, _| ());
-        assert!(!left, "no call left waiting");
         let mut came = Vec::new();
         let answered = crate::test_kit::until(|| {
             while let Some(envelope) = link.next_answer() {
@@ -585,19 +590,63 @@ mod tests {
             }
             came.len() == asked.len()
         });
-        assert!(answered, "every call waiting is answered");
-        for envelope in came {
-            assert_eq!(
-                envelope.error_code(),
-                None,
-                "played on the session, not refused"
-            );
+        assert!(answered, "every call of the burst is answered");
+        let mut codes = Vec::new();
+        for invocation in &asked {
+            let at = came
+                .iter()
+                .position(|envelope| envelope.invocation == *invocation);
+            let Some(envelope) = at.map(|at| came.swap_remove(at)) else {
+                panic!("an answer for each call");
+            };
+            codes.push(envelope.error_code());
             link.give_back(envelope);
         }
-        assert!(
-            session.editor.open(PanelId::Log),
-            "the panel the calls opened is open"
-        );
+        let open = session.editor.open(PanelId::Log);
         link.stop();
+        (left, codes, open)
+    }
+
+    /// Calls of a terminal still waiting on the main track when the editor closes, a burst
+    /// longer than a boundary plays, are played on the session, not refused (core.md amendment
+    /// 68, point 6 (iv)): its last boundaries, as many as calls wait within
+    /// `editor.engine_host.close_boundaries`, then the track closed, then the host told to stop.
+    /// Fault caught: a track closed before its last boundaries, or after one boundary only, a
+    /// call answered `command.unavailable`.
+    #[test]
+    fn a_call_waiting_at_the_close_is_played_not_refused() {
+        let turns = crate::settings::EngineHostSettings::default().close_boundaries;
+        assert!(
+            usize::try_from(turns).is_ok_and(|turns| turns >= BURST),
+            "the default bound holds the burst"
+        );
+        let (left, codes, open) = burst_at_the_close(turns);
+        assert!(!left, "no call left waiting");
+        assert_eq!(
+            codes,
+            vec![None; BURST],
+            "each call played on the session, not refused"
+        );
+        assert!(open, "the panel the calls opened is open");
+    }
+
+    /// Past `editor.engine_host.close_boundaries`, what still waits is answered by the closing of
+    /// the track: with one boundary, the first call of the burst is played and every other, read by
+    /// that boundary and cut by its budget, is answered that no track is open
+    /// (`command.not_found`, as the closing answers each call a boundary holds), none left without
+    /// an answer, and the close told that work was left. Fault caught: a bound not kept (more
+    /// boundaries played than it says), a call left unanswered at the close, calls cut by the
+    /// budget not counted as left.
+    #[test]
+    fn calls_past_the_bound_of_the_close_are_answered_by_the_closing() {
+        let (left, codes, open) = burst_at_the_close(1);
+        assert!(left, "calls still wait past one boundary");
+        let mut expected = vec![Some(t3dd_command::codes::NOT_FOUND); BURST];
+        expected[0] = None;
+        assert_eq!(
+            codes, expected,
+            "the first played, the others answered by the closing"
+        );
+        assert!(open, "the call played opened the panel");
     }
 }

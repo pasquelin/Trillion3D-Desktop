@@ -351,14 +351,16 @@ The editor starts the host of the engine at its launch, on a thread of its own
 (`t3dd-editor-engine-host`), on the project `--project` names (else the sample beside the editor).
 The host reads the machine, the files of settings of the project, the file of the player of this
 project and the command line; it knows the settings of every module the editor links (the GPU, the
-input, the window, the presentation), which it declares without running them, and the settings of
-the entry point a terminal reaches (`link.*`). The editor
+input, the window, the presentation, the link), which it declares without running them. The editor
 waits for it before its first image, at most `editor.engine_host.start_wait_ms` (`--host-wait <ms>`,
 default 10 000). At its close, the editor waits for the stop of its host at most the budget the
 host keeps for the files of the person (`engine.stop.user_files_budget_ms`) and a margin
 (`editor.engine_host.stop_margin_ms`, `--host-stop-margin <ms>`, default 2 000), both as the host
 holds them when the editor waits: a value the person's file or the window gives counts, the command
-line before them. Started again on another project, the editor first says it waits for the end of
+line before them. Before it writes its layout and its preferences, the window plays the calls
+that still wait on its main track (a burst of a terminal or an agent), a boundary after the other,
+at most `editor.engine_host.close_boundaries` boundaries (default 64); what still waits past that
+bound is answered by the closing of the track, and the journal of the editor says so. Started again on another project, the editor first says it waits for the end of
 the host before, at most `editor.engine_host.restart_wait_factor` times that bound
 (`--host-restart-factor <n>`, default 4); a host that does not stop leaves the editor without a
 host, said as a start refused. A host not ended within its bound is left to the end of the program,
