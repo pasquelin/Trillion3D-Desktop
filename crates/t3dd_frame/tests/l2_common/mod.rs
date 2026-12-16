@@ -919,7 +919,7 @@ impl Rig {
     pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
         match self.conductor.track_lot(track) {
             Some(lot) => lot,
-            None => panic!("the track {} is not home", track.to_raw()),
+            None => panic!("the track {track} is not home"),
         }
     }
 
