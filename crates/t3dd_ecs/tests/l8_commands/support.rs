@@ -96,7 +96,11 @@ impl Bench {
     /// A bench whose world holds the types of `declared`, the registry publishing `published`
     /// for a reload: the declarations of a code of the game reloaded.
     pub fn publishing(published: TypeRegistry) -> Outcome<Self> {
-        let types = declared();
+        Self::holding(declared(), published)
+    }
+
+    /// A bench whose world holds the types of `types`, the registry publishing `published`.
+    pub fn holding(types: TypeRegistry, published: TypeRegistry) -> Outcome<Self> {
         let registry = t3dd_command::test_support::test_registry(
             &[&t3dd_command::CORE_SET, &t3dd_ecs::commands::SET],
             vec![Box::new(published)],

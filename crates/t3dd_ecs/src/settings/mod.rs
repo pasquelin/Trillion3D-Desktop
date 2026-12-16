@@ -7,15 +7,24 @@
 //! - `world`: the settings the merged code of the world reads (lot levee-ecs-a),
 //!   `EcsSettings`;
 //! - `spatial`: those of the placement and the hierarchy (lot ecs-L7);
-//! - `commands`: those of the commands of the world (lot ecs-L8).
+//! - `commands`: those of the commands of the world (lot ecs-L8);
+//! - `relation`: the rule of each type of link, inscribed only with its keys (lot ecs-L8b,
+//!   `declare_relation_settings`).
 //!
 //! The facade inscribes them (lot core-L7a).
 
 use t3dd_settings::SettingSetDecl;
 
 mod commands;
+mod relation;
 mod spatial;
 mod world;
+
+pub(crate) use relation::RelationRules;
+pub use relation::{
+    EcsRelationSettings, RELATION_KEYS, RELATION_SETS, RelationKeyRefusal, RelationSettingsRefusal,
+    declare_relation_settings, relation_keys,
+};
 
 pub use spatial::EcsSpatialSettings;
 pub use world::{

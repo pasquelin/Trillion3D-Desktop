@@ -153,7 +153,51 @@ fn inscribed_sets(host_sets: &'static [&'static SettingSetDecl]) -> Vec<&'static
     .flatten()
     .copied()
     .chain(t3dd_ecs::settings::inscribed_sets())
+    .chain(t3dd_ecs::settings::RELATION_SETS.iter().copied())
     .collect()
+}
+
+/// The setting of the links is inscribed with its keys, one per type of link of the main world
+/// (the hierarchy apart), each a setting of the registry found by its name: a host without a
+/// module has no type of link but the hierarchy, so none (docs/design/ecs.md amendment 52 point
+/// 4).
+#[test]
+fn a_host_starts_with_the_relation_settings() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &PROBE_SETS);
+    let registry = host.settings();
+    assert!(
+        registry
+            .current(t3dd_ecs::settings::EcsRelationSettings::DECL, None)
+            .is_some(),
+        "the set of the links is inscribed"
+    );
+    let mut world = t3dd_ecs::TypeRegistry::new();
+    world.declare(&t3dd_frame::publish::DISPLAY_SET_TYPES);
+    let keys = match t3dd_ecs::settings::relation_keys(world.component_sets()) {
+        Ok(keys) => keys,
+        Err(refused) => panic!("{refused}"),
+    };
+    let (head, tail) = t3dd_settings::key_template_parts(
+        t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+    );
+    let lines = (0..registry.len())
+        .filter_map(|rank| u32::try_from(rank).ok())
+        .map(|rank| registry.name(t3dd_settings::SettingKey(rank)))
+        .filter(|name| name.starts_with(head) && name.ends_with(tail))
+        .count();
+    assert_eq!(lines, keys.len(), "one setting per key");
+    for key in &keys {
+        let name = format!("{head}{}{tail}", key.key.as_str());
+        assert!(
+            matches!(
+                registry.decl_index().lookup(&name),
+                Lookup::Found { renamed: false, .. }
+            ),
+            "{name} is found by its name"
+        );
+    }
 }
 
 #[test]
@@ -238,6 +282,8 @@ fn p1_settings_host_is_unchanged() {
             None => 1,
             Some(keys) if Some(keys) == journal_keys => t3dd_journal::channels().len(),
             Some(keys) if keys == t3dd_frame::FAMILY_KEYS => 0,
+            // No type of link but the hierarchy without a module: no key.
+            Some(keys) if keys == t3dd_ecs::settings::RELATION_KEYS => 0,
             Some(keys) => panic!(
                 "{}: a set of keys the test does not know, {keys}",
                 setting.name

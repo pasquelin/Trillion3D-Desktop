@@ -367,6 +367,7 @@ setting ecs.log.max_bytes
 setting ecs.log.memory_fraction
 setting ecs.log.retained_backlog_factor
 setting ecs.log.retained_ticks
+setting ecs.relation.on_target_destroyed.*
 setting ecs.spatial.calibration_children
 setting ecs.spatial.calibration_min_ticks
 setting ecs.spatial.calibration_nodes

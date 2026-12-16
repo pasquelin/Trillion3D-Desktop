@@ -13,8 +13,8 @@ use t3dd_settings::SettingRef;
 use crate::deferred::AuthorityCheck;
 use crate::registry::error::{BoundValue, EcsError};
 use crate::settings::{
-    EcsApplySettings, EcsArchetypeSettings, EcsChunkSettings, EcsEntitySettings, EcsEventsSettings,
-    EcsLogSettings, EcsSettings,
+    EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
+    EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,
 };
 
 /// Fixed (format): the upper bound of `ecs.entity.max`, 2³² − 1 − 2¹⁶, under the indexes the
@@ -539,6 +539,33 @@ impl RuleField {
         Self::Facts,
     ];
 
+    /// The setting the field is drawn from; `None` for the facts: what `world.status` names a
+    /// field that waits by. A `match` without a default arm, so that a variant added stops the
+    /// compilation here until its setting is said.
+    pub(crate) const fn setting(self) -> Option<SettingRef> {
+        Some(match self {
+            Self::ChunkTargetBytes => EcsChunkSettings::TARGET_BYTES,
+            Self::ChunkL1Fraction => EcsChunkSettings::L1_FRACTION,
+            Self::ChunkMinRows => EcsChunkSettings::MIN_ROWS,
+            Self::ChunkMaxRows => EcsChunkSettings::MAX_ROWS,
+            Self::ChunkSparePerColumn => EcsChunkSettings::SPARE_PER_COLUMN,
+            Self::ChunkUnreadL1dBytes => EcsChunkSettings::UNREAD_L1D_BYTES,
+            Self::EntityMax => EcsEntitySettings::MAX,
+            Self::EntityBlockEntries => EcsEntitySettings::BLOCK_ENTRIES,
+            Self::ApplyBatchBudgetFraction => EcsApplySettings::BATCH_BUDGET_FRACTION,
+            Self::WorldBatchRowsPerStep => EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
+            Self::WorldBatchBytesPerStep => EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
+            Self::LogMaxBytes => EcsLogSettings::MAX_BYTES,
+            Self::LogRetainedTicks => EcsLogSettings::RETAINED_TICKS,
+            Self::LogRetainedBacklogFactor => EcsLogSettings::RETAINED_BACKLOG_FACTOR,
+            Self::ArchetypeWarnTailFraction => EcsArchetypeSettings::WARN_TAIL_FRACTION,
+            Self::ArchetypeWarnTailMinBytes => EcsArchetypeSettings::WARN_TAIL_MIN_BYTES,
+            Self::EventsRetentionSteps => EcsEventsSettings::RETENTION_STEPS,
+            Self::AuthorityCheck => EcsAuthoritySettings::CHECK,
+            Self::Facts => return None,
+        })
+    }
+
     /// When a new value of the field takes effect.
     const fn moment(self) -> Moment {
         match self {
@@ -703,7 +730,7 @@ mod tests {
     use t3dd_settings::TakesEffect;
 
     use super::*;
-    use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
+    use crate::settings::EcsDeferredSettings;
 
     /// The unit of the foundation in the width of the sizes of a chunk.
     use t3dd_base::KIB_U32 as KIB;
@@ -1363,33 +1390,6 @@ mod tests {
         }
     }
 
-    /// The setting a field is drawn from; `None` for the facts. A `match` without a default
-    /// arm, as `next_field`.
-    const fn setting_of(field: RuleField) -> Option<SettingRef> {
-        use RuleField as F;
-        Some(match field {
-            F::ChunkTargetBytes => EcsChunkSettings::TARGET_BYTES,
-            F::ChunkL1Fraction => EcsChunkSettings::L1_FRACTION,
-            F::ChunkMinRows => EcsChunkSettings::MIN_ROWS,
-            F::ChunkMaxRows => EcsChunkSettings::MAX_ROWS,
-            F::ChunkSparePerColumn => EcsChunkSettings::SPARE_PER_COLUMN,
-            F::ChunkUnreadL1dBytes => EcsChunkSettings::UNREAD_L1D_BYTES,
-            F::EntityMax => EcsEntitySettings::MAX,
-            F::EntityBlockEntries => EcsEntitySettings::BLOCK_ENTRIES,
-            F::ApplyBatchBudgetFraction => EcsApplySettings::BATCH_BUDGET_FRACTION,
-            F::WorldBatchRowsPerStep => EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
-            F::WorldBatchBytesPerStep => EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
-            F::LogMaxBytes => EcsLogSettings::MAX_BYTES,
-            F::LogRetainedTicks => EcsLogSettings::RETAINED_TICKS,
-            F::LogRetainedBacklogFactor => EcsLogSettings::RETAINED_BACKLOG_FACTOR,
-            F::ArchetypeWarnTailFraction => EcsArchetypeSettings::WARN_TAIL_FRACTION,
-            F::ArchetypeWarnTailMinBytes => EcsArchetypeSettings::WARN_TAIL_MIN_BYTES,
-            F::EventsRetentionSteps => EcsEventsSettings::RETENTION_STEPS,
-            F::AuthorityCheck => EcsAuthoritySettings::CHECK,
-            F::Facts => return None,
-        })
-    }
-
     /// `RuleField::ALL` holds every field once, in the order of `EcsRules`.
     #[test]
     fn every_field_of_the_rules_is_listed_in_order() {
@@ -1430,7 +1430,7 @@ mod tests {
     #[test]
     fn the_fields_taken_at_the_reload_are_those_declared_so() -> Result<(), &'static str> {
         for field in RuleField::ALL {
-            let Some(setting) = setting_of(*field) else {
+            let Some(setting) = field.setting() else {
                 continue;
             };
             let decl = setting.decl().ok_or("a setting of the rules is declared")?;

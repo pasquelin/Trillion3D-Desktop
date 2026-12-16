@@ -733,9 +733,8 @@ impl World {
         }
         if mode == ExtractMode::Move {
             for &relation in cells.relations_by_name.iter() {
-                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
-                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
-                });
+                let destroys =
+                    cells.relation_rules.of(relation) == OnTargetDestroyed::DestroySource;
                 if destroys
                     && !selection.follow.contains(&relation)
                     && cells.pairs(relation)?.shared()?.len() != 0

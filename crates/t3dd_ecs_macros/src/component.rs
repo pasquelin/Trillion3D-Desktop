@@ -52,11 +52,13 @@ enum DestroyedKind {
     KeepDangling,
 }
 
-/// What `relation(…)` says, both rules written; where `ordered` is written, if it is.
+/// What `relation(…)` says, both rules written; where `ordered` is written, if it is; the key
+/// of the type in `ecs.relation.on_target_destroyed.*`, if it gives one.
 struct RelationAttrs {
     targets: TargetsKind,
     on_target_destroyed: DestroyedKind,
     ordered: Option<Span>,
+    setting_key: Option<syn::LitStr>,
 }
 
 /// What `#[component(…)]` says, each key at most once.
@@ -82,8 +84,8 @@ struct Attrs {
     companion: Option<(Path, Span)>,
 }
 
-/// Reads `relation(targets = "…", on_target_destroyed = "…", ordered)`: the two rules are
-/// written, never guessed.
+/// Reads `relation(targets = "…", on_target_destroyed = "…", ordered, setting_key = "…")`: the
+/// two rules are written, never guessed.
 fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let span = meta.path.require_ident()?.span();
     if !meta.input.peek(syn::token::Paren) {
@@ -96,6 +98,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let mut targets = None;
     let mut on_target_destroyed = None;
     let mut ordered = None;
+    let mut setting_key = None;
     meta.parse_nested_meta(|inner| {
         if inner.path.is_ident("targets") {
             refuse_twice(targets.is_some(), &inner)?;
@@ -117,8 +120,13 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
             )?);
         } else if inner.path.is_ident("ordered") {
             flag_at(&mut ordered, &inner)?;
+        } else if inner.path.is_ident("setting_key") {
+            refuse_twice(setting_key.is_some(), &inner)?;
+            setting_key = Some(text_of(&inner)?);
         } else {
-            return Err(inner.error("a link takes `targets`, `on_target_destroyed` and `ordered`"));
+            return Err(inner.error(
+                "a link takes `targets`, `on_target_destroyed`, `ordered` and `setting_key`",
+            ));
         }
         Ok(())
     })?;
@@ -133,6 +141,7 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
         targets,
         on_target_destroyed,
         ordered,
+        setting_key,
     };
     Ok((relation, span))
 }
@@ -374,11 +383,16 @@ fn relation_decl(relation: &RelationAttrs, ty: &syn::Ident) -> TokenStream {
         DestroyedKind::KeepDangling => quote!(::t3dd_ecs::OnTargetDestroyed::KeepDangling),
         DestroyedKind::Remove => quote!(::t3dd_ecs::OnTargetDestroyed::Remove),
     };
-    match relation.ordered {
+    let link = match relation.ordered {
         // Placed on the key: a payload without its key of order is named there.
         Some(span) => quote_spanned!(span=> .with_ordered_relation::<#ty>(#targets, #destroyed)),
         None => quote!(.with_relation(::t3dd_ecs::RelationDecl::unordered(#targets, #destroyed))),
-    }
+    };
+    let key = relation
+        .setting_key
+        .as_ref()
+        .map(|key| quote!(.with_relation_setting_key(#key)));
+    quote!(#link #key)
 }
 
 /// The checks of a type `predicted`, at the type: `Copy`, said in the words of the world, and

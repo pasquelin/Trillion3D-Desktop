@@ -2,13 +2,20 @@
 //! amendment 52 point 3): `World::tell_structure`, called by the loop of the frame at each
 //! boundary, says what changed since it last said, in eight topics, one event per topic and
 //! per boundary at most (`component.changed`: one per type that changed). Nothing is read when
-//! nothing moved (two comparisons), nothing of a topic without a reader (one atomic read), and
+//! nothing moved (three reads), nothing of a topic without a reader (one atomic read), and
 //! nothing is allocated but the heads of the names of the types, made once per freeze of the
 //! types.
 //!
 //! An event carries fixed words, never a list: the list itself is read by a command
 //! (`world.change.list`, `entity.list {changed_since}`), from the first version the event
 //! names. A window whose records the log lost says it (`gap` at 1): never a silence.
+//!
+//! A boundary may write again at the version it said already (a track paused, whose commands
+//! are applied at the version of its last step; the end of a lot of service): the write is
+//! noted where every write passes (`Stores::note_written`), the next telling says it, and its
+//! window opens one version earlier so that the lists find it; the records of the log are
+//! counted from the exact position said last, never twice (docs/design/ecs.md amendment 79
+//! point 2).
 
 use core::sync::atomic::Ordering;
 
@@ -16,7 +23,7 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{EventPayload, InvocationId, Registry, TopicDecl, TopicId};
 
 use crate::change::WorldVersion;
-use crate::change::log::{LogPosition, Ring};
+use crate::change::log::LogPosition;
 use crate::commands::{
     COMPONENT_CHANGED, ENTITY_CREATED, ENTITY_DESTROYED, ENTITY_RELATED, ENTITY_REPARENTED,
     ENTITY_UNRELATED, IDENTITY_REFUSED, TYPES_RELOADED,
@@ -78,6 +85,9 @@ pub(crate) struct Told {
     /// changes made at the version 0 of a world just made (a loader before its first step) are
     /// said too.
     version: Option<u64>,
+    /// The position in the log just past the last record said: the records a boundary adds
+    /// later at the version said are counted from it, never twice.
+    position: Option<LogPosition>,
     /// The news of its tally said last (`told_news`).
     news: u64,
     /// The outcomes of the reloads of its types said.
@@ -167,18 +177,23 @@ impl World {
     /// that has readers (docs/design/ecs.md amendment 52 point 3), and returns the number of
     /// events emitted. Called at the end of node 1 of each step, after the commands of the
     /// boundary, whose version the step opened has passed, so that the window ends past them;
-    /// for a track that plays no step, at the end of its lot of service. Two comparisons when
-    /// neither the version of the world nor the news of its tally moved; one atomic read per
-    /// topic without a reader; with readers, the records of the window once, the marks of the
-    /// rows of `spatial.parent` when its version moved, one version per type. Nothing allocated
-    /// but the heads of the names of the types, made at the first call after a freeze.
+    /// for a track that plays no step, at the end of its lot of service. Three reads when
+    /// neither the version of the world, nor the news of its tally moved, nor anything was
+    /// written at the version said since it was said; one atomic read per topic without a
+    /// reader; with readers, the records of the window once, the marks of the rows of
+    /// `spatial.parent` when its version moved, one version per type. Nothing allocated but
+    /// the heads of the names of the types, made at the first call after a freeze.
     pub fn tell_structure(&mut self, registry: &Registry, track: TrackId, tick: TickIndex) -> u32 {
         let version = self.version;
         let news = self.cells.tally.news.load(Ordering::Relaxed);
-        if self.told.version == Some(version) && news == self.told.news {
+        let again = self.cells.stores.written_again();
+        if self.told.version == Some(version) && news == self.told.news && !again {
             return 0;
         }
-        let from = self.told.version.unwrap_or(0);
+        // Written again at the version said, after it was said: the window opens one version
+        // earlier, so that a list or a version compared finds what came after.
+        let said = self.told.version.unwrap_or(0);
+        let from = if again { said.saturating_sub(1) } else { said };
         let topics = self.told.topics(registry);
         let read = topics.map(|topic| topic.filter(|&topic| registry.subscribers(topic) > 0));
         let mut emitted = 0_u32;
@@ -189,9 +204,12 @@ impl World {
                 emitted = emitted.saturating_add(1);
             }
         };
-        if self.told.version != Some(version) {
-            let first = self.told.version.is_none();
-            self.tell_log(&read, (from, first), version, &mut emit);
+        if self.told.version != Some(version) || again {
+            let at = self.told.position.unwrap_or(LogPosition {
+                version: WorldVersion(0),
+                rank: 0,
+            });
+            self.tell_log(&read, (from, at), version, &mut emit);
             self.tell_reparented(read[RANK_REPARENTED], from, version, &mut emit);
             self.tell_components(read[RANK_COMPONENT_CHANGED], from, version, &mut emit);
         }
@@ -199,6 +217,16 @@ impl World {
         self.tell_reload(read[RANK_TYPES_RELOADED], &mut emit);
         self.told.version = Some(version);
         self.told.news = news;
+        // A log read elsewhere, which the boundary never meets: its records of this version
+        // are said again rather than lost.
+        self.told.position = Some(self.cells.log.try_borrow().map_or(
+            LogPosition {
+                version: WorldVersion(version),
+                rank: 0,
+            },
+            |log| log.end_at(version),
+        ));
+        self.cells.stores.mark_told(version);
         emitted
     }
 
@@ -208,7 +236,7 @@ impl World {
     fn tell_log(
         &mut self,
         read: &[Option<TopicId>; TOPICS],
-        (from, first): (u64, bool),
+        (from, at): (u64, LogPosition),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -234,21 +262,12 @@ impl World {
                 kind.note(record.entity());
             }
         };
-        // The first call reads from the version 0, the making of the world, included.
-        let walked = if first {
-            log.read_from_while(
-                LogPosition {
-                    version: WorldVersion(0),
-                    rank: 0,
-                },
-                &mut |version, record| {
-                    note(version, record);
-                    true
-                },
-            )
-        } else {
-            log.read_since(Ring::Changes, WorldVersion(from), &mut note)
-        };
+        // From the record past the last said; the first call from the version 0, the making
+        // of the world included.
+        let walked = log.read_from_while(at, &mut |version, record| {
+            note(version, record);
+            true
+        });
         let gap = u64::from(walked.gap.is_some());
         for (kind, &topic) in kinds.iter().zip(wanted) {
             if kind.count > 0 || gap > 0 {

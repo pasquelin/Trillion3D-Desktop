@@ -4,7 +4,7 @@
 
 use t3dd_collections::{BitSet, CONTENT_HASH_BYTES, ContentHash, find_name};
 use t3dd_command::{CommandError, Plan};
-use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, TypeKind};
+use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, Reflect, TypeKind};
 
 use crate::change::WorldVersion;
 use crate::change::log::LogPosition;
@@ -17,19 +17,25 @@ use crate::commands::forms::{
     RelationListArgs, RelationListResult, RelationRow, ResourceListArgs, ResourceListResult,
     ResourceRow, SetParentArgs, SwitchArgs,
 };
+use crate::commands::forms::{
+    EventListArgs, EventListResult, EventReaderRow, EventRow, TypesReloadOutcomeRow,
+    WorldStatusResult,
+};
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::commands::reads::{EntityFilter, KINDS, Page, Side, kind_text};
 use crate::commands::write::{seed_of, seed_text};
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
-use crate::entity::world::{ReloadOutlook, WorldCells, index_of};
+use crate::entity::world::{ReloadOutlook, TypesReloadOutcome, WorldCells, index_of};
 use crate::fingerprint::{ComponentFilter, FingerprintForm, IdentityKeys};
+use crate::registry::RekeyReport;
 use crate::registry::decl::OnTargetDestroyed;
 use crate::registry::decl::{
     ComponentDecl, RelationDecl, RelationTargets, Role, Storage, Tracking,
 };
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
+use crate::registry::rules::RuleField;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::spatial::{
     ChildPlace, DEEPEST, GlobalPlacement, HierarchyStatus, HierarchyTable, PARENT_LINK_NAME,
@@ -246,13 +252,7 @@ pub(crate) fn destruction(
 /// says; the write counts the cascade as it goes.
 fn may_cascade(cells: &WorldCells, decided: &Destruction) -> Result<bool, CommandError> {
     for &key in cells.relations_by_name.iter() {
-        let destroys = cells
-            .types
-            .decl(key)
-            .map_err(refused)?
-            .relation
-            .is_some_and(|link| link.on_target_destroyed == OnTargetDestroyed::DestroySource);
-        if !destroys {
+        if cells.relation_rules.of(key) != OnTargetDestroyed::DestroySource {
             continue;
         }
         // The pairs of the type borrowed once; a type without a pair is passed.
@@ -1089,4 +1089,139 @@ pub(crate) fn types_reload_plan(
         summary,
         ..Plan::default()
     })
+}
+
+// ----- state of the world --------------------------------------------------------------------
+
+/// The name of the variant `value` holds, as its reflection writes it.
+fn variant_name(value: &dyn Reflect) -> &'static str {
+    value
+        .variant_rank()
+        .and_then(|rank| value.type_desc().variants.get(rank))
+        .map_or("", |variant| variant.name)
+}
+
+/// The outcome of a reload of the types, as `world.status` gives it.
+fn reload_row(outcome: &TypesReloadOutcome) -> TypesReloadOutcomeRow {
+    match outcome.result {
+        Ok(report) => TypesReloadOutcomeRow {
+            invocation: outcome.invocation,
+            rekeyed: report != RekeyReport::default(),
+            types: report.types_kept.saturating_add(report.types_added),
+            archetypes: report.archetypes,
+            log_records: report.log_records,
+            refused: String::new(),
+        },
+        Err(error) => TypesReloadOutcomeRow {
+            invocation: outcome.invocation,
+            refused: error.code().as_str().to_owned(),
+            ..TypesReloadOutcomeRow::default()
+        },
+    }
+}
+
+/// `world.status`: what the cells of the world say, read in shared mode, on the world as on a
+/// share (docs/design/ecs.md amendment 52 point 2).
+pub(crate) fn world_status(cells: &WorldCells) -> Result<WorldStatusResult, CommandError> {
+    let status = cells.status().map_err(refused)?;
+    Ok(WorldStatusResult {
+        world: status.world.raw(),
+        entities: status.entities,
+        reserved: status.reserved,
+        archetypes: status.archetypes,
+        chunks: status.chunks,
+        resident_bytes: status.resident_bytes,
+        chunk_target_bytes: status.chunk_target_bytes,
+        chunk_rule_read_the_cache: status.chunk_rule_read_the_cache,
+        identities: status.identities,
+        identities_refused: status.identities_refused,
+        values_refused: status.values_refused,
+        storage_shares: status.storage_shares,
+        storage_binding_open: status.storage_binding_open > 0,
+        trim_kept_bytes: status.trim_kept_bytes,
+        keyed_values: status.keyed_values,
+        links: status.links,
+        version: status.version.0,
+        log_gaps: status.log_gaps,
+        log_oversized_steps: status.log_oversized_steps,
+        deferred_refused: status.deferred_refused,
+        authority_refused: status.authority_refused,
+        rows_unsaid: status.rows_unsaid,
+        rows_unsaid_first: status.rows_unsaid_first.unwrap_or_default().to_owned(),
+        oversized_groups: status.oversized_groups,
+        world_batch_over_budget: status.world_batch_over_budget,
+        events_lost: status.events_lost,
+        tail_empty_bytes: status.tail_empty_bytes,
+        chunk_used_bytes: status.chunk_used_bytes,
+        tail_fragmented_warnings: status.tail_fragmented_warnings,
+        rules_waiting: RuleField::ALL
+            .iter()
+            .filter(|field| status.rules_waiting.contains(**field))
+            .map(|field| {
+                field
+                    .setting()
+                    .map_or(FACTS_WAITING, |setting| setting.name())
+                    .to_owned()
+            })
+            .collect(),
+        authority_check_waiting: status
+            .authority_check_waiting
+            .map_or("", |mode| variant_name(&mode))
+            .to_owned(),
+        types_waiting: status.types_waiting,
+        last_types_reload: status.last_types_reload.as_ref().map(reload_row),
+    })
+}
+
+/// Fixed (format): the name `world.status` gives the facts of the machine when they wait, as
+/// the rules read them.
+const FACTS_WAITING: &str = "facts";
+
+/// `world.event.list`: the declared types of events from the cursor, at most `limit`, each with
+/// its queues and its readers, read in shared mode, on the world as on a share.
+pub(crate) fn event_list(
+    cells: &WorldCells,
+    args: &EventListArgs,
+    limit: usize,
+) -> Result<EventListResult, CommandError> {
+    let declared = cells.types.events();
+    let start = usize::try_from(args.cursor.unwrap_or(0)).unwrap_or(usize::MAX);
+    let mut events = Vec::new();
+    let mut next = None;
+    for key in declared.keys().skip(start) {
+        let (Some(decl), Some(module)) = (declared.decl(key), declared.module(key)) else {
+            continue;
+        };
+        if args.module.as_deref().is_some_and(|asked| asked != module) {
+            continue;
+        }
+        if events.len() >= limit {
+            next = Some(u32::from(key.raw()));
+            break;
+        }
+        let mut readers = Vec::new();
+        let mut queued = Vec::new();
+        cells
+            .event_readers(
+                key,
+                &mut |name, lost| {
+                    readers.push(EventReaderRow {
+                        name: name.to_owned(),
+                        lost,
+                    });
+                },
+                &mut |length| queued.push(u64::try_from(length).unwrap_or(u64::MAX)),
+            )
+            .map_err(refused)?;
+        events.push(EventRow {
+            name: decl.desc.stable_name.to_owned(),
+            module: module.to_owned(),
+            bytes: u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX),
+            presentation: decl.presentation,
+            steps_kept: u32::try_from(queued.len()).unwrap_or(u32::MAX),
+            queued,
+            readers,
+        });
+    }
+    Ok(EventListResult { events, next })
 }

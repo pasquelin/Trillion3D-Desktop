@@ -56,6 +56,7 @@ use crate::registry::{ArchetypeId, ComponentKey, KeyMap, RekeyReport};
 use crate::resource::{
     NodeResources, RekeyedResources, ResourceCells, SettingsCopies, first_draw_key,
 };
+use crate::settings::RelationRules;
 use crate::storage::{
     BlockIndex, Change, ChunkExclusive, LayoutsGuard, RekeyedStores, RowAt, RowMove, RowTarget,
     StoreGuard, Stores, TakeOutAll,
@@ -145,6 +146,12 @@ pub(crate) struct WorldCells {
     pub(crate) stable_key: Option<ComponentKey>,
     /// The types of links, in the order of their stable names: the order of the cleaning.
     pub(crate) relations_by_name: Box<[ComponentKey]>,
+    /// What becomes of a link when its target is destroyed, by the key of its type (one byte
+    /// per type, `RelationRules`): the rule its type declares, or its key of the setting
+    /// `ecs.relation.on_target_destroyed.*`, taken at the boundary (docs/design/ecs.md amendment
+    /// 79 point 1). Read the same by the plan, the destruction at once, the extraction and the
+    /// dry run of `entity.destroy` on a share.
+    pub(crate) relation_rules: RelationRules,
     /// The keyed types: what a destruction empties, without a look at the other types.
     pub(crate) keyed_keys: Box<[ComponentKey]>,
     /// The types whose stores the plan of an application replays at once, by key: the
@@ -972,6 +979,7 @@ impl World {
             stable_index: AtomicRefCell::new(StableIndex::default()),
             stable_key: tables.stable_key,
             relations_by_name: tables.relations_by_name,
+            relation_rules: tables.relation_rules,
             keyed_keys: tables.keyed_keys,
             replayed_remote: tables.replayed_remote,
             replayed: tables.replayed,
@@ -1098,6 +1106,9 @@ impl World {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
+        if !records.is_empty() {
+            self.cells.stores.note_written(self.version);
+        }
         // The version of the last removal is set once the records are in the log, or their gap
         // said: a reader of the removals that sees it borrows the log and finds them, or the
         // gap.
@@ -1777,10 +1788,7 @@ impl World {
         for &relation in cells.relations_by_name.iter() {
             if cells.pairs(relation)?.shared()?.len() != 0 {
                 live_relations.push(relation);
-                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
-                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
-                });
-                if destroys {
+                if cells.relation_rules.of(relation) == OnTargetDestroyed::DestroySource {
                     live_destroying.push(relation);
                 }
             }
@@ -2570,13 +2578,7 @@ fn destroy_one(
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
-        let rule = cells
-            .types
-            .decl(relation)?
-            .relation
-            .map_or(OnTargetDestroyed::Remove, |relation| {
-                relation.on_target_destroyed
-            });
+        let rule = cells.relation_rules.of(relation);
         // Each pair taken out of the ring of the target, in its order.
         cell.exclusive()?
             .release_target(entity, rule, &mut |source| {
@@ -3797,6 +3799,7 @@ fn replayed_remote(
 struct TypeTables {
     stable_key: Option<ComponentKey>,
     relations_by_name: Box<[ComponentKey]>,
+    relation_rules: RelationRules,
     keyed_keys: Box<[ComponentKey]>,
     replayed: BitSet,
     replayed_remote: BitSet,
@@ -3847,6 +3850,7 @@ impl TypeTables {
             }
         }
         relations.sort_unstable_by_key(|key| types.name_of(*key));
+        let relation_rules = RelationRules::declared(types)?;
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
         let authority_key = types.key_of::<Authority>();
@@ -3854,6 +3858,7 @@ impl TypeTables {
         Ok(Self {
             stable_key,
             relations_by_name: relations.into_boxed_slice(),
+            relation_rules,
             keyed_keys: keyed_keys.into_boxed_slice(),
             replayed_remote: replayed_remote(&replayed, authority_key, predicted_key),
             replayed,
@@ -3868,6 +3873,7 @@ impl TypeTables {
     fn put_in(self, cells: &mut WorldCells) {
         cells.stable_key = self.stable_key;
         cells.relations_by_name = self.relations_by_name;
+        cells.relation_rules = self.relation_rules;
         cells.keyed_keys = self.keyed_keys;
         cells.replayed = self.replayed;
         cells.replayed_remote = self.replayed_remote;
@@ -4193,6 +4199,16 @@ impl World {
         self.note_apply_held();
         for registered in &mut self.observers {
             registered.observer.rekeyed(&map);
+        }
+        // The rules of the links follow their copy at the new keys; the copies read elsewhere,
+        // which the service of a reload never meets, leave the rules the types declare.
+        if let Err(refused) = self.take_relation_rules() {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{}: the rules of the links were not taken from their setting after the new keys: each keeps the rule its type declares",
+                refused.code().as_str()
+            );
         }
         let (types_kept, types_added, types_forgotten) = map.counts();
         Ok(RekeyReport {

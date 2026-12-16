@@ -94,6 +94,11 @@ impl DeclaredModules {
             .filter_map(|(module, declared)| Some((module, declared.stop_wait_setting()?)))
     }
 
+    /// The host of the modules born before the freeze.
+    pub(crate) fn host(&self) -> &ModuleHost {
+        &self.host
+    }
+
     /// The channels of the journal the modules declared, each with its module and its default
     /// level.
     pub(crate) fn journal_channels(&self) -> Vec<t3dd_journal::ChannelDeclaration> {

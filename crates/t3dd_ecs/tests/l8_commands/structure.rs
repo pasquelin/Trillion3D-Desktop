@@ -6,10 +6,11 @@ use t3dd_base::{StableId, TickIndex, TrackId};
 use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::commands::{
-    COMPONENT_CHANGED, ChangeListResult, ENTITY_CREATED, ENTITY_DESTROYED, IDENTITY_REFUSED,
-    TYPES_RELOADED, TypesReloadResult, WorldChangeListCommand, WorldTypesReloadCommand,
+    COMPONENT_CHANGED, ChangeListResult, ENTITY_CREATED, ENTITY_DESTROYED, EventListResult,
+    IDENTITY_REFUSED, TYPES_RELOADED, TypesReloadResult, WorldChangeListCommand,
+    WorldEventListCommand, WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
 };
-use t3dd_ecs::test_support::{test_world, type_key};
+use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{
     Component, EcsError, EntityHandle, Event, ReflectedValues, RekeyRefusal, ResourceSet,
     StableIdentity, SystemId, TypeRegistry, World, WriterId, component_set,
@@ -115,6 +116,17 @@ fn world_status_reads_the_same_on_a_share() -> Outcome {
     assert_eq!(on_share.storage_shares, on_world.storage_shares + 1);
     on_share.storage_shares = on_world.storage_shares;
     assert_eq!(on_share, on_world);
+    drop(share);
+    // The command reads the same, on the world and on a share.
+    let by_command: WorldStatusResult = bench.call(WorldStatusCommand::NAME, "{}")?;
+    let mut by_share: WorldStatusResult = bench.call_on_share(WorldStatusCommand::NAME, "{}")?;
+    // The share the reads are played on counts itself.
+    assert_eq!(by_share.storage_shares, by_command.storage_shares + 1);
+    by_share.storage_shares = by_command.storage_shares;
+    assert_eq!(by_share, by_command);
+    assert_eq!(by_command.identities_refused, 1);
+    assert!(by_command.types_waiting);
+    assert_eq!(by_command.version, bench.world.version().0);
     Ok(())
 }
 
@@ -130,32 +142,66 @@ static PINGS: ResourceSet = ResourceSet {
     events: &[<Ping as Event>::DECL],
 };
 
+/// The types of the bench, and the event of the tests.
+fn with_pings() -> TypeRegistry {
+    let mut types = declared();
+    types.declare_resources(&PINGS);
+    types
+}
+
 #[test]
 fn world_event_list_reads_on_a_share() -> Outcome {
-    let mut types = TypeRegistry::new();
-    types.declare_resources(&PINGS);
-    let mut world = test_world(types)?;
-    world.add_event_reader::<Ping>("told.reader")?;
-    let key = world
+    let mut bench = Bench::holding(with_pings(), with_pings())?;
+    bench.world.add_event_reader::<Ping>("told.reader")?;
+    let key = bench
+        .world
         .types()
         .events()
         .key_of::<Ping>()
         .ok_or(EcsError::UnknownType)?;
     let mut on_world = (Vec::new(), Vec::new());
-    world.event_readers(
+    bench.world.event_readers(
         key,
         &mut |name, lost| on_world.0.push((name, lost)),
         &mut |length| on_world.1.push(length),
     )?;
-    let share = world.storage_binding()?.share();
+    let share = bench.world.storage_binding()?.share();
     let mut on_share = (Vec::new(), Vec::new());
     share.event_readers(
         key,
         &mut |name, lost| on_share.0.push((name, lost)),
         &mut |length| on_share.1.push(length),
     )?;
+    drop(share);
     assert_eq!(on_world, on_share);
     assert_eq!(on_world.0, vec![("told.reader", 0)]);
+    // The command reads the same, on the world and on a share.
+    let args = r#"{"module":"told"}"#;
+    let by_command: EventListResult = bench.call(WorldEventListCommand::NAME, args)?;
+    let by_share: EventListResult = bench.call_on_share(WorldEventListCommand::NAME, args)?;
+    assert_eq!(by_command, by_share);
+    let [row] = by_command.events.as_slice() else {
+        return Err("one type of event in the module".into());
+    };
+    assert_eq!(
+        (row.name.as_str(), row.module.as_str()),
+        ("told.ping", "told")
+    );
+    assert_eq!(row.steps_kept as usize, on_world.1.len());
+    assert_eq!(
+        row.readers
+            .iter()
+            .map(|reader| (reader.name.as_str(), reader.lost))
+            .collect::<Vec<_>>(),
+        vec![("told.reader", 0)]
+    );
+    assert_eq!(by_command.next, None);
+    // A page of one from the start, of another module: nothing, and no next page.
+    let other: EventListResult = bench.call(
+        WorldEventListCommand::NAME,
+        r#"{"module":"game","limit":1}"#,
+    )?;
+    assert!(other.events.is_empty() && other.next.is_none());
     Ok(())
 }
 
@@ -305,6 +351,75 @@ fn component_changed_names_each_type_once_per_boundary() -> Outcome {
     );
     let follows = t3dd_collections::name_head("game.follows");
     assert!(said.iter().all(|words| words[0] != follows));
+    Ok(())
+}
+
+/// A track paused plays no step: the commands of each of its lots are applied at the version of
+/// its last step, which the end of its lot before said already. What they write is said all the
+/// same, at the next telling, and once (docs/design/ecs.md amendment 79 point 2).
+#[test]
+fn a_paused_track_says_what_its_boundary_writes() -> Outcome {
+    let mut bench = Bench::new()?;
+    let created = topic(&bench.registry, ENTITY_CREATED.name)?;
+    let changed = topic(&bench.registry, COMPONENT_CHANGED.name)?;
+    let mut listener = Listener::new(&bench.registry, &[created, changed])?;
+    step(&mut bench)?;
+    let first = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+    // The end of a lot of service, no step open: said at the version of the boundary.
+    let version = bench.world.version();
+    assert!(
+        bench
+            .world
+            .tell_structure(&bench.registry, TrackId::MAIN, TickIndex(0))
+            >= 1
+    );
+    assert_eq!(listener.of(&bench.registry, created).len(), 1);
+    listener.of(&bench.registry, changed);
+    // The next lot of the paused track writes at the same version.
+    let second = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(Health::DECL, &Health(2))]))?;
+    bench.world.insert_now(first, Health(7))?;
+    assert_eq!(bench.world.version(), version);
+    assert!(
+        bench
+            .world
+            .tell_structure(&bench.registry, TrackId::MAIN, TickIndex(0))
+            >= 2
+    );
+    let said = listener.of(&bench.registry, created);
+    assert_eq!(said.len(), 1, "the creation of the second lot is said");
+    let [from, to, count, said_first, said_last, gap] = said[0];
+    let word = second.raw().to_word();
+    assert_eq!(
+        (count, said_first, said_last, gap),
+        (1, word, word, 0),
+        "counted once, from the record past the last said"
+    );
+    assert!(from < version.0 && to == version.0);
+    // The list from the version the event names holds it.
+    let listed: ChangeListResult = bench.call(
+        WorldChangeListCommand::NAME,
+        &format!(r#"{{"after":"{from}","kinds":["create"],"limit":10}}"#),
+    )?;
+    assert_eq!(listed.records.len(), 2);
+    let health = t3dd_collections::name_head("game.health");
+    assert!(
+        listener
+            .of(&bench.registry, changed)
+            .iter()
+            .any(|words| words[0] == health),
+        "the value written at the version said is said"
+    );
+    // Nothing more: nothing said.
+    assert_eq!(
+        bench
+            .world
+            .tell_structure(&bench.registry, TrackId::MAIN, TickIndex(0)),
+        0
+    );
     Ok(())
 }
 

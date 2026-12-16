@@ -156,6 +156,13 @@ impl TypeRegistry {
         }
     }
 
+    /// The sets of components declared so far, the socle's first: what the keys of the setting
+    /// of the links are made of (`declare_relation_settings`, docs/design/ecs.md amendment 79
+    /// point 1).
+    pub fn component_sets(&self) -> &[&'static ComponentSet] {
+        &self.sets
+    }
+
     /// Declares the resources and the events of a module, after those already declared. A set
     /// of the socle is not declared twice, as for `declare`.
     pub fn declare_resources(&mut self, set: &'static ResourceSet) {

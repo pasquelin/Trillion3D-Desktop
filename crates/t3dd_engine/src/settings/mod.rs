@@ -104,12 +104,17 @@ pub(crate) fn inscribe(
 /// process keeps the channels of the first), with its default for a host of `profile`
 /// (`journal_level_keys`); those of `frame.family.*.budget_permille`, `families`,
 /// the families of systems of the modules of the host, each with its default (none for a host
-/// without a track), declared once, before the sets of the conductor that read them.
+/// without a track), declared once, before the sets of the conductor that read them; those of
+/// `ecs.relation.on_target_destroyed.*`, the types of link of `world_sets` (the sets of
+/// components of the main world: the socle's, the step's and each module present's), declared
+/// with their set, which is never inscribed without them (docs/design/ecs.md amendment 52 point
+/// 4, `core.md` amendment 49 point 2).
 pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
     profile: HostProfile,
     families: &[DeclaredKey],
+    world_sets: &[&'static t3dd_ecs::ComponentSet],
 ) -> Result<(), EngineError> {
     for set in t3dd_settings::SETTING_SETS {
         inscribe(builder, SETTING_MODULE, set)?;
@@ -127,6 +132,17 @@ pub(crate) fn inscribe_every_set(
     for set in t3dd_ecs::settings::inscribed_sets() {
         inscribe(builder, t3dd_ecs::MODULE_NAME, set)?;
     }
+    t3dd_ecs::settings::declare_relation_settings(builder, world_sets).map_err(|refused| {
+        match refused {
+            t3dd_ecs::settings::RelationSettingsRefusal::Keys(keys) => {
+                error::part("the setting of the links between entities", &keys)
+            }
+            t3dd_ecs::settings::RelationSettingsRefusal::Set(set) => error::declaration(
+                t3dd_ecs::settings::EcsRelationSettings::DECL.type_name,
+                &set,
+            ),
+        }
+    })?;
     builder.declare_keys(t3dd_frame::FAMILY_KEYS, families);
     for set in t3dd_frame::SETTING_SETS {
         inscribe(builder, FRAME_MODULE, set)?;

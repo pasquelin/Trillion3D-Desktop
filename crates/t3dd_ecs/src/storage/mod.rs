@@ -220,6 +220,11 @@ pub(crate) struct Stores {
     /// read of the layouts still holds while the count has not moved, read in one load by each
     /// walk of the query.
     layout_changes: AtomicU64,
+    /// The version the structure events said last, and whether something was written at or
+    /// before it since (`World::tell_structure`), alone on its cache line, read by every
+    /// change and every raise of a version, written only by the telling and by a write at a
+    /// version already said: at a boundary, never in a step.
+    told: CacheAligned<ToldMark>,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
     /// point 1).
@@ -259,6 +264,7 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             chunks_made: AtomicU64::new(0),
             layout_changes: AtomicU64::new(0),
+            told: CacheAligned(ToldMark::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
             #[cfg(test)]
@@ -365,6 +371,7 @@ impl Stores {
     /// lower, so that the tasks of one node, which all write the same version, take the line
     /// once (docs/design/ecs.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
+        self.note_written(version);
         if let Some(slot) = self.stores.get(key.index())
             && raise_shared(&slot.0.version, version)
         {
@@ -1547,6 +1554,43 @@ impl<'s> StoreGuard<'s> {
         f: &mut dyn FnMut(u32, &dyn Reflect),
     ) -> Result<u32, EcsError> {
         self.0.changed_rows(archetype, block.0, since, f)
+    }
+}
+
+/// How far the structure events of a world were said, for the writes that come after at the
+/// same version (`World::tell_structure`, docs/design/ecs.md amendment 79 point 2): the
+/// versions of a step all come after the version said, so a write in a step only reads the
+/// mark; a write at the boundary, at a version already said, sets `again`, once.
+#[derive(Default)]
+struct ToldMark {
+    /// The version said last, plus one; 0 before the first telling.
+    past: AtomicU64,
+    /// Whether something was written at or before the version said, since it was said.
+    again: AtomicBool,
+}
+
+impl Stores {
+    /// A write at `version`: notes it when that version was said already (one read; one write
+    /// the first time only).
+    pub(crate) fn note_written(&self, version: u64) {
+        let told = &self.told.0;
+        if version < told.past.load(Ordering::Relaxed) && !told.again.load(Ordering::Relaxed) {
+            told.again.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether something was written at or before the version said last, since it was said.
+    pub(crate) fn written_again(&self) -> bool {
+        self.told.0.again.load(Ordering::Relaxed)
+    }
+
+    /// The structure of the world is said up to `version`: a later write at that version or
+    /// before is noted.
+    pub(crate) fn mark_told(&self, version: u64) {
+        let told = &self.told.0;
+        told.past
+            .store(version.saturating_add(1), Ordering::Relaxed);
+        told.again.store(false, Ordering::Relaxed);
     }
 }
 

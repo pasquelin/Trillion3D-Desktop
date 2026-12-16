@@ -735,7 +735,16 @@ fn freeze(
     }
     let directory = list.map_or(&[][..], |list| list.directory);
     let mut builder = SettingsBuilder::new(directory, launch.kind, launch.profile);
-    inscribe_every_set(&mut builder, launch.sets, launch.profile, &families)?;
+    // The sets of components of the main world, its types not frozen yet: the keys of the
+    // setting of the links are its types of link.
+    let world_types = run::main_type_registry(declared.as_ref().map(DeclaredModules::host));
+    inscribe_every_set(
+        &mut builder,
+        launch.sets,
+        launch.profile,
+        &families,
+        world_types.component_sets(),
+    )?;
     steps.push(BootStep::SetsInscribed);
     // Its second half, before the command line is read, so that a `--set` of a key of a module
     // is known.

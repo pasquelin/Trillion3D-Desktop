@@ -12,10 +12,10 @@ mod set {
         ArchetypeListArgs, ArchetypeListResult, ChangeListArgs, ChangeListResult,
         ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs, ComponentListResult,
         EntityDestroyArgs, EntityDestroyResult, EntityListArgs, EntityListResult, EntitySearchArgs,
-        EntitySearchResult, FingerprintArgs, FingerprintResult, RandomSetArgs, RandomSetResult,
-        RelationArgs, RelationListArgs, RelationListResult, RelationResult, ResourceListArgs,
-        ResourceListResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult,
-        TypesReloadResult,
+        EntitySearchResult, EventListArgs, EventListResult, FingerprintArgs, FingerprintResult,
+        RandomSetArgs, RandomSetResult, RelationArgs, RelationListArgs, RelationListResult,
+        RelationResult, ResourceListArgs, ResourceListResult, SetParentArgs, SetParentResult,
+        SwitchArgs, SwitchResult, TypesReloadResult, WorldStatusResult,
     };
     use crate::commands::reach::{read_cells, type_of, write_world};
     use crate::commands::{observe, write};
@@ -364,6 +364,50 @@ mod set {
         observe::hierarchy_status(read_cells(ctx.world())?)
     }
 
+    /// The state of the world: its sizes, its memory, its version, its counters and what waits.
+    ///
+    /// The entities, the archetypes, the chunks and the bytes it holds; the refusals and the
+    /// losses counted since it was made (identities, values, deferred changes, authority, gaps
+    /// of the structure log, events lost); the settings given and not yet taken, the mode of
+    /// authority that waits, the reload of the types that waits and the outcome of the last.
+    /// Read from counters the world keeps: no walk of the entities.
+    #[command(
+        name = "world.status",
+        effect = observe,
+        idempotent,
+        errors(BUSY),
+        example(args = "{}"),
+    )]
+    fn world_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<WorldStatusResult, CommandError> {
+        observe::world_status(read_cells(ctx.world())?)
+    }
+
+    /// The declared types of events, their queues and their readers.
+    ///
+    /// Each with its module, the bytes of one event, the steps its queues keep and how many
+    /// events each holds, then each reader with the events it lost. A page from `cursor`, the
+    /// `next` of the page before.
+    #[command(
+        name = "world.event.list",
+        effect = observe,
+        idempotent,
+        errors(BUSY),
+        example(args = r#"{"module":"spatial","limit":20}"#),
+    )]
+    fn world_event_list(
+        args: &EventListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<EventListResult, CommandError> {
+        observe::event_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
+    }
+
     /// The records of the structure log after a version: what was created, destroyed, added.
     ///
     /// Each with its version, its kind, its entity and its type. When the log no longer keeps
@@ -540,7 +584,7 @@ pub use set::{
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 18] = [
+    const NAMES: [&str; 20] = [
         "component.describe",
         "component.disable",
         "component.enable",
@@ -554,10 +598,12 @@ mod declared_names {
         "entity.set_parent",
         "world.archetype.list",
         "world.change.list",
+        "world.event.list",
         "world.get_fingerprint",
         "world.hierarchy.status",
         "world.random.set",
         "world.resource.list",
+        "world.status",
         "world.types.reload",
     ];
 

@@ -61,10 +61,12 @@ pub enum RelationTargets {
 }
 
 /// What becomes of a link when its target is destroyed: the default of the keyed setting
-/// `ecs.relation.on_target_destroyed`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+/// `ecs.relation.on_target_destroyed.*` its type declares, and the choices of that setting.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "ecs.on_target_destroyed", version = 1, default)]
 pub enum OnTargetDestroyed {
     /// The link is removed.
+    #[default]
     Remove,
     /// The source is destroyed too, at the same point.
     DestroySource,
@@ -84,6 +86,10 @@ pub struct RelationDecl {
     /// then in the order they were linked. Only `with_ordered_relation` gives that key: a
     /// link said ordered through `with_relation` is refused when the types are frozen.
     pub ordered: bool,
+    /// The key of the type in the setting `ecs.relation.on_target_destroyed.*`, when the type
+    /// gives one (`#[component(relation(setting_key = "…"))]`); its stable name, each `.` made
+    /// `_`, otherwise.
+    pub setting_key: Option<&'static str>,
 }
 
 impl RelationDecl {
@@ -97,6 +103,7 @@ impl RelationDecl {
             targets,
             on_target_destroyed,
             ordered: false,
+            setting_key: None,
         }
     }
 }
@@ -469,9 +476,25 @@ impl ComponentDecl {
                 targets,
                 on_target_destroyed,
                 ordered: true,
+                setting_key: None,
             }),
             ops,
             ..self
+        }
+    }
+
+    /// The key a type of link gives itself in the setting `ecs.relation.on_target_destroyed.*`
+    /// (`#[component(relation(setting_key = "…"))]`); nothing for a type that is no link.
+    pub const fn with_relation_setting_key(self, key: &'static str) -> Self {
+        match self.relation {
+            Some(relation) => Self {
+                relation: Some(RelationDecl {
+                    setting_key: Some(key),
+                    ..relation
+                }),
+                ..self
+            },
+            None => self,
         }
     }
 

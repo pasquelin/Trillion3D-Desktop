@@ -18,7 +18,7 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::{EcsSettings, EcsSpatialSettings};
+use crate::settings::{EcsRelationSettings, EcsSettings, EcsSpatialSettings};
 
 /// What a module of the socle takes from its set of settings when a version changes it: its
 /// rules, copied out of the published copy, at the boundary (step 1c, no node running).
@@ -26,10 +26,18 @@ type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
 /// each with what takes its rules (docs/design/ecs.md amendment 27 point 8): the placement and
-/// the hierarchy (`ecs.spatial.*`). Compared by the address of the declaration of the set
+/// the hierarchy (`ecs.spatial.*`), and the rule of each type of link (`ecs.relation.*`,
+/// amendment 79 point 1). Compared by the address of the declaration of the set
 /// (`SettingSetDecl::address`), once per set applied.
-const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 1] =
-    [(EcsSpatialSettings::DECL, crate::spatial::take_spatial_rules)];
+const SOCLE_SETTINGS: &[(&SettingSetDecl, SocleRules)] = &[
+    (EcsSpatialSettings::DECL, crate::spatial::take_spatial_rules),
+    (EcsRelationSettings::DECL, take_relation_rules),
+];
+
+/// The rules of the links, taken from their copy.
+fn take_relation_rules(world: &mut World) -> Result<(), EcsError> {
+    world.take_relation_rules()
+}
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed (`PublishedCopies`, written once in
@@ -192,7 +200,8 @@ impl World {
         cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
-        Ok(())
+        drop(held);
+        self.take_relation_rules()
     }
 
     /// The highest version at which a copy of the settings of the world changed: a version

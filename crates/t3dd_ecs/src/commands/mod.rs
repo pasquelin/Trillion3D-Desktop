@@ -27,10 +27,11 @@ pub use forms::{
     ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeCursor, ChangeListArgs,
     ChangeListResult, ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,
     ComponentListResult, ComponentRow, EntityDestroyArgs, EntityDestroyResult, EntityListArgs,
-    EntityListResult, EntitySearchArgs, EntitySearchResult, FieldRow, FingerprintArgs,
-    FingerprintResult, FingerprintRow, RandomSetArgs, RandomSetResult, RelationArgs,
-    RelationListArgs, RelationListResult, RelationResult, RelationRow, ResourceListArgs,
-    ResourceListResult, ResourceRow, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult,
-    TypesReloadResult,
+    EntityListResult, EntitySearchArgs, EntitySearchResult, EventListArgs, EventListResult,
+    EventReaderRow, EventRow, FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow,
+    RandomSetArgs, RandomSetResult, RelationArgs, RelationListArgs, RelationListResult,
+    RelationResult, RelationRow, ResourceListArgs, ResourceListResult, ResourceRow, SetParentArgs,
+    SetParentResult, SwitchArgs, SwitchResult, TypesReloadOutcomeRow, TypesReloadResult,
+    WorldStatusResult,
 };
 pub use play::PlayWorld;

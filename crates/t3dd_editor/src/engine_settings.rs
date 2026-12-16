@@ -122,6 +122,7 @@ pub(crate) fn linked_sets() -> Result<Vec<&'static SettingSetDecl>, String> {
         .chain(t3dd_engine::settings::build::BUILD_SETS.iter().copied())
         .chain(t3dd_engine::settings::command::COMMAND_SETS.iter().copied())
         .chain(t3dd_ecs::settings::inscribed_sets())
+        .chain(t3dd_ecs::settings::RELATION_SETS.iter().copied())
         .chain(t3dd_frame::SETTING_SETS.iter().copied())
         .chain([t3dd_module::ModuleStateSettings::DECL])
         .collect();
@@ -4009,7 +4010,48 @@ mod tests {
 
     /// The settings with keys of which no module the editor declares has a key yet: one line per
     /// key, none today; the first module that declares one gives it its line.
-    const KEYS_OF_NONE: [&str; 1] = ["frame.family.*.budget_permille"];
+    const KEYS_OF_NONE: [&str; 2] = [
+        "frame.family.*.budget_permille",
+        "ecs.relation.on_target_destroyed.*",
+    ];
+
+    /// The page of the settings shows one line of `ecs.relation.on_target_destroyed.*` per type of
+    /// link of the main world of its host, the hierarchy apart: the types of the socle, of the
+    /// step and of each module the editor declares (docs/design/ecs.md amendment 52 point 4).
+    #[test]
+    fn the_editor_shows_one_line_per_link_type() {
+        let mut turn = host_turn();
+        let (settings, _link) = turn.settings();
+        let mut world = t3dd_ecs::TypeRegistry::new();
+        world.declare(&t3dd_frame::publish::DISPLAY_SET_TYPES);
+        for module in crate::engine_host::MODULES {
+            let declared = match module.module.declare() {
+                Ok(declared) => declared,
+                Err(why) => panic!("{why}"),
+            };
+            for set in declared.component_sets() {
+                world.declare(set);
+            }
+        }
+        let keys = match t3dd_ecs::settings::relation_keys(world.component_sets()) {
+            Ok(keys) => keys,
+            Err(refused) => panic!("{refused}"),
+        };
+        let (head, tail) = t3dd_settings::key_template_parts(
+            t3dd_ecs::settings::EcsRelationSettings::ON_TARGET_DESTROYED_NAME,
+        );
+        let mut lines: Vec<&str> = settings
+            .names()
+            .filter(|name| name.starts_with(head) && name.ends_with(tail))
+            .collect();
+        lines.sort_unstable();
+        let mut expected: Vec<String> = keys
+            .iter()
+            .map(|key| format!("{head}{}{tail}", key.key.as_str()))
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(lines, expected, "one line per type of link");
+    }
 
     /// A burst of changes of another caller that overflows the events the window follows: one
     /// return of many settings at once, on a host whose queues of events hold the least the

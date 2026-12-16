@@ -2549,14 +2549,7 @@ impl Planner<'_> {
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?;
             if pairs.len() != 0 {
-                let rule = cells
-                    .types
-                    .decl(relation)?
-                    .relation
-                    .map_or(OnTargetDestroyed::Remove, |relation| {
-                        relation.on_target_destroyed
-                    });
-                occupied_links.push((relation, rule));
+                occupied_links.push((relation, cells.relation_rules.of(relation)));
             }
         }
         for &key in cells.keyed_keys.iter() {
