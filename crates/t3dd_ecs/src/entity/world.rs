@@ -446,13 +446,7 @@ impl WorldCells {
     fn refuse_values_gone(&self, map: &KeyMap) -> Result<(), EcsError> {
         let old = &self.types;
         for key in old.keys().filter(|&key| map.component(key).is_none()) {
-            let keyed = self
-                .keyed(key)
-                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
-            let linked = self
-                .pairs(key)
-                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
-            if keyed || linked {
+            if self.holds_values(key) {
                 return Err(EcsError::RekeyRefused {
                     ty: Some(old.name_of(key)),
                     reason: RekeyRefusal::TypeGone,
@@ -462,17 +456,33 @@ impl WorldCells {
         Ok(())
     }
 
+    /// Whether a keyed store or a store of links of `key` holds values; a store borrowed
+    /// elsewhere, which an exclusive call never meets, counts as holding.
+    fn holds_values(&self, key: ComponentKey) -> bool {
+        let keyed = self
+            .keyed(key)
+            .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
+        keyed
+            || self
+                .pairs(key)
+                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0))
+    }
+
+    /// The first resource placed, then the first type of event still queued, of a type `new`
+    /// forgets: what the dry run of a reload and the application of new keys both refuse.
+    fn held_gone(&self, new: &FrozenTypes) -> Option<&'static str> {
+        let old = &self.types;
+        self.resources
+            .held_gone(old.resources(), new.resources())
+            .or_else(|| self.events.held_gone(old.events(), new.events()))
+    }
+
     /// Refuses (`TypeGone`) what the world holds of a type `new` forgets, as the reload to `new`
     /// by `map` would: a keyed value or a link, a resource placed, an event in a queue. Read
     /// again at the application of new keys prepared before, nothing allocated.
     fn refuse_held_gone(&self, new: &FrozenTypes, map: &KeyMap) -> Result<(), EcsError> {
         self.refuse_values_gone(map)?;
-        let old = &self.types;
-        let gone = self
-            .resources
-            .held_gone(old.resources(), new.resources())
-            .or_else(|| self.events.held_gone(old.events(), new.events()));
-        match gone {
+        match self.held_gone(new) {
             Some(name) => Err(EcsError::RekeyRefused {
                 ty: Some(name),
                 reason: RekeyRefusal::TypeGone,
@@ -512,25 +522,15 @@ impl WorldCells {
             if frozen.type_by_name(name).is_ok() {
                 continue;
             }
-            let in_archetype = archetypes.iter().any(|(_, archetype)| archetype.has(key));
-            let keyed = self
-                .keyed(key)
-                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
-            let linked = self
-                .pairs(key)
-                .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0));
-            if in_archetype || keyed || linked {
+            if archetypes.iter().any(|(_, archetype)| archetype.has(key)) || self.holds_values(key)
+            {
                 return Ok(ReloadOutlook::Refused {
                     ty: Some(name),
                     reason: RekeyRefusal::TypeGone,
                 });
             }
         }
-        let gone = self
-            .resources
-            .held_gone(types.resources(), frozen.resources())
-            .or_else(|| self.events.held_gone(types.events(), frozen.events()));
-        if let Some(name) = gone {
+        if let Some(name) = self.held_gone(frozen) {
             return Ok(ReloadOutlook::Refused {
                 ty: Some(name),
                 reason: RekeyRefusal::TypeGone,

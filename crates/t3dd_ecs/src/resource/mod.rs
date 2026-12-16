@@ -368,13 +368,17 @@ impl ResourceCells {
     ) -> Option<&'static str> {
         old.keys().find_map(|key| {
             let name = old.forgotten_in(key, new)?;
-            self.slot(key)
-                .is_ok_and(|slot| {
-                    slot.value
-                        .try_borrow()
-                        .map_or(true, |value| value.is_some())
-                })
-                .then_some(name)
+            self.holds(key).then_some(name)
+        })
+    }
+
+    /// Whether the world holds the resource of `key`: a cell borrowed elsewhere, which an
+    /// exclusive call never meets, counts as held.
+    fn holds(&self, key: ResourceKey) -> bool {
+        self.slot(key).is_ok_and(|slot| {
+            slot.value
+                .try_borrow()
+                .map_or(true, |value| value.is_some())
         })
     }
 
@@ -388,15 +392,7 @@ impl ResourceCells {
         map: &KeyMap,
     ) -> Result<RekeyedResources, EcsError> {
         for key in old.keys() {
-            // A cell borrowed elsewhere, which an exclusive call never meets, counts as held.
-            let held = || {
-                self.slot(key).is_ok_and(|slot| {
-                    slot.value
-                        .try_borrow()
-                        .map_or(true, |value| value.is_some())
-                })
-            };
-            if map.resource(key).is_none() && held() {
+            if map.resource(key).is_none() && self.holds(key) {
                 return Err(EcsError::RekeyRefused {
                     ty: old.decl(key).map(|decl| decl.desc.stable_name),
                     reason: RekeyRefusal::TypeGone,

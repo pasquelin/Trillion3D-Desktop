@@ -4122,8 +4122,6 @@ mod tests {
             ],
             "one line per type of link, by its key"
         );
-        drop(settings);
-        drop(host);
     }
 
     /// A burst of changes of another caller that overflows the events the window follows: one

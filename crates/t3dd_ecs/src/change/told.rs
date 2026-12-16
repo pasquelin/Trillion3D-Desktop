@@ -212,10 +212,15 @@ impl World {
                 rank: 0,
             });
             self.tell_log(&read, (from, at), version, &mut emit);
-            self.tell_reparented(read[RANK_REPARENTED], (from, said), version, &mut emit);
+            self.tell_reparented(
+                read[RANK_REPARENTED],
+                (from, said, again),
+                version,
+                &mut emit,
+            );
             self.tell_components(
                 read[RANK_COMPONENT_CHANGED],
-                (from, said),
+                (from, said, again),
                 version,
                 &mut emit,
             );
@@ -282,7 +287,7 @@ impl World {
     fn tell_reparented(
         &mut self,
         topic: Option<TopicId>,
-        (from, said): (u64, u64),
+        (from, said, again): (u64, u64, bool),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -293,7 +298,7 @@ impl World {
         let Some(parent) = self.told.parent else {
             return;
         };
-        if !self.type_to_tell(parent, said) {
+        if !self.type_to_tell(parent, said, again) {
             return;
         }
         #[cfg(test)]
@@ -316,7 +321,7 @@ impl World {
     fn tell_components(
         &mut self,
         topic: Option<TopicId>,
-        (from, said): (u64, u64),
+        (from, said, again): (u64, u64, bool),
         to: u64,
         emit: &mut impl FnMut(Option<TopicId>, EventPayload),
     ) {
@@ -325,18 +330,19 @@ impl World {
         }
         self.know_types();
         for (key, &head) in self.cells.types.keys().zip(self.told.heads.iter()) {
-            if self.type_to_tell(key, said) {
+            if self.type_to_tell(key, said, again) {
                 emit(topic, [head, from, to, 0, 0, 0]);
             }
         }
     }
 
     /// Whether the type of `key` was written since the version `said` was said: its version
-    /// past it (one read), or its mark of a write again (`Stores::type_written_again`).
-    fn type_to_tell(&self, key: ComponentKey, said: u64) -> bool {
+    /// past it (one read), or its mark of a write again (`Stores::type_written_again`), read
+    /// only when something was written again (`again`, read once per telling).
+    fn type_to_tell(&self, key: ComponentKey, said: u64, again: bool) -> bool {
         let stores = &self.cells.stores;
         stores.type_version(key).is_ok_and(|version| version > said)
-            || stores.type_written_again(key)
+            || (again && stores.type_written_again(key))
     }
 
     /// `world.identity_refused`: the identities refused since the last event, with the first
@@ -603,22 +609,15 @@ mod tests {
     #[test]
     fn reparented_reads_nothing_when_no_parent_changed() -> Outcome {
         let (mut world, registry) = bench()?;
-        let topic = registry
-            .topic(TOPIC_DECLS[RANK_REPARENTED].name)
-            .ok_or("the topic")?;
-        registry
-            .subscribe(SourceId::live(9), &[topic])
-            .ok_or("a subscription")?;
-        let mut sorter = registry.event_sorter().ok_or("the sorter")?;
+        let (topic, mut sorter) = reader(&registry, RANK_REPARENTED)?;
         step(&mut world)?;
         let parent = spawn(&mut world, None)?;
         let child = spawn(&mut world, Some(parent))?;
         step(&mut world)?;
         assert_eq!(tell(&mut world, &registry)?, 1);
-        registry.sort_events(&mut sorter);
-        let read = registry.read_events(&[topic], 0, 16);
-        let words = read.events.first().ok_or("an event")?.payload;
-        assert_eq!(read.events.len(), 1);
+        let (first, last) = said(&registry, &mut sorter, topic, 0);
+        let words = first.first().ok_or("an event")?;
+        assert_eq!(first.len(), 1);
         assert_eq!((words[2], words[3]), (1, child.raw().to_word()));
         assert_eq!(world.told.walks.parents, 1);
         // Another type changed: the version of the parents did not move, nothing read.
@@ -626,13 +625,7 @@ mod tests {
         step(&mut world)?;
         assert_eq!(tell(&mut world, &registry)?, 0);
         assert_eq!(world.told.walks.parents, 1, "no mark of the parents read");
-        registry.sort_events(&mut sorter);
-        assert!(
-            registry
-                .read_events(&[topic], read.last, 16)
-                .events
-                .is_empty()
-        );
+        assert!(said(&registry, &mut sorter, topic, last).0.is_empty());
         // A parent changed again: its rows read by their marks, the event emitted, nothing
         // allocated.
         spawn(&mut world, Some(parent))?;

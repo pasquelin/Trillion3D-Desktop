@@ -850,13 +850,19 @@ impl EventCells {
     pub(crate) fn held_gone(&self, old: &FrozenEvents, new: &FrozenEvents) -> Option<&'static str> {
         old.keys().find_map(|key| {
             let name = old.forgotten_in(key, new)?;
-            let mut held = 0_usize;
-            match self.ring(key) {
-                Ok(ring) => ring.lengths(&mut |length| held = held.saturating_add(length)),
-                Err(_) => held = 1,
-            }
-            (held > 0).then_some(name)
+            self.holds(key).then_some(name)
         })
+    }
+
+    /// Whether the ring of `key` still holds an event: a ring borrowed elsewhere, which an
+    /// exclusive call never meets, counts as holding.
+    fn holds(&self, key: EventKey) -> bool {
+        let mut held = false;
+        match self.ring(key) {
+            Ok(ring) => ring.lengths(&mut |length| held |= length > 0),
+            Err(_) => held = true,
+        }
+        held
     }
 
     /// The rings of the types of events of `new` the world does not have, each of `steps`
@@ -872,16 +878,7 @@ impl EventCells {
         steps: u32,
     ) -> Result<RekeyedEvents, EcsError> {
         for key in old.keys() {
-            if map.event(key).is_some() {
-                continue;
-            }
-            // A ring borrowed elsewhere, which an exclusive call never meets, counts as holding.
-            let mut held = 0_usize;
-            match self.ring(key) {
-                Ok(ring) => ring.lengths(&mut |length| held = held.saturating_add(length)),
-                Err(_) => held = 1,
-            }
-            if held > 0 {
+            if map.event(key).is_none() && self.holds(key) {
                 return Err(EcsError::RekeyRefused {
                     ty: old.decl(key).map(|decl| decl.desc.stable_name),
                     reason: RekeyRefusal::TypeGone,
