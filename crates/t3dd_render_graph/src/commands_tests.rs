@@ -10,6 +10,7 @@ use super::set::{
     GraphResult, MemoryResult, OutputList, PassEntry, PassList, PolicyList, ResourceEntry,
     ResourceList as ResourceListResult, StatsResult, StatusResult, Switched, TimingResult, Trimmed,
 };
+use crate::compile_work::fake::serve_through;
 use crate::graphs_tests::{contribution, graphs, open, with_glow};
 use crate::module::RenderGraphState;
 use crate::nodes_tests::{Log, play, reference};
@@ -40,7 +41,10 @@ impl Rig {
             contribution(&device, &log, 1_000)
         };
         assert!(graphs.sink().deposit(id, set).is_ok());
-        assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+        assert_eq!(
+            serve_through(&mut graphs, &scheduler.graph_compiler(), 0).compiled,
+            1
+        );
         let _ = graphs.take_ready_graph(id);
         if let Some(image) = graphs.image(id) {
             for _ in 0..images {
@@ -54,6 +58,7 @@ impl Rig {
         let state = RenderGraphState {
             graphs,
             settings: RenderGraphSettings::default(),
+            clock: t3dd_base::MonotonicClock::start(),
         };
         Self {
             gate,

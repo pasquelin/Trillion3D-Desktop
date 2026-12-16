@@ -5,11 +5,15 @@
 //!   contribution.
 //! - **The point of service** (`RenderGraphs::serve`), off the image: it applies the
 //!   contributions; for each output whose shape key changed (a contribution, a setting of shape,
-//!   the table of its device, an extent past the capacity of its form), it compiles a form, makes
-//!   the objects of the card it asks, binds it, and makes the graph of its image, which the owner
-//!   of the output takes (`take_ready_graph`) to deposit or replace it in its stage. The objects
-//!   of the form replaced are given back once the owner took the new graph. A compilation that
-//!   fails leaves the form in place and is not tried again until something changes (D16).
+//!   the table of its device, an extent past the capacity of its form), it posts the compilation
+//!   of a form in a work of the background (`compile_work.rs`, amendment 3): at most one in flight
+//!   per output, the last demand kept, an idle one cancelled by its ticket. At its end
+//!   (`RenderGraphs::compile_ended`, at node S3), the module makes the objects of the card the
+//!   form asks, binds it, and makes the graph of its image, which the owner of the output takes
+//!   (`take_ready_graph`) to deposit or replace it in its stage; the images go on with the form in
+//!   place meanwhile. The objects of the form replaced are given back once the owner took the new
+//!   graph. A compilation that fails or is interrupted leaves the form in place and is not tried
+//!   again until something changes (D16).
 //! - **The arena of the transients** is one per device (`render_graph.arena.scope = device`),
 //!   sized at the largest form in place on it; one that must grow is made anew, its generation
 //!   raised, and every output of the device is bound again: their kept tapes do not survive it.
@@ -24,22 +28,23 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::{ModuleName, NameKey};
+use t3dd_base::{ErrorCode, ModuleName, MonotonicClock, NameKey};
 use t3dd_collections::BoundedQueue;
 use t3dd_gpu::{
     AccessMask, BindIndex, BufferDesc, BufferUsage, DeviceObject, GpuDevice, HeapDesc, HeapId,
     ImageAccess, Layout, MemoryKind, PassHeader, PassRegion, Placement, QueueRole, StageMask,
     SyncCut, TextureDesc, TextureFormat, TextureUsage, ViewDesc, ViewResource,
 };
-use t3dd_module::ServiceRequester;
+use t3dd_module::{BackgroundTicket, JobPriority, ServiceRequester};
 use t3dd_tasks::{BoundGraph, GraphCompiler};
 
 use crate::bind::{CardObject, bind, first_layouts};
 use crate::compile::graph::ResourceRole;
 use crate::compile::memory::CLASSES;
 use crate::compile::{
-    CompileInput, CompiledRenderGraph, CutsMode, FootprintSource, OrderMode, ResourceShape, compile,
+    CompileInput, CompiledRenderGraph, CutsMode, FootprintSource, OrderMode, ResourceShape,
 };
+use crate::compile_work::{CompileEnd, CompileOrder, CompilePoster, CompileWork};
 use crate::declare::{ContributionId, ImportedBuffer, ImportedTexture, PassSet, ResourceOrigin};
 use crate::error::{RenderGraphError, refused};
 use crate::image::PlanSwitches;
@@ -161,6 +166,10 @@ pub struct GraphSettings {
     pub neutral_buffer_bytes: u64,
     /// `render_graph.stats.history_images`: the images whose times each form keeps.
     pub timing_images: u32,
+    /// `render_graph.compile.retry_after_ms`, in nanoseconds: how long a compilation the reserve
+    /// of the jobs refused, or the cases of a life that ended held, waits before it is posted
+    /// again.
+    pub retry_after_ns: u64,
 }
 
 /// What the commands read of one output, off the image.
@@ -178,6 +187,48 @@ pub struct OutputFacts {
     pub compiled: u64,
     /// The compilations refused since it opened.
     pub refused: u64,
+    /// The compilations posted in the background since it opened.
+    pub compilations_posted: u64,
+    /// The compilations cancelled since it opened, by the module or by the command.
+    pub compilations_cancelled: u64,
+    /// The compilations interrupted since it opened.
+    pub compilations_interrupted: u64,
+    /// The demands of a compilation whose post was refused since it opened, once each.
+    pub compilations_refused_to_post: u64,
+    /// How long its last compilation took, in nanoseconds; 0 before one.
+    pub last_compile_ns: u64,
+}
+
+/// Where the compilation of an output stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CompilationState {
+    /// Nothing asked: the form in place is the one its shape asks.
+    Idle,
+    /// A compilation runs or waits in the background.
+    InFlight,
+    /// A demand without a work in flight: refused, or waiting for its retry.
+    Waiting,
+}
+
+/// What `render_graph.status` reads of the compilation of one output (amendment 3 point 8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CompilationFacts {
+    /// Where it stands.
+    pub state: CompilationState,
+    /// The priority of the work in flight, or of the demand waiting; `None` at rest.
+    pub priority: Option<JobPriority>,
+    /// Since its post, or since its demand began to wait, in nanoseconds; 0 at rest.
+    pub age_ns: u64,
+    /// The ticket of the work in flight.
+    pub ticket: Option<BackgroundTicket>,
+    /// Whether the module asked the work in flight to be cancelled at rest.
+    pub cancel_asked: bool,
+    /// The priority of a newer demand waiting for the end of the work in flight.
+    pub waiting: Option<JobPriority>,
+    /// When a post refused for the reserve is tried again, in nanoseconds from now; 0 otherwise.
+    pub retry_in_ns: u64,
+    /// The code of the last refusal of a post, while it stands.
+    pub refused: Option<ErrorCode>,
 }
 
 /// What the commands read of the arena of one device.
@@ -197,13 +248,17 @@ pub struct DeviceMemory {
     pub forms_bytes: u64,
 }
 
-/// What a point of service did.
+/// What a point of service, or the end of a compilation, did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ServeReport {
     /// Contributions applied.
     pub applied: u32,
-    /// Forms compiled.
+    /// Compilations posted in the background.
+    pub posted: u32,
+    /// Forms made and bound.
     pub compiled: u32,
+    /// Forms in place bound again on an arena made anew, nothing compiled.
+    pub rebound: u32,
     /// Compilations refused.
     pub failed: u32,
     /// Arenas made anew.
@@ -295,7 +350,11 @@ type Heaps = [Option<(HeapId, u64)>; CLASSES];
 
 /// Fixed (structure): the words of a shape key: the content of the sets, the capacity, the images
 /// in flight, the order, the alias, the cuts, the scope, the warning, the two limits, the timing.
-const SHAPE_WORDS: usize = 11;
+pub(crate) const SHAPE_WORDS: usize = 11;
+/// Fixed (structure): the word of the content of the sets in the words of a shape.
+const CONTENT_WORD: usize = 0;
+/// Fixed (structure): the word of the capacity in the words of a shape.
+const CAPACITY_WORD: usize = 1;
 /// Fixed (structure): the bytes of one word of a shape key.
 const WORD_BYTES: usize = core::mem::size_of::<u64>();
 
@@ -432,13 +491,26 @@ struct Output {
     /// The content word of the contributions the form in place was compiled from: a deposit takes
     /// its code into it only when its content is this one.
     image_content: u64,
-    /// The words of the shape and the generation of the arena last tried, made or refused:
-    /// neither is tried again until one of them changes. The words themselves, compared exactly:
-    /// no hash computed at a point of service where nothing changed.
-    tried: Option<([u64; SHAPE_WORDS], u64)>,
+    /// The words of the shape last tried — made, refused or interrupted —: not posted again until
+    /// they change, or, refused or interrupted, until a contribution is deposited. The words
+    /// themselves, compared exactly: no hash computed at a point of service where nothing
+    /// changed.
+    tried: Option<Tried>,
+    /// The words of the shape of the form in place.
+    form_words: Option<[u64; SHAPE_WORDS]>,
+    /// The generation of the arena of its device the form in place was last bound again for,
+    /// made or refused: a refusal is not tried again until the arena changes again.
+    rebound: u64,
     /// The shape key of the words last tried (§3.7): their content hash, computed only when they
     /// change; `None` before a first try.
     shape_key: Option<u64>,
+    /// Its compilation in the background, at most one (amendment 3 point 4).
+    in_flight: Option<InFlight>,
+    /// A demand of a compilation not posted yet: the last one, whose words are read again from
+    /// the output at its post.
+    waiting: Option<Waiting>,
+    /// What the commands count of its compilations.
+    flights: FlightCounts,
     capacity: [u32; t3dd_gpu::EXTENT_AXES],
     image: Option<Arc<OutputImage>>,
     made: Made,
@@ -469,6 +541,120 @@ struct Output {
     unused: Vec<UnusedWatch>,
     /// The optional passes switched off, by name: applied again to each new form.
     switched_off: Vec<NameKey>,
+}
+
+/// The words of a shape tried, and whether their compilation was interrupted (a panic, a
+/// cancel by `module.background.cancel`): neither is posted again of itself.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Tried {
+    words: [u64; SHAPE_WORDS],
+    interrupted: bool,
+}
+
+/// A compilation posted and not taken back (amendment 3 point 4 (a)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct InFlight {
+    ticket: BackgroundTicket,
+    words: [u64; SHAPE_WORDS],
+    priority: JobPriority,
+    posted_ns: u64,
+    /// Whether its cancel at rest was asked: once per work.
+    cancel_tried: bool,
+    /// Whether that cancel took it.
+    cancel_asked: bool,
+}
+
+/// A demand waiting for its post (amendment 3 point 4 (a)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Waiting {
+    priority: JobPriority,
+    since_ns: u64,
+    /// When a post refused is tried again, on the clock of the engine; `None`: at the next point
+    /// of service, or, every case of the module taken by its own works, at the next end.
+    retry_at_ns: Option<u64>,
+    /// The code of the last refusal of its post.
+    refused: Option<ErrorCode>,
+}
+
+/// What the commands count of the compilations of an output since it opened.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct FlightCounts {
+    posted: u64,
+    cancelled: u64,
+    interrupted: u64,
+    refused_to_post: u64,
+    last_ns: u64,
+}
+
+/// The rank of `priority`: the first is posted first.
+const fn priority_rank(priority: JobPriority) -> u8 {
+    match priority {
+        JobPriority::Interactive => 0,
+        JobPriority::Normal => 1,
+        JobPriority::Background => 2,
+    }
+}
+
+/// The higher of two priorities: a person waits as soon as one of the causes says so.
+const fn higher(first: JobPriority, second: JobPriority) -> JobPriority {
+    if priority_rank(second) < priority_rank(first) {
+        second
+    } else {
+        first
+    }
+}
+
+/// What the shape of an output asks at a point of service: its capacity, its cuts and scope,
+/// the words of its shape, the extent rendered, and the wait of a capacity too large.
+#[derive(Clone, Copy, Debug)]
+struct Demand {
+    capacity: [u32; t3dd_gpu::EXTENT_AXES],
+    cuts: CutsMode,
+    scope: ArenaScope,
+    words: [u64; SHAPE_WORDS],
+    rendered: [u32; t3dd_gpu::EXTENT_AXES],
+    /// Since when its capacity is too large, `None` when it is not: kept until a form of the
+    /// capacity asked comes into place.
+    oversized_since: Option<u64>,
+}
+
+/// What a post refused asks of the demands still waiting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Refusal {
+    /// Every case of the module taken: tried again at the next end of one of its works, or past
+    /// the delay when none of its works is in flight.
+    Busy,
+    /// The reserve of the jobs full: tried again past the delay.
+    TableFull,
+    /// The scheduler stops, or the life of the module ended: never asked again.
+    Final,
+}
+
+/// The priority of the demand `demand` of `output` (amendment 3 point 5): `Interactive` when a
+/// person waits for it — no form in place, an extent rendered past the capacity, declarations or
+/// a setting of shape changed —; `Normal` when only the capacity changes and the form in place
+/// holds the extent rendered: the memory given back, the image already right.
+fn demand_priority(output: &Output, demand: &Demand) -> JobPriority {
+    let Some(form) = output.form_words.filter(|_| output.image.is_some()) else {
+        return JobPriority::Interactive;
+    };
+    let only_capacity = form
+        .iter()
+        .zip(&demand.words)
+        .enumerate()
+        .all(|(at, (was, is))| at == CAPACITY_WORD || was == is);
+    if only_capacity && fits(demand.rendered, output.capacity) {
+        JobPriority::Normal
+    } else {
+        JobPriority::Interactive
+    }
+}
+
+/// Counts a refusal on the output at `slot` of `outputs`.
+fn output_refused(outputs: &mut [Option<Output>], slot: usize) {
+    if let Some(output) = outputs.get_mut(slot).and_then(Option::as_mut) {
+        output.refused += 1;
+    }
 }
 
 /// Whether `output` may still have an image on heaps `arena` replaced: its form in place bound on
@@ -506,9 +692,18 @@ pub struct RenderGraphs {
     arenas: Vec<DeviceArena>,
     policies: Vec<(u32, MeasuredPolicy)>,
     settings: GraphSettings,
-    footprints: Option<Box<dyn FootprintSource + Send + Sync>>,
+    /// The source of the footprints, frozen: shared by every compilation in flight.
+    footprints: Arc<dyn FootprintSource + Send + Sync>,
     account: MemoryAccount,
     module: ModuleName,
+    /// The clock of the engine, a copy of which each compilation dates itself by.
+    clock: MonotonicClock,
+    /// The tickets of the compilations of outputs closed while in flight: cancelled at rest at
+    /// the next point of service.
+    orphans: Vec<BackgroundTicket>,
+    /// Every case of the module taken by its own works at the last post: no post is tried again
+    /// before one of them ends (amendment 3 point 6 (a)).
+    wait_for_end: bool,
     /// The compilations made since the module last said them.
     said: Vec<Said>,
     /// The instant of the point of service, on the clock of the engine.
@@ -546,15 +741,16 @@ fn ask_service(service: &OnceLock<ServiceRequester>) {
 
 impl RenderGraphs {
     /// The outputs of a module `module`, under `settings`, its contributions through a queue of
-    /// `queue` places (`render_graph.contribution_queue`), its objects under `account`. The
-    /// footprints of the device are read by `footprints` (`gpu.md` demand G6); without them, an
-    /// output whose form holds a transient is refused and said.
+    /// `queue` places (`render_graph.contribution_queue`), its objects under `account`, its
+    /// compilations dated by `clock`. The footprints of the device are read by `footprints`
+    /// (`gpu.md` demand G6), a frozen value every compilation in flight shares; until the device
+    /// gives them (`NoFootprints`), an output whose form holds a transient is refused and said.
     pub fn new(
         module: ModuleName,
         settings: GraphSettings,
-        queue: NonZeroUsize,
-        account: MemoryAccount,
-        footprints: Option<Box<dyn FootprintSource + Send + Sync>>,
+        (queue, account): (NonZeroUsize, MemoryAccount),
+        footprints: Arc<dyn FootprintSource + Send + Sync>,
+        clock: MonotonicClock,
     ) -> Self {
         Self {
             outputs: Vec::new(),
@@ -567,6 +763,9 @@ impl RenderGraphs {
             footprints,
             account,
             module,
+            clock,
+            orphans: Vec::new(),
+            wait_for_end: false,
             said: Vec::new(),
             now_ns: 0,
             max_units: t3dd_base::processing_units_seen().unwrap_or(1),
@@ -608,6 +807,54 @@ impl RenderGraphs {
             capacity: output.capacity,
             compiled: output.compiled,
             refused: output.refused,
+            compilations_posted: output.flights.posted,
+            compilations_cancelled: output.flights.cancelled,
+            compilations_interrupted: output.flights.interrupted,
+            compilations_refused_to_post: output.flights.refused_to_post,
+            last_compile_ns: output.flights.last_ns,
+        })
+    }
+
+    /// Where the compilation of the output `id` stands at `now_ns`, on the clock of the engine;
+    /// `None` for an output not open.
+    pub fn compilation(&self, id: RenderOutputId, now_ns: u64) -> Option<CompilationFacts> {
+        let output = self.output(id).ok()?;
+        let waiting = output.waiting;
+        let retry_in_ns = waiting
+            .and_then(|waiting| waiting.retry_at_ns)
+            .map_or(0, |at| at.saturating_sub(now_ns));
+        let refused = waiting.and_then(|waiting| waiting.refused);
+        Some(match (output.in_flight, waiting) {
+            (Some(flight), _) => CompilationFacts {
+                state: CompilationState::InFlight,
+                priority: Some(flight.priority),
+                age_ns: now_ns.saturating_sub(flight.posted_ns),
+                ticket: Some(flight.ticket),
+                cancel_asked: flight.cancel_asked,
+                waiting: waiting.map(|waiting| waiting.priority),
+                retry_in_ns,
+                refused,
+            },
+            (None, Some(waiting)) => CompilationFacts {
+                state: CompilationState::Waiting,
+                priority: Some(waiting.priority),
+                age_ns: now_ns.saturating_sub(waiting.since_ns),
+                ticket: None,
+                cancel_asked: false,
+                waiting: None,
+                retry_in_ns,
+                refused,
+            },
+            (None, None) => CompilationFacts {
+                state: CompilationState::Idle,
+                priority: None,
+                age_ns: 0,
+                ticket: None,
+                cancel_asked: false,
+                waiting: None,
+                retry_in_ns: 0,
+                refused: None,
+            },
         })
     }
 
@@ -777,7 +1024,12 @@ impl RenderGraphs {
             content: crate::content::content_word(&[]),
             image_content: crate::content::content_word(&[]),
             tried: None,
+            form_words: None,
+            rebound: 0,
             shape_key: None,
+            in_flight: None,
+            waiting: None,
+            flights: FlightCounts::default(),
             image: None,
             made: Made::default(),
             retiring: Made::default(),
@@ -817,6 +1069,8 @@ impl RenderGraphs {
     }
 
     /// Closes the output `id`: its form, the objects it made and its own heaps are given back.
+    /// Its compilation in flight is cancelled at rest at the next point of service, which it
+    /// asks; its end, whatever it is, is let go.
     ///
     /// # Errors
     ///
@@ -825,6 +1079,10 @@ impl RenderGraphs {
         self.output(id)?;
         let slot = usize::try_from(id.slot).map_err(|_| RenderGraphError::UnknownOutput)?;
         if let Some(output) = self.outputs.get_mut(slot).and_then(Option::take) {
+            if let Some(flight) = output.in_flight {
+                self.orphans.push(flight.ticket);
+                ask_service(&self.service);
+            }
             release_output(output);
         }
         Ok(())
@@ -898,11 +1156,23 @@ impl RenderGraphs {
             })
     }
 
-    /// The point of service: applies the contributions, then compiles, makes and binds the form
-    /// of every output whose shape key changed, and makes the graph of its image.
-    pub fn serve(&mut self, compiler: &GraphCompiler, now_ns: u64) -> ServeReport {
+    /// The point of service: applies the contributions, then, for every output whose shape key
+    /// changed, posts the compilation of its form through `poster` (amendment 3), the last demand
+    /// kept while one is in flight; binds again the form in place of an output whose arena alone
+    /// changed, nothing compiled. The form comes into place at the end of its compilation
+    /// (`compile_ended`).
+    pub fn serve(
+        &mut self,
+        compiler: &GraphCompiler,
+        now_ns: u64,
+        poster: &mut dyn CompilePoster,
+    ) -> ServeReport {
         self.now_ns = now_ns;
         let mut report = ServeReport::default();
+        // The compilations of the outputs closed meanwhile: their ends are let go.
+        for ticket in self.orphans.drain(..) {
+            let _ = poster.cancel_idle(ticket);
+        }
         while let Some((id, set)) = self.queue.pop() {
             report.applied += 1;
             if let Ok(output) = self.output_mut(id) {
@@ -931,8 +1201,9 @@ impl RenderGraphs {
             }
         }
         for slot in 0..self.outputs.len() {
-            self.serve_output(slot, compiler, &mut report);
+            self.serve_output(slot, compiler, poster, &mut report);
         }
+        self.post_waiting(poster, &mut report);
         self.open_regions();
         for arena in &mut self.arenas {
             arena.fill_neutral();
@@ -1063,12 +1334,15 @@ impl RenderGraphs {
     /// When the module wants to be served again without a request, on the clock of the engine:
     /// the end of the wait of a capacity too large or of an arena no form needs.
     pub fn next_due(&self) -> Option<u64> {
+        // A wait already past asked its compilation: the form that comes ends it.
+        let now = self.now_ns;
         let shrink = self
             .outputs
             .iter()
             .flatten()
             .filter_map(|output| output.oversized_since)
-            .map(|since| since.saturating_add(self.settings.shrink_after_ns));
+            .map(|since| since.saturating_add(self.settings.shrink_after_ns))
+            .filter(|due| *due > now);
         let release = self
             .arenas
             .iter()
@@ -1084,7 +1358,14 @@ impl RenderGraphs {
                 UnusedWatch::NotRecorded | UnusedWatch::Said => None,
             })
             .map(|since| since.saturating_add(self.settings.unused_window_ns));
-        shrink.chain(release).chain(unused).min()
+        // A post refused for the reserve, or for cases a life that ended holds, past its delay.
+        let retry = self
+            .outputs
+            .iter()
+            .flatten()
+            .filter(|_| !self.wait_for_end)
+            .filter_map(|output| output.waiting.and_then(|waiting| waiting.retry_at_ns));
+        shrink.chain(release).chain(unused).chain(retry).min()
     }
 
     /// Switches the optional pass `pass` of `output` on or off, for the images that follow and
@@ -1187,11 +1468,10 @@ impl RenderGraphs {
             .map_or(0, |arena| arena.generation)
     }
 
-    /// Serves the output at `slot`.
-    fn serve_output(&mut self, slot: usize, compiler: &GraphCompiler, report: &mut ServeReport) {
-        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
-            return;
-        };
+    /// What the shape of `output` asks now: its capacity — the one of its form while the extent
+    /// rendered fits, a new one past it or once a capacity too large waited
+    /// `render_graph.extent.shrink_after_ms` —, its cuts and scope, and the words of its shape.
+    fn demand_of(&self, output: &Output) -> Demand {
         let rendered = rendered_extent(output.extent.read(), output.desc.guard_band_permille);
         let wanted = capacity_for(rendered, self.settings.headroom_permille);
         let fitting = output.image.is_some() && fits(rendered, output.capacity);
@@ -1208,94 +1488,458 @@ impl RenderGraphs {
             wanted
         };
         let (cuts, scope) = self.resolved(output);
-        let words = self.shape_words(output, capacity, cuts, scope);
-        // An output whose transients are in the arena of its device is bound again when the
-        // arena changes; one of its own heaps, or without transients, is not.
-        let group = output.desc.access.group();
-        let generation = if output.holds_device_arena() || output.image.is_none() {
-            self.generation(group)
-        } else {
-            output.arena_generation
-        };
-        // Whether a contribution was deposited since the last point of service, taken now.
-        let mut deposited = false;
-        if let Some(entry) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-            entry.oversized_since = if shrink { None } else { since };
-            deposited = core::mem::take(&mut entry.code_deposited);
+        Demand {
+            capacity,
+            cuts,
+            scope,
+            words: self.shape_words(output, capacity, cuts, scope),
+            rendered,
+            oversized_since: since,
         }
+    }
+
+    /// Serves the output at `slot`: a demand of a compilation when its shape changed, kept as
+    /// the last one while a compilation is in flight — whose cancel at rest it asks once —;
+    /// otherwise the form in place bound again when its arena alone changed, or given the code
+    /// of a contribution deposited again with the same declarations.
+    fn serve_output(
+        &mut self,
+        slot: usize,
+        compiler: &GraphCompiler,
+        poster: &mut dyn CompilePoster,
+        report: &mut ServeReport,
+    ) {
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
             return;
         };
-        // What was tried already: nothing to compile; a contribution deposited again with the
-        // same declarations as the form in place gives it its code all the same. A deposit again
-        // of what was refused is tried again: a refusal may have been passing (the card, the
-        // scheduler); its code never goes into the form in place, compiled from other
-        // declarations.
-        let retried = deposited && output.failed.is_some();
-        if output.tried == Some((words, generation)) && !retried {
-            if deposited && output.image.is_some() && output.image_content == output.content {
-                let id = id_at(&self.generations, slot);
-                match self.take_code(slot, compiler) {
-                    Ok(taken) => report.codes_taken += u32::from(taken),
-                    Err(error) => {
-                        report.failed += 1;
-                        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-                            output.refused += 1;
-                        }
-                        self.said.push(Said::Refused { output: id, error });
-                    }
-                }
+        let demand = self.demand_of(output);
+        let generation = self.generation(output.desc.access.group());
+        let now = self.now_ns;
+        let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        output.oversized_since = demand.oversized_since;
+        // Whether a contribution was deposited since the last point of service, taken now.
+        let deposited = core::mem::take(&mut output.code_deposited);
+        let words = demand.words;
+        // A deposit again of what was refused or interrupted is tried again: a refusal may have
+        // been passing (the card, the scheduler).
+        let retried = deposited
+            && (output.failed.is_some() || output.tried.is_some_and(|tried| tried.interrupted));
+        let in_place = output.image.is_some() && output.form_words == Some(words);
+        let tried = output.tried.is_some_and(|tried| tried.words == words);
+        let flying = output.in_flight.is_some_and(|flight| flight.words == words);
+        let nothing = output.sets.is_empty() && output.image.is_none();
+        let wants = !flying && !nothing && (retried || !(in_place || tried));
+        if wants {
+            let priority = demand_priority(output, &demand);
+            let waiting = output.waiting.get_or_insert(Waiting {
+                priority,
+                since_ns: now,
+                retry_at_ns: None,
+                refused: None,
+            });
+            waiting.priority = higher(waiting.priority, priority);
+            // A newer demand during a flight: the work cancelled only if no step of it began;
+            // begun, it goes to its end and its form comes into place (no starvation).
+            if let Some(flight) = output.in_flight.as_mut()
+                && !flight.cancel_tried
+            {
+                flight.cancel_tried = true;
+                flight.cancel_asked = poster.cancel_idle(flight.ticket);
             }
             return;
         }
-        if output.sets.is_empty() && output.image.is_none() {
+        // The demand is the work in flight, or none: the last demand is that one.
+        output.waiting = None;
+        if !in_place {
             return;
         }
+        if output.holds_device_arena()
+            && output.arena_generation != generation
+            && output.rebound != generation
+        {
+            output.rebound = generation;
+            self.rebind(slot, compiler, report);
+        } else if deposited && output.image_content == output.content {
+            let id = id_at(&self.generations, slot);
+            match self.take_code(slot, compiler) {
+                Ok(taken) => report.codes_taken += u32::from(taken),
+                Err(error) => {
+                    // The form in place stays, its code with it.
+                    report.failed += 1;
+                    output_refused(&mut self.outputs, slot);
+                    self.said.push(Said::Refused { output: id, error });
+                }
+            }
+        }
+    }
+
+    /// Notes the refusal `error` of the output at `slot`, `id`: said, counted, kept by its status
+    /// while it stands; the form in place stays.
+    fn refuse(
+        &mut self,
+        slot: usize,
+        id: RenderOutputId,
+        error: RenderGraphError,
+        report: &mut ServeReport,
+    ) {
+        report.failed += 1;
+        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+            output.failed = Some(error);
+            output.refused += 1;
+        }
+        self.said.push(Said::Refused { output: id, error });
+    }
+
+    /// Notes the words `words` tried for the output at `slot`, `interrupted` or not: not posted
+    /// again of themselves. The shape key is hashed only when its words change.
+    fn note_tried(&mut self, slot: usize, words: [u64; SHAPE_WORDS], interrupted: bool) {
+        let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) else {
+            return;
+        };
+        if output.tried.is_none_or(|tried| tried.words != words) {
+            output.shape_key = Some(shape_key(&words));
+            #[cfg(test)]
+            {
+                self.shape_hashes += 1;
+            }
+        }
+        output.tried = Some(Tried { words, interrupted });
+    }
+
+    /// The output whose demand is posted next: no compilation of its own in flight, its retry
+    /// due; by priority, then by the age of its wait — never by its place (amendment 3 point 4
+    /// (h)).
+    fn next_to_post(&self) -> Option<usize> {
+        let now = self.now_ns;
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, output)| {
+                let output = output.as_ref()?;
+                let waiting = output.waiting?;
+                let due = waiting.retry_at_ns.is_none_or(|at| at <= now);
+                (output.in_flight.is_none() && due).then_some((
+                    slot,
+                    priority_rank(waiting.priority),
+                    waiting.since_ns,
+                ))
+            })
+            .min_by_key(|&(slot, rank, since)| (rank, since, slot))
+            .map(|(slot, _, _)| slot)
+    }
+
+    /// Posts the demands waiting, by priority then by age, until one is refused for the cases of
+    /// the module or the reserve of the jobs: those still due then wait for what that refusal
+    /// asks (amendment 3 point 6).
+    fn post_waiting(&mut self, poster: &mut dyn CompilePoster, report: &mut ServeReport) {
+        if self.wait_for_end {
+            return;
+        }
+        while let Some(slot) = self.next_to_post() {
+            let Some((code, refusal)) = self.post(slot, poster, report) else {
+                continue;
+            };
+            match refusal {
+                Refusal::Final => {}
+                Refusal::Busy | Refusal::TableFull => {
+                    self.hold_due(code, refusal);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Every demand still due waits after a refusal `code` of the kind `refusal`: for the next end
+    /// of a work of the module when it holds one in flight and every case is taken, past
+    /// `render_graph.compile.retry_after_ms` otherwise. Each demand counts its first refusal.
+    fn hold_due(&mut self, code: ErrorCode, refusal: Refusal) {
+        let now = self.now_ns;
+        let in_flight = self
+            .outputs
+            .iter()
+            .flatten()
+            .any(|output| output.in_flight.is_some());
+        let for_an_end = refusal == Refusal::Busy && in_flight;
+        self.wait_for_end = for_an_end;
+        let retry_at = (!for_an_end).then(|| now.saturating_add(self.settings.retry_after_ns));
+        for output in self.outputs.iter_mut().flatten() {
+            if output.in_flight.is_some() {
+                continue;
+            }
+            let Some(waiting) = output.waiting.as_mut() else {
+                continue;
+            };
+            if waiting.retry_at_ns.is_some_and(|at| at > now) {
+                continue;
+            }
+            if waiting.refused.is_none() {
+                output.flights.refused_to_post += 1;
+            }
+            waiting.refused = Some(code);
+            waiting.retry_at_ns = retry_at;
+        }
+    }
+
+    /// Posts the compilation of the output at `slot`, its demand read again from the output now:
+    /// the copy of its declarations, what the compilation reads, the frozen source of the
+    /// footprints. `None` when posted, or when the device ended (a refusal of the compilation,
+    /// said); the code and the kind of a refusal of the post otherwise — the work dropped by the
+    /// host, the form in place kept.
+    fn post(
+        &mut self,
+        slot: usize,
+        poster: &mut dyn CompilePoster,
+        report: &mut ServeReport,
+    ) -> Option<(ErrorCode, Refusal)> {
+        let output = self.outputs.get(slot).and_then(Option::as_ref)?;
+        let demand = self.demand_of(output);
         let id = id_at(&self.generations, slot);
-        let made = self.make(slot, capacity, (cuts, scope), compiler);
-        let made_generation = self.generation(group);
-        match made {
+        let Some(device) = output.desc.access.enter() else {
+            // A device that ended refuses before any post: the form in place stays.
+            if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                output.waiting = None;
+            }
+            self.refuse(slot, id, RenderGraphError::DeviceEnded, report);
+            self.note_tried(slot, demand.words, false);
+            return None;
+        };
+        let profile = device.capabilities().profile();
+        let input = CompileInput {
+            api: profile.column,
+            order: self.settings.order,
+            cuts: demand.cuts,
+            alias: self.settings.alias,
+            arena: demand.scope,
+            capacity: demand.capacity,
+            images_in_flight: output.desc.images_in_flight,
+            regions: device.upload_ring().regions(),
+            budget_bytes: profile.memory.budget_bytes,
+            warn_permille: self.settings.warn_permille,
+            limit_passes: self.settings.limit_passes,
+            limit_resources: self.settings.limit_resources,
+            max_units: self.max_units,
+            block_align: u64::from(profile.limits.upload_align_bytes),
+        };
+        drop(device);
+        let priority = output.waiting.map_or_else(
+            || demand_priority(output, &demand),
+            |waiting| waiting.priority,
+        );
+        let work = Box::new(CompileWork::new(CompileOrder {
+            sets: output.sets.clone(),
+            input,
+            footprints: Arc::clone(&self.footprints),
+            words: demand.words,
+            capacity: demand.capacity,
+            scope: demand.scope,
+            priority,
+            clock: self.clock,
+        }));
+        let traits = work.traits();
+        let posted = poster.post(work, traits);
+        let now = self.now_ns;
+        let output = self.outputs.get_mut(slot).and_then(Option::as_mut)?;
+        let error = match posted {
+            Ok(ticket) => {
+                output.in_flight = Some(InFlight {
+                    ticket,
+                    words: demand.words,
+                    priority,
+                    posted_ns: now,
+                    cancel_tried: false,
+                    cancel_asked: false,
+                });
+                output.waiting = None;
+                output.flights.posted += 1;
+                report.posted += 1;
+                return None;
+            }
+            Err(error) => error,
+        };
+        let refusal = if error.code == t3dd_module::codes::BACKGROUND_BUSY {
+            Refusal::Busy
+        } else if error.code == t3dd_tasks::codes::JOB_TABLE_FULL {
+            Refusal::TableFull
+        } else {
+            // `task.stopping`, `task.owner_revoked`, and what cannot come
+            // (`task.blocking_without_worker`): never asked again, the form kept.
+            Refusal::Final
+        };
+        if let Some(waiting) = output.waiting.as_mut() {
+            if waiting.refused.is_none() {
+                output.flights.refused_to_post += 1;
+            }
+            waiting.refused = Some(error.code);
+        }
+        if refusal == Refusal::Final {
+            output.waiting = None;
+        }
+        Some((error.code, refusal))
+    }
+
+    /// The end of the compilation of `ticket`, at node S3 before the point of service that
+    /// follows (amendment 3 point 4 (d)): finished, its form made, bound and given the code of the
+    /// contributions deposited meanwhile with the same declarations, its graph ready for the
+    /// owner; refused, the refusal said; cancelled by the module, nothing; cancelled by the
+    /// command or interrupted, its words not posted again of themselves. The form in place stays
+    /// on every refusal. An end of an output closed meanwhile is let go.
+    pub fn compile_ended(
+        &mut self,
+        ticket: BackgroundTicket,
+        end: CompileEnd,
+        compiler: &GraphCompiler,
+        now_ns: u64,
+    ) -> ServeReport {
+        self.now_ns = now_ns;
+        // One of the works of the module ended: a case is free.
+        self.wait_for_end = false;
+        let mut report = ServeReport::default();
+        let Some(slot) = self.flight_of(ticket) else {
+            return report;
+        };
+        let Some(flight) = self
+            .outputs
+            .get_mut(slot)
+            .and_then(Option::as_mut)
+            .and_then(|output| output.in_flight.take())
+        else {
+            return report;
+        };
+        let id = id_at(&self.generations, slot);
+        let interrupted = match end {
+            CompileEnd::Finished(work) => {
+                let result = work.into_result();
+                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                    output.flights.last_ns = result.took_ns;
+                }
+                match result.form {
+                    Some(Ok(form)) => {
+                        self.arrive(
+                            slot,
+                            form,
+                            (result.words, result.capacity, result.scope),
+                            compiler,
+                            &mut report,
+                        );
+                        self.note_tried(slot, result.words, false);
+                    }
+                    Some(Err(error)) => {
+                        self.refuse(slot, id, error, &mut report);
+                        self.note_tried(slot, result.words, false);
+                    }
+                    // A work finished never left its step without its form.
+                    None => self.note_tried(slot, flight.words, true),
+                }
+                return report;
+            }
+            CompileEnd::Cancelled(work) => {
+                drop(work);
+                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                    output.flights.cancelled += 1;
+                }
+                // Cancelled by the module, a newer demand is posted at the point of service that
+                // follows; by the command, it is treated as interrupted.
+                !flight.cancel_asked
+            }
+            CompileEnd::Interrupted => {
+                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
+                    output.flights.interrupted += 1;
+                }
+                true
+            }
+        };
+        if interrupted {
+            self.note_tried(slot, flight.words, true);
+        }
+        report
+    }
+
+    /// Lets go the compilation of `ticket`, ended without a board of the outputs to make its form
+    /// with: its demand posted again at the first point of service that has one.
+    pub(crate) fn let_go_compilation(&mut self, ticket: BackgroundTicket) {
+        self.wait_for_end = false;
+        if let Some(output) = self
+            .flight_of(ticket)
+            .and_then(|slot| self.outputs.get_mut(slot))
+            .and_then(Option::as_mut)
+        {
+            output.in_flight = None;
+        }
+    }
+
+    /// The output whose compilation in flight is `ticket`.
+    fn flight_of(&self, ticket: BackgroundTicket) -> Option<usize> {
+        self.outputs.iter().position(|output| {
+            output
+                .as_ref()
+                .and_then(|output| output.in_flight)
+                .is_some_and(|flight| flight.ticket == ticket)
+        })
+    }
+
+    /// The form `form`, compiled for the words, capacity and scope `shape`, comes into place on
+    /// the output at `slot`: given first the code of the contributions deposited during its
+    /// flight with the same declarations, then made, bound, its graph ready.
+    fn arrive(
+        &mut self,
+        slot: usize,
+        form: CompiledRenderGraph,
+        shape: ([u64; SHAPE_WORDS], [u32; t3dd_gpu::EXTENT_AXES], ArenaScope),
+        compiler: &GraphCompiler,
+        report: &mut ServeReport,
+    ) {
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        let (words, capacity, scope) = shape;
+        // The code before the post never comes into place over a code deposited since.
+        let form = if output.content == words[CONTENT_WORD] {
+            form.with_records(&output.sets).unwrap_or(form)
+        } else {
+            form
+        };
+        let id = id_at(&self.generations, slot);
+        match self.install(slot, form, (words, capacity, scope), compiler) {
             Ok(arena_made) => {
                 report.compiled += 1;
+                report.arenas += u32::from(arena_made);
                 if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
                     output.compiled += 1;
+                    let passes = output
+                        .image
+                        .as_ref()
+                        .map_or(0, |image| image.form().passes.len());
+                    self.said.push(Said::Compiled {
+                        output: id,
+                        passes: t3dd_base::saturated_u32(passes),
+                    });
                 }
-                report.arenas += u32::from(arena_made);
-                let passes = self
-                    .outputs
-                    .get(slot)
-                    .and_then(Option::as_ref)
-                    .and_then(|output| output.image.as_ref())
-                    .map_or(0, |image| image.form().passes.len());
-                self.said.push(Said::Compiled {
-                    output: id,
-                    passes: t3dd_base::saturated_u32(passes),
-                });
             }
-            Err(error) => {
-                report.failed += 1;
-                if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-                    output.failed = Some(error);
-                    output.refused += 1;
-                }
-                self.said.push(Said::Refused { output: id, error });
-            }
+            Err(error) => self.refuse(slot, id, error, report),
         }
-        if let Some(output) = self.outputs.get_mut(slot).and_then(Option::as_mut) {
-            let generation = if output.holds_device_arena() {
-                made_generation
-            } else {
-                generation
-            };
-            // The shape key, only when its words changed.
-            if output.tried.is_none_or(|(tried, _)| tried != words) {
-                output.shape_key = Some(shape_key(&words));
-                #[cfg(test)]
-                {
-                    self.shape_hashes += 1;
-                }
+    }
+
+    /// Binds the form in place of the output at `slot` again, on the arena of its device made
+    /// anew by another output or by a trim (amendment 3 point 4 (g)): its objects made again on
+    /// the new heaps, nothing compiled.
+    fn rebind(&mut self, slot: usize, compiler: &GraphCompiler, report: &mut ServeReport) {
+        let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
+            return;
+        };
+        let (Some(image), Some(words)) = (&output.image, output.form_words) else {
+            return;
+        };
+        let form = image.form().clone();
+        let shape = (words, output.capacity, output.scope);
+        let id = id_at(&self.generations, slot);
+        match self.install(slot, form, shape, compiler) {
+            Ok(arena_made) => {
+                report.rebound += 1;
+                report.arenas += u32::from(arena_made);
             }
-            output.tried = Some((words, generation));
+            Err(error) => self.refuse(slot, id, error, report),
         }
     }
 
@@ -1403,15 +2047,15 @@ impl RenderGraphs {
         &mut self.arenas[at]
     }
 
-    /// Compiles, makes, binds the form of the output at `slot` at `capacity`, under its cuts and
-    /// the scope of its arena, and makes the graph of its image: whether the arena of its device
-    /// was made anew. On any refusal, what this call made is given back and the form in place
-    /// stays.
-    fn make(
+    /// Makes the objects of the card `form` asks for the output at `slot`, compiled for the words,
+    /// capacity and scope `shape`, binds it and makes the graph of its image (§3.7, steps 1 to 4,
+    /// and step 12 by `compiler`): whether the arena of its device was made anew. On any refusal,
+    /// what this call made is given back and the form in place stays.
+    fn install(
         &mut self,
         slot: usize,
-        capacity: [u32; t3dd_gpu::EXTENT_AXES],
-        (cuts, scope): (CutsMode, ArenaScope),
+        form: CompiledRenderGraph,
+        (words, capacity, scope): ([u64; SHAPE_WORDS], [u32; t3dd_gpu::EXTENT_AXES], ArenaScope),
         compiler: &GraphCompiler,
     ) -> Result<bool, RenderGraphError> {
         let Some(output) = self.outputs.get(slot).and_then(Option::as_ref) else {
@@ -1419,28 +2063,6 @@ impl RenderGraphs {
         };
         let access = output.desc.access.clone();
         let device = access.enter().ok_or(RenderGraphError::DeviceEnded)?;
-        let profile = device.capabilities().profile();
-        let input = CompileInput {
-            api: profile.column,
-            order: self.settings.order,
-            cuts,
-            alias: self.settings.alias,
-            arena: scope,
-            capacity,
-            images_in_flight: output.desc.images_in_flight,
-            regions: device.upload_ring().regions(),
-            budget_bytes: profile.memory.budget_bytes,
-            warn_permille: self.settings.warn_permille,
-            limit_passes: self.settings.limit_passes,
-            limit_resources: self.settings.limit_resources,
-            max_units: self.max_units,
-            block_align: u64::from(profile.limits.upload_align_bytes),
-        };
-        let footprints: &dyn FootprintSource = match &self.footprints {
-            Some(source) => source.as_ref(),
-            None => &NoFootprints,
-        };
-        let form = compile(&output.sets, &input, footprints)?;
         let own = output.heaps.clone();
         let cases = usize::try_from(form.arena_cases).unwrap_or(1);
         let account = self.account;
@@ -1526,12 +2148,14 @@ impl RenderGraphs {
         }
         output.image = Some(image);
         output.ready = Some(graph);
-        output.image_content = output.content;
+        output.image_content = words[CONTENT_WORD];
+        output.form_words = Some(words);
         output.skipped_said = 0;
         output.failed = None;
         output.capacity = capacity;
         output.scope = scope;
         output.arena_generation = generation;
+        output.rebound = generation;
         output.unused = vec![UnusedWatch::NotRecorded; passes];
         Ok(arena_made)
     }
@@ -1923,7 +2547,7 @@ fn release_output(mut output: Output) {
 
 /// A source of footprints that has none: the device does not give them yet (`gpu.md` demand
 /// G6), and a form that holds a resource of its own is refused by its budget.
-struct NoFootprints;
+pub(crate) struct NoFootprints;
 
 impl FootprintSource for NoFootprints {
     fn footprint(&self, _shape: &ResourceShape) -> crate::compile::Footprint {

@@ -6,12 +6,13 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-use t3dd_base::ModuleName;
 use t3dd_base::test_support::name_key;
+use t3dd_base::{ModuleName, MonotonicClock};
 use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::compile::{Footprint, FootprintSource, OrderMode, ResourceShape};
+use crate::compile_work::fake::serve_through;
 use crate::declare::{
     ContributionId, DeclaredResource, DeclaredTexture, DeclaredTextureDesc, Extent,
     ImportedTexture, PassSet, PassSetBuilder, ReadStage, Use,
@@ -90,6 +91,7 @@ fn settings() -> GraphSettings {
         release_after_ns: 1_000,
         neutral_buffer_bytes: 256,
         timing_images: 8,
+        retry_after_ns: 20,
     }
 }
 
@@ -98,10 +100,13 @@ pub(crate) fn graphs(places: usize) -> RenderGraphs {
     RenderGraphs::new(
         ModuleName("render_graph"),
         settings(),
-        NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
-        t3dd_alloc::declare_account("render_graph.tests")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        Some(Box::new(Generous)),
+        (
+            NonZeroUsize::new(places).unwrap_or(NonZeroUsize::MIN),
+            t3dd_alloc::declare_account("render_graph.tests")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        ),
+        Arc::new(Generous),
+        MonotonicClock::start(),
     )
 }
 
@@ -180,13 +185,13 @@ fn shape_unchanged_compiles_nothing() {
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
     let compiler = scheduler.graph_compiler();
     assert_eq!(
-        graphs.serve(&compiler, 0).compiled,
+        serve_through(&mut graphs, &compiler, 0).compiled,
         1,
         "{:?}",
         graphs.failure(id)
     );
     assert_eq!(
-        graphs.serve(&compiler, 0).compiled,
+        serve_through(&mut graphs, &compiler, 0).compiled,
         0,
         "an unchanged shape compiles nothing"
     );
@@ -218,18 +223,22 @@ fn extent_change_under_capacity_never_recompiles() {
             .is_ok()
     );
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let extent = graphs
         .extent_handle(id)
         .unwrap_or_else(|error| panic!("the extent: {error}"));
     extent.write([40, 70]);
     assert_eq!(
-        graphs.serve(&compiler, 0).compiled,
+        serve_through(&mut graphs, &compiler, 0).compiled,
         0,
         "under the headroom of an eighth"
     );
     extent.write([200, 64]);
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "past the capacity");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).compiled,
+        1,
+        "past the capacity"
+    );
     let capacity = graphs
         .image(id)
         .map(|image| image.form().capacity())
@@ -264,17 +273,18 @@ fn render_graph_without_outputs_costs_nothing() {
     let (scheduler, _device) = reference();
     let mut graphs = graphs(4);
     let compiler = scheduler.graph_compiler();
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let counted = allocation_counter::measure(|| {
-        let report = graphs.serve(&compiler, 0);
+        let report = serve_through(&mut graphs, &compiler, 0);
         assert_eq!(report.compiled, 0);
     });
     assert_eq!(counted.count_total, 0);
 }
 
 /// A second output whose transients need more than the arena of the device holds makes it
-/// anew; the first output is bound again on it at the next service, its kept tapes given up
-/// with its old form. Fault seen failing: the first output left on the heap given back.
+/// anew; the first output is bound again on it at the service its end calls, its kept tapes given
+/// up with its old form, nothing compiled. Fault seen failing: the first output left on the heap
+/// given back.
 #[test]
 fn arena_change_drops_the_kept_tapes_of_its_forms() {
     let (scheduler, device) = reference();
@@ -289,7 +299,7 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
             .deposit(small, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).arenas, 1);
     let before = graphs.image(small).map(|image| Arc::as_ptr(&image));
     assert!(
         graphs
@@ -297,11 +307,11 @@ fn arena_change_drops_the_kept_tapes_of_its_forms() {
             .deposit(large, contribution(&device, &log, 4_000))
             .is_ok()
     );
-    let report = graphs.serve(&compiler, 0);
+    let report = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(report.arenas, 1, "the arena grows for the large output");
-    let report = graphs.serve(&compiler, 0);
+    assert_eq!(report.compiled, 1, "the large output alone is compiled");
     assert_eq!(
-        report.compiled, 1,
+        report.rebound, 1,
         "the small output is bound again on the new arena"
     );
     let after = graphs.image(small).map(|image| Arc::as_ptr(&image));
@@ -345,13 +355,13 @@ fn a_capacity_too_large_shrinks_after_its_wait() {
             .is_ok()
     );
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let extent = graphs
         .extent_handle(id)
         .unwrap_or_else(|error| panic!("the extent: {error}"));
     extent.write([64, 64]);
     assert_eq!(
-        graphs.serve(&compiler, 10).compiled,
+        serve_through(&mut graphs, &compiler, 10).compiled,
         0,
         "kept during its wait"
     );
@@ -360,7 +370,7 @@ fn a_capacity_too_large_shrinks_after_its_wait() {
         "the module asks to be served after the wait"
     );
     assert_eq!(
-        graphs.serve(&compiler, 2_000).compiled,
+        serve_through(&mut graphs, &compiler, 2_000).compiled,
         1,
         "made smaller after it"
     );
@@ -386,14 +396,17 @@ fn an_arena_without_forms_is_given_back_after_its_wait() {
             .is_ok()
     );
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).arenas, 1);
     assert!(graphs.close_output(id).is_ok());
     assert_eq!(
-        graphs.serve(&compiler, 10).arenas_released,
+        serve_through(&mut graphs, &compiler, 10).arenas_released,
         0,
         "kept during its wait"
     );
-    assert_eq!(graphs.serve(&compiler, 5_000).arenas_released, 1);
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 5_000).arenas_released,
+        1
+    );
 }
 
 /// What a pass of a second contribution saw of the tokens it was given.
@@ -532,7 +545,7 @@ fn a_token_of_another_contribution_resolves_to_nothing() {
     assert!(sink.deposit(id, second).is_ok());
     let compiler = scheduler.graph_compiler();
     assert_eq!(
-        graphs.serve(&compiler, 0).compiled,
+        serve_through(&mut graphs, &compiler, 0).compiled,
         1,
         "{:?}",
         graphs.failure(id)
@@ -669,7 +682,7 @@ fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     let before = live(&device);
     broken.store(true, core::sync::atomic::Ordering::Relaxed);
@@ -681,8 +694,7 @@ fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
             .deposit(large, contribution(&device, &log, 4_000))
             .is_ok()
     );
-    let _ = graphs.serve(&compiler, 0);
-    let report = graphs.serve(&compiler, 0);
+    let report = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(report.failed, 1, "the rebinding refused");
     let failure = graphs.failure(id);
     assert!(
@@ -690,8 +702,16 @@ fn a_refused_form_gives_back_what_it_made_and_is_tried_once() {
         "{failure:?}"
     );
     let _ = graphs.take_ready_graph(large);
-    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
-    assert_eq!(graphs.serve(&compiler, 0).failed, 0, "not tried again");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).failed,
+        0,
+        "not tried again"
+    );
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).failed,
+        0,
+        "not tried again"
+    );
     let after = live(&device);
     // The large output made its own objects: only those, and the arena it grew, are more.
     let image = graphs
@@ -716,7 +736,7 @@ fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
     let scene = first
@@ -735,7 +755,7 @@ fn a_replaced_form_keeps_its_objects_until_the_new_graph_is_taken() {
             .is_some_and(|entry| !entry.retiring)
     };
     assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert!(alive(&device), "kept while the old graph is in the stage");
     assert!(graphs.take_ready_graph(id).is_some());
     assert!(!alive(&device), "given back once the new graph is taken");
@@ -754,10 +774,13 @@ fn an_arena_of_its_own_compiles_once() {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        NonZeroUsize::MIN.saturating_add(3),
-        t3dd_alloc::declare_account("render_graph.tests")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        Some(Box::new(Generous)),
+        (
+            NonZeroUsize::MIN.saturating_add(3),
+            t3dd_alloc::declare_account("render_graph.tests")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        ),
+        Arc::new(Generous),
+        MonotonicClock::start(),
     );
     let one = open(&mut graphs, &device, "one", [16, 16], &log);
     let two = open(&mut graphs, &device, "two", [16, 16], &log);
@@ -770,9 +793,9 @@ fn an_arena_of_its_own_compiles_once() {
                 .is_ok()
         );
     }
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 2);
     for _ in 0..3 {
-        assert_eq!(graphs.serve(&compiler, 0).compiled, 0);
+        assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 0);
     }
 }
 
@@ -793,16 +816,26 @@ fn withdrawing_every_contribution_stops_the_form() {
         Err(ContributionId(1)),
         "the queue is full"
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert!(sink.withdraw(id, ContributionId(1)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "an empty form");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).compiled,
+        1,
+        "an empty form"
+    );
     let passes = graphs.image(id).map(|image| image.form().passes.len());
     assert_eq!(passes, Some(0));
     // The arena waits for the owner to take the empty graph: the old one still uses it.
-    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 0);
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 10_000).arenas_released,
+        0
+    );
     assert!(graphs.take_ready_graph(id).is_some());
-    assert_eq!(graphs.serve(&compiler, 10).arenas_released, 0);
-    assert_eq!(graphs.serve(&compiler, 10_000).arenas_released, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 10).arenas_released, 0);
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 10_000).arenas_released,
+        1
+    );
 }
 
 /// A setting read by each image changes no form; one that changes the shape compiles again.
@@ -820,16 +853,24 @@ fn a_setting_compiles_again_only_what_it_changes() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let mut changed = settings();
     changed.switches.kept = false;
     changed.switches.skip_unchanged = false;
     changed.shrink_after_ns = 7;
     graphs.apply_settings(changed);
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 0, "read by each image");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).compiled,
+        0,
+        "read by each image"
+    );
     changed.order = OrderMode::Declared;
     graphs.apply_settings(changed);
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1, "a change of shape");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 0).compiled,
+        1,
+        "a change of shape"
+    );
 }
 
 /// A clear of the window, then an optional glow drawn over it, both stamped `stamp`.
@@ -871,7 +912,7 @@ fn a_pass_switched_off_stays_off_across_forms() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
     assert_eq!(
         graphs.switch(id, name_key("glow"), true),
@@ -883,7 +924,7 @@ fn a_pass_switched_off_stays_off_across_forms() {
         Err(crate::RenderGraphError::NotOptional { .. })
     ));
     assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert_eq!(
         graphs.switch(id, name_key("glow"), true),
         Ok(false),
@@ -918,16 +959,16 @@ fn the_skips_said_start_again_with_a_new_form() {
         }
     };
     assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(graphs.switch(id, name_key("glow"), true), Ok(true));
     run(&mut graphs, 3);
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let _: Vec<_> = graphs.take_said().collect();
     assert!(sink.deposit(id, with_glow(&device, &log, 2)).is_ok());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let _: Vec<_> = graphs.take_said().collect();
     run(&mut graphs, 1);
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let said: Vec<_> = graphs.take_said().collect();
     assert!(
         said.iter()
@@ -951,7 +992,7 @@ fn a_use_never_bound_is_said_after_its_window() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let graph = graphs
         .take_ready_graph(id)
         .unwrap_or_else(|| panic!("a graph"));
@@ -959,20 +1000,20 @@ fn a_use_never_bound_is_said_after_its_window() {
     let slot = install(&scheduler, graph);
     run_once(&mut me, slot);
     let _: Vec<_> = graphs.take_said().collect();
-    let _ = graphs.serve(&compiler, 500);
+    let _ = serve_through(&mut graphs, &compiler, 500);
     assert!(
         !graphs
             .take_said()
             .any(|said| matches!(said, crate::graphs::Said::Unused { .. })),
         "within its window"
     );
-    let _ = graphs.serve(&compiler, 2_000);
+    let _ = serve_through(&mut graphs, &compiler, 2_000);
     let unused = graphs
         .take_said()
         .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
         .count();
     assert!(unused > 0, "the uses the tests' passes never bind");
-    let _ = graphs.serve(&compiler, 4_000);
+    let _ = serve_through(&mut graphs, &compiler, 4_000);
     assert!(
         !graphs
             .take_said()
@@ -1011,7 +1052,7 @@ fn the_end_of_the_module_gives_everything_back() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let made = live(&device);
     assert!(made > before);
     drop(graphs);
@@ -1063,17 +1104,17 @@ fn replaced_heaps_wait_for_every_output_between_two_forms() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).arenas, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).arenas, 1);
     let _ = graphs.take_ready_graph(id);
     assert_eq!(live_heaps(&device), 1);
     // A new form without transients, not taken: the old graph still places its scene.
     assert!(sink.deposit(id, with_glow(&device, &log, 1)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert!(graphs.trim() > 0);
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(live_heaps(&device), 1, "kept under the old graph");
     assert!(graphs.take_ready_graph(id).is_some());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(
         live_heaps(&device),
         0,
@@ -1164,8 +1205,8 @@ fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    let _ = graphs.serve(&compiler, 0);
-    let _ = graphs.serve(&compiler, 5_000);
+    let _ = serve_through(&mut graphs, &compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 5_000);
     let graph = graphs
         .take_ready_graph(id)
         .unwrap_or_else(|| panic!("a graph"));
@@ -1179,9 +1220,9 @@ fn the_window_of_an_unbound_use_begins_at_its_first_recording() {
             .count()
     };
     let _ = unused(&mut graphs);
-    let _ = graphs.serve(&compiler, 5_100);
+    let _ = serve_through(&mut graphs, &compiler, 5_100);
     assert_eq!(unused(&mut graphs), 0, "its window begins now");
-    let _ = graphs.serve(&compiler, 6_200);
+    let _ = serve_through(&mut graphs, &compiler, 6_200);
     assert!(unused(&mut graphs) > 0, "said once its window passed");
 }
 
@@ -1199,10 +1240,13 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        NonZeroUsize::MIN.saturating_add(3),
-        t3dd_alloc::declare_account("render_graph.tests")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        Some(Box::new(Generous)),
+        (
+            NonZeroUsize::MIN.saturating_add(3),
+            t3dd_alloc::declare_account("render_graph.tests")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        ),
+        Arc::new(Generous),
+        MonotonicClock::start(),
     );
     let id = graphs
         .open_output(
@@ -1225,7 +1269,10 @@ fn an_arena_per_image_in_flight_makes_each_case_its_objects() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(
+        serve_through(&mut graphs, &scheduler.graph_compiler(), 0).compiled,
+        1
+    );
     assert_eq!(
         live_heaps(&device),
         usize::try_from(device.upload_ring().regions()).unwrap_or(0),
@@ -1256,7 +1303,7 @@ fn compilation_never_stalls_the_image() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let graph = graphs
         .take_ready_graph(id)
         .unwrap_or_else(|| panic!("a graph"));
@@ -1265,7 +1312,7 @@ fn compilation_never_stalls_the_image() {
     let slot = install(&scheduler, graph);
     run_once(&mut me, slot);
     assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     // The new graph not taken: the stage still runs the old one.
     for _ in 0..3 {
         run_once(&mut me, slot);
@@ -1323,7 +1370,10 @@ fn guard_band_enlarges_the_rendered_extent() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&scheduler.graph_compiler(), 0).compiled, 1);
+    assert_eq!(
+        serve_through(&mut graphs, &scheduler.graph_compiler(), 0).compiled,
+        1
+    );
     assert_eq!(crate::output::rendered_extent([100, 50], 100), [120, 60]);
     let capacity = graphs
         .image(id)
@@ -1362,7 +1412,7 @@ fn kept_tapes_do_not_survive_a_new_form() {
             .unwrap_or_default()
     };
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     install_new(&mut graphs);
     run_once(&mut me, slot);
     if let Ok(mut said) = log.lock() {
@@ -1371,7 +1421,7 @@ fn kept_tapes_do_not_survive_a_new_form() {
     run_once(&mut me, slot);
     assert_eq!(records(&log), 0, "the old form takes its tapes back");
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     install_new(&mut graphs);
     if let Ok(mut said) = log.lock() {
         said.clear();
@@ -1421,7 +1471,7 @@ fn undeclared_resource_cannot_be_bound() {
         .unwrap_or_else(|error| panic!("declared: {error}"));
     assert!(graphs.sink().deposit(id, set).is_ok());
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let graph = graphs
         .take_ready_graph(id)
         .unwrap_or_else(|| panic!("a graph"));
@@ -1484,7 +1534,7 @@ fn declared_unused_is_reported_not_removed() {
         .unwrap_or_else(|error| panic!("declared: {error}"));
     assert!(graphs.sink().deposit(id, set).is_ok());
     let compiler = scheduler.graph_compiler();
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     let graph = graphs
         .take_ready_graph(id)
         .unwrap_or_else(|| panic!("a graph"));
@@ -1503,8 +1553,8 @@ fn declared_unused_is_reported_not_removed() {
     let mut me = attach(&scheduler);
     let slot = install(&scheduler, graph);
     run_once(&mut me, slot);
-    let _ = graphs.serve(&compiler, 100);
-    let _ = graphs.serve(&compiler, 2_000);
+    let _ = serve_through(&mut graphs, &compiler, 100);
+    let _ = serve_through(&mut graphs, &compiler, 2_000);
     let unused = graphs
         .take_said()
         .filter(|said| matches!(said, crate::graphs::Said::Unused { .. }))
@@ -1587,10 +1637,13 @@ fn graphs_per_image() -> RenderGraphs {
             arena: Some(crate::policy::ArenaScope::Image),
             ..settings()
         },
-        NonZeroUsize::MIN.saturating_add(3),
-        t3dd_alloc::declare_account("render_graph.tests")
-            .unwrap_or_else(|error| panic!("an account: {error:?}")),
-        Some(Box::new(Generous)),
+        (
+            NonZeroUsize::MIN.saturating_add(3),
+            t3dd_alloc::declare_account("render_graph.tests")
+                .unwrap_or_else(|error| panic!("an account: {error:?}")),
+        ),
+        Arc::new(Generous),
+        MonotonicClock::start(),
     )
 }
 
@@ -1616,7 +1669,7 @@ fn an_arena_per_image_follows_the_region_of_the_image() {
             .is_ok()
     );
     let compiler = scheduler.graph_compiler();
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 2);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 2);
     let mut me = attach(&scheduler);
     let slot_one = install(
         &scheduler,
@@ -1694,7 +1747,7 @@ fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, contribution(&device, &log, 1_000)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     let first = graphs.image(id).unwrap_or_else(|| panic!("a form"));
     for _ in 0..regions {
@@ -1706,9 +1759,9 @@ fn a_new_form_on_the_heaps_of_the_one_before_takes_them_over() {
     let heaps = live_heaps(&device);
     // A smaller scene: the heaps in place hold it.
     assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
-    let _ = graphs.serve(&compiler, 0);
+    let _ = serve_through(&mut graphs, &compiler, 0);
     assert_eq!(live_heaps(&device), heaps, "the heaps in place kept");
     let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
     for region in 0..regions {
@@ -1738,13 +1791,13 @@ fn the_heaps_of_every_case_are_given_back() {
     let compiler = scheduler.graph_compiler();
     let sink = graphs.sink();
     assert!(sink.deposit(id, contribution(&device, &log, 500)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert!(graphs.take_ready_graph(id).is_some());
     assert_eq!(live_heaps(&device), regions, "one set per region");
     // A larger scene: a set of larger heaps per region, those before given back once the new
     // graph is taken.
     assert!(sink.deposit(id, contribution(&device, &log, 2_000)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert_eq!(live_heaps(&device), regions * 2, "the old graph still runs");
     assert!(graphs.take_ready_graph(id).is_some());
     assert_eq!(
@@ -1778,19 +1831,19 @@ fn the_shape_key_is_hashed_only_when_its_words_change() {
             .deposit(id, contribution(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     assert_eq!(graphs.shape_hashes, 1);
     let key = graphs.shape_key(id);
     assert!(key.is_some());
     for at in 1..4 {
-        assert_eq!(graphs.serve(&compiler, at).compiled, 0);
+        assert_eq!(serve_through(&mut graphs, &compiler, at).compiled, 0);
     }
     assert_eq!(graphs.shape_hashes, 1, "nothing changed, nothing hashed");
     assert_eq!(graphs.shape_key(id), key);
     let mut changed = settings();
     changed.order = OrderMode::Declared;
     graphs.apply_settings(changed);
-    assert_eq!(graphs.serve(&compiler, 10).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 10).compiled, 1);
     assert_eq!(graphs.shape_hashes, 2, "hashed once for the change");
     assert_ne!(graphs.shape_key(id), key);
 }
@@ -1866,10 +1919,10 @@ fn a_new_form_takes_the_heaps_over_once_per_region_whatever_its_cycle() {
         sink.deposit(id, varying_scene(&device, &log, 1_000))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     assert!(sink.deposit(id, varying_scene(&device, &log, 500)).is_ok());
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     let second = graphs.image(id).unwrap_or_else(|| panic!("a form"));
     for region in 0..regions {
@@ -1974,7 +2027,7 @@ fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
         sink.deposit(id, same_clear(texture, &version, &log, "old"))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     take(&mut graphs);
     run_once(&mut me, slot);
     run_once(&mut me, slot);
@@ -1989,7 +2042,7 @@ fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
         sink.deposit(id, same_clear(texture, &version, &log, "new"))
             .is_ok()
     );
-    let report = graphs.serve(&compiler, 1);
+    let report = serve_through(&mut graphs, &compiler, 1);
     assert_eq!(
         (report.compiled, report.codes_taken),
         (0, 1),
@@ -2009,7 +2062,11 @@ fn the_same_contribution_deposited_again_keeps_its_form_and_takes_its_code() {
         sink.deposit(id, same_clear(texture, &VersionCell::new(), &log, "new"))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 2).compiled, 1, "another cell");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 2).compiled,
+        1,
+        "another cell"
+    );
 }
 
 /// The clear of `same_clear`, its pass reading besides a texture nothing writes: refused at its
@@ -2062,18 +2119,22 @@ fn a_refused_contribution_deposited_again_is_never_grafted_onto_the_form_in_plac
         sink.deposit(id, same_clear(texture, &version, &log, "a"))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 0).compiled, 1);
+    assert_eq!(serve_through(&mut graphs, &compiler, 0).compiled, 1);
     let _ = graphs.take_ready_graph(id);
     assert!(
         sink.deposit(id, refused_clear(texture, &version, &log, "b"))
             .is_ok()
     );
-    assert_eq!(graphs.serve(&compiler, 1).failed, 1, "B refused");
+    assert_eq!(
+        serve_through(&mut graphs, &compiler, 1).failed,
+        1,
+        "B refused"
+    );
     assert!(
         sink.deposit(id, refused_clear(texture, &version, &log, "c"))
             .is_ok()
     );
-    let report = graphs.serve(&compiler, 2);
+    let report = serve_through(&mut graphs, &compiler, 2);
     assert_eq!(
         (report.codes_taken, report.failed),
         (0, 1),

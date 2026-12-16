@@ -5,22 +5,28 @@
 //! **Its state** lives in the world (`RenderGraphState`): the outputs, which the owners of the
 //! outputs (`present`) open and serve at their own point of service, and which the commands read.
 //! **Its point of service**, asked by each contribution deposited, applies the contributions and
-//! makes the forms whose shape changed, by the compiler the board of the outputs lends.
+//! posts the compilation of each form whose shape changed in a work of the background
+//! (`compile_work.rs`); at the end of a compilation (`background_done`, at node S3 before the
+//! point of service), it makes the objects of the form, binds it and makes the graph of its image,
+//! by the compiler the board of the outputs lends.
 
 use core::num::NonZeroUsize;
+use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::{EngineError, HasErrorCode as _, ModuleName, MonotonicClock, Nanos};
 use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::{
-    HeldResource, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext,
-    PreparedModule, RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
+    BackgroundDone, BackgroundTicket, HeldResource, JobTraits, ModuleDeclarations,
+    ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule, RunningModule, ServiceContext,
+    StartOutput, StopContext, TopicEmitter,
 };
 use t3dd_reflect::Reflect;
 use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
 
 use crate::compile::FootprintSource;
-use crate::graphs::{RenderGraphs, Said};
+use crate::compile_work::{CompileEnd, CompilePoster, CompileWork};
+use crate::graphs::{NoFootprints, RenderGraphs, Said};
 use crate::settings::{RenderGraphSettings, SETTING_SETS};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
@@ -39,6 +45,9 @@ pub struct RenderGraphState {
     /// The settings, as last applied.
     #[reflect(skip)]
     pub settings: RenderGraphSettings,
+    /// The clock of the engine: the commands read the age of a compilation on it.
+    #[reflect(skip)]
+    pub clock: MonotonicClock,
 }
 
 impl core::fmt::Debug for RenderGraphState {
@@ -66,11 +75,29 @@ pub static MODULE: RenderGraphModule = RenderGraphModule;
 #[derive(Debug)]
 pub struct RenderGraphModule;
 
-/// What reads the footprints of a device for the module: none yet (`gpu.md` demand G6, in
-/// amendment 1 of `render-graph.md`); a form that holds a resource of its own is refused by its
-/// budget, and said, until the device gives them.
-fn device_footprints() -> Option<Box<dyn FootprintSource + Send + Sync>> {
-    None
+/// What reads the footprints of a device for the module, a frozen value shared by every
+/// compilation in flight: none yet (`gpu.md` demand G6, in amendment 1 of `render-graph.md`); a
+/// form that holds a resource of its own is refused by its budget, and said, until the device
+/// gives them.
+fn device_footprints() -> Arc<dyn FootprintSource + Send + Sync> {
+    Arc::new(NoFootprints)
+}
+
+/// The poster of the compilations of the module: its opener.
+struct OpenerPoster<'a>(&'a ModuleOpener);
+
+impl CompilePoster for OpenerPoster<'_> {
+    fn post(
+        &mut self,
+        work: Box<CompileWork>,
+        traits: JobTraits,
+    ) -> Result<BackgroundTicket, EngineError> {
+        self.0.spawn_background(work, traits)
+    }
+
+    fn cancel_idle(&mut self, ticket: BackgroundTicket) -> bool {
+        self.0.cancel_background_idle(ticket)
+    }
 }
 
 impl ModuleDefinition for RenderGraphModule {
@@ -101,18 +128,23 @@ impl ModuleDefinition for RenderGraphModule {
             usize::try_from(settings.base.contribution_queue).unwrap_or(usize::MAX),
         )
         .unwrap_or(NonZeroUsize::MIN);
+        let clock = context.clock();
         let mut graphs = RenderGraphs::new(
             MODULE_NAME,
             settings.graph_settings(),
-            queue,
-            account,
+            (queue, account),
             device_footprints(),
+            clock,
         );
         graphs.set_service(context.opener().service_requester());
         Ok(Box::new(Prepared {
-            state: RenderGraphState { graphs, settings },
+            state: RenderGraphState {
+                graphs,
+                settings,
+                clock,
+            },
             opener: context.opener().clone(),
-            clock: context.clock(),
+            clock,
             emitters: Emitters {
                 compiled: context.emitter(crate::commands::COMPILED.name)?,
                 failed: context.emitter(crate::commands::COMPILE_FAILED.name)?,
@@ -260,6 +292,30 @@ impl RunningModule for Running {
         }
     }
 
+    /// The end of a compilation of the background: its form made, bound and its graph ready, at
+    /// node S3 before the point of service; without a board of the outputs, the form is let go
+    /// and its demand posted again at the first point of service that has one. The end of a work
+    /// of another type is let go.
+    fn background_done(&mut self, done: BackgroundDone, ctx: &mut ServiceContext<'_>) {
+        let _zone = t3dd_profiling::cpu_zone!("render_graph.compile_ended");
+        let Some(end) = CompileEnd::of(done.end) else {
+            return;
+        };
+        let compiler = ctx.output.and_then(|board| board.graph_compiler());
+        let now = self.clock.now().0;
+        if let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() {
+            match compiler {
+                Some(compiler) => {
+                    let _ = state.graphs.compile_ended(done.ticket, end, &compiler, now);
+                }
+                None => state.graphs.let_go_compilation(done.ticket),
+            }
+            for said in state.graphs.take_said() {
+                self.say(said);
+            }
+        }
+    }
+
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("render_graph.serve");
         let Some(compiler) = ctx.output.and_then(|board| board.graph_compiler()) else {
@@ -270,7 +326,9 @@ impl RunningModule for Running {
             if core::mem::take(&mut self.trim_asked) {
                 let _ = state.graphs.trim();
             }
-            let _ = state.graphs.serve(&compiler, now);
+            let _ = state
+                .graphs
+                .serve(&compiler, now, &mut OpenerPoster(&self.opener));
             for said in state.graphs.take_said() {
                 self.say(said);
             }
