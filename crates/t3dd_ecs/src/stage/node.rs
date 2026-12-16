@@ -377,6 +377,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
+                    // Still seen by the end of the step, which keeps the track awake until the
+                    // gate opens.
+                    cell.set_held(true);
                 }
             }
             return WorkPlan::default();
@@ -427,6 +430,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
             self.rewind.planned_with_deadline(version.0, asked);
             cell.store(DeadlineWords::NONE);
+            cell.set_held(false);
         }
         state.seen = Seen {
             last: Some(version.0),

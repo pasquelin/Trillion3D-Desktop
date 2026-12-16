@@ -12,7 +12,7 @@ use core::any::Any;
 use core::cell::Cell;
 use core::marker::PhantomData;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -768,17 +768,20 @@ const COMPARE_INSTANT: u64 = 0;
 /// (`after_duration`); and the step due, the one word a plan and `World::next_deadline` read at
 /// a fixed step: the earlier of the step asked and of the step the instant falls on, or
 /// `COMPARE_INSTANT` while an instant is compared under a variable step. `NO_DEADLINE` for none.
-/// Aligned on `DEADLINE_CELL_ALIGN_BYTES`, its three words never straddle two lines of cache.
+/// And whether its node holds a deadline its shut gate kept (`held`), taken out of the words so
+/// that a plan does not compare it at each step, and still seen by `World::next_deadline`.
+/// Aligned on `DEADLINE_CELL_ALIGN_BYTES`, its words never straddle two lines of cache.
 #[derive(Debug)]
 #[repr(align(32))]
 pub struct DeadlineCell {
     due: AtomicU64,
     tick: AtomicU64,
     instant: AtomicU64,
+    held: AtomicBool,
 }
 
 /// Fixed (structure): the alignment of `DeadlineCell`, in bytes: the least power of two that
-/// holds its three words of 8 bytes. A block of a power of two of bytes, aligned on its size,
+/// holds its three words of 8 bytes and its flag. A block of a power of two of bytes, aligned on its size,
 /// lies within one line of cache of any size from it up; every line of cache known is at least
 /// this long. The shared block of the cell of a system that asks to be called back takes 64
 /// bytes: its two counts, then the cell on its own alignment.
@@ -860,7 +863,14 @@ impl DeadlineCell {
             due: AtomicU64::new(NO_DEADLINE),
             tick: AtomicU64::new(NO_DEADLINE),
             instant: AtomicU64::new(NO_DEADLINE),
+            held: AtomicBool::new(false),
         }
+    }
+
+    /// Its node holds a deadline its shut gate kept (`held`), or no longer does: one store,
+    /// made by the plan of the node alone.
+    pub(crate) fn set_held(&self, held: bool) {
+        self.held.store(held, Ordering::Release);
     }
 
     /// What it holds: three reads of one cell.
@@ -906,6 +916,16 @@ impl DeadlineCell {
                 self.instant.load(Ordering::Acquire),
             )
         })
+    }
+
+    /// The first step its node may run at to call back: `next` while it holds a deadline its
+    /// shut gate kept, which it serves at the first step its gate opens — a step no cell knows —;
+    /// otherwise `earliest_tick`. What `World::next_deadline` reads: two reads.
+    pub(crate) fn earliest_call(&self, next: TickIndex) -> Option<TickIndex> {
+        if self.held.load(Ordering::Acquire) {
+            return Some(next);
+        }
+        self.earliest_tick(next)
     }
 
     /// The first step it may call back at, if it asked one: its due step; the step `next` while

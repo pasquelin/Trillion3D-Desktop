@@ -191,7 +191,7 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
 }
 
 #[test]
-fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
+fn a_shut_gate_holds_its_deadline_to_the_next_step() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let task = bound(&mut world, &DOZE, false)?;
     let frame = |world: &mut World| -> Result<u32, EcsError> {
@@ -207,17 +207,16 @@ fn a_shut_gate_leaves_no_past_deadline() -> Result<(), EcsError> {
     let asked = track_tick(&world) + 2;
     assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(asked)));
     // Off its cadence past its deadline: what the end of the step reads never names a step
-    // gone by, so that the graph is not woken at each step.
+    // gone by, but the next one, at each step until the gate opens: a track that sleeps stays
+    // awake for it, and its node no longer compares it at each step.
     light(&mut world, false)?;
     for _ in 0..5 {
         assert_eq!(frame(&mut world)?, 0);
         let now = track_tick(&world);
-        assert!(
-            world
-                .next_deadline(GraphSlot(0))
-                .is_none_or(|step| step.0 > now),
-            "{:?} at {now}",
-            world.next_deadline(GraphSlot(0))
+        assert_eq!(
+            world.next_deadline(GraphSlot(0)),
+            Some(TickIndex(now + 1)),
+            "the deadline its shut gate holds, at {now}"
         );
     }
     // Its gate open again, the deadline it kept is due: it runs, though nothing it reads moved,

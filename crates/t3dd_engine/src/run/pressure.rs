@@ -1,10 +1,10 @@
 //! The reading of the pressure of memory in a host with a conductor (`docs/design/frame.md`
 //! amendment 7 point 11, `docs/design/core.md` amendment 28 point 5): not the conductor's, a timer
 //! of the scheduler the facade arms, whose task backs off by itself while the loop rests. It knows
-//! the loop rests by `t3dd_frame::idle::rest_turns()`, the count of the passages of the loop to
-//! and from its rest: odd at rest. A reading backs off only when the count was odd and unchanged
-//! since the reading before — the loop rested the whole interval —, the rule of the loop without a
-//! track. What a reading changed, the facts `memory.pressure` and `memory.allowed_bytes`, is
+//! the loop rests by `t3dd_frame::idle::rest_turns()`, the count of the passages of the process to
+//! and from its rest (every conductor of it at rest): odd at rest. A reading backs off only when
+//! the count was odd and unchanged since the reading before — the loop rested the whole interval
+//! —, the rule of the loop without a track. What a reading changed, the facts `memory.pressure` and `memory.allowed_bytes`, is
 //! carried to node S3 of the main track, the conductor woken for it.
 //!
 //! The task runs on the keeper of time, in the band of service, never on a worker of the frame;

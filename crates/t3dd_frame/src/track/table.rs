@@ -39,8 +39,9 @@ pub struct SimTrack {
     group: Option<GroupId>,
     /// The steps it skipped asleep, as if they were played, by every way out of its sleep.
     slept: u64,
-    /// Resumed from a pause, and no lot of steps has left since: the conductor carries it to
-    /// that lot, where the steps the sleep would have skipped end (`frame.idle.verify`).
+    /// Resumed from a pause, or woken by the loop, and no lot of steps has left since: the
+    /// conductor carries it to that lot, where the steps the sleep would have skipped end
+    /// (`frame.idle.verify`).
     resumed: bool,
 }
 
@@ -120,8 +121,15 @@ impl SimTrack {
         }
     }
 
-    /// Whether the track was resumed from a pause since the last call: taken by the conductor
-    /// as it launches a lot of steps, once.
+    /// The loop woke the track, or would have had it slept: its next lot of steps ends the
+    /// steps the sleep would have skipped, as a resume does.
+    #[inline]
+    pub(crate) fn mark_woken(&mut self) {
+        self.resumed = true;
+    }
+
+    /// Whether the track was resumed from a pause, or woken, since the last call: taken by the
+    /// conductor as it launches a lot of steps, once.
     #[inline]
     pub(crate) fn take_resumed(&mut self) -> bool {
         core::mem::take(&mut self.resumed)

@@ -275,10 +275,12 @@ impl Rest {
     }
 
     /// `track` leaves its sleep at real instant `now` (`wake_track`), the count of the tracks
-    /// awake following.
+    /// awake following. Asleep or not, the track is marked woken: under `frame.idle.verify`,
+    /// where it stays awake, the steps the sleep would have skipped end at its next lot.
     #[inline]
     pub(crate) fn wake(&mut self, track: &mut SimTrack, now: Nanos) {
         let before = track.state;
+        track.mark_woken();
         wake_track(track, now);
         self.moved(before, track.state);
     }

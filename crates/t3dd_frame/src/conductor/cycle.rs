@@ -694,11 +694,15 @@ impl LotRead {
 }
 
 /// What paces the phase master's images in a cycle, read once per cycle: the steps of a track
-/// in lockstep that plays, the beats in `external`; otherwise its own schedule.
+/// in lockstep that plays, or that sleeps until a deadline its turns reach; the beats in
+/// `external`; otherwise its own schedule. `images`: a track at a variable step asleep until a
+/// deadline, which only the master's images wake: the master draws at its cadence for it, as
+/// it would for an awake track.
 #[derive(Clone, Copy)]
 struct Paced {
     lockstep: bool,
     beats: bool,
+    images: bool,
 }
 
 /// What leads the images of a pass, read once per pass: its instant, the image a host forces,
@@ -1960,21 +1964,28 @@ impl FrameConductor {
         self.master_stage().map(|stage| stage.next_image)
     }
 
-    /// Whether a track in lockstep plays, and whether one follows the external source while a
-    /// source is posed and not lost: one pass over the tracks, once per cycle, after the beats
-    /// are read. A track in lockstep that does not play (paused) paces nothing: with none
+    /// Whether a track in lockstep plays, whether one follows the external source while a
+    /// source is posed and not lost, and whether one at a variable step sleeps until a
+    /// deadline: one pass over the tracks, once per cycle, after the beats are read. A track in
+    /// lockstep that does not play (paused, asleep without a deadline) paces nothing: with none
     /// playing, the phase master follows its own cadence, and its next image bounds the sleep.
+    /// One asleep until a deadline paces as if it played: only the turns, or the images, wake it.
     fn paced(&self) -> Paced {
         let mut paced = Paced {
             lockstep: false,
             beats: false,
+            images: false,
         };
         for (_, track) in self.tracks.iter() {
+            let called_back = matches!(track.state, TrackState::Asleep { until: Some(_), .. });
             match track.clock.mode() {
-                ClockMode::Lockstep => paced.lockstep |= track.state == TrackState::Awake,
+                ClockMode::Lockstep => {
+                    paced.lockstep |= track.state == TrackState::Awake || called_back;
+                }
                 ClockMode::External => paced.beats = true,
                 ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
             }
+            paced.images |= called_back && wakes_with_images(&track.clock);
         }
         let beating = self
             .source
@@ -2615,9 +2626,9 @@ impl FrameConductor {
                 entry.resume = Some(PublishCursor::NEVER);
             }
             recount_runs(entry, &self.ring_stages, self.ring_order);
-            if published && matches!(track.state, TrackState::Asleep { .. }) {
+            if published {
+                // Asleep, it wakes; awake, a step the sleep would have skipped ends there.
                 self.rest.wake(track, now);
-                self.touched.track(id);
             }
         }
     }
@@ -2912,9 +2923,8 @@ impl FrameConductor {
             entry.resume = Some(PublishCursor::NEVER);
             refresh_carry(entry);
             self.touched.track(id);
-            if matches!(track.state, TrackState::Asleep { .. }) {
-                self.rest.wake(track, now);
-            }
+            // Asleep, it wakes; awake, a step the sleep would have skipped ends there.
+            self.rest.wake(track, now);
         }
     }
 
@@ -5983,7 +5993,10 @@ impl FrameConductor {
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return StepsLaunch::Nothing;
                 }
-                true
+                // At a variable step, woken by its mailbox or a call before the master's next
+                // image: a lot of no step applies them, its next step waits for that image, as
+                // an awake track's would, of the same duration.
+                !(wakes_with_images(&sim.clock) && !image_left)
             }
             TrackState::Awake => {
                 let due = match sim.clock.next_due() {
@@ -6145,6 +6158,11 @@ impl FrameConductor {
         if plan.ticks > 0 && sim.take_resumed() {
             lot.resumed = true;
         }
+        lot.turn_steps = if sim.clock.mode() == ClockMode::Lockstep {
+            sim.clock.lockstep_substeps()
+        } else {
+            0
+        };
         // A run of publications to repair: the lot carries it, which node 1 gives the
         // publication; an ordinary lot reads one empty field (`frame.md` amendment 38 point 2
         // (e), S10).
@@ -6440,6 +6458,7 @@ impl FrameConductor {
             OutputRedraw::WhileAwake => (request.redraw
                 || input
                 || self.rest.any_awake()
+                || (is_master && paced.images)
                 || self
                     .entries
                     .iter()
@@ -6483,6 +6502,10 @@ impl FrameConductor {
                     Some(ImageReason::Interpolating)
                 } else if self.board.activity_total(rank) > 0 {
                     Some(ImageReason::Activity)
+                } else if is_master && paced.images {
+                    // A track at a variable step asleep until a deadline: the master's image
+                    // is its next step, as for an awake track.
+                    Some(ImageReason::Awake)
                 } else {
                     None
                 }
@@ -6667,17 +6690,23 @@ impl FrameConductor {
                 if turns_taken && master == Some(output) {
                     // The image of a turn: a track asleep in lockstep that did not play it skips
                     // its steps, so that its step stays a function of the image number; it wakes
-                    // for the turn that holds the step it sleeps until.
+                    // for the turn that holds the step it sleeps until. So does a track woken
+                    // while this image waited (refused, then tried again), which played none of
+                    // the turn: at home, its turn not done; never the main track held back for
+                    // its service, whose turn is done.
+                    let held = self.main_track.filter(|_| self.main_steps_held);
                     for (id, track) in self.tracks.iter_mut() {
-                        if track.clock.mode() != ClockMode::Lockstep
-                            || !matches!(track.state, TrackState::Asleep { .. })
-                        {
+                        if track.clock.mode() != ClockMode::Lockstep || held == Some(id) {
+                            continue;
+                        }
+                        let awake = track.state == TrackState::Awake;
+                        if !awake && !matches!(track.state, TrackState::Asleep { .. }) {
                             continue;
                         }
                         let Some(entry) = entry_in(&mut self.entries, id) else {
                             continue;
                         };
-                        if entry.lockstep_done {
+                        if entry.lockstep_done || (awake && (!lockstep || entry.flight.is_some())) {
                             continue;
                         }
                         entry.lockstep_done = true;
@@ -6849,7 +6878,11 @@ impl FrameConductor {
                 Some(Retry::At(_)) | None => {
                     // At rest, its next due image waits for news, unless it holds a time of
                     // display (`frame.md` amendment 22 point 10 (a) (3)).
-                    let sleeps = stage.rested_at.is_some() && stage.dated.is_none();
+                    // A track at a variable step asleep until a deadline keeps the master's
+                    // images: they wake it.
+                    let sleeps = stage.rested_at.is_some()
+                        && stage.dated.is_none()
+                        && !(paced.images && master == Some(rank));
                     if !paced_master
                         && !sleeps
                         && let Some(next) = stage.stage.next_due()
@@ -7054,9 +7087,12 @@ fn settle_runs(
             // What `frame.status` says of its views changed.
             touched.track(id);
         }
-        if publishes && matches!(sim.state, TrackState::Asleep { .. }) {
+        if publishes {
+            if matches!(sim.state, TrackState::Asleep { .. }) {
+                touched.track(id);
+            }
+            // Asleep, it wakes; awake, a step the sleep would have skipped ends there.
             rest.wake(sim, now);
-            touched.track(id);
         }
     }
 }
@@ -7616,8 +7652,9 @@ mod tests {
         };
         let graphs = idle_graphs(&scheduler);
         let _ = conductor.add_track(&scheduler, spec, crate::step::tests::world(0)?, graphs)?;
-        // At rest first, its rest set by hand: `REST_TURNS`, the process's, turned once at the
-        // entry and once at the exit, so that the other tests of the program find it even.
+        // At rest first, its rest set by hand: this conductor enters the rest of the process
+        // (`PROCESS_REST`) here and leaves it at its exit, so that the other tests of the program
+        // find the process as they left it.
         conductor.rest = Rest::resting();
         assert!(conductor.rest.rests());
         let mut services = NoServices;

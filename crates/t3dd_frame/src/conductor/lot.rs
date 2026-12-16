@@ -90,9 +90,14 @@ pub struct TrackLot {
     /// empties it. None in an ordinary lot; kept by a lot without a step for the next one.
     pub(crate) resume: Option<PublishCursor>,
     /// Set by the conductor on the first lot of steps after the track was resumed from a pause
-    /// (`SimTrack::resume`): the steps the sleep would have skipped end there, since a resume
-    /// wakes an asleep track (`docs/design/frame.md` amendment 13 point 99 (b)).
+    /// (`SimTrack::resume`) or woken by the loop (`Rest::wake`): the steps the sleep would have
+    /// skipped end there, since either wakes an asleep track (`docs/design/frame.md` amendment
+    /// 13 point 99 (b), amendment 63).
     pub(crate) resumed: bool,
+    /// The steps of a turn of its clock in lockstep, set by the conductor at each lot of steps;
+    /// 0 in the other modes. Under `frame.idle.verify`, an asleep track in lockstep plays whole
+    /// the turn that holds its deadline: the steps the sleep would have skipped end at its first.
+    pub(crate) turn_steps: u32,
     /// Under `frame.idle.verify`, the systems that wrote in a step the sleep would have
     /// skipped, filled by node 10 before it closes the step (`World::writers_in`): its room
     /// taken at the first such step, then kept.
@@ -129,6 +134,7 @@ impl TrackLot {
             boundary,
             resume: None,
             resumed: false,
+            turn_steps: 0,
             writers: NodeSet::default(),
         }
     }

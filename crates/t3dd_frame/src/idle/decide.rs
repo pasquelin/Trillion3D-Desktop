@@ -143,13 +143,14 @@ impl SleepRule {
     /// wrote nothing, its mailbox is empty, no command keeps it awake and no system that keeps
     /// it awake is present; until the earliest of the step of its next dated entry and the
     /// deadline a system of `graph` asked for (`World::next_deadline`), or awake when that
-    /// step is the next one or before. `None` at an earlier step, and for a variant that does
-    /// not decide the sleep. Under `frame.idle.verify`, the track stays awake, and each step
+    /// step is the next one or before, at a fixed step (at a variable step, the image that
+    /// wakes it plays that step). `None` at an earlier step, and for a variant that does not
+    /// decide the sleep. Under `frame.idle.verify`, the track stays awake, and each step
     /// the sleep would have skipped that wrote is said with the systems that wrote there
     /// (`lot.writers`); a step where its mailbox received an entry or a version of its settings
-    /// arrived, either of which wakes an asleep track, a step after a resume from a pause, or
-    /// one from the deadline on, is one the sleep plays. At each step, one atomic read and a
-    /// comparison; at the last, one read of the due step of each system called back; no
+    /// arrived, either of which wakes an asleep track, a step after a resume from a pause or a
+    /// wake, or one from the deadline on, is one the sleep plays. At each step, one atomic read
+    /// and a comparison; at the last, one read of the due step of each system called back; no
     /// allocation.
     pub(crate) fn after_step(
         &self,
@@ -165,6 +166,10 @@ impl SleepRule {
         let tick = lot.plan.first;
         if switches & VERIFY != 0 {
             self.verify(lot, tick, wrote, applied);
+        } else if self.skipped_until.load(Ordering::Relaxed) != NONE_SKIPPED {
+            // `frame.idle.verify` turned off: nothing is watched any more, and node 10 no
+            // longer reads the systems that write.
+            self.skipped_until.store(NONE_SKIPPED, Ordering::Relaxed);
         }
         if !last {
             return None;
@@ -182,8 +187,12 @@ impl SleepRule {
                 (Some(dated), Some(called)) => Some(dated.min(called)),
                 (dated, called) => dated.or(called),
             };
+            // At a variable step, the next image of the master wakes an asleep track for its
+            // next step: a deadline there still lets it sleep, so that the master draws for it
+            // as for any deadline, under every rule of drawing.
+            let variable = lot.plan.variable_ns.is_some();
             match earliest {
-                Some(at) if at <= next => SleepRequest::Awake,
+                Some(at) if at <= next && !variable => SleepRequest::Awake,
                 Some(at) => SleepRequest::Until(at),
                 None => SleepRequest::Indefinitely,
             }
@@ -193,7 +202,10 @@ impl SleepRule {
         }
         let skipped_until = match request {
             SleepRequest::Awake => NONE_SKIPPED,
-            SleepRequest::Until(at) => at.0,
+            // At a variable step, the next image of the master wakes an asleep track, where
+            // an awake one plays its next step: the sleep skips none.
+            _ if lot.plan.variable_ns.is_some() => NONE_SKIPPED,
+            SleepRequest::Until(at) => first_played(lot, tick, at).0,
             SleepRequest::Indefinitely => ALL_SKIPPED,
         };
         self.skipped_until.store(skipped_until, Ordering::Relaxed);
@@ -300,6 +312,18 @@ impl SleepRule {
     }
 }
 
+/// The step a track that sleeps after the step `tick` of `lot` until `at` plays first: `at`; in
+/// lockstep, the first step of the turn that holds it, which the track plays whole.
+#[inline]
+fn first_played(lot: &TrackLot, tick: TickIndex, at: TickIndex) -> TickIndex {
+    let turn = u64::from(lot.turn_steps);
+    let next = tick.0.saturating_add(1);
+    if turn == 0 || at.0 <= next {
+        return at;
+    }
+    TickIndex(next.saturating_add((at.0 - next) / turn * turn))
+}
+
 /// The bits of `frame.idle.sleep` and `frame.idle.verify`.
 #[inline]
 const fn switch_bits(sleep: bool, verify: bool) -> u8 {
@@ -368,6 +392,46 @@ mod tests {
         };
         let _ = registry.call(&mut CallSource::interface(9), request);
         assert_eq!(decided(&lot), Some(SleepRequest::Awake));
+        Ok(())
+    }
+
+    /// `frame.idle.verify` turned off while the sleep would skip steps: nothing is watched any
+    /// more, so that node 10 stops reading the systems that write.
+    #[test]
+    fn verify_off_stops_the_watch() -> Outcome {
+        let lot = step_lot(world(0)?);
+        let rule = SleepRule::new(true, AwakeSystems::default(), Box::default());
+        rule.switches.store(SLEEP | VERIFY, Ordering::Relaxed);
+        assert_eq!(
+            rule.after_step(&lot, false, true, STEP_GRAPH),
+            Some(SleepRequest::Awake)
+        );
+        assert!(rule.watching(), "the sleep would skip the steps after");
+        rule.switches.store(SLEEP, Ordering::Relaxed);
+        assert_eq!(
+            rule.after_step(&lot, false, true, STEP_GRAPH),
+            Some(SleepRequest::Indefinitely)
+        );
+        assert!(!rule.watching(), "still watched with verify off");
+        Ok(())
+    }
+
+    /// In lockstep, the steps the sleep would skip end at the first step of the turn that holds
+    /// the deadline, which an asleep track plays whole.
+    #[test]
+    fn a_turn_ends_the_skip_at_its_first_step() -> Outcome {
+        let mut lot = step_lot(world(0)?);
+        lot.turn_steps = 4;
+        // After the step 3, the last of a turn: the turns start at 4, 8, 12.
+        let tick = TickIndex(3);
+        assert_eq!(super::first_played(&lot, tick, TickIndex(10)), TickIndex(8));
+        assert_eq!(super::first_played(&lot, tick, TickIndex(8)), TickIndex(8));
+        assert_eq!(super::first_played(&lot, tick, TickIndex(4)), TickIndex(4));
+        lot.turn_steps = 0;
+        assert_eq!(
+            super::first_played(&lot, tick, TickIndex(10)),
+            TickIndex(10)
+        );
         Ok(())
     }
 

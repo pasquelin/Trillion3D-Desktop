@@ -982,6 +982,77 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
     });
 }
 
+/// In lockstep, a track woken while the image of a turn waits, refused, plays none of that turn:
+/// asleep through its steps, it skips them when the image leaves, as an asleep track does, and
+/// stays at the turn of the other track. Woken by hand, as its mail would wake it.
+#[test]
+fn in_lockstep_a_track_woken_while_the_image_waits_keeps_the_turn() {
+    within(|| {
+        let config = short_queues();
+        let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.waits_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let b = rig.add_track("l2.waits_b", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let cycle = |rig: &mut Rig| {
+            let now = rig.scheduler.clock().now();
+            rig.cycle(now);
+        };
+        let both_home =
+            |rig: &Rig| !rig.conductor.in_flight_of(a) && !rig.conductor.in_flight_of(b);
+        // The image of a turn out, both tracks home: B falls asleep, without a deadline.
+        wait_for("an image of a turn out", || {
+            cycle(&mut rig);
+            rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
+        });
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
+            let since = track.clock.next_tick();
+            track.state = TrackState::Asleep { since, until: None };
+        }
+        // A's lot of the next turn back, not yet taken: the image that follows it is refused.
+        wait_for("A's turn back", || {
+            cycle(&mut rig);
+            rig.conductor.lockstep_phase() == LockstepPhase::Steps
+                && rig.conductor.in_flight_of(a)
+                && rig.conductor.lots_back() >= rig.conductor.in_flight()
+        });
+        let refused_before = rig.conductor.status().run_refused[2];
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = Lift::releasing(&release);
+        jam(&rig, &release, &config, &[Band::Urgent]);
+        cycle(&mut rig);
+        assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Image);
+        assert!(
+            rig.conductor.status().run_refused[2] > refused_before,
+            "the image was refused"
+        );
+        // B woken while the image waits.
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
+            track.state = TrackState::Awake;
+        }
+        drop(lift);
+        let shown = images.images_count();
+        wait_for("turns after the refusal", || {
+            cycle(&mut rig);
+            images.images_count() >= shown + 4
+                && rig.conductor.lockstep_phase() == LockstepPhase::Image
+                && both_home(&rig)
+        });
+        let next = |id| {
+            rig.conductor
+                .tracks()
+                .get(id)
+                .map(|track| track.clock.next_tick())
+        };
+        assert_eq!(next(b), next(a), "B a turn behind A");
+    });
+}
+
 /// In lockstep, a track in pause paces nothing. While another track in lockstep plays, the images
 /// follow its turns. Once none plays, the phase master follows its own cadence: an image only with
 /// something new to show, and its next image bounds the sleep of the conductor. A track woken

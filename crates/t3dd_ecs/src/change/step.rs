@@ -585,11 +585,13 @@ impl World {
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
     /// put its track to sleep. One read per system of the graph that asks to be called back
-    /// (its due step), none for the others; nothing allocated. A deadline a system off its
-    /// cadence holds is not in it: it would wake the graph at each step (docs/design/ecs.md
-    /// §3.6). A deadline in simulated time is the step it falls on at a fixed step; under a
-    /// variable step it gives the next step while it waits, the step it falls on known only
-    /// when that step comes.
+    /// (its due step and a flag), none for the others; nothing allocated. A deadline a system
+    /// off its cadence holds (its gate shut when it came) gives the next step: the track stays
+    /// awake until the gate opens, which no cell knows, and the system is called back then, as
+    /// it would be by a track that never sleeps; its node no longer compares it at each step
+    /// (docs/design/ecs.md §3.6, `frame.md` amendment 63). A deadline in simulated time is the
+    /// step it falls on at a fixed step; under a variable step it gives the next step while it
+    /// waits, the step it falls on known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
         let next = TickIndex(self.cells.run_versions.tick().0.saturating_add(1));
         self.node_writes
@@ -597,7 +599,7 @@ impl World {
             .get(graph)?
             .deadlines
             .iter()
-            .filter_map(|(_, cell)| cell.earliest_tick(next))
+            .filter_map(|(_, cell)| cell.earliest_call(next))
             .min()
     }
 

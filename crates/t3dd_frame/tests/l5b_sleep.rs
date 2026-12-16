@@ -36,7 +36,7 @@ use t3dd_ecs::{
     Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, WakeAt, World, system,
 };
 use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputRedraw};
 use t3dd_frame::settings::FrameIdleSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTemplate};
 use t3dd_frame::track::TrackState;
@@ -156,6 +156,9 @@ const VARIABLE_CYCLES: u64 = 20;
 /// system.
 const VERIFY_SAID: [&str; 2] = ["the system sleep_b.pulse wrote", "no system wrote there"];
 
+/// The value written by hand in `verify_at_a_variable_step_says_nothing_false`.
+const VARIABLE_VALUE: u64 = 13;
+
 /// Reads a value nothing changes and writes nothing: it runs once, then on a change.
 #[system(module = "sleep_b")]
 fn quiet_reader(mirrored: ResourceRead<'_, Mirrored>) {
@@ -253,6 +256,14 @@ fn mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<'_, Mirr
 /// name in the journal, which the test of the naming, in the same program, never writes.
 #[system(module = "sleep_b")]
 fn resumed_mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<'_, Mirrored>) {
+    if mirrored.value != source.value {
+        mirrored.value = source.value;
+    }
+}
+
+/// Copies the source as `mirror` does, under its own name, at a variable step.
+#[system(module = "sleep_b")]
+fn variable_mirror(source: ResourceRead<'_, Source>, mut mirrored: ResourceWrite<'_, Mirrored>) {
     if mirrored.value != source.value {
         mirrored.value = source.value;
     }
@@ -732,5 +743,176 @@ fn a_variable_step_sleeps_to_the_next_image() {
         let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
         assert_eq!(a, b, "the same steps, of the same durations");
         assert_eq!(played_and_slept(&rig, sleeps), (played, 0));
+    });
+}
+
+/// Plays `rig` until its track `track`, alone and asleep in lockstep or at a variable step,
+/// has been called back, cycles a half image apart from `start` on: the master's images, which
+/// alone wake it, go on for it.
+fn called_back_alone(rig: &mut Rig, start: Nanos, track: TrackId) -> Called {
+    let mut now = start;
+    let mut seen_asleep = false;
+    wait_for("the track called back", || {
+        now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+        turn(rig, now);
+        seen_asleep |= matches!(state_of(rig, track), TrackState::Asleep { .. });
+        clock_of(rig, track).next_tick().0 > CALLED_AT
+    });
+    assert!(seen_asleep, "it never slept");
+    wait_for("the track at home", || {
+        if !rig.conductor.in_flight_of(track) {
+            return true;
+        }
+        now = now.saturating_add(NanoDuration(IMAGE_NS / 2));
+        rig.cycle(now);
+        false
+    });
+    resource_of::<Called>(rig, track)
+}
+
+#[test]
+fn a_lone_track_asleep_until_a_deadline_is_woken_by_the_images() {
+    // In lockstep and at a variable step, alone, under each rule of the drawing that waits for
+    // news: the images of the master go on for its deadline, and wake it there.
+    for rule in [OutputRedraw::WhileAwake, OutputRedraw::OnDemand] {
+        for variable in [false, true] {
+            within(move || {
+                let settings = if variable {
+                    FrameSettings::default()
+                } else {
+                    lockstep(SUBSTEPS)
+                };
+                let mut rig = Rig::new(2, &settings);
+                let start = rig.conductor.time();
+                let track = add_track(&mut rig, "l5b.alone", &[core(&CALLED_AT_A_STEP)], 0);
+                if variable {
+                    rig.sim_mut(track)
+                        .clock
+                        .set_step_mode(StepMode::Variable, start);
+                    // Its first step before the stage, one per cycle without one: it asks
+                    // for its deadline there, so that a master on demand need not draw an
+                    // awake track's first image.
+                    turn(&mut rig, start);
+                }
+                let images = Arc::new(ImageProbe::default());
+                let graph = image_graph(&rig.scheduler, &images);
+                let mut stage = TestStage::new(graph, IMAGES_HZ, start);
+                stage.rule = rule;
+                rig.add_stage(MAIN_OUTPUT, stage);
+                let called = called_back_alone(&mut rig, start, track);
+                // The step it asked, as a track that never sleeps plays it.
+                assert_eq!(
+                    called,
+                    Called {
+                        at: CALLED_AT,
+                        runs: 1
+                    },
+                    "{rule:?}, variable {variable}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn a_wake_between_two_images_waits_for_the_next() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let sleeps = add_track(&mut rig, "l5b.half_sleep", &[core(&QUIET_READER)], 0);
+        let awake = add_track(
+            &mut rig,
+            "l5b.half_awake",
+            &[core(&QUIET_READER), core(&COUNTER)],
+            0,
+        );
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, sleeps, "half_sleep");
+        for track in [sleeps, awake] {
+            rig.sim_mut(track)
+                .clock
+                .set_step_mode(StepMode::Variable, start);
+        }
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        let half = NanoDuration(IMAGE_NS / 2);
+        let mut now = start;
+        for cycle in 0..VARIABLE_CYCLES {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+            if cycle == VARIABLE_CYCLES / 2 {
+                // A setting comes between two images: it wakes the asleep track, whose next
+                // step still waits for the next image.
+                home(&mut rig, now, [sleeps, awake]);
+                assert!(
+                    matches!(state_of(&rig, sleeps), TrackState::Asleep { .. }),
+                    "{:?}",
+                    state_of(&rig, sleeps)
+                );
+                let name = FrameIdleSettings::VERIFY_NAME;
+                settings.write(&mut rig, sleeps, name, SettingValue::Bool(true));
+                turn(&mut rig, now);
+            }
+        }
+        home(&mut rig, now, [sleeps, awake]);
+        let (played, _) = played_and_slept(&rig, awake);
+        assert_eq!(played_and_slept(&rig, sleeps), (played, 0));
+        let (a, b) = (step_played(&mut rig, sleeps), step_played(&mut rig, awake));
+        assert_eq!(a, b, "the same steps, of the same durations");
+    });
+}
+
+#[test]
+fn verify_at_a_variable_step_says_nothing_false() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let watched = add_track(
+            &mut rig,
+            "l5b.variable_verify",
+            &[core(&VARIABLE_MIRROR)],
+            0,
+        );
+        let awake = add_track(&mut rig, "l5b.variable_pace", &[core(&COUNTER)], 0);
+        let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+        settings.born(&mut rig, watched, "variable_verify");
+        let name = FrameIdleSettings::VERIFY_NAME;
+        settings.write(&mut rig, watched, name, SettingValue::Bool(true));
+        for track in [watched, awake] {
+            rig.sim_mut(track)
+                .clock
+                .set_step_mode(StepMode::Variable, start);
+        }
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, IMAGES_HZ, start));
+        let half = NanoDuration(IMAGE_NS / 2);
+        let mut now = start;
+        for _ in 0..VARIABLE_CYCLES {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+        }
+        // A change from outside the systems, which the step at the next image copies: asleep,
+        // the track would have played that step too, woken by the image.
+        home(&mut rig, now, [watched, awake]);
+        let after = t3dd_journal::newest_sequence();
+        match rig.home_lot(watched).world.resource_mut::<Source>() {
+            Ok(mut source) => source.value = VARIABLE_VALUE,
+            Err(error) => panic!("the source: {error}"),
+        }
+        for _ in 0..VARIABLE_CYCLES {
+            now = now.saturating_add(half);
+            turn(&mut rig, now);
+        }
+        home(&mut rig, now, [watched, awake]);
+        assert_eq!(
+            resource_of::<Mirrored>(&mut rig, watched).value,
+            VARIABLE_VALUE
+        );
+        assert!(
+            !journal_holds_after(after, "the system sleep_b.variable_mirror wrote there"),
+            "a step the sleep plays was said skipped"
+        );
     });
 }

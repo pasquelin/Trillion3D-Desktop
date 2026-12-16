@@ -70,14 +70,18 @@ external source, it follows the beats as it sleeps and wakes at the beat that re
 step. In lockstep, the steps of each image it does not play are skipped as the image is made,
 so that its step stays a function of the image number; it wakes for the image that holds its
 step and plays that image's steps whole. At a variable step, it sleeps until the next image,
-where an awake simulation plays its next step. In every mode, the game is the same as if it
-never slept.
+where an awake simulation plays its next step; a setting that wakes it between two images
+applies at once, and its next step still waits for the image. While a simulation in lockstep
+or at a variable step sleeps until a step its systems asked for, the output keeps making its
+images for it, even an output that draws only when something changes: they are what wakes
+it. In every mode, the game is the same as if it never slept.
 
 A track sleeps only when its last step wrote nothing and no system keeps it awake: a
 system that reads the clock, for instance, is called at every step and keeps its track
 awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
 until the earliest step its systems asked for, or its next dated setting, and plays that step
-on time. A setting changed wakes it.
+on time. If that system cannot run at that step (its family is off its cadence, for instance),
+the track stays awake until it can, and the system is called then. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
@@ -89,7 +93,9 @@ value applies to every track at the next start of the host. `command.outbound_ca
 how many answers the outbound queue holds.
 `frame.idle.sleep` turns the sleep off; `frame.idle.verify`, for development, plays the
 steps the sleep would skip and says in the journal each one that wrote, with the systems
-that wrote there — a system that should have kept its track awake. When no system wrote, the
+that wrote there — a system that should have kept its track awake. Turning it off stops the
+watch at once. A step the sleep would have played (after a resume, a wake, a new image at a
+variable step, the first step of the image that holds the deadline in lockstep) is never said. When no system wrote, the
 journal says the change came from outside them: the structure, an event, or a resource or
 setting written by other code.
 
