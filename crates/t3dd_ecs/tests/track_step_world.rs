@@ -18,10 +18,10 @@ mod machine;
 mod track;
 
 use t3dd_base::{NS_PER_SECOND, Rate, RateAnchor, TickIndex};
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::change::{NodeSet, UnnamedWrites, VersionRange, WorldVersion};
 use t3dd_ecs::{
-    Component, EcsError, GraphSlot, GraphSystems, ReflectedValues, Resource, ResourceSet, StepTime,
-    TestWorld, TypeRegistry, WakeAt, World, component_set, system,
+    Component, EcsError, Event, EventDecl, GraphSlot, GraphSystems, ReflectedValues, Resource,
+    ResourceSet, StepTime, TestWorld, TypeRegistry, WakeAt, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -137,10 +137,21 @@ struct Dial {
 
 static TRACK_STEP: t3dd_ecs::ComponentSet = component_set!(track_step: Position, Speed);
 
+/// A signal, ranged by the world outside the nodes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "track_step.signal")]
+struct Signal {
+    value: u32,
+}
+
+impl Event for Signal {
+    const DECL: &'static EventDecl = &EventDecl::of::<Signal>();
+}
+
 static TRACK_STEP_RESOURCES: ResourceSet = ResourceSet {
     module: "track_step",
     resources: &[<Gauge as Resource>::DECL, <Dial as Resource>::DECL],
-    events: &[],
+    events: &[Signal::DECL],
 };
 
 /// A world of the places, the speeds, the gauge and the dial.
@@ -204,6 +215,66 @@ fn writers_in_names_every_writer() -> Outcome {
         .collect();
     assert_eq!(named, [1, 3]);
     assert!(world.written_in(step, &executed));
+    Ok(())
+}
+
+/// What wrote in a step without naming a node is told by cause, each alone: the structure
+/// (an entity made), an event ranged, a resource written outside the nodes that declare it, as
+/// an exclusive node does; a step that wrote nothing says none.
+#[test]
+fn unnamed_writes_in_tells_each_cause() -> Outcome {
+    let mut world = typed_world()?;
+    let signal = world.types().events().key_of::<Signal>().ok_or("signal")?;
+    let mut tick = 0;
+    let mut cause = |world: &mut World,
+                     write: &dyn Fn(&mut World) -> Result<(), EcsError>|
+     -> Result<UnnamedWrites, EcsError> {
+        let step = next_step(world, 3);
+        world.open_step(step, at(tick))?;
+        tick += 1;
+        world.enter_node(WorldVersion(step.start.0 + 1))?;
+        write(world)?;
+        let unnamed = world.unnamed_writes_in(step);
+        let _ = world.written_in(step, &NodeSet::for_graph(WRITERS_GRAPH, 3));
+        Ok(unnamed)
+    };
+    assert_eq!(cause(&mut world, &|_| Ok(()))?, UnnamedWrites::default());
+    let made = cause(&mut world, &|world| {
+        world.create_now(&mut ReflectedValues(&[(
+            Position::DECL,
+            &Position { x: 1.0 },
+        )]))?;
+        Ok(())
+    })?;
+    assert_eq!(
+        made,
+        UnnamedWrites {
+            structure: true,
+            ..UnnamedWrites::default()
+        }
+    );
+    let ranged = cause(&mut world, &|world| {
+        world.add_event(signal, &Signal { value: 1 })?;
+        Ok(())
+    })?;
+    assert_eq!(
+        ranged,
+        UnnamedWrites {
+            event: true,
+            ..UnnamedWrites::default()
+        }
+    );
+    let turned = cause(&mut world, &|world| {
+        world.resource_mut::<Dial>()?.turn = 1;
+        Ok(())
+    })?;
+    assert_eq!(
+        turned,
+        UnnamedWrites {
+            exclusive_resource: true,
+            ..UnnamedWrites::default()
+        }
+    );
     Ok(())
 }
 

@@ -42,6 +42,21 @@ pub struct StepTime {
     pub variable_step: bool,
 }
 
+/// What wrote in a step without naming a node, by cause (`World::unnamed_writes_in`): what
+/// `frame.idle.verify` says of a step that wrote when `World::writers_in` names no system.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct UnnamedWrites {
+    /// The structure changed: a record of the structure log in the step (an entity made or
+    /// removed, a component added or taken away), or the log held elsewhere, by an exclusive
+    /// node.
+    pub structure: bool,
+    /// An event was ranged in the step: its readers have something to read.
+    pub event: bool,
+    /// A resource was written outside the nodes that declare it: by an exclusive node, a
+    /// command at node 1, an insertion or a removal.
+    pub exclusive_resource: bool,
+}
+
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
 /// the service, the resimulation): the types each node writes are kept per graph
@@ -597,11 +612,14 @@ impl World {
     /// The least step a system of the graph `graph` asked to be called back at (`WakeAt`), in
     /// the steps of the track, if one asked: what the end of the last step of a lot reads to
     /// put its track to sleep. One read per system of the graph that asks to be called back
-    /// (its due step and a flag), none for the others; nothing allocated. A deadline a system
-    /// off its cadence holds (its gate shut when it came) gives the next step: the track stays
-    /// awake until the gate opens, which no cell knows, and the system is called back then, as
-    /// it would be by a track that never sleeps; its node no longer compares it at each step
-    /// (docs/design/ecs.md §3.6, `frame.md` amendment 63). A deadline in simulated time is the
+    /// (its due step and a flag), none for the others; nothing allocated. A deadline whose gate
+    /// a cadence shut when it came gives the step the gate reopens at, the first step that ends
+    /// at or after the instant the cadence opens again: the track sleeps until it, and the
+    /// system is called back there, as by a track that never sleeps. A deadline whose gate shut
+    /// for another reason (a quota of zero, a module off) gives nothing: it waits in its node
+    /// for the gate to open, and the family keeps its track awake meanwhile. The next step only
+    /// in a world no track stepped yet, which has no anchor to make a step of the reopening
+    /// (docs/design/ecs.md §3.6, amendment 77 point 1). A deadline in simulated time is the
     /// step it falls on at a fixed step; under a variable step it gives the next step while it
     /// waits, the step it falls on known only when that step comes.
     pub fn next_deadline(&self, graph: GraphSlot) -> Option<TickIndex> {
@@ -616,8 +634,10 @@ impl World {
     }
 
     /// The deadlines of the systems of the graph `graph`, by their kind: the least step asked
-    /// (`at`, `after`, or the next step while a shut gate holds a deadline) and the least
-    /// instant of simulated time asked (`after_duration`). What a track at a variable step
+    /// (`at`, `after`, the step a gate shut by a cadence reopens at at a fixed step, or the
+    /// next step in a world without an anchor) and the least instant of simulated time asked
+    /// (`after_duration`, or the instant a gate shut by a cadence reopens at, at a variable
+    /// step); a gate shut for another reason gives nothing (amendment 77 point 1). What a track at a variable step
     /// reads at the end of its step: a step is reached only by playing the steps before it, an
     /// instant by one step that covers the time up to it. Three reads per system that asks to
     /// be called back, none for the others; nothing allocated.
@@ -746,6 +766,19 @@ impl World {
             {
                 out.ranks.insert(rank);
             }
+        }
+    }
+
+    /// What wrote in the step of versions `step` that names no node, by cause: the structure,
+    /// an event ranged, a resource written outside its nodes (`UnnamedWrites`). The reads of
+    /// `written_in` past the nodes, each made: three reads and a fourth for the log. Changes
+    /// nothing and closes nothing: called before `written_in`, under `frame.idle.verify` only.
+    pub fn unnamed_writes_in(&self, step: VersionRange) -> UnnamedWrites {
+        UnnamedWrites {
+            structure: self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0
+                || self.cells.log.shared().map_or(true, |log| log.any_in(step)),
+            event: step.contains(WorldVersion(self.cells.events.ranged())),
+            exclusive_resource: self.resource_written_out_in(step),
         }
     }
 

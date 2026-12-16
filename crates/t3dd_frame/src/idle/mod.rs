@@ -27,7 +27,9 @@
 //! - **The rest is each conductor's**: the process rests while none of its conductors plays.
 //! - **`frame.idle.verify`** plays the steps the sleep would skip, and says each one that
 //!   wrote with the systems that wrote there (`World::writers_in`), by the names of the nodes
-//!   kept at the assembly: an activation declared wrong shows there.
+//!   kept at the assembly, or, when none wrote, with each cause (`World::unnamed_writes_in`):
+//!   the structure, an event, a resource of an exclusive node. An activation declared wrong
+//!   shows there.
 
 mod decide;
 mod rest;

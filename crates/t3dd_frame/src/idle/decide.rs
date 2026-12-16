@@ -275,9 +275,9 @@ impl SleepRule {
 
     /// Says the step `tick` of `lot`, which the sleep would have skipped and which wrote: one
     /// record per system that wrote there (`lot.writers`, filled by node 10 before it closed
-    /// the step), or one that names none when the write is of no system — a change of the
-    /// structure, an event ranged, a resource or settings written outside the systems. No
-    /// allocation once the ring of the thread is made.
+    /// the step); when the write is of no system, one record per cause node 10 read
+    /// (`lot.unnamed`): the structure, an event, a resource of an exclusive node. No allocation
+    /// once the ring of the thread is made.
     fn say_writers(&self, lot: &TrackLot, tick: TickIndex) {
         let track = lot.track();
         let mut named = false;
@@ -297,13 +297,41 @@ impl SleepRule {
                 );
             }
         }
-        if !named {
+        if named {
+            return;
+        }
+        let unnamed = lot.unnamed;
+        if unnamed.structure {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
                 t3dd_base::joined_text!(
                     FrameIdleSettings::VERIFY_NAME,
-                    ": the step {} of the track {} wrote, which the sleep would have skipped: no system wrote there, but a change of the structure, an event, or a resource or settings written outside the systems"
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: no system wrote there, the structure changed (an entity made or removed, a component added or taken away)"
+                ),
+                tick.0,
+                track
+            );
+        }
+        if unnamed.event {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                t3dd_base::joined_text!(
+                    FrameIdleSettings::VERIFY_NAME,
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: no system wrote there, an event was ranged"
+                ),
+                tick.0,
+                track
+            );
+        }
+        if unnamed.exclusive_resource {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                t3dd_base::joined_text!(
+                    FrameIdleSettings::VERIFY_NAME,
+                    ": the step {} of the track {} wrote, which the sleep would have skipped: no system wrote there, a resource of an exclusive node was written"
                 ),
                 tick.0,
                 track
@@ -379,7 +407,7 @@ mod tests {
 
     use t3dd_command::{CallRequest, CallSource};
     use t3dd_ecs::SystemId;
-    use t3dd_ecs::change::NodeSet;
+    use t3dd_ecs::change::{NodeSet, UnnamedWrites};
     use t3dd_tasks::NodeRank;
 
     use super::{AwakeSystems, SLEEP, SleepRule, VERIFY};
@@ -451,6 +479,79 @@ mod tests {
             Some(SleepRequest::Indefinitely)
         );
         assert!(!rule.watching(), "still watched with verify off");
+        Ok(())
+    }
+
+    /// The step the tests of the causes say: far past the steps of the other tests, so that
+    /// their records are found apart.
+    const CAUSE_STEP: u64 = 7_000;
+
+    /// Under `frame.idle.verify`, a step the sleep would have skipped that wrote by `unnamed`
+    /// alone, at the step `tick`: the records said for it, read from the journal.
+    fn said_for(unnamed: UnnamedWrites, tick: u64) -> Outcome<Vec<String>> {
+        let mut lot = step_lot(world(0)?);
+        lot.unnamed = unnamed;
+        let rule = SleepRule::new(true, AwakeSystems::default(), Box::default());
+        rule.switches.store(SLEEP | VERIFY, Ordering::Relaxed);
+        rule.skipped_until.store(tick + 1, Ordering::Relaxed);
+        rule.verify(&lot, TickIndex(tick), true, false);
+        t3dd_journal::test_support::settle();
+        let step = format!("the step {tick} of the track");
+        Ok(
+            t3dd_journal::test_support::messages_after(0, Some(crate::CHANNEL))
+                .0
+                .into_iter()
+                .filter(|message| message.contains(&step))
+                .collect(),
+        )
+    }
+
+    /// A step that wrote by a change of the structure alone is said as such, and nothing else.
+    #[test]
+    fn verify_says_a_change_of_the_structure() -> Outcome {
+        let said = said_for(
+            UnnamedWrites {
+                structure: true,
+                ..UnnamedWrites::default()
+            },
+            CAUSE_STEP,
+        )?;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("the structure changed"), "{said:?}");
+        Ok(())
+    }
+
+    /// A step that wrote by an event ranged alone is said as such, and nothing else.
+    #[test]
+    fn verify_says_an_event() -> Outcome {
+        let said = said_for(
+            UnnamedWrites {
+                event: true,
+                ..UnnamedWrites::default()
+            },
+            CAUSE_STEP + 1,
+        )?;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("an event was ranged"), "{said:?}");
+        Ok(())
+    }
+
+    /// A step that wrote by a resource of an exclusive node alone is said as such, and nothing
+    /// else.
+    #[test]
+    fn verify_says_a_resource_of_an_exclusive_node() -> Outcome {
+        let said = said_for(
+            UnnamedWrites {
+                exclusive_resource: true,
+                ..UnnamedWrites::default()
+            },
+            CAUSE_STEP + 2,
+        )?;
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].contains("a resource of an exclusive node was written"),
+            "{said:?}"
+        );
         Ok(())
     }
 

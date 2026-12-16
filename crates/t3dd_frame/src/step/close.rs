@@ -73,9 +73,11 @@ impl ExclusiveTask for ClosingNode {
                 .enter_node(WorldVersion(ctx.version()))
                 .map_err(fault)?;
             // Under `frame.idle.verify`, in a step the sleep would have skipped: the systems
-            // that write there, read before the summary closes the step.
+            // that write there, and what wrote without naming one, read before the summary
+            // closes the step.
             if self.sleep.watching() {
                 lot.world.writers_in(step, &self.executed, &mut lot.writers);
+                lot.unnamed = lot.world.unnamed_writes_in(step);
             }
             // The summary closes the step; whether it wrote is what the sleep of the track is
             // decided on, at the last step of the lot, with the deadlines its systems asked for.

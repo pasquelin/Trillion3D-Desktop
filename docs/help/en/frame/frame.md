@@ -86,8 +86,12 @@ A track sleeps only when its last step wrote nothing and no system keeps it awak
 system that reads the clock, for instance, is called at every step and keeps its track
 awake. A system that asks to be called back at a step (`WakeAt`) does not: the track sleeps
 until the earliest step its systems asked for, or its next dated setting, and plays that step
-on time. If that system cannot run at that step (its family is off its cadence, for instance),
-the track stays awake until it can, and the system is called then. A setting changed wakes it.
+on time. If that system cannot run at that step because its family is off its cadence, the
+track sleeps until the step its family reopens at, the first step that ends at or after the
+next instant of the family's cadence, and the system is called there, as on a track that never
+sleeps; a change of the track's rate while it sleeps moves that step with it. If the system
+cannot run for another reason (a quota of zero, a module off), its family keeps the track
+awake, and the system is called at the first step it can run. A setting changed wakes it.
 A call waiting for the track keeps it awake; an answer that waits only for room in the
 outbound queue does not: while no program takes its answers, the track sleeps, and the
 first answer taken wakes it, its waiting answers going out at its next step. Calls that
@@ -102,8 +106,9 @@ steps the sleep would skip and says in the journal each one that wrote, with the
 that wrote there — a system that should have kept its track awake. Turning it off stops the
 watch at once. A step the sleep would have played (after a resume, a wake, a new image at a
 variable step, the first step of the image that holds the deadline in lockstep) is never said. When no system wrote, the
-journal says the change came from outside them: the structure, an event, or a resource or
-setting written by other code.
+journal names each cause it found instead: the structure changed (an entity made or removed, a
+component added or taken away), an event was ranged, or a resource of an exclusive node was
+written.
 
 ## Waiting for the next step
 

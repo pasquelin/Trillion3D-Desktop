@@ -1,5 +1,7 @@
 //! The wake of an asleep track (`docs/design/frame.md` §3.3, §3.10, amendment 13 points 92 (g)
-//! and 94): the jump over the steps it slept through, mode by mode of the clock. In every mode,
+//! and 94, amendment 63 point 3, which replaces in 92 (g) the sleep up to the next signal of a
+//! source by the sleep up to the deadline): the jump over the steps it slept through, mode by
+//! mode of the clock. In every mode,
 //! an asleep track plays the step it slept until at the instant it would have been played
 //! awake, its anchors kept: its game is the same as if it never slept.
 //!

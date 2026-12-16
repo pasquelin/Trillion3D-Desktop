@@ -10,7 +10,7 @@ use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
-use t3dd_ecs::change::NodeSet;
+use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, World};
 use t3dd_settings::commands::SettingsService;
@@ -107,8 +107,14 @@ pub struct TrackLot {
     pub(crate) images_wanted: Option<ImagesWanted>,
     /// Under `frame.idle.verify`, the systems that wrote in a step the sleep would have
     /// skipped, filled by node 10 before it closes the step (`World::writers_in`): its room
-    /// taken at the first such step, then kept.
+    /// reserved for the nodes of each graph of steps installed for the track
+    /// (`reserve_writers`), never taken during a step.
     pub(crate) writers: NodeSet,
+    /// The nodes `writers` has room for.
+    writers_room: u32,
+    /// Under `frame.idle.verify`, what wrote in that step without naming a system, by cause
+    /// (`World::unnamed_writes_in`), read by node 10 with `writers`.
+    pub(crate) unnamed: UnnamedWrites,
 }
 
 impl TrackLot {
@@ -144,6 +150,17 @@ impl TrackLot {
             turn_steps: 0,
             images_wanted: None,
             writers: NodeSet::default(),
+            writers_room: 0,
+            unnamed: UnnamedWrites::default(),
+        }
+    }
+
+    /// Room in `writers` for the ranks of a graph of steps of `nodes` nodes, installed for the
+    /// track: taken off the steps, when the graph is installed, only if the room is short.
+    pub(crate) fn reserve_writers(&mut self, nodes: u32) {
+        if nodes > self.writers_room {
+            self.writers = NodeSet::for_graph(crate::step::STEP_GRAPH, nodes);
+            self.writers_room = nodes;
         }
     }
 
