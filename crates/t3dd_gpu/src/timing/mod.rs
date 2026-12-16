@@ -41,8 +41,10 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_base::{FrameIndex, MonotonicClock, Nanos};
-use t3dd_collections::{FixedRecord, NameId, RingReader, SequencedRing};
+use t3dd_base::{
+    FrameIndex, MonotonicClock, NS_PER_MS, Nanos, high_half, low_half, word_of_halves,
+};
+use t3dd_collections::{FixedRecord, NameId, RingRead, RingReader, SequencedRing};
 use t3dd_profiling::{GpuApi, GpuClock, GpuTimeline};
 
 pub use calibrate::{ClockSample, TickPeriod};
@@ -132,12 +134,10 @@ const QUEUE_SHIFT: u32 = 32;
 const DEPTH_SHIFT: u32 = 48;
 /// Fixed (format): the bits of the queue and of the depth in that word.
 const SHORT_MASK: u64 = 0xFFFF;
-/// Fixed (format): the bits of the label in that word.
-const LABEL_MASK: u64 = 0xFFFF_FFFF;
 /// Fixed (format): the number of the image of a range outside an image.
 const NO_IMAGE: u64 = u64::MAX;
 
-/// A range as the history keeps it: its label by its number, read back by `TimedRange::kept`.
+/// A range as the history keeps it: its label by its number, read back by `KeptRange::range`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct KeptRange {
     /// The number of its label.
@@ -238,7 +238,7 @@ impl FixedRecord for KeptRange {
         let [head, value, begin, end, image, submitter] = words_of::<KEPT_RANGE_WORDS>(words);
         let short = |shift: u32| u32::try_from(head >> shift & SHORT_MASK).unwrap_or(0);
         Self {
-            label: u32::try_from(head & LABEL_MASK).unwrap_or(0),
+            label: low_half(head),
             queue: short(QUEUE_SHIFT),
             value,
             submitter: u32::try_from(submitter).unwrap_or(0),
@@ -269,7 +269,7 @@ impl FixedRecord for ImageMark {
 
     fn to_words(&self, out: &mut [u64]) {
         let words = [
-            u64::from(self.queue) | u64::from(self.image.submitter) << QUEUE_SHIFT,
+            word_of_halves(self.queue, self.image.submitter),
             self.value,
             self.image.number.0,
         ];
@@ -281,10 +281,10 @@ impl FixedRecord for ImageMark {
     fn from_words(words: &[u64]) -> Self {
         let [head, value, number] = words_of::<IMAGE_MARK_WORDS>(words);
         Self {
-            queue: u32::try_from(head & LABEL_MASK).unwrap_or(0),
+            queue: low_half(head),
             value,
             image: NumberedImage {
-                submitter: u32::try_from(head >> QUEUE_SHIFT).unwrap_or(0),
+                submitter: high_half(head),
                 number: FrameIndex(number),
             },
         }
@@ -561,17 +561,19 @@ impl DeviceTiming {
         }
     }
 
-    /// The image the submission of `value` on `queue` carries, if the marks still hold it.
+    /// The image the submission of `value` on `queue` carries, if the marks still hold it: read
+    /// newest first, the mark of a submission just ended is found in a few reads.
     fn image_of(&self, queue: NativeQueue, value: u64) -> Option<NumberedImage> {
         let newest = self.marks_read.newest();
-        let after = newest.saturating_sub(self.marks_read.capacity() as u64);
-        let mut found = None;
-        self.marks_read.read_after(after, |_, mark| {
-            if mark.queue == queue.0 && mark.value == value {
-                found = Some(mark.image);
-            }
-        });
-        found
+        let oldest = newest.saturating_sub(self.marks_read.capacity() as u64);
+        ((oldest + 1)..=newest)
+            .rev()
+            .find_map(|sequence| match self.marks_read.get(sequence) {
+                RingRead::Record(mark) if mark.queue == queue.0 && mark.value == value => {
+                    Some(mark.image)
+                }
+                _ => None,
+            })
     }
 
     /// The images the history was made for, `gpu.timing.history_images` at the opening.
@@ -642,7 +644,7 @@ impl DeviceTiming {
             return;
         }
         let now = clock.now();
-        let every = u64::from(self.calibration_ms.load(Ordering::Relaxed)) * NANOS_PER_MS;
+        let every = u64::from(self.calibration_ms.load(Ordering::Relaxed)) * NS_PER_MS;
         if part
             .calibrated_at
             .is_some_and(|at| now.saturating_since(at).0 < every)
@@ -755,20 +757,19 @@ impl DeviceTiming {
             .image
             .filter(|_| depth == 0 && stamp.queue == self.main)
         {
-            let image = match part.image {
-                Some(image) if image.image == numbered => image,
-                _ => GpuImageTime {
+            let image = part
+                .image
+                .filter(|image| image.image == numbered)
+                .unwrap_or(GpuImageTime {
                     image: numbered,
                     value: stamp.value,
                     gpu_ns: 0,
                     end: Nanos(0),
-                },
-            };
+                });
             part.image = Some(GpuImageTime {
-                image: image.image,
-                value: image.value,
                 gpu_ns: image.gpu_ns.saturating_add(range.nanos()),
-                end: Nanos(image.end.0.max(range.end.0)),
+                end: image.end.max(range.end),
+                ..image
             });
             part.image_changed = true;
         }
@@ -891,9 +892,6 @@ fn set_timelines(
         }
     }
 }
-
-/// Fixed (format): nanoseconds in a millisecond.
-const NANOS_PER_MS: u64 = 1_000_000;
 
 /// Fixed (structure): the bit of the sequence of the last image set while it is written.
 const WRITING: u64 = 1;

@@ -16,6 +16,7 @@ use crate::retire::tests::{device, reference};
 use crate::settings::timing::{GpuTimingSettings, TimingScopes};
 use crate::submit::BackgroundSubmit;
 use crate::tape::format::TimingLabel;
+use crate::tape::recorder::CommandTape;
 use crate::timing::{NumberedImage, TimedRange};
 
 /// The image of the conductor the tests note.
@@ -30,14 +31,19 @@ fn commands_under(device: &GpuDevice, scopes: TimingScopes) -> u32 {
         scopes,
         ..GpuTimingSettings::default()
     });
-    let (outer, inner) = (label("gpu.test.outer"), label("gpu.test.inner"));
-    let tape = tape_on(device, QueueRole::Main, 1, |pass| {
+    nested_tape(device, label("gpu.test.outer"), label("gpu.test.inner"))
+        .shape()
+        .commands
+}
+
+/// A tape on the main queue with a range of `outer` around one of `inner`.
+fn nested_tape(device: &GpuDevice, outer: TimingLabel, inner: TimingLabel) -> CommandTape {
+    tape_on(device, QueueRole::Main, 1, |pass| {
         pass.begin_timing(outer);
         pass.begin_timing(inner);
         pass.end_timing();
         pass.end_timing();
-    });
-    tape.shape().commands
+    })
 }
 
 /// The label of a range of the tests, interned.
@@ -48,12 +54,7 @@ fn label(text: &str) -> TimingLabel {
 /// Submits on the main queue, in the background, a tape with an outer range around an inner
 /// one; the point of its submission.
 fn submit_nested(device: &GpuDevice, outer: TimingLabel, inner: TimingLabel) -> TimelinePoint {
-    let tape = tape_on(device, QueueRole::Main, 1, |pass| {
-        pass.begin_timing(outer);
-        pass.begin_timing(inner);
-        pass.end_timing();
-        pass.end_timing();
-    });
+    let tape = nested_tape(device, outer, inner);
     match device.submit_background(QueueRole::Main, &[&tape], &[], None) {
         Ok(BackgroundSubmit::Submitted(point)) => point,
         other => panic!("a background submission: {other:?}"),

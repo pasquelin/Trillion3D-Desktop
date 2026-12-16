@@ -18,16 +18,13 @@
 //! Everything here runs at the service point of the module, off the image: no allocation, no
 //! wait.
 
-use t3dd_base::Nanos;
+use t3dd_base::{NS_PER_SECOND, Nanos};
 
 /// Fixed (format): the bits of the fraction of a period in fixed point, 32.32.
 const FRACTION_BITS: u32 = 32;
 
 /// Fixed (format): the scale of the fraction of a period in fixed point, 2^32.
 const FRACTION_SCALE: f64 = 4_294_967_296.0;
-
-/// Fixed (format): nanoseconds in a second, which a frequency of the clock of the card divides.
-const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
 /// The period of a tick of the clock of the card, in nanoseconds, in fixed point 32.32.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -40,7 +37,7 @@ impl TickPeriod {
         if hz == 0 {
             return None;
         }
-        let period = (u128::from(NANOS_PER_SECOND) << FRACTION_BITS) / u128::from(hz);
+        let period = (u128::from(NS_PER_SECOND) << FRACTION_BITS) / u128::from(hz);
         u64::try_from(period)
             .ok()
             .filter(|period| *period > 0)
@@ -173,7 +170,7 @@ impl Calibration {
         if nominal == 0 {
             return 0;
         }
-        let drift = (i128::from(self.period) - nominal) * i128::from(NANOS_PER_SECOND) / nominal;
+        let drift = (i128::from(self.period) - nominal) * i128::from(NS_PER_SECOND) / nominal;
         i64::try_from(drift).unwrap_or(if drift < 0 { i64::MIN } else { i64::MAX })
     }
 
