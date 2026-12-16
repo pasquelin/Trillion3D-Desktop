@@ -2368,7 +2368,8 @@ value = [2.0, 2.0, 2.0]
     Ok(())
 }
 
-/// Overrides kept without applying — a new parent, a component of a type this build lacks —
+/// Overrides kept without applying — a new parent that closes a cycle, a component of a type
+/// this build lacks —
 /// are said, once for their instance (amendment 15 point 7).
 #[test]
 fn overrides_not_applied_are_said() -> Outcome {
@@ -2376,7 +2377,7 @@ fn overrides_not_applied_are_said() -> Outcome {
     open.open(BASE)?;
     let user = USER.replace(
         "value = \"base\"\n",
-        "value = \"base\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\nparent = \"ffff000000000000-0000000000000010\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.speed@1\"\nadd = 3.5\n",
+        "value = \"base\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\nparent = \"eeee000000000000-0000000000000010\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.speed@1\"\nadd = 3.5\n",
     );
     open.open(&user)?;
     let resolution = open.resolve(USER_KEY)?;
@@ -2390,7 +2391,7 @@ fn overrides_not_applied_are_said() -> Outcome {
         vec![
             (OverrideKind::AddComponent, OverrideState::Unreadable),
             (OverrideKind::Field, OverrideState::Applied),
-            (OverrideKind::Parent, OverrideState::Unsupported),
+            (OverrideKind::Parent, OverrideState::Cycle),
         ]
     );
     let said: Vec<&str> = resolution
@@ -3036,18 +3037,20 @@ fn a_detachment_that_would_lose_something_is_refused() -> Outcome {
         refused.map_err(|error| error.code()),
         Err(codes::DETACH_DEFERRED)
     );
-    // Overrides kept without applying: a new parent, a type this build lacks.
+    // Overrides kept without applying: a type this build lacks. A new parent that closes a
+    // cycle is dropped and said, not kept (amendment 21 point 8 (e)).
     let user = USER.replace(
         "value = \"base\"\n",
-        "value = \"base\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\nparent = \"ffff000000000000-0000000000000010\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.speed@1\"\nadd = 3.5\n",
+        "value = \"base\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\nparent = \"eeee000000000000-0000000000000010\"\n\n[[object.override]]\ntarget = \"eeee000000000000-0000000000000010\"\ncomponent = \"test.speed@1\"\nadd = 3.5\n",
     );
     let mut detaching = Detaching::new(&[BASE], &user, &[])?;
     let before = written(&detaching.document)?;
     let plan = detaching.plan(user_copy())?;
-    assert_eq!(plan.kept(), 2);
+    assert_eq!(plan.kept(), 1);
+    assert_eq!(plan.dropped_overrides().len(), 1);
     assert_eq!(
         detaching.apply(&plan, &mut Detached::new()),
-        Err(ComposeError::DetachWouldLose(2))
+        Err(ComposeError::DetachWouldLose(1))
     );
     assert_eq!(written(&detaching.document)?, before);
     // Without a plan: said so.
@@ -4896,5 +4899,383 @@ fn a_track_added_after_the_plan_is_refused_by_apply() -> Outcome {
         Err(ComposeError::TrackUnwritable(holder))
     );
     assert_eq!(written(&tracked.document)?, before);
+    Ok(())
+}
+
+// ---- the override of a parent (amendment 21) ----
+
+/// A source: a table with a lamp on it, and a shelf.
+const FURNITURE: &str = r#"format = "t3dd.scene.v1"
+id = "5a5a000000000000-0000000000000001"
+
+[[object]]
+id = "5a5a000000000000-0000000000000010"
+name = "Table"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000011"
+name = "Lamp"
+parent = "5a5a000000000000-0000000000000010"
+order = "a0"
+
+[[object]]
+id = "5a5a000000000000-0000000000000012"
+name = "Shelf"
+order = "a1"
+"#;
+
+const FURNISHED_KEY: DocumentKey = DocumentKey(StableId::from_parts(0x5b5b_0000_0000_0000, 1));
+
+/// A room with an instance of the furniture, `overrides` under it, and a note of its own under
+/// the instance.
+fn furnished(overrides: &str) -> String {
+    format!(
+        r#"format = "t3dd.scene.v1"
+id = "5b5b000000000000-0000000000000001"
+
+[[object]]
+id = "5b5b000000000000-0000000000000010"
+name = "Furniture"
+order = "a0"
+instance_of = {{ document = "5a5a000000000000-0000000000000001" }}
+{overrides}
+[[object]]
+id = "5b5b000000000000-0000000000000020"
+name = "Note"
+parent = "5b5b000000000000-0000000000000010"
+order = "a9"
+"#
+    )
+}
+
+/// An override that moves the object of origin `target` under the one of origin `parent`.
+fn moved(target: u64, parent: &str) -> String {
+    format!(
+        "\n[[object.override]]\ntarget = \"5a5a000000000000-{target:016x}\"\nparent = \"{parent}\"\n"
+    )
+}
+
+/// The chain of the furniture object of origin `rank`.
+fn furniture_chain(rank: u64) -> String {
+    format!("5a5a000000000000-{rank:016x}")
+}
+
+/// The final identity of the furniture object of origin `rank`, seen in the room.
+fn in_room(rank: u64) -> StableId {
+    derived_id(
+        &[id(0x5b5b_0000_0000_0000, 0x10)],
+        id(0x5a5a_0000_0000_0000, rank),
+    )
+}
+
+/// The furniture and a room with `overrides`, resolved.
+fn furnished_room(overrides: &str) -> Outcome<(Open, Resolution)> {
+    let mut open = Open::new()?;
+    open.open(FURNITURE)?;
+    open.open(&furnished(overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    Ok((open, resolution))
+}
+
+/// The parent of `object` in `resolution`.
+fn parent_in(resolution: &Resolution, object: StableId) -> Outcome<Option<StableId>> {
+    let index = resolution.find(object).ok_or("the object is resolved")?;
+    Ok(resolution.object(index).ok_or("the object")?.parent())
+}
+
+/// The states of the `parent` overrides of `resolution`, by the final identity of their target.
+fn parent_states(resolution: &Resolution) -> Vec<(StableId, OverrideState)> {
+    let mut states: Vec<(StableId, OverrideState)> = resolution
+        .overrides()
+        .filter(|view| view.kind == OverrideKind::Parent)
+        .map(|view| (view.target_id, view.state))
+        .collect();
+    states.sort_by_key(|(target, _)| *target);
+    states
+}
+
+/// Every parent comes before its children in a resolution.
+fn parents_first(resolution: &Resolution) -> bool {
+    resolution.objects().enumerate().all(|(rank, object)| {
+        object
+            .parent_index()
+            .is_none_or(|parent| (parent as usize) < rank)
+    })
+}
+
+#[test]
+fn override_parent_moves_object_in_instance() -> Outcome {
+    let (_, resolution) = furnished_room(&moved(0x11, &furniture_chain(0x12)))?;
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x12)));
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(in_room(0x11), OverrideState::Applied)]
+    );
+    assert!(
+        parents_first(&resolution),
+        "the shelf comes before the lamp now under it"
+    );
+    // Its identity does not change.
+    assert!(resolution.find(in_room(0x11)).is_some());
+    // An empty chain: the instance itself.
+    let (_, resolution) = furnished_room(&moved(0x11, ""))?;
+    assert_eq!(
+        parent_in(&resolution, in_room(0x11))?,
+        Some(id(0x5b5b_0000_0000_0000, 0x10))
+    );
+    Ok(())
+}
+
+#[test]
+fn override_parent_missing_is_orphaned_then_returns() -> Outcome {
+    let overrides = moved(0x11, &furniture_chain(0x99));
+    let (_, resolution) = furnished_room(&overrides)?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentMissing)
+        )]
+    );
+    assert_eq!(
+        parent_in(&resolution, in_room(0x10))?,
+        Some(id(0x5b5b_0000_0000_0000, 0x10))
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    assert!(resolution.orphaned().count() == 1, "listed");
+    // The parent comes back to the source: the override applies again.
+    let mut open = Open::new()?;
+    open.open(&format!(
+        "{FURNITURE}\n[[object]]\nid = \"5a5a000000000000-0000000000000099\"\nname = \"Crate\"\norder = \"a2\"\n"
+    ))?;
+    open.open(&furnished(&overrides))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x99)));
+    assert!(parents_first(&resolution));
+    Ok(())
+}
+
+#[test]
+fn override_parent_deferred_waits() -> Outcome {
+    let mut open = Open::new()?;
+    open.open(&FURNITURE.replace(
+        "name = \"Shelf\"\norder = \"a1\"\n",
+        "name = \"Shelf\"\norder = \"a1\"\nload = \"deferred\"\n",
+    ))?;
+    open.open(&furnished(&moved(0x11, &furniture_chain(0x12))))?;
+    let resolution = open.resolve(FURNISHED_KEY)?;
+    // The lamp waits with its new parent: neither under the table nor a root.
+    assert!(resolution.find(in_room(0x11)).is_none());
+    assert!(resolution.held().contains(&in_room(0x11)));
+    assert!(resolution.deferred().contains(&in_room(0x12)));
+    Ok(())
+}
+
+#[test]
+fn override_parent_cycle_refused_and_kept_unapplied() -> Outcome {
+    // The table under its own lamp.
+    let (_, resolution) = furnished_room(&moved(0x10, &furniture_chain(0x11)))?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(in_room(0x10), OverrideState::Cycle)]
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    assert!(parents_first(&resolution));
+    let said = resolution
+        .remarks()
+        .of(codes::OVERRIDES_NOT_APPLIED)
+        .count();
+    assert_eq!(said, 1, "said once for the instance");
+    Ok(())
+}
+
+#[test]
+fn override_parent_cycle_order_is_deterministic() -> Outcome {
+    // The table under the shelf, the shelf under the table: one of the two closes the cycle.
+    let one = moved(0x10, &furniture_chain(0x12));
+    let other = moved(0x12, &furniture_chain(0x10));
+    let (_, first) = furnished_room(&format!("{one}{other}"))?;
+    let (_, second) = furnished_room(&format!("{other}{one}"))?;
+    let states = parent_states(&first);
+    assert_eq!(
+        states,
+        parent_states(&second),
+        "never the order of the file"
+    );
+    assert_eq!(
+        states
+            .iter()
+            .filter(|(_, state)| *state == OverrideState::Cycle)
+            .count(),
+        1
+    );
+    assert_eq!(
+        states
+            .iter()
+            .filter(|(_, state)| *state == OverrideState::Applied)
+            .count(),
+        1
+    );
+    // The last in the order of application fails: the target of greater identity.
+    let last = in_room(0x10).max(in_room(0x12));
+    assert!(states.contains(&(last, OverrideState::Cycle)));
+    assert!(parents_first(&first) && parents_first(&second));
+    Ok(())
+}
+
+#[test]
+fn override_parent_outside_refused_and_kept_orphaned() -> Outcome {
+    // Under the instance itself, by its own identity: not an object of the composition.
+    let (_, resolution) = furnished_room(&moved(0x11, "5b5b000000000000-0000000000000010"))?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentOutside)
+        )]
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    Ok(())
+}
+
+#[test]
+fn override_parent_to_host_added_object_refused() -> Outcome {
+    // The note the room added under the instance has no chain of origin.
+    let (_, resolution) = furnished_room(&moved(0x11, "5b5b000000000000-0000000000000020"))?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentOutside)
+        )]
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    Ok(())
+}
+
+#[test]
+fn override_parent_removed_by_stronger_is_orphaned() -> Outcome {
+    let removal =
+        "\n[[object.override]]\ntarget = \"5a5a000000000000-0000000000000012\"\nremove = true\n";
+    let (_, resolution) =
+        furnished_room(&format!("{removal}{}", moved(0x11, &furniture_chain(0x12))))?;
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(
+            in_room(0x11),
+            OverrideState::Orphaned(OrphanReason::ParentRemoved)
+        )]
+    );
+    assert_eq!(parent_in(&resolution, in_room(0x11))?, Some(in_room(0x10)));
+    assert!(resolution.find(in_room(0x12)).is_none());
+    Ok(())
+}
+
+#[test]
+fn override_parent_round_trips() -> Outcome {
+    let text = furnished(&moved(0x11, &furniture_chain(0x12)));
+    let mut open = Open::new()?;
+    let key = open.open(&text)?;
+    assert_eq!(written(open.document(key).ok_or("the room")?)?, text);
+    Ok(())
+}
+
+#[test]
+fn override_parent_detach_applies() -> Outcome {
+    let (open, resolution) = furnished_room(&moved(0x11, &furniture_chain(0x12)))?;
+    let room = open.document(FURNISHED_KEY).ok_or("the room")?;
+    let mut ids = IdSource::new(SessionSeed(0x0123_4567), 1)?;
+    let mut plan = DetachPlan::new();
+    plan_in(
+        &mut plan,
+        (&open, &resolution, room),
+        id(0x5b5b_0000_0000_0000, 0x10),
+        &mut ids,
+    )?;
+    let lamp = plan.new_id(in_room(0x11)).ok_or("the lamp copied")?;
+    let shelf = plan.new_id(in_room(0x12)).ok_or("the shelf copied")?;
+    let entry = plan
+        .entries()
+        .iter()
+        .find(|entry| entry.id == lamp)
+        .ok_or("the copy of the lamp")?;
+    assert_eq!(
+        entry.parent,
+        Some(shelf),
+        "the copy is under the copy of its new parent"
+    );
+    assert!(plan.dropped_overrides().is_empty());
+    Ok(())
+}
+
+#[test]
+fn override_parent_detach_drops_unapplied() -> Outcome {
+    let (open, resolution) = furnished_room(&moved(0x10, &furniture_chain(0x11)))?;
+    let room = open.document(FURNISHED_KEY).ok_or("the room")?;
+    let mut ids = IdSource::new(SessionSeed(0x0123_4567), 1)?;
+    let mut plan = DetachPlan::new();
+    plan_in(
+        &mut plan,
+        (&open, &resolution, room),
+        id(0x5b5b_0000_0000_0000, 0x10),
+        &mut ids,
+    )?;
+    // The copy shows the lamp under the table, as the source; the override in `Cycle` goes,
+    // said.
+    let table = plan.new_id(in_room(0x10)).ok_or("the table copied")?;
+    let lamp = plan.new_id(in_room(0x11)).ok_or("the lamp copied")?;
+    let entry = plan
+        .entries()
+        .iter()
+        .find(|entry| entry.id == lamp)
+        .ok_or("the copy of the lamp")?;
+    assert_eq!(entry.parent, Some(table));
+    assert_eq!(plan.dropped_overrides().len(), 1);
+    Ok(())
+}
+
+#[test]
+fn override_parent_nested_instance() -> Outcome {
+    // A socket of the furniture is an instance of a lamp holder: the room moves the bulb of
+    // that nested instance under the shelf of the outer composition, then, the other way, the
+    // shelf under the bulb.
+    let holder = "format = \"t3dd.scene.v1\"\nid = \"5c5c000000000000-0000000000000001\"\n\n[[object]]\nid = \"5c5c000000000000-0000000000000010\"\nname = \"Bulb\"\norder = \"a0\"\n";
+    let furniture = format!(
+        "{FURNITURE}\n[[object]]\nid = \"5a5a000000000000-0000000000000013\"\nname = \"Socket\"\nparent = \"5a5a000000000000-0000000000000010\"\norder = \"a1\"\ninstance_of = {{ document = \"5c5c000000000000-0000000000000001\" }}\n"
+    );
+    let bulb_chain = "5a5a000000000000-0000000000000013/5c5c000000000000-0000000000000010";
+    let bulb = derived_id(
+        &[
+            id(0x5b5b_0000_0000_0000, 0x10),
+            id(0x5a5a_0000_0000_0000, 0x13),
+        ],
+        id(0x5c5c_0000_0000_0000, 0x10),
+    );
+    let resolve = |overrides: &str| -> Outcome<Resolution> {
+        let mut open = Open::new()?;
+        open.open(holder)?;
+        open.open(&furniture)?;
+        open.open(&furnished(overrides))?;
+        Ok(open.resolve(FURNISHED_KEY)?)
+    };
+    let resolution = resolve(&format!(
+        "\n[[object.override]]\ntarget = \"{bulb_chain}\"\nparent = \"{}\"\n",
+        furniture_chain(0x12)
+    ))?;
+    assert_eq!(parent_in(&resolution, bulb)?, Some(in_room(0x12)));
+    assert_eq!(
+        parent_states(&resolution),
+        vec![(bulb, OverrideState::Applied)]
+    );
+    // The socket stays where it was, empty now.
+    assert_eq!(parent_in(&resolution, in_room(0x13))?, Some(in_room(0x10)));
+    assert!(parents_first(&resolution));
+    let resolution = resolve(&format!(
+        "\n[[object.override]]\ntarget = \"{}\"\nparent = \"{bulb_chain}\"\n",
+        furniture_chain(0x12)
+    ))?;
+    assert_eq!(parent_in(&resolution, in_room(0x12))?, Some(bulb));
+    assert!(parents_first(&resolution));
     Ok(())
 }

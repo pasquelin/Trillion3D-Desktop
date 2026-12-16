@@ -206,6 +206,41 @@ struct HiddenStep {
     chain: (u32, u32),
 }
 
+/// An object of a composition a `parent` override moves under an object not met yet: it
+/// waits for it, with everything under it (amendment 21 point 1 (b)).
+#[derive(Clone, Copy, Debug)]
+struct Mover {
+    scope: u32,
+    slot: ObjectSlot,
+    /// Its parent of the source, where it goes when the move fails.
+    parent: u32,
+    added: bool,
+    /// Its final identity.
+    id: StableId,
+    /// The final identity of its new parent.
+    to: StableId,
+    /// The override that moves it.
+    at: u32,
+    /// The next waiting for the same parent.
+    next: u32,
+    /// Whether it no longer waits.
+    done: bool,
+}
+
+/// Where a `parent` override puts its object, with the override chosen (`NONE`: none).
+#[derive(Clone, Copy, Debug)]
+enum Move {
+    /// Under its parent of the source.
+    Stay(u32),
+    /// Under the object at that rank.
+    To(u32, u32),
+    /// Waits for the object of that final identity.
+    Wait(StableId, u32),
+}
+
+/// The order of application of a `parent` override: the force, then the target.
+type MoveOrder = (Reverse<u32>, bool, StableId);
+
 /// What becomes of the objects waiting for an object met.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Release {
@@ -280,6 +315,16 @@ pub struct Resolver {
     document_waits: Vec<Option<bool>>,
     /// The buffer of the documents met, kept empty between two resolutions.
     spare_documents: Vec<&'static ()>,
+    /// The head of the list of overrides `gather` took last, to give it back to an object
+    /// that waits for its new parent.
+    gathered_head: u32,
+    /// The objects a `parent` override moves, waiting for their new parent: by its final
+    /// identity, the first of a list in `movers`.
+    moving: FastMap<StableId, u32>,
+    movers: Vec<Mover>,
+    /// The `parent` overrides whose move failed: their object stays under its parent of the
+    /// source.
+    failed_moves: FastSet<u32>,
 }
 
 impl Resolver {
@@ -318,6 +363,9 @@ impl Resolver {
         self.hidden.clear();
         self.hidden_walked = 0;
         self.document_waits.clear();
+        self.moving.clear();
+        self.movers.clear();
+        self.failed_moves.clear();
         self.expanded.clear();
         self.expanded.extend(context.expanded.iter().copied());
         let document = context
@@ -624,11 +672,12 @@ impl Resolver {
                             .ok()
                             .filter(|&key| types.may_hold_references(key));
                         if key.is_none() {
+                            // Its state is never given: a waiting override is not decoded.
                             out.decoded.insert(Decoded {
                                 key: None,
                                 row: NONE,
                                 path: t3dd_base::FieldPath::EMPTY,
-                                state: OverrideState::Unsupported,
+                                state: OverrideState::Unreadable,
                                 epoch,
                             });
                             continue;
@@ -812,7 +861,7 @@ impl Resolver {
                 orphaned += u32::from(matches!(entry.state, OverrideState::Orphaned(_)));
                 unread += u32::from(matches!(
                     entry.state,
-                    OverrideState::Unreadable | OverrideState::Unsupported
+                    OverrideState::Unreadable | OverrideState::Cycle
                 ));
                 end += 1;
             }
@@ -905,7 +954,11 @@ impl<'a> Walk<'_, 'a> {
             while let Some(frame) = self.resolver.frames.pop() {
                 self.step(frame)?;
             }
+            if self.settle_moves() {
+                continue;
+            }
             if self.resolver.waiting.is_empty() {
+                self.name_failed_moves();
                 return Ok(());
             }
             // Some objects still wait: those under an object left out follow it. Looked for
@@ -1365,11 +1418,40 @@ impl<'a> Walk<'_, 'a> {
             });
             return;
         }
+        let (parent, chosen) = match self.moved_parent() {
+            Move::Stay(chosen) => (parent, chosen),
+            Move::To(index, chosen) => (index, chosen),
+            Move::Wait(to, rule) => {
+                // Its overrides go back to wait with it.
+                let head = self.resolver.gathered_head;
+                self.resolver.pending.insert(id, head);
+                let next = self.resolver.moving.get(&to).copied().unwrap_or(NONE);
+                let rank = to_index(self.resolver.movers.len());
+                self.resolver.moving.insert(to, rank);
+                self.resolver.movers.push(Mover {
+                    scope: at,
+                    slot,
+                    parent,
+                    added,
+                    id,
+                    to,
+                    at: rule,
+                    next,
+                    done: false,
+                });
+                return;
+            }
+        };
         let index = u32::try_from(self.out.objects.len()).unwrap_or(NONE);
         let start = u32::try_from(self.out.applied.len()).unwrap_or(NONE);
         for &found in &self.resolver.gathered {
             if let Some(entry) = self.out.overrides.get_mut(found as usize) {
-                entry.state = OverrideState::Applied;
+                entry.state = if entry.kind == OverrideKind::Parent && found != chosen {
+                    // A weaker `parent` override of the same target: the strongest wins.
+                    OverrideState::Superseded
+                } else {
+                    OverrideState::Applied
+                };
             }
         }
         self.out.applied.extend_from_slice(&self.resolver.gathered);
@@ -1403,6 +1485,7 @@ impl<'a> Walk<'_, 'a> {
         }
         // Pushed first, walked last: the objects added under it, in the order they came.
         self.release(scope.chain, (origin_id, id), Release::Place(index));
+        self.release_movers(id, index);
         if let Some(first) = document.children(Some(slot)).next() {
             self.resolver.frames.push(Frame::Siblings {
                 scope: at,
@@ -1429,6 +1512,7 @@ impl<'a> Walk<'_, 'a> {
             return false;
         }
         let mut next = self.resolver.pending.remove(&id).unwrap_or(NONE);
+        self.resolver.gathered_head = next;
         while let Some(entry) = self.out.overrides.get(next as usize) {
             gathered.push(next);
             next = entry.next;
@@ -1460,6 +1544,182 @@ impl<'a> Walk<'_, 'a> {
             }
         }
         removed
+    }
+
+    /// Where the strongest `parent` override among those `gather` took moves the object: it
+    /// stays (none, or its move failed), goes under an object met, or waits for its new
+    /// parent.
+    fn moved_parent(&self) -> Move {
+        let overrides = &self.out.overrides;
+        let chosen = self.resolver.gathered.iter().rev().copied().find(|&at| {
+            overrides
+                .get(at as usize)
+                .is_some_and(|entry| entry.kind == OverrideKind::Parent)
+        });
+        let Some(chosen) = chosen else {
+            return Move::Stay(NONE);
+        };
+        if self.resolver.failed_moves.contains(&chosen) {
+            return Move::Stay(chosen);
+        }
+        let Some(to) = overrides
+            .get(chosen as usize)
+            .and_then(|entry| entry.parent)
+        else {
+            return Move::Stay(chosen);
+        };
+        match self.out.by_id.get(&to) {
+            Some(&index) => Move::To(index, chosen),
+            None => Move::Wait(to, chosen),
+        }
+    }
+
+    /// The objects a `parent` override moves under the object `id`, just put at `index`:
+    /// walked under it, with everything under them.
+    fn release_movers(&mut self, id: StableId, index: u32) {
+        if self.resolver.moving.is_empty() {
+            return;
+        }
+        let Some(mut next) = self.resolver.moving.remove(&id) else {
+            return;
+        };
+        while let Some(mover) = self.resolver.movers.get_mut(next as usize) {
+            next = mover.next;
+            if mover.done {
+                continue;
+            }
+            mover.done = true;
+            let mover = *mover;
+            self.resolver.frames.push(Frame::Object {
+                scope: mover.scope,
+                slot: mover.slot,
+                parent: index,
+                added: mover.added,
+            });
+        }
+    }
+
+    /// The moves still waiting once the walk is over (amendment 21 points 2 and 8 (c)): a new
+    /// parent deferred holds its object with it, never a root; one removed leaves the object
+    /// under its parent of the source; of the others, never met, one at a time fails, the
+    /// last in the order of application (the force, then the identity of the target), so
+    /// that in a cycle only the override that closes it fails. Whether anything was done.
+    fn settle_moves(&mut self) -> bool {
+        let mut last: Option<(usize, MoveOrder)> = None;
+        let mut done = false;
+        for rank in 0..self.resolver.movers.len() {
+            let Some(mover) = self.resolver.movers.get(rank).copied() else {
+                continue;
+            };
+            if mover.done {
+                continue;
+            }
+            if self.out.deferred.contains(&mover.to) || self.out.held.contains(&mover.to) {
+                self.hold_mover(rank, mover);
+                done = true;
+            } else if self.resolver.removed.contains(&mover.to) {
+                self.fail_move(rank, mover);
+                done = true;
+            } else {
+                let order = self.move_order(mover);
+                if last.is_none_or(|(_, best)| order > best) {
+                    last = Some((rank, order));
+                }
+            }
+        }
+        if done {
+            return true;
+        }
+        let Some((rank, _)) = last else {
+            return false;
+        };
+        if let Some(mover) = self.resolver.movers.get(rank).copied() {
+            self.fail_move(rank, mover);
+        }
+        true
+    }
+
+    /// The order of application of the override that moves `mover`.
+    fn move_order(&self, mover: Mover) -> MoveOrder {
+        self.out
+            .overrides
+            .get(mover.at as usize)
+            .map_or((Reverse(0), false, StableId::from_bits(0)), |entry| {
+                (Reverse(entry.level), !entry.variant, entry.target_id)
+            })
+    }
+
+    /// Holds `mover` with its new parent, deferred: it waits with it.
+    fn hold_mover(&mut self, rank: usize, mover: Mover) {
+        if let Some(held) = self.resolver.movers.get_mut(rank) {
+            held.done = true;
+        }
+        let outer = self
+            .scope(mover.scope)
+            .and_then(|scope| self.out.chain(scope.chain).first().copied());
+        self.out.held_places.push(HeldPlace {
+            parent: mover.parent,
+            outer,
+            root: mover.to,
+        });
+        self.out.held.push(mover.id);
+        self.resolver.hidden.push(Hidden {
+            scope: mover.scope,
+            slot: mover.slot,
+            parent: mover.parent,
+            root: mover.to,
+        });
+    }
+
+    /// The move of `mover` fails: the object goes under its parent of the source.
+    fn fail_move(&mut self, rank: usize, mover: Mover) {
+        if let Some(failed) = self.resolver.movers.get_mut(rank) {
+            failed.done = true;
+        }
+        self.resolver.failed_moves.insert(mover.at);
+        self.resolver.frames.push(Frame::Object {
+            scope: mover.scope,
+            slot: mover.slot,
+            parent: mover.parent,
+            added: mover.added,
+        });
+    }
+
+    /// Says why each move that failed did: its new parent removed, met only under the
+    /// object it moves (a cycle), an object outside the composition, or none.
+    fn name_failed_moves(&mut self) {
+        let Resolver {
+            failed_moves,
+            removed,
+            ..
+        } = &*self.resolver;
+        for &at in failed_moves {
+            let Some(entry) = self.out.overrides.get(at as usize).copied() else {
+                continue;
+            };
+            let Some(to) = entry.parent else {
+                continue;
+            };
+            let outside = self
+                .out
+                .text(entry.value)
+                .rsplit('/')
+                .next()
+                .and_then(|last| StableId::parse(last).ok())
+                .is_some_and(|own| own != to && self.out.by_id.contains_key(&own));
+            let state = if removed.contains(&to) {
+                OverrideState::Orphaned(OrphanReason::ParentRemoved)
+            } else if self.out.by_id.contains_key(&to) {
+                OverrideState::Cycle
+            } else if outside {
+                OverrideState::Orphaned(OrphanReason::ParentOutside)
+            } else {
+                OverrideState::Orphaned(OrphanReason::ParentMissing)
+            };
+            if let Some(entry) = self.out.overrides.get_mut(at as usize) {
+                entry.state = state;
+            }
+        }
     }
 
     /// Makes the scope of an inclusion: the same chain, its roots beside the roots of the
@@ -1612,9 +1872,19 @@ impl<'a> Walk<'_, 'a> {
         let target = texts
             .target
             .and_then(|target| target_id(self.out.chain(chain), target, &mut self.resolver.ids));
+        // The new parent of a `parent` override: from the instance, or the instance itself.
+        let parent = match (texts.kind, texts.value) {
+            (Some(OverrideKind::Parent), Some("")) => {
+                self.out.objects.get(owner as usize).map(|owner| owner.id)
+            }
+            (Some(OverrideKind::Parent), Some(text)) => {
+                target_id(self.out.chain(chain), text, &mut self.resolver.ids)
+            }
+            _ => None,
+        };
         let state = match (texts.kind, target) {
             (None, _) | (_, None) => OverrideState::Unreadable,
-            (Some(OverrideKind::Parent), _) => OverrideState::Unsupported,
+            (Some(OverrideKind::Parent), _) if parent.is_none() => OverrideState::Unreadable,
             (Some(_), Some(_)) if source_missing => OverrideState::SourceMissing,
             (Some(_), Some(_)) => OverrideState::Orphaned(OrphanReason::TargetMissing),
         };
@@ -1641,6 +1911,7 @@ impl<'a> Walk<'_, 'a> {
             path: t3dd_base::FieldPath::EMPTY,
             next,
             table: index,
+            parent,
         };
         self.out.overrides.push(entry);
     }

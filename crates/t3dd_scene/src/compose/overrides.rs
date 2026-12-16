@@ -49,6 +49,14 @@ pub enum OrphanReason {
     ComponentMissing,
     /// The type of its component has no field of its path.
     FieldMissing,
+    /// The new parent of a `parent` override is no object of the instance (amendment 21
+    /// point 2 (a)): the object stays under its parent of the source.
+    ParentMissing,
+    /// The new parent is removed by a stronger override (amendment 21 point 2 (b)).
+    ParentRemoved,
+    /// The new parent is no object of the composition of the instance: an object the host
+    /// document added, or one of another instance (amendment 21 point 2 (f), point 8 (a)).
+    ParentOutside,
 }
 
 /// Whether an override applies.
@@ -66,10 +74,11 @@ pub enum OverrideState {
     Superseded,
     /// The source of its instance is not open: kept until it is.
     SourceMissing,
-    /// A change this version does not apply yet (a new parent): kept as written.
-    Unsupported,
     /// Its table or its value cannot be read: kept as written.
     Unreadable,
+    /// A `parent` override that would close a cycle, the last in the order of application
+    /// (amendment 21 point 2 (e), point 8 (c)): kept without effect, said.
+    Cycle,
 }
 
 /// A range of the texts of a resolution.
@@ -110,6 +119,9 @@ pub(crate) struct OverrideEntry {
     /// Its rank among the overrides its table is written with: those of its instance, or
     /// those of its variant.
     pub(crate) table: u32,
+    /// For a `parent` override, the final identity of the new parent: the object its chain
+    /// names from the instance, or the instance itself for an empty chain.
+    pub(crate) parent: Option<StableId>,
 }
 
 /// A view of an override of a resolution.
@@ -140,7 +152,8 @@ pub(crate) struct OverrideTexts<'t> {
     pub(crate) target: Option<&'t str>,
     pub(crate) component: Option<&'t str>,
     pub(crate) field: Option<&'t str>,
-    /// The canonical text of `value`, or of `add`.
+    /// The canonical text of `value`, or of `add`; the chain of the new parent of a `parent`
+    /// override.
     pub(crate) value: Option<&'t str>,
     pub(crate) kind: Option<OverrideKind>,
 }
@@ -163,8 +176,9 @@ pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
             None => OverrideKind::RemoveObject,
         };
         (Some(kind), None)
-    } else if table.text(PARENT).is_some() {
-        (Some(OverrideKind::Parent), None)
+    } else if let Some(parent) = table.text(PARENT) {
+        // The chain of the new parent, read where a value would be.
+        (Some(OverrideKind::Parent), Some(parent))
     } else {
         (None, None)
     };
