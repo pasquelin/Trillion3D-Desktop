@@ -1366,6 +1366,7 @@ impl Host {
                 play_limits: self.limits,
                 commands: &mut self.track,
                 hook: None,
+                owner_state: None,
             },
         );
         // Every read waiting (the commands that observe the session, answered at the boundary),

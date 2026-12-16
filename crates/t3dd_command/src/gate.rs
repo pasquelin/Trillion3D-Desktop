@@ -992,6 +992,8 @@ impl Registry {
                 prepared: None,
                 grants: crate::endpoint::Grants::NONE,
                 ending: crate::context::EndingSlot::Closed,
+                owner_state: None,
+                hold: None,
             },
             world: None,
         };
@@ -2040,6 +2042,8 @@ impl Registry {
                     prepared: None,
                     grants,
                     ending: crate::context::EndingSlot::Closed,
+                    owner_state: None,
+                    hold: None,
                 },
                 world,
             };
@@ -2092,6 +2096,8 @@ impl Registry {
             } else {
                 crate::context::EndingSlot::Closed
             },
+            owner_state: None,
+            hold: None,
         };
         // Whether the handler answered `pending` and left a wait that answers this call later
         // (`job.wait`, `event.read` with a duration): its `pending` then announces a second

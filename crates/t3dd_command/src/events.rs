@@ -92,6 +92,58 @@ pub(crate) fn thread_number() -> u64 {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TopicId(pub u16);
 
+/// Fixed (format): the words of the arguments of a condition of a wait on topics, and of what it
+/// finds (docs/design/commandes.md, amendment 40 point 3 (a)): its arguments (a track, a kind, a
+/// step aimed at) and what it finds (a step, a state) each fit in four.
+pub const TOPIC_WAIT_WORDS: usize = 4;
+
+/// The arguments of a condition of a wait on topics, or what it found.
+pub type TopicWaitWords = [u64; TOPIC_WAIT_WORDS];
+
+/// A condition a module declares with its commands, judged by a wait on its topics
+/// (`ObserveCtx::wait_on_topics`; docs/design/commandes.md, amendment 40 point 3, amendment 41
+/// point 1): on the state the module published, on each event of the topics, and how its answer
+/// is made. Shared by every wait of the command, `'static`, without a type parameter.
+pub trait TopicCondition: Sync {
+    /// Whether the condition holds on the state the module published now
+    /// (`crate::published`): what it found, `None` when it does not hold.
+    fn holds(&self, registry: &Registry, args: &TopicWaitWords) -> Option<TopicWaitWords>;
+    /// Whether `event`, of one of the topics of the wait, meets the condition: what it found.
+    /// The registry is given so that a condition may judge the state again on an event that says
+    /// it was published.
+    fn met(
+        &self,
+        registry: &Registry,
+        event: &EventRecord,
+        args: &TopicWaitWords,
+    ) -> Option<TopicWaitWords>;
+    /// The answer of the call: what the condition found, `None` when it was not reached by the
+    /// deadline; `lost`, the events of its topics lost while it waited.
+    fn answer(
+        &self,
+        found: Option<TopicWaitWords>,
+        lost: u64,
+        registry: &Registry,
+    ) -> Box<dyn t3dd_reflect::Reflect + Send>;
+    /// What the module does to publish its state again when a wait has just counted itself
+    /// without the condition holding: the transition it may have missed while it counted itself
+    /// is then said by an event it reads. Nothing by default.
+    fn nudge(&self, _registry: &Registry) {}
+}
+
+/// A wait on topics, as a handler gives it (`ObserveCtx::wait_on_topics`): the topics, resolved
+/// once by the module, the wait asked, the arguments of the condition, and the condition.
+pub struct TopicWait<'w> {
+    /// The topics whose events the condition judges.
+    pub topics: &'w [TopicId],
+    /// How long to wait, bounded by `event.read_wait_max_ms`; 0 answers at once.
+    pub wait_ms: u32,
+    /// The arguments of the condition.
+    pub args: TopicWaitWords,
+    /// The condition.
+    pub condition: &'static dyn TopicCondition,
+}
+
 /// A subscription, bound to its source.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SubscriptionId(pub u64);
@@ -771,6 +823,31 @@ impl Registry {
     /// would hold no place (`event.ring_capacity` at 0) gets no queue: its events are never
     /// written, and the wait reads the outcome at its deadline.
     pub(crate) fn count_ending_reader(&self, topics: &[TopicId]) {
+        self.open_queues_of(topics);
+        count_ending_reader::<Hardware>(
+            topics
+                .iter()
+                .filter_map(|topic| self.events.readers_of(*topic)),
+        );
+    }
+
+    /// Counts a wait on topics among the readers of `topics` (docs/design/commandes.md,
+    /// amendment 40 point 3 (b), (d), amendment 41 point 1 (b)): the count `emit` reads, never
+    /// a place of subscription, each advanced in the one total order; no fence. The queue of a
+    /// topic is made at its first reader, as for a wait of an end.
+    pub(crate) fn count_topic_reader(&self, topics: &[TopicId]) {
+        self.open_queues_of(topics);
+        for count in topics
+            .iter()
+            .filter_map(|topic| self.events.readers_of(*topic))
+        {
+            count.add_reader(Ordering::SeqCst);
+        }
+    }
+
+    /// Makes the queue of each of `topics` that has none, at its first reader: none when a ring
+    /// would hold no place (`event.ring_capacity` at 0).
+    fn open_queues_of(&self, topics: &[TopicId]) {
         if let Some(places) = capacity(LiveSettings::get(&self.live.event_ring_capacity)) {
             for topic in topics {
                 if let Some(state) = self.events.topics.get(usize::from(topic.0)) {
@@ -778,11 +855,6 @@ impl Registry {
                 }
             }
         }
-        count_ending_reader::<Hardware>(
-            topics
-                .iter()
-                .filter_map(|topic| self.events.readers_of(*topic)),
-        );
     }
 
     /// Writes a record of `topic` into its queue: what `emit` does once someone reads it.
@@ -1289,6 +1361,13 @@ impl Registry {
     /// The number the sorter has numbered up to: nothing after it can be read yet.
     pub(crate) fn events_level(&self) -> u64 {
         self.events.level.load(Ordering::Acquire)
+    }
+
+    /// The same, read in the one total order of the counts of the waits (as
+    /// `events_unseen_up_to` reads it): a pass of the sorter that did not see a wait counted
+    /// before this read numbered up to the level it gives.
+    pub(crate) fn events_level_in_order(&self) -> u64 {
+        self.events.level.load(Ordering::SeqCst)
     }
 
     /// Reads the `limit` newest events of `topics`, up to the level of the sorter, in the order
