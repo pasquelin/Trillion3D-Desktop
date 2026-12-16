@@ -101,6 +101,7 @@ pub(crate) enum OwnedOverride {
     Value(Box<str>),
     Add(Box<str>),
     Remove,
+    Parent(Box<str>),
 }
 
 impl OverrideRedo {
@@ -122,6 +123,7 @@ impl OverrideRedo {
                     OverrideEdit::Value(value) => OwnedOverride::Value(Box::from(value)),
                     OverrideEdit::Add(table) => OwnedOverride::Add(Box::from(table)),
                     OverrideEdit::Remove => OwnedOverride::Remove,
+                    OverrideEdit::Parent(chain) => OwnedOverride::Parent(Box::from(chain)),
                 },
             }),
             Edit::RemoveOverride { selector, .. } => Some(match selector {
@@ -162,6 +164,7 @@ impl OverrideRedo {
                     OwnedOverride::Value(value) => OverrideEdit::Value(value),
                     OwnedOverride::Add(table) => OverrideEdit::Add(table),
                     OwnedOverride::Remove => OverrideEdit::Remove,
+                    OwnedOverride::Parent(chain) => OverrideEdit::Parent(chain),
                 };
                 document.set_override(
                     slot,
@@ -201,7 +204,9 @@ impl OverrideRedo {
                 change,
             } => {
                 let change = match change {
-                    OwnedOverride::Value(text) | OwnedOverride::Add(text) => text.len(),
+                    OwnedOverride::Value(text)
+                    | OwnedOverride::Add(text)
+                    | OwnedOverride::Parent(text) => text.len(),
                     OwnedOverride::Remove => 0,
                 };
                 target.len() + text(component) + text(field) + change
@@ -269,10 +274,8 @@ impl Before {
             Self::Removed { removed } => {
                 size_of::<Removed>() + removed.len() * size_of::<StableId>()
             }
-            // The keys taken are not counted yet: the document does not say their size
-            // (amendment 29 point 21).
-            Self::Overrides { redo, .. } => {
-                size_of::<KeysReplaced>() + size_of::<OverrideRedo>() + redo.bytes()
+            Self::Overrides { keys, redo, .. } => {
+                size_of::<KeysReplaced>() + keys.bytes() + size_of::<OverrideRedo>() + redo.bytes()
             }
         }
     }

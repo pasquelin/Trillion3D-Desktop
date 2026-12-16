@@ -20,7 +20,7 @@ use crate::document::syntax_copy::{
 };
 use crate::document::walk::{each_handle_at, renumber, unexpected_refusal};
 use crate::format::syntax::scalars::write_text;
-use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, REMOVE, Span32, TARGET, VALUE};
+use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, PARENT, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{LoadMode, ObjectNode, SourceTree, Table, TableKind, ValueShape};
 
@@ -69,6 +69,9 @@ pub enum OverrideEdit<'a> {
     Add(&'a str),
     /// A component removed (with a component), or the object (without): `remove = true`.
     Remove,
+    /// A new parent (without a component): the chain of the object it names from the
+    /// instance, empty for the instance itself (`parent`, scene amendment 21).
+    Parent(&'a str),
 }
 
 /// Which overrides `remove_override` takes away.
@@ -87,6 +90,11 @@ pub enum OverrideAddress<'a> {
     },
 }
 
+/// The bytes of the buffer of `items`, at its capacity.
+fn held<T>(items: &Vec<T>) -> usize {
+    items.capacity() * size_of::<T>()
+}
+
 /// The keys of composition of an object a writing took away, whole: given back by
 /// `Document::restore_keys`. The step of an undo owns it.
 #[derive(Debug, Default)]
@@ -100,6 +108,19 @@ pub struct KeysReplaced {
 }
 
 impl KeysReplaced {
+    /// The bytes it holds beyond its own size: its texts, its entries, its comments, its
+    /// tables, its objects and its index, at their capacity (what an undo step keeping it
+    /// counts against the bounds of the history).
+    pub fn bytes(&self) -> usize {
+        let tree = &self.syntax;
+        tree.text.capacity()
+            + held(&tree.entries)
+            + held(&tree.comments)
+            + held(&tree.tables)
+            + held(&tree.objects)
+            + tree.index.capacity() * (size_of::<StableId>() + size_of::<u32>())
+    }
+
     /// Empties it, keeping the capacity of its buffers.
     pub fn clear(&mut self) {
         self.syntax.clear();
@@ -279,6 +300,7 @@ impl Document {
             OverrideEdit::Value(value) => to.push_entry(VALUE, value, shape_of(value)),
             OverrideEdit::Add(table) => to.push_entry(ADD, table, ValueShape::Table),
             OverrideEdit::Remove => to.push_entry(REMOVE, "true", ValueShape::Boolean),
+            OverrideEdit::Parent(chain) => to.push_text(PARENT, chain),
         }
         self.end_keys(at);
         Ok(())
@@ -491,8 +513,8 @@ impl Document {
     /// says, by the rank of an override among those of `slot` (canonical order), its new
     /// value (`Value` or `Add`), or `None` to keep it. Their other keys and their comments
     /// stay; two overrides of the same target, component and field stay two (amendment 16
-    /// point 12). `Remove` is no new value: refused (`Unwritable`), nothing changed
-    /// (amendment 16 point 13). Its keys of before go, whole, into `replaced`.
+    /// point 12). `Remove` and `Parent` are no new value: refused (`Unwritable`), nothing
+    /// changed (amendment 16 point 13). Its keys of before go, whole, into `replaced`.
     pub fn rewrite_overrides<'c>(
         &mut self,
         slot: ObjectSlot,
@@ -501,7 +523,12 @@ impl Document {
     ) -> Result<(), DocumentError> {
         // The changes asked for, seen first: a removal refuses the whole writing.
         let count = override_tables(&self.syntax, self.held_keys(slot)).count();
-        if (0..count).any(|rank| change(rank) == Some(OverrideEdit::Remove)) {
+        if (0..count).any(|rank| {
+            matches!(
+                change(rank),
+                Some(OverrideEdit::Remove | OverrideEdit::Parent(_))
+            )
+        }) {
             return Err(DocumentError::Unwritable);
         }
         let (at, held) = self.begin_keys(slot, &[], replaced)?;
@@ -523,7 +550,9 @@ impl Document {
                         let value = Replacement::Value(value, ValueShape::Table);
                         copy_table_replacing(old, table, (ADD, value), to);
                     }
-                    Some(OverrideEdit::Remove) | None => copy_table(old, table, to),
+                    Some(OverrideEdit::Remove | OverrideEdit::Parent(_)) | None => {
+                        copy_table(old, table, to);
+                    }
                 }
                 rank += 1;
             }

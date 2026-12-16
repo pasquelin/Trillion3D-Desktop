@@ -876,13 +876,40 @@ fn override_edits_undo_and_redo() -> Outcome {
             field: None,
         },
     };
+    // A new parent: the table itself under the shelf.
+    let moved = Edit::SetOverride {
+        object: FURNITURE,
+        target: "5a5a000000000000-0000000000000010",
+        component: None,
+        field: None,
+        change: OverrideEdit::Parent("5a5a000000000000-0000000000000012"),
+    };
     let mut texts = vec![bench.text()?];
-    for edit in [&set, &remove] {
+    let mut bytes = vec![bench.history.bytes(bench.id)];
+    for edit in [&set, &remove, &moved] {
         assert!(bench.call(edit, StepGroup::Call)?);
         texts.push(bench.text()?);
+        bytes.push(bench.history.bytes(bench.id));
     }
     assert!(texts[1].contains("value = 4.0"), "{}", texts[1]);
-    assert!(!texts[2].contains("parent = \"5a5a"), "{}", texts[2]);
+    assert!(
+        !texts[2].contains("target = \"5a5a000000000000-0000000000000011\""),
+        "{}",
+        texts[2]
+    );
+    assert!(
+        texts[3].contains(
+            "target = \"5a5a000000000000-0000000000000010\"\nparent = \"5a5a000000000000-0000000000000012\""
+        ),
+        "{}",
+        texts[3]
+    );
+    // Each step counts the keys of the instance it keeps, not only the texts of its edit.
+    let instance_keys = "instance_of = { document = \"5a5a000000000000-0000000000000001\" }";
+    for pair in bytes.windows(2) {
+        let grown = usize::try_from(pair[1].saturating_sub(pair[0]))?;
+        assert!(grown >= instance_keys.len(), "{grown} bytes");
+    }
     // Nothing named: no step.
     assert!(!bench.call(&remove, StepGroup::Call)?);
     // An object that is no instance takes no override.
@@ -904,7 +931,7 @@ fn override_edits_undo_and_redo() -> Outcome {
     let mut plan = ChangeSet::new();
     bench.edited()?.plan(&set, &mut plan)?;
     assert_eq!(plan.count(ChangeKind::OverrideSet), 1);
-    for at in (0..2).rev() {
+    for at in (0..3).rev() {
         bench.undo()?;
         assert_eq!(bench.text()?, texts[at], "undo of edit {at}");
     }
