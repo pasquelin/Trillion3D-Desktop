@@ -8,7 +8,7 @@
 use serde_json::{Value, json};
 use std::path::Path;
 
-use super::{Control, Fields, Launch, Pair, Run, Session, TickRule, Words, noise_rule};
+use super::{Control, Fields, Launch, Pair, Run, Session, TickRule, Words};
 use crate::{Context, CpuLevel, Stop, THE_SETTINGS, VariantOutput, read_before};
 
 /// The settings of a run that the frame uses, as a bench read them.
@@ -41,7 +41,7 @@ pub struct Rules {
     pub launch_fields: &'static [&'static str],
     /// What the bench's rule says of its own (how the step of a path is given), which the noise
     /// rule as the result writes it holds between the common text and the reading of the two
-    /// builds ([`noise_rule`]).
+    /// builds (`noise_rule`).
     pub own_rule: &'static str,
 }
 
@@ -117,7 +117,7 @@ impl PairCommand {
             words: &rules.words,
             launch_fields: rules.launch_fields,
             bench_commit: &s.session.bench_commit,
-            noise_rule: noise_rule(rules.own_rule),
+            own_rule: rules.own_rule,
         };
         self.pair.run(context, &run, own)
     }

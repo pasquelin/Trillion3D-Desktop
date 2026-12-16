@@ -189,7 +189,9 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   défaut, le compilateur ne connaissant que lui), `aarch64_level(niveau, extensions)` sur un hôte
   aarch64 d'Apple et `M2_FEATURES`, les extensions de ce niveau que la plupart des essais
   vérifient, et `described(arch, noms, posées, assertions)`, la description d'un build par son
-  programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`).
+  programme mesuré, auxquels un banc ajoute ses champs (`counts_allocations`, `panic`) ;
+  `repository_root()`, la racine du dépôt, écrite une fois pour les essais des bancs et de
+  `tools/conformity`.
 - **Le générateur pseudo-aléatoire** (`SplitMix64`, `src/split_mix.rs`) : SplitMix64, la même
   suite pour une graine sur toute machine, écrit une fois. `new(état)` part de l'état donné (la
   graine, ou la graine mêlée à la façon du banc) ; `labelled(graine, étiquette)` donne un flux à
@@ -252,7 +254,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
     builds lu et écrit avec eux ; le fichier de résultat nommé d'après la variante ; les deux
     builds ; la mesure. Un banc n'y donne que ses noms, ses réglages lus, sa règle et ses
     `Fields` ; de sa règle de bruit, seulement ce qui lui est propre (`Rules::own_rule`), dont
-    le cadre fait le texte entier (`noise_rule(propre)`). Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
+    le cadre fait le texte entier, là où le résultat l'écrit (`noise_rule(propre)`). Servent : `ordonnanceur`, `gpu-plan`, `gpu-encodage-copies` ;
   - **les mots des issues 1 et 2 d'un banc qui ne cite aucun point de son design**
     (`Words::plain`, `src/pair/decide.rs`, essayés là). Servent : `gpu-plan`,
     `gpu-encodage-copies` (l'ordonnanceur cite son point 30 (e) et garde ses mots) ;
@@ -706,8 +708,9 @@ amendement 52) :
   comptes écrits par le cadre, à leur place, avec les défauts du banc), `parts_fit` (qui lit
   lui-même les unités de la machine), `units_or_one` (les unités de la machine, une quand le
   système ne les dit pas : les fils qu'un banc prend quand on lui demande de les lire),
-  `noise_rule(propre)` (la règle d'un banc à deux bâtis : le texte commun, ce qui est propre au
-  banc, puis la lecture des deux bâtis à p50 et à p99, écrite une fois),
+  `noise_rule(propre)`, interne au cadre (la règle d'un banc à deux bâtis : le texte commun, ce
+  qui est propre au banc, puis la lecture des deux bâtis à p50 et à p99, écrite une fois, faite
+  là où le résultat l'écrit),
   `DEFAULT_MAINLINE`, `LEAST_BANDS`, `LEAST_PARTS`, `LEAST_IMAGES`, `LEAST_WAIT_LIMIT_MS` ;
   `DEFAULT_EXECUTIONS` reste public dans `pair::settings`, sans être repris par `pair` : seul
   `Counts` l'écrit, mais la règle des valeurs en dur veut public le défaut d'un réglage ; dans `bench/timed-gpu`,
