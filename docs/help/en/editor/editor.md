@@ -254,9 +254,10 @@ The editor has one registry of commands: the one of the host of the engine it ca
 commands (`editor.*`) are written in it beside those of the engine (`setting.*`, `command.*`…),
 and the host opens its entry point (the module `link`) once the window holds the main track. A
 terminal, an agent (MCP) or a tool (UTCP) reaches both by that one entry point, as it reaches any
-host: `t3dd editor.state.get` (with `--attach <pid>` when several hosts answer) says what the editor
-shows and holds now — the entity chosen, the tool, the document in front, the readout, the window of
-settings and its page. `t3dd command.list --domain editor` lists the commands of the editor. A call
+host: `t3dd editor state get`, or `t3dd call editor.state.get` (with `--attach <pid>` when several
+hosts answer), says what the editor shows and holds now — the entity chosen, the tool, the document
+in front, the readout, the window of settings and its page.
+`t3dd call command.list --args '{"domain": "editor"}'` lists the commands of the editor. A call
 from a terminal is played at the boundary of the next image of the window, as a key is: the window
 wakes for it, and draws nothing more when nothing changes.
 
