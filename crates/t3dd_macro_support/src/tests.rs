@@ -161,7 +161,12 @@ fn a_name_is_read_as_a_text_or_as_a_path_and_refused_otherwise() {
     };
     assert_eq!(read("module = \"window\"").0, ["window"]);
     assert_eq!(read("module = crate::NAME").0, ["crate :: NAME"]);
-    for list in ["module = name()", "module = A + B", "module", "module(\"window\")"] {
+    for list in [
+        "module = name()",
+        "module = A + B",
+        "module",
+        "module(\"window\")",
+    ] {
         assert_eq!(read(list).1, [FORM], "{list}");
     }
 }
