@@ -386,6 +386,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
+                    cell.set_reopen(false);
                     // Shut by a cadence alone: the step it reopens at is the deadline the end of
                     // the step reads, and the track sleeps until it. Shut for another reason,
                     // it waits in the node for the gate to open, and the cell holds nothing (a
@@ -438,13 +439,16 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if let Some(cell) = &self.deadline {
             // Only a node that asks to be called back writes at its plan: the world takes its
             // deadline back at once when the step is abandoned. A run that does not ask again
-            // has no deadline. One its shut gate kept is given back with it at an abandon.
+            // has no deadline. One its shut gate kept is given back with it at an abandon, and
+            // so is the mark of a reopening.
             let asked = cell
                 .load()
                 .min(core::mem::replace(&mut state.held, DeadlineWords::NONE));
-            self.rewind.planned_with_deadline(version.0, asked);
+            self.rewind
+                .planned_with_deadline(version.0, asked, cell.reopens());
             cell.store(DeadlineWords::NONE);
             cell.set_held(false);
+            cell.set_reopen(false);
         }
         state.seen = Seen {
             last: Some(version.0),

@@ -173,10 +173,11 @@ struct TrackEntry {
     /// At a variable step, what its deadlines need of the images of the master, from its last
     /// lot of steps (`TrackLot::images_wanted`).
     images_wanted: ImagesWanted,
-    /// In lockstep, whether the loop woke it from its sleep while the image of a turn waited:
-    /// it played none of that turn, which it skips when that image leaves, as an asleep track
-    /// does. Taken by the image of each turn.
-    woken_in_image: bool,
+    /// In lockstep, whether it slept when the steps of the turn ended and its image began to
+    /// wait: it played none of that turn, which it skips when that image leaves, asleep still or
+    /// woken meanwhile, whatever woke it. Set for every track in lockstep as the turn switches to
+    /// its image, taken by that image as it leaves.
+    asleep_at_image: bool,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -2197,7 +2198,7 @@ impl FrameConductor {
             steps: 0,
             sleeps_held: 0,
             images_wanted: ImagesWanted::None,
-            woken_in_image: false,
+            asleep_at_image: false,
             main_service,
             trim_nodes,
             trimming: false,
@@ -6031,7 +6032,6 @@ impl FrameConductor {
                 self.rest.wake(sim, now);
                 self.touched.track(track);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
-                    entry.woken_in_image = lockstep_phase == LockstepPhase::Image;
                     return StepsLaunch::Nothing;
                 }
                 // At a variable step, woken before the master's next image: a lot of no step
@@ -6336,6 +6336,15 @@ impl FrameConductor {
                     .is_none_or(|stage| stage.launched.is_none())
             {
                 self.lockstep = LockstepPhase::Image;
+                // The tracks in lockstep asleep now play none of the turn: its image skips it
+                // for them when it leaves, whatever wakes them while it waits. One pass per
+                // turn; a track paused, resumed or added meanwhile is never marked.
+                for (id, track) in self.tracks.iter() {
+                    if let Some(entry) = entry_in(&mut self.entries, id) {
+                        entry.asleep_at_image = track.clock.mode() == ClockMode::Lockstep
+                            && matches!(track.state, TrackState::Asleep { .. });
+                    }
+                }
             }
         }
         // No port is replaced while the pass runs.
@@ -6737,26 +6746,27 @@ impl FrameConductor {
                 if turns_taken && master == Some(output) {
                     // The image of a turn: a track asleep in lockstep that did not play it skips
                     // its steps, so that its step stays a function of the image number; it wakes
-                    // for the turn that holds the step it sleeps until. So does a track the loop
-                    // woke while this image waited (refused, then tried again), which played none
-                    // of the turn: at home, its turn not done; never one resumed or added
-                    // meanwhile, which plays its next turn, nor the main track held back for its
-                    // service, whose turn is done.
+                    // for the turn that holds the step it sleeps until. So does a track asleep as
+                    // the image began to wait and woken since, whatever woke it (its settings,
+                    // its calls, a source lost), which played none of the turn: at home, its
+                    // turn not done; never one resumed or added meanwhile, which was not asleep
+                    // then and plays its next turn, nor the main track held back for its service,
+                    // whose turn is done. The mark is taken first, by every track.
                     let held = self.main_track.filter(|_| self.main_steps_held);
                     for (id, track) in self.tracks.iter_mut() {
-                        if track.clock.mode() != ClockMode::Lockstep || held == Some(id) {
-                            continue;
-                        }
                         let Some(entry) = entry_in(&mut self.entries, id) else {
                             continue;
                         };
-                        let woken = core::mem::take(&mut entry.woken_in_image);
+                        let slept = core::mem::take(&mut entry.asleep_at_image);
+                        if track.clock.mode() != ClockMode::Lockstep || held == Some(id) {
+                            continue;
+                        }
                         let awake = track.state == TrackState::Awake;
                         if !awake && !matches!(track.state, TrackState::Asleep { .. }) {
                             continue;
                         }
                         if entry.lockstep_done
-                            || (awake && (!woken || !lockstep || entry.flight.is_some()))
+                            || (awake && (!slept || !lockstep || entry.flight.is_some()))
                         {
                             continue;
                         }

@@ -174,8 +174,9 @@ impl NodeWrites {
     }
 
     /// Finds again, for the step mode `mode`, the due step of each deadline of every graph
-    /// that keeps an instant: after a change of the anchor or of the step mode. One read per
-    /// deadline, and a write for each that keeps an instant.
+    /// that keeps an instant or the step a gate shut by a cadence reopens at: after a change of
+    /// the anchor or of the step mode. Two reads per deadline, and a write for each that keeps
+    /// one.
     fn settle_deadlines(&self, mode: StepMode) {
         for (_, table) in &self.graphs.graphs {
             for (_, cell) in &table.deadlines {
@@ -331,10 +332,12 @@ impl NodeRewind {
         last.is_some_and(|last| abandoned.contains(WorldVersion(last)))
     }
 
-    /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
-    /// the world takes back at once if the step is abandoned. Only for such a node.
-    pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords) {
+    /// A plan of a node with a deadline at `version`, the deadline before it `before`, and
+    /// whether it was the step a gate shut by a cadence reopens at (`reopen`): what the world
+    /// takes back at once if the step is abandoned. Only for such a node.
+    pub(crate) fn planned_with_deadline(&self, version: u64, before: DeadlineWords, reopen: bool) {
         self.deadline_before.store(before);
+        self.deadline_before.set_reopen(reopen);
         self.planned.store(version, Ordering::Release);
     }
 
@@ -353,6 +356,7 @@ impl NodeRewind {
         {
             self.planned.store(u64::MAX, Ordering::Release);
             cell.store(self.deadline_before.load());
+            cell.set_reopen(self.deadline_before.reopens());
             if let Some(mode) = mode {
                 cell.settle(mode);
             }
@@ -654,7 +658,8 @@ impl World {
     /// opened); `StepOpen` inside a step; `VersionOutOfStep` for versions that do not start
     /// after the version of the boundary, or that hold none. Nothing allocated: the step of the
     /// track stored, its anchor compared and written only when it changed; then, and when the
-    /// step mode changed, the due step of each deadline kept as an instant found again.
+    /// step mode changed, the due step of each deadline kept as an instant or as the step a gate
+    /// shut by a cadence reopens at found again.
     pub fn open_step(&mut self, step: VersionRange, time: StepTime) -> Result<(), EcsError> {
         self.open_step_untimed(step)?;
         if let Some(mode) = self.cells.run_versions.set_time(time) {
@@ -1296,7 +1301,7 @@ mod tests {
             ..test_time(0)
         });
         cell.ask_instant(SimInstant(WAIT_NS), StepMode::Variable);
-        rewind.planned_with_deadline(PLANNED, cell.load());
+        rewind.planned_with_deadline(PLANNED, cell.load(), false);
         cell.store(DeadlineWords::NONE);
         versions.set_time(test_time(1));
         versions.rewind_in(one_version(PLANNED), &events);

@@ -258,6 +258,95 @@ fn a_gate_shut_by_a_cadence_gives_the_step_it_reopens_at() -> Result<(), EcsErro
     Ok(())
 }
 
+/// The steps from the first run of the test of the change of rate to the instant its family
+/// reopens at, at the rate of the tests.
+const REOPENS_AFTER_STEPS: u64 = 12;
+
+/// The rate the track takes while the system of the test of the change of rate waits for its
+/// family: half the rate of the tests, so that the step its family reopens at comes sooner.
+const SLOWER_RATE: t3dd_base::Rate = t3dd_base::Rate::whole(60);
+
+/// Opens the next step of `world` under `anchor`, at a fixed step, the lamp set as a cadence of
+/// simulated time does: open once the end of the step reaches `reopens`; shut before, saying
+/// so. Its version.
+fn open_under(
+    world: &mut World,
+    anchor: t3dd_base::RateAnchor,
+    reopens: SimInstant,
+) -> Result<(crate::change::VersionRange, crate::change::WorldVersion), EcsError> {
+    let tick = TickIndex(track_tick(world) + 1);
+    let end = tick_start(anchor, TickIndex(tick.0 + 1));
+    *world.resource_mut::<Lamp>()? = Lamp {
+        open: end >= reopens,
+        reopens_ns: reopens.0,
+    };
+    let step = crate::change::VersionRange::after(world.version(), 1);
+    world.open_step(
+        step,
+        crate::StepTime {
+            tick,
+            anchor,
+            variable_step: false,
+        },
+    )?;
+    Ok((step, step.start))
+}
+
+#[test]
+fn a_reopening_follows_a_change_of_rate_while_its_track_sleeps() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let task = bound(&mut world, &DOZE, false)?;
+    let frame = |world: &mut World,
+                 anchor: t3dd_base::RateAnchor,
+                 reopens: SimInstant|
+     -> Result<u32, EcsError> {
+        let (step, version) = open_under(world, anchor, reopens)?;
+        let plan = task.plan_at(version).blocks;
+        task.run_blocks(0, 0..plan)?;
+        close_step(world, step);
+        Ok(plan)
+    };
+    let first_anchor = crate::change::step::test_time(0).anchor;
+    // Its first run, its family open, asks to be called back two steps on; its family shuts
+    // until an instant `REOPENS_AFTER_STEPS` steps on, one nanosecond into that step.
+    assert_eq!(frame(&mut world, first_anchor, SimInstant(0))?, 1);
+    let first = track_tick(&world);
+    let reopens =
+        SimInstant(tick_start(first_anchor, TickIndex(first + REOPENS_AFTER_STEPS)).0 + 1);
+    // Past its deadline, the end of the step reads the step its family reopens at under the
+    // anchor of the tests.
+    while track_tick(&world) < first + 2 {
+        assert_eq!(frame(&mut world, first_anchor, reopens)?, 0);
+    }
+    assert_eq!(
+        world.next_deadline(GraphSlot(0)),
+        Some(TickIndex(first + REOPENS_AFTER_STEPS))
+    );
+    // The track takes a slower rate from its next step: the instant its family reopens at is
+    // reached by a sooner step, the first whose end reaches it.
+    let from = TickIndex(track_tick(&world) + 1);
+    let slower = t3dd_base::RateAnchor {
+        tick: from,
+        instant: tick_start(first_anchor, from),
+        rate: SLOWER_RATE,
+    };
+    let opens_at = (from.0..)
+        .find(|&tick| tick_start(slower, TickIndex(tick + 1)) >= reopens)
+        .unwrap_or(u64::MAX);
+    assert!(opens_at < first + REOPENS_AFTER_STEPS);
+    // The step the cell kept, found under the anchor before, is due at once: its node finds
+    // its gate shut and gives the step its family reopens at under the new one.
+    assert_eq!(frame(&mut world, slower, reopens)?, 0);
+    assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(opens_at)));
+    // It runs there, not a step later, and not before.
+    while track_tick(&world) + 1 < opens_at {
+        assert_eq!(frame(&mut world, slower, reopens)?, 0);
+    }
+    assert_eq!(frame(&mut world, slower, reopens)?, 1);
+    assert_eq!(track_tick(&world), opens_at);
+    Ok(())
+}
+
 #[test]
 fn a_gate_shut_without_a_reopening_keeps_its_deadline_in_its_node() -> Result<(), EcsError> {
     let mut world = world(4)?;

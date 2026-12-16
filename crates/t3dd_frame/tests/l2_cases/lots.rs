@@ -988,7 +988,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum WhileWaiting {
     /// B, asleep without a deadline since the image before, receives a version of its
-    /// settings: the loop wakes it.
+    /// settings by the route of the main service: the loop wakes it as it delivers it.
     MailWakes,
     /// B, paused from the start, is resumed.
     Resumed,
@@ -1061,8 +1061,15 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
                     .tracks()
                     .get(b)
                     .map_or(TickIndex(0), |sim| sim.clock.next_tick());
-                assert!(rig.home_lot(b).mailbox.push(delta, at).is_ok());
-                // Its mail wakes it while the image waits.
+                let Some(load) = rig.conductor.main_service_load() else {
+                    panic!("the load of the main service at home");
+                };
+                assert!(
+                    load.route
+                        .push(PublishTarget::Track(b), delta, at)
+                        .is_none()
+                );
+                // The route delivers it while the image waits, and wakes it.
                 cycle(&mut rig);
                 assert_eq!(
                     rig.conductor.tracks().get(b).map(|sim| sim.state),
@@ -1102,7 +1109,8 @@ fn while_the_image_waits(change: WhileWaiting) -> (Option<TickIndex>, Option<Tic
 
 /// In lockstep, a track the loop wakes while the image of a turn waits, refused, plays none of
 /// that turn: asleep through its steps, it skips them when the image leaves, as an asleep track
-/// does, and stays at the turn of the other track. Woken by its mail.
+/// does, and stays at the turn of the other track. Woken by a version of its settings, which
+/// the route delivers.
 #[test]
 fn in_lockstep_a_track_woken_while_the_image_waits_keeps_the_turn() {
     let (a, b, _) = while_the_image_waits(WhileWaiting::MailWakes);
@@ -1117,6 +1125,151 @@ fn in_lockstep_a_track_resumed_or_added_while_the_image_waits_skips_nothing() {
         let (_, _, skipped) = while_the_image_waits(change);
         assert_eq!(skipped, 0, "{change:?}");
     }
+}
+
+/// Puts a version of the settings of `track` in its mailbox at home, made by `settings`.
+fn mail_to(rig: &mut Rig, settings: &mut TrialSettings, track: TrackId, value: u64) {
+    let mut version = settings.written("trial.track.weight", value);
+    let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
+        panic!("a buffer for the track");
+    };
+    settings.give_back_version(version);
+    let at = rig
+        .conductor
+        .tracks()
+        .get(track)
+        .map_or(TickIndex(0), |sim| sim.clock.next_tick());
+    assert!(rig.home_lot(track).mailbox.push(delta, at).is_ok());
+}
+
+/// Cycles `rig` until the image of a turn that follows A's lot is refused, and asserts it: A's
+/// lot back, not yet taken, every worker held until `release` rises. What raises it.
+fn refuse_the_next_image<'a>(
+    rig: &mut Rig,
+    a: TrackId,
+    config: &t3dd_tasks::SchedulerConfig,
+    release: &'a Arc<core::sync::atomic::AtomicBool>,
+) -> Lift<'a> {
+    let cycle = |rig: &mut Rig| {
+        let now = rig.scheduler.clock().now();
+        rig.cycle(now);
+    };
+    wait_for("A's turn back", || {
+        cycle(rig);
+        rig.conductor.lockstep_phase() == LockstepPhase::Steps
+            && rig.conductor.in_flight_of(a)
+            && rig.conductor.lots_back() >= rig.conductor.in_flight()
+    });
+    let refused_before = rig.conductor.status().run_refused[2];
+    let lift = Lift::releasing(release);
+    jam(rig, release, config, &[Band::Urgent]);
+    cycle(rig);
+    assert_eq!(rig.conductor.lockstep_phase(), LockstepPhase::Image);
+    assert!(
+        rig.conductor.status().run_refused[2] > refused_before,
+        "the image was refused"
+    );
+    lift
+}
+
+/// In lockstep, the main track asleep as the image of a turn began to wait, woken while it
+/// waits, then held back for its service as it leaves, is not skipped: its turn is done. Paused,
+/// then resumed while the image of a later turn waits, it skips nothing when that image leaves:
+/// it was not asleep as that image began to wait, and nothing of the first image is left on it.
+#[test]
+fn in_lockstep_the_main_track_held_then_paused_and_resumed_skips_nothing() {
+    within(|| {
+        let config = short_queues();
+        let mut rig = Rig::with(&config, &lockstep(1), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let a = rig.add_track("l2.held_a", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let b = rig.add_track("l2.held_b", Rate::whole(120), false, &probe, service);
+        assert!(rig.conductor.set_main_track(b).is_ok());
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(a, "held_a");
+        let _ = settings.track_born(b, "held_b");
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = image_graph(&rig.scheduler, &images);
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let cycle = |rig: &mut Rig| {
+            let now = rig.scheduler.clock().now();
+            rig.cycle(now);
+        };
+        let both_home =
+            |rig: &Rig| !rig.conductor.in_flight_of(a) && !rig.conductor.in_flight_of(b);
+        wait_for("an image of a turn out", || {
+            cycle(&mut rig);
+            rig.conductor.lockstep_phase() == LockstepPhase::Image && both_home(&rig)
+        });
+        // B falls asleep, without a deadline: asleep as the image of the next turn waits.
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
+            let since = track.clock.next_tick();
+            track.state = TrackState::Asleep { since, until: None };
+        }
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
+        // Its mail wakes it while the image waits. A's mailbox full, a version for A waits on
+        // the route until A plays its next turn, and B asks for its service: B is held back
+        // until then.
+        mail_to(&mut rig, &mut settings, b, 1);
+        cycle(&mut rig);
+        assert_eq!(
+            rig.conductor.tracks().get(b).map(|sim| sim.state),
+            Some(TrackState::Awake)
+        );
+        let mut value = 2;
+        while !rig.home_lot(a).mailbox.is_full() {
+            mail_to(&mut rig, &mut settings, a, value);
+            value += 1;
+        }
+        let mut version = settings.written("trial.track.weight", value);
+        let Some(delta) = version.take_delta(PublishTarget::Track(a)) else {
+            panic!("a buffer for A");
+        };
+        settings.give_back_version(version);
+        let at = rig
+            .conductor
+            .tracks()
+            .get(a)
+            .map_or(TickIndex(0), |sim| sim.clock.next_tick());
+        let Some(load) = rig.conductor.main_service_load() else {
+            panic!("the load of the main service at home");
+        };
+        assert!(
+            load.route
+                .push(PublishTarget::Track(a), delta, at)
+                .is_none()
+        );
+        rig.ask_service(b);
+        // The image leaves, B held back: its turn is done, it is not skipped.
+        let slept = rig.conductor.steps_slept(b).unwrap_or(0);
+        let shown = images.images_count();
+        drop(lift);
+        wait_for("the image out", || {
+            cycle(&mut rig);
+            images.images_count() > shown
+        });
+        assert_eq!(rig.conductor.steps_slept(b).unwrap_or(0), slept);
+        // B paused, then resumed while the image of a later turn waits: that image skips
+        // nothing of it.
+        let now = rig.scheduler.clock().now();
+        let _ = rig.sim_mut(b).pause(now);
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let lift = refuse_the_next_image(&mut rig, a, &config, &release);
+        let now = rig.scheduler.clock().now();
+        rig.sim_mut(b).resume(now);
+        let slept = rig.conductor.steps_slept(b).unwrap_or(0);
+        let shown = images.images_count();
+        drop(lift);
+        wait_for("the image out", || {
+            cycle(&mut rig);
+            images.images_count() > shown
+        });
+        assert_eq!(rig.conductor.steps_slept(b).unwrap_or(0), slept);
+    });
 }
 
 /// In lockstep, a track in pause paces nothing. While another track in lockstep plays, the images
