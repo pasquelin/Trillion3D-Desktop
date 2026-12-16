@@ -1,0 +1,85 @@
+//! The gate of loading of a device (§3.8): the creations asked `ForLoad` that have not ended, and
+//! those that failed. The façade reads it before it says the loading ended; the module writes it
+//! at its point of service, as the ends of the creations arrive. Two atomic counts: `Send + Sync`,
+//! read without a lock.
+
+use core::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+
+/// The counts of a gate.
+#[derive(Debug, Default)]
+struct GateCounts {
+    pending: AtomicU32,
+    failed: AtomicU32,
+}
+
+/// What a reader of the gate holds.
+#[derive(Clone, Debug, Default)]
+pub struct LoadGate {
+    counts: Arc<GateCounts>,
+}
+
+impl LoadGate {
+    /// A gate with nothing in it.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The creations that entered the gate and have not ended.
+    pub fn pending(&self) -> u32 {
+        self.counts.pending.load(Ordering::Acquire)
+    }
+
+    /// The creations of the gate that failed.
+    pub fn failed(&self) -> u32 {
+        self.counts.failed.load(Ordering::Acquire)
+    }
+
+    /// Whether the gate is passed: no creation pending.
+    pub fn is_open(&self) -> bool {
+        self.pending() == 0
+    }
+
+    /// One creation enters the gate: written by the module as it hands a creation `ForLoad` to the
+    /// layer.
+    pub fn enter(&self) {
+        self.counts.pending.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// One creation of the gate ended, ready or failed: written by the module at its point of
+    /// service, as the ends of the creations arrive.
+    pub fn leave(&self, failed: bool) {
+        if failed {
+            self.counts.failed.fetch_add(1, Ordering::AcqRel);
+        }
+        // Never below zero: an end without its entry is a fault of the module, not a wrap.
+        let _ = self
+            .counts
+            .pending
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |pending| {
+                pending.checked_sub(1)
+            });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gate_opens_when_every_creation_ended() {
+        let gate = LoadGate::new();
+        let reader = gate.clone();
+        assert!(reader.is_open());
+        gate.enter();
+        gate.enter();
+        assert_eq!(reader.pending(), 2);
+        gate.leave(false);
+        assert!(!reader.is_open());
+        gate.leave(true);
+        assert!(reader.is_open());
+        assert_eq!(reader.failed(), 1);
+        gate.leave(false);
+        assert_eq!(reader.pending(), 0);
+    }
+}

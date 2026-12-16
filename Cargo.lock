@@ -4080,6 +4080,13 @@ dependencies = [
 [[package]]
 name = "t3dd_shader"
 version = "0.0.0"
+dependencies = [
+ "allocation-counter",
+ "t3dd_base",
+ "t3dd_collections",
+ "t3dd_gpu",
+ "t3dd_shader_package",
+]
 
 [[package]]
 name = "t3dd_shader_package"

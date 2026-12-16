@@ -1,5 +1,21 @@
-//! Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache.
-//!
-//! Work package P2. Design: `docs/design/shaders-et-pipelines.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! The module `shader` (`docs/design/shaders-et-pipelines.md`): recipes declared once, the
+//! inventory of every pipeline of a game, the gate of loading, the chain of fallback and the table
+//! of the variants. A pipeline is prepared at the loading and never waited for; this crate compiles
+//! nothing and signs nothing.
+
+pub mod gate;
+pub mod known;
+pub mod order;
+pub mod recipe;
+pub mod variants;
+
+pub use gate::LoadGate;
+pub use known::{Drained, KnownCases};
+pub use order::{PrepareItem, PrepareOrder, PrepareQueue};
+pub use recipe::{
+    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved, axis_kind,
+};
+pub use variants::{
+    Candidate, ListFill, Unforeseen, UnforeseenFallback, UnforeseenQueue, VariantTable,
+    VariantTableBuilder,
+};

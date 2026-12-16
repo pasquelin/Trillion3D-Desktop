@@ -12,6 +12,27 @@ publish.workspace = true
 chantier = "P2"
 couche = 2
 design = "docs/design/shaders-et-pipelines.md"
+# The crates whose types its public signatures name: the handles and codes of the foundation
+# (`t3dd_base`), the identifiers of the pipelines of the layer (`t3dd_gpu`), and the view of a
+# package it declares its recipes from (`t3dd_shader_package`).
+public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_shader_package"]
+
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+# The bounded queue the table of the variants deposits its unforeseen cases in.
+t3dd_collections = { path = "../t3dd_collections" }
+# The identifiers of the pipelines it resolves.
+t3dd_gpu = { path = "../t3dd_gpu" }
+# The one format of a package, read without its writer.
+t3dd_shader_package = { path = "../t3dd_shader_package" }
+
+[dev-dependencies]
+# The counter of the allocations of one thread, for the tests that prove a lookup of the table of
+# the variants allocates nothing (`t3dd_base::test_support::allocations_of!`).
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The packages the tests read, written by the one writer of the format.
+t3dd_shader_package = { path = "../t3dd_shader_package", features = ["write"] }
 
 [lints]
 workspace = true
