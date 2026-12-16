@@ -28,4 +28,6 @@ mod tally;
 #[path = "../l3_cases/trial.rs"]
 mod trial;
 
+mod bench;
+mod group;
 mod track_alone;

@@ -32,7 +32,9 @@ use t3dd_command::{HeldEnd, HeldOutcome, Registry};
 use t3dd_reflect::{Reflect, value_as_mut};
 
 use crate::clock::{LotPlan, SimClock};
-use crate::commands::{ControlEnd, ControlFinish, StepResult};
+use crate::commands::{
+    ControlEnd, ControlFinish, MemberStep, MemberSteps, PauseResult, ResumeResult, StepResult,
+};
 use crate::family::FamilyReads;
 use crate::publish::PublishFeed;
 use crate::track::DatedItem;
@@ -256,6 +258,17 @@ impl ExclusiveTask for BoundaryNode {
     }
 }
 
+/// The steps of the tracks of a group, as an answer says them.
+fn member_steps(steps: &MemberSteps) -> Vec<MemberStep> {
+    steps
+        .iter()
+        .map(|(track, tick)| MemberStep {
+            track: u32::from(track.to_raw()),
+            tick: tick.0,
+        })
+        .collect()
+}
+
 /// Gives back the end of a call of control `finish`, at the boundary of `tick`: its values
 /// written into the result its handler left, or its error.
 fn give_end(
@@ -265,26 +278,57 @@ fn give_end(
     finish: &mut ControlFinish,
 ) {
     let held = finish.held;
-    let (outcome, ended) = match &finish.end {
+    let outcome = match &finish.end {
+        ControlEnd::Paused {
+            unchanged: true, ..
+        }
+        | ControlEnd::Resumed {
+            unchanged: true, ..
+        } => HeldOutcome::Unchanged,
+        ControlEnd::Failed(error) => HeldOutcome::Failed(error.clone()),
+        _ => HeldOutcome::Done,
+    };
+    // Called for an end done or unchanged only, on a worker: the lists of a group are the one
+    // allocation of the answer, never in a step.
+    let end = &finish.end;
+    let mut write = |out: &mut dyn Reflect| match end {
         ControlEnd::Stepped {
             steps_played,
             last_tick,
             cut_short,
-        } => (
-            HeldOutcome::Done,
-            StepResult {
-                steps_played: *steps_played,
-                last_tick: last_tick.map(|tick| tick.0),
-                cut_short: *cut_short,
-            },
-        ),
-        ControlEnd::Failed(error) => (HeldOutcome::Failed(error.clone()), StepResult::default()),
-    };
-    // Called for an end done only: a failed one writes nothing.
-    let mut write = |out: &mut dyn Reflect| {
-        if let Some(result) = value_as_mut::<StepResult>(out) {
-            *result = ended.clone();
+            realigned_from,
+        } => {
+            if let Some(result) = value_as_mut::<StepResult>(out) {
+                result.steps_played = *steps_played;
+                result.last_tick = last_tick.map(|tick| tick.0);
+                result.cut_short = *cut_short;
+                result.realigned_from = member_steps(realigned_from);
+            }
         }
+        ControlEnd::Paused {
+            paused_at,
+            group,
+            members,
+            ..
+        } => {
+            if let Some(result) = value_as_mut::<PauseResult>(out) {
+                result.paused_at = paused_at.0;
+                result.group = Some(u32::from(group.to_raw()));
+                result.members = member_steps(members);
+                result.aligned = members.iter().all(|(_, at)| at == paused_at);
+            }
+        }
+        ControlEnd::Resumed {
+            resumed_at,
+            realigned_from,
+            ..
+        } => {
+            if let Some(result) = value_as_mut::<ResumeResult>(out) {
+                result.resumed_at = resumed_at.0;
+                result.realigned_from = member_steps(realigned_from);
+            }
+        }
+        ControlEnd::Failed(_) => {}
     };
     boundary.answer_held(
         registry,

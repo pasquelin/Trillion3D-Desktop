@@ -27,7 +27,10 @@ pub use consumers::{
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
-pub(crate) use control::{ControlEnd, ControlFinish, StepHold, apply_order, view_of};
+pub(crate) use control::{
+    ControlAsk, ControlEnd, ControlFinish, ControlOrder, MemberSteps, StepHold, apply_order,
+    errors as control_errors, stepped, view_of,
+};
 pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
@@ -35,7 +38,7 @@ pub use declared::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
     CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
-    PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs, StepResult,
-    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
+    OutputEntry, PauseResult, ResumeResult, SET as FRAME_SET, SourceEntry, StatusArgs, StepArgs,
+    StepResult, TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };

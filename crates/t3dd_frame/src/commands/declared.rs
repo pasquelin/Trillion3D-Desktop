@@ -6,9 +6,9 @@ pub use set::{
     ActivityClearArgs, ActivityClearResult, ActivityHolderEntry, ActivityListArgs,
     ActivityPlaceEntry, ActivityStageEntry, CONSUMER_ADDED, CONSUMER_REMOVED,
     CONSUMER_RESERVE_SHORT, ConductorEntry, ConsumerListArgs, FrameStatus, LATE_OVERFLOW,
-    OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
-    PauseResult, ResumeResult, SET, SourceEntry, StatusArgs, StepArgs, StepResult, TrackArgs,
-    TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
+    MemberStep, OUTPUT_ACTIVITY_RELEASED, OUTPUT_ADDED, OUTPUT_REMOVED, OutputActivityList,
+    OutputEntry, PauseResult, ResumeResult, SET, SourceEntry, StatusArgs, StepArgs, StepResult,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry,
 };
 
 pub use set::markers;
@@ -30,7 +30,10 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan, published,
     };
 
-    use super::super::control::codes::{CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, NOT_PAUSED};
+    use super::super::control::codes::{
+        CONTROL_GROUP_CHANGED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_SUPERSEDED,
+        NOT_PAUSED,
+    };
     use super::super::control::errors as control_errors;
     use super::super::control::{
         ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
@@ -878,20 +881,44 @@ mod set {
             .ok_or_else(control_errors::no_loop)
     }
 
-    /// The view of the cell lent to the call, refused for a track of a group, which the
-    /// conductor judges, and for a boundary that already applied an order.
+    /// The view of the cell lent to the call, refused for a boundary that already applied an
+    /// order.
     fn judged_view(ctx: &mut ControlCtx<'_>) -> Result<ControlView, CommandError> {
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
         let cell = cell_of(ctx)?;
-        let view = cell.view();
-        if view.grouped {
-            return Err(control_errors::grouped(track));
-        }
         if cell.ordered() {
             return Err(control_errors::in_progress(track, retry_after_ms));
         }
-        Ok(view)
+        Ok(cell.view())
+    }
+
+    /// A call of control on a track of a group (`frame.md` amendment 17 point 151): only the
+    /// conductor sees the group, so the handler never answers itself. It holds the answer and
+    /// leaves `ask` with its receipt; the conductor judges it when the lot comes back and
+    /// answers through the cell. A full table of answers held is a control already under way;
+    /// a call that cannot hold its answer (sent by a system) leaves its order without a
+    /// receipt, and its end goes nowhere.
+    fn hold_for_group(ctx: &mut ControlCtx<'_>, ask: ControlAsk) -> HandlerResult {
+        let track = ctx.site().track();
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let held = match ctx.site().hold_answer() {
+            Ok(held) => Some(held),
+            Err(error) if error.code() == t3dd_command::codes::BUSY => {
+                return Err(control_errors::in_progress(track, retry_after_ms));
+            }
+            Err(_) => None,
+        };
+        cell_of(ctx)?.place(ControlOrder {
+            ask,
+            held,
+            retry_after_ms,
+        });
+        Ok(if held.is_some() {
+            Applied::Pending
+        } else {
+            Applied::Done
+        })
     }
 
     /// `frame.command.step_max` in the copy of the settings of the world of the call, its
@@ -920,6 +947,24 @@ mod set {
         /// The step it is paused at: it played up to the step before, and does not open this
         /// one.
         pub paused_at: u64,
+        /// The group of the track, if it has one.
+        pub group: Option<u32>,
+        /// The step each track of the group is paused at; empty for a track alone.
+        pub members: Vec<MemberStep>,
+        /// Whether the tracks of the group are paused at the same step: always, but after a
+        /// control that failed or stalled, or a fault out of any control.
+        pub aligned: bool,
+    }
+
+    /// A track of a group and its step.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.member_step", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct MemberStep {
+        /// The track.
+        pub track: u32,
+        /// Its step.
+        pub tick: u64,
     }
 
     /// Pause a track at the boundary of its next step.
@@ -927,11 +972,12 @@ mod set {
     /// The step of the boundary is not opened: the track has played up to the step before. On
     /// a track already paused, nothing changes and the step it is paused at is said. An asleep
     /// track is woken by the call and pauses where an awake one would. A pause during the steps
-    /// of a `frame.step` stops them there; that call answers then, its steps cut short.
+    /// of a `frame.step` stops them there; that call answers then, its steps cut short. On a
+    /// track of a group, the whole group stops at one common step, and the call answers then.
     #[command(
         name = "frame.pause",
         effect = control,
-        errors(CONTROL_IN_PROGRESS),
+        errors(CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED, CONTROL_GROUP_CHANGED),
         example(args = "{}"),
     )]
     fn frame_pause(
@@ -942,6 +988,10 @@ mod set {
         let (track, tick) = (ctx.site().track(), ctx.site().tick());
         let view = judged_view(ctx)?;
         result.track = u32::from(track.to_raw());
+        result.aligned = true;
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Pause);
+        }
         if let ControlState::Paused { at } = view.state {
             result.paused_at = at.0;
             return Ok(Applied::Unchanged);
@@ -949,6 +999,7 @@ mod set {
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Pause,
             held: None,
+            retry_after_ms: 0,
         });
         result.paused_at = tick.0;
         Ok(Applied::Done)
@@ -981,6 +1032,9 @@ mod set {
         pub last_tick: Option<u64>,
         /// Whether a pause or a resume stopped the steps before the last one.
         pub cut_short: bool,
+        /// The step each track of a group was paused at before the group was realigned to
+        /// the same step; empty when it was aligned, and for a track alone.
+        pub realigned_from: Vec<MemberStep>,
     }
 
     /// Play a number of steps of a paused track, then pause it again.
@@ -989,11 +1043,18 @@ mod set {
     /// possible, with the images in lockstep, with the beats of an external source. The answer
     /// comes once the track is paused again, with the steps played; a `frame.pause` or a
     /// `frame.resume` stops the steps first, the answer saying so. Refused on a track that is
-    /// not paused, and while the steps of another call play.
+    /// not paused, and while the steps of another call play. On a track of a group, the whole
+    /// group plays the steps, realigned and checked first.
     #[command(
         name = "frame.step",
         effect = control,
-        errors(NOT_PAUSED, CONTROL_IN_PROGRESS, CONTROL_LOT_FAILED),
+        errors(
+            NOT_PAUSED,
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED
+        ),
         example(args = "{\"steps\":1}"),
     )]
     fn frame_step(
@@ -1007,7 +1068,12 @@ mod set {
         }
         let track = ctx.site().track();
         let retry_after_ms = ctx.registry().retry_after_ms(track);
-        match judged_view(ctx)?.state {
+        let view = judged_view(ctx)?;
+        *result = StepResult::default();
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Step { steps: args.steps });
+        }
+        match view.state {
             ControlState::Playing => return Err(control_errors::not_paused(track)),
             ControlState::Stepping { .. } => {
                 return Err(control_errors::in_progress(track, retry_after_ms));
@@ -1018,8 +1084,8 @@ mod set {
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Step { steps: args.steps },
             held: Some(held),
+            retry_after_ms: 0,
         });
-        *result = StepResult::default();
         Ok(Applied::Pending)
     }
 
@@ -1041,6 +1107,8 @@ mod set {
         pub track: u32,
         /// The step it plays again from.
         pub resumed_at: u64,
+        /// As for `frame.step`: the steps a group was realigned from.
+        pub realigned_from: Vec<MemberStep>,
     }
 
     /// Resume a paused track, or stop the steps of a `frame.step`.
@@ -1048,11 +1116,17 @@ mod set {
     /// The track plays again from the step it was paused at, its next step due at once, with
     /// no burst of the steps the pause covered. During the steps of a `frame.step`, it goes on
     /// playing from where it is; that call answers then, its steps cut short. On a track that
-    /// plays, nothing changes.
+    /// plays, nothing changes. On a track of a group, the whole group plays again, realigned
+    /// and checked first.
     #[command(
         name = "frame.resume",
         effect = control,
-        errors(CONTROL_IN_PROGRESS),
+        errors(
+            CONTROL_IN_PROGRESS,
+            CONTROL_LOT_FAILED,
+            CONTROL_SUPERSEDED,
+            CONTROL_GROUP_CHANGED
+        ),
         example(args = "{}"),
     )]
     fn frame_resume(
@@ -1063,6 +1137,9 @@ mod set {
         let (track, tick) = (ctx.site().track(), ctx.site().tick());
         let view = judged_view(ctx)?;
         result.track = u32::from(track.to_raw());
+        if view.grouped {
+            return hold_for_group(ctx, ControlAsk::Resume);
+        }
         let at = match view.state {
             ControlState::Playing => {
                 result.resumed_at = tick.0;
@@ -1074,6 +1151,7 @@ mod set {
         cell_of(ctx)?.place(ControlOrder {
             ask: ControlAsk::Resume,
             held: None,
+            retry_after_ms: 0,
         });
         result.resumed_at = at.0;
         Ok(Applied::Done)

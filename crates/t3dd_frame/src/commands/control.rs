@@ -10,9 +10,11 @@
 //! order. The conductor reads the cell only from a lot that ended by `Ended`, which it already
 //! tells from a lot that ran out; it writes the view only when it changes.
 
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::InlineVec;
 use t3dd_command::{CommandError, HeldCall};
+
+use crate::track::{GROUP_TRACKS, GroupId};
 
 /// Fixed (structure): the answers of `frame.*` a track holds at once (`frame.md` amendment 17
 /// point 156 (a)): a control under way, and the pause or the resume that stops it. The table of
@@ -70,7 +72,14 @@ pub struct ControlOrder {
     pub ask: ControlAsk,
     /// The receipt of the answer held, to be given back by node 1 once the order ends.
     pub held: Option<HeldCall>,
+    /// What a refusal for a control already under way advises to wait, read at the boundary
+    /// (`command.busy_retry_permille`): the conductor, which judges a group, has no registry.
+    pub retry_after_ms: u64,
 }
+
+/// The step each track of a group is paused at, or played from, in the order of the group: a
+/// fixed table, never allocated.
+pub(crate) type MemberSteps = InlineVec<(TrackId, TickIndex), GROUP_TRACKS>;
 
 /// How a control the conductor ended answers: the end node 1 gives back.
 #[derive(Clone, Debug)]
@@ -84,6 +93,29 @@ pub enum ControlEnd {
         last_tick: Option<TickIndex>,
         /// Whether a pause or a resume stopped it first.
         cut_short: bool,
+        /// The steps the tracks of a group were paused at before they were realigned; empty
+        /// when they were aligned (`frame.md` amendment 19 point 177).
+        realigned_from: MemberSteps,
+    },
+    /// A `frame.pause` of a track of a group ended: the group is paused.
+    Paused {
+        /// The step the track that received the call is paused at.
+        paused_at: TickIndex,
+        /// Whether the group was paused already.
+        unchanged: bool,
+        /// The group.
+        group: GroupId,
+        /// The step each track of the group is paused at.
+        members: MemberSteps,
+    },
+    /// A `frame.resume` of a track of a group ended: the group plays.
+    Resumed {
+        /// The step the track that received the call plays again from.
+        resumed_at: TickIndex,
+        /// Whether the group played already.
+        unchanged: bool,
+        /// As for `Stepped`.
+        realigned_from: MemberSteps,
     },
     /// The control failed: its error.
     Failed(CommandError),
@@ -251,15 +283,26 @@ impl StepHold {
     /// The end of the steps, the track's next step being `next`.
     fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
         let held = self.held?;
-        let steps_played = next.0.saturating_sub(self.from.0);
         Some(ControlFinish {
             held,
-            end: ControlEnd::Stepped {
-                steps_played,
-                last_tick: (steps_played > 0).then(|| TickIndex(next.0 - 1)),
-                cut_short,
-            },
+            end: stepped(self.from, next, cut_short, MemberSteps::default()),
         })
+    }
+}
+
+/// The end of the steps of a `frame.step` played from `from`, the next step being `next`.
+pub(crate) fn stepped(
+    from: TickIndex,
+    next: TickIndex,
+    cut_short: bool,
+    realigned_from: MemberSteps,
+) -> ControlEnd {
+    let steps_played = next.0.saturating_sub(from.0);
+    ControlEnd::Stepped {
+        steps_played,
+        last_tick: (steps_played > 0).then(|| TickIndex(next.0 - 1)),
+        cut_short,
+        realigned_from,
     }
 }
 
@@ -362,6 +405,11 @@ pub mod codes {
         pub CONTROL_IN_PROGRESS = "frame.control_in_progress";
         /// A lot of a track under a control failed: the control ends, the track paused.
         pub CONTROL_LOT_FAILED = "frame.control_lot_failed";
+        /// A pause that came during the check of a group kept the group paused: the resume or
+        /// the steps it checked for do not happen.
+        pub CONTROL_SUPERSEDED = "frame.control_superseded";
+        /// The track left its group, or its group was undone, during the control.
+        pub CONTROL_GROUP_CHANGED = "frame.control_group_changed";
     }
 }
 
@@ -421,13 +469,37 @@ pub(crate) mod errors {
         .at_field(field)
     }
 
-    /// The track is in a group, which this work package does not judge yet.
-    pub(crate) fn grouped(track: TrackId) -> CommandError {
+    /// A pause that came during the check of the group of `track` kept it paused.
+    pub(crate) fn superseded(track: TrackId) -> CommandError {
+        CommandError::new(
+            codes::CONTROL_SUPERSEDED,
+            t3dd_base::message!(
+                "a pause came during the check of the group of the track {track}: the group stays paused",
+                track = track
+            ),
+        )
+    }
+
+    /// `track` left its group, or the group was undone, during the control.
+    pub(crate) fn group_changed(track: TrackId) -> CommandError {
+        CommandError::new(
+            codes::CONTROL_GROUP_CHANGED,
+            t3dd_base::message!(
+                "the track {track} left its group during the control: it is paused at its next step",
+                track = track
+            ),
+        )
+    }
+
+    /// The group of `track` has a check, and the graph of service of its first track no node to
+    /// run it: the group cannot resume.
+    pub(crate) fn check_missing(track: TrackId) -> CommandError {
         CommandError::new(
             t3dd_command::codes::UNAVAILABLE,
             t3dd_base::message!(
-                "the track {track} is in a group: its control is judged by the conductor, which does not take it yet",
-                track = track
+                "the group of the track {track} has a check, and the graph of service of its first track no node to run it",
+                track = track;
+                hint = "compile that graph with the variant of a checked group"
             ),
         )
     }

@@ -8,7 +8,7 @@ use core::any::Any;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_base::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
-use t3dd_collections::SequencedRing;
+use t3dd_collections::{InlineVec, SequencedRing};
 use t3dd_command::{CallRecordEntry, CallSource, GlobalCommands};
 use t3dd_ecs::change::{NodeSet, UnnamedWrites};
 use t3dd_ecs::spatial::PropagationCosts;
@@ -34,7 +34,7 @@ use crate::publish::{FeedReport, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
 use crate::service::{BornTrack, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary};
-use crate::track::DatedQueue;
+use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
 /// the lot comes back: decided by the closing node, node 10.
@@ -270,6 +270,15 @@ pub struct ServiceLoad {
     /// read by the conductor on the return. Zero: the lot ran for nothing
     /// (`ConductorStatus::service_lots_idle`).
     pub progress: u32,
+    /// In a lot launched for the check of a group (`ServiceDemand::GROUP_CHECK`, `frame.md`
+    /// amendment 17 point 153): the lots of the other tracks of the group, lent by the conductor
+    /// and given back to their tracks on the return; empty in any other lot.
+    pub(crate) group_lots: InlineVec<Box<dyn RunInput>, { GROUP_TRACKS - 1 }>,
+    /// In that lot, the check of the group, taken from the table of the groups and given back
+    /// on the return: used by one thread at a time.
+    pub(crate) group_check: Option<Box<dyn GroupCheck>>,
+    /// What node S0 found; none where no node S0 ran.
+    pub(crate) group_verdict: Option<Result<(), FrameError>>,
 }
 
 /// What the clock of a track changes at its service point: the bounds

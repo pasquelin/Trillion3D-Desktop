@@ -59,6 +59,9 @@ use crate::service::{BornTrack, ServiceGraph, ServiceHook};
 use crate::settings::OutputBoardSettings;
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
+use hold::{GroupHold, MemberHold, take_group_lent};
+
+mod hold;
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
 /// and any other (the graph of resimulation of a predicting track): the conductor installs
@@ -260,6 +263,8 @@ struct TrackEntry {
     /// Whether its cell of control holds ends of calls to give back: its next lot opens no step
     /// (`frame.md` amendment 17 point 156 (c)). Counted in `finishes_due`.
     finish_due: bool,
+    /// What a hold of its group asks of it (`hold::MemberHold`); empty without a group.
+    group: MemberHold,
 }
 
 impl TrackEntry {
@@ -895,6 +900,10 @@ pub struct FrameConductor {
     /// The tracks whose cell of control holds ends to give back (`TrackEntry::finish_due`): at
     /// zero, no launch looks at any (`frame.md` amendment 17 point 156 (c)).
     finishes_due: u32,
+    /// The holds of the groups under a control (`hold::GroupHold`), at most one per track: room
+    /// for one per track reserved when a track is added, never grown in a cycle. Empty, no
+    /// cycle looks at any.
+    holds: Vec<GroupHold>,
     /// An input at home was lent out of the conductor (`track_lot`, `image_input`):
     /// `returns_over_half` is made again at the next cycle.
     returns_recount: bool,
@@ -1353,6 +1362,7 @@ impl FrameConductor {
             returns_over_half: 0,
             out_over_half: 0,
             finishes_due: 0,
+            holds: Vec::new(),
             returns_recount: false,
             source: None,
             beat_image: None,
@@ -2239,6 +2249,7 @@ impl FrameConductor {
             leaving: Vec::with_capacity(slots_more),
             hold: None,
             finish_due: false,
+            group: MemberHold::default(),
         };
         // The views already there wait for its first, complete, publication: kept for them.
         recount_runs(&mut entry, &self.ring_stages, self.ring_order);
@@ -2250,6 +2261,9 @@ impl FrameConductor {
             *slot = Some(entry);
         }
         self.spare_returns.push(SettingsReturns::new(returns_room));
+        // One hold at most per track: room for this one, never grown in a cycle.
+        self.holds
+            .reserve(self.tracks.len().saturating_sub(self.holds.len()));
         self.reserve_owners();
         // The main track by default: the first added whose graph of service is the main one.
         if self.main_track.is_none() && main_service {
@@ -3957,6 +3971,10 @@ impl FrameConductor {
             // last lot of service of the main track: one comparison per cycle while none came.
             self.follow_clock_waits(now);
         }
+        // The holds of the groups under a control, looked at only while one exists (`hold`).
+        if !self.holds.is_empty() {
+            self.sweep_holds(now);
+        }
         self.launch_tracks(scheduler, services, now, &mut report);
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if core::mem::take(&mut self.sim_started) {
@@ -4258,6 +4276,10 @@ impl FrameConductor {
         if entry.clock_fresh {
             self.clock_fresh = self.clock_fresh.saturating_sub(1);
         }
+        // Ends it had to give back go with its table, closed: no launch waits for them.
+        if entry.finish_due {
+            self.finishes_due = self.finishes_due.saturating_sub(1);
+        }
         if entry.costs_seen != self.costs_measure {
             self.costs_owed = self.costs_owed.saturating_sub(1);
         }
@@ -4432,7 +4454,7 @@ impl FrameConductor {
         let ended = matches!(back.outcome, RunOutcome::Ended { .. });
         let failed = matches!(back.outcome, RunOutcome::Failed { .. })
             || (ended && lot.plan.ticks > 0 && !lot.control.was_cut());
-        let control_order = if ended {
+        let mut control_order = if ended {
             lot.control.take_order()
         } else {
             None
@@ -4520,7 +4542,9 @@ impl FrameConductor {
             _ if failed || sim.state != TrackState::Awake => SleepRequest::Awake,
             // An order of control is applied below; a track that plays the steps of a
             // `frame.step` never sleeps (`frame.md` amendment 14 point 123).
-            _ if control_order.is_some() || entry.hold.is_some() => SleepRequest::Awake,
+            _ if control_order.is_some() || entry.hold.is_some() || entry.group.held => {
+                SleepRequest::Awake
+            }
             // A track that owes a stage what it lost plays until it is paid (amendment 38
             // point 2 (h)).
             _ if entry.carry.is_some() => {
@@ -4552,6 +4576,11 @@ impl FrameConductor {
             self.status.stage_failed[LotKind::Step.rank()] += 1;
             sim.pause(self.last_now);
         }
+        // A track of a group, or one a hold of its group counts, is judged by the hold of its
+        // group (`hold`), once its lot is home.
+        let grouped = sim.group().is_some();
+        let group_back = grouped || entry.group.held || entry.group.stop.is_some();
+        let group_order = if grouped { control_order.take() } else { None };
         // The order of control the lot carried, and the steps of a `frame.step`: a test of two
         // empty fields on an ordinary return.
         if (control_order.is_some() || entry.hold.is_some())
@@ -4572,6 +4601,9 @@ impl FrameConductor {
         entry.carrier = Some(back.input);
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
+        if group_back {
+            self.group_lot_back(track, group_order, failed, now);
+        }
         if is_main {
             if markers && stepped {
                 let image = self.next_shown();
@@ -4616,6 +4648,9 @@ impl FrameConductor {
         let born_costs = lot.service.costs.take();
         // Empty but after a lot that made tracks: no allocation for a lot that made none.
         let born = core::mem::take(&mut lot.service.born);
+        // What a lot that checked a group was lent, and what node S0 found.
+        let group_lent = take_group_lent(lot);
+        let verdict = lot.service.group_verdict.take();
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
             entry_in(&mut self.entries, track),
@@ -4823,6 +4858,9 @@ impl FrameConductor {
             }
         }
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
+        if let Some(lent) = group_lent {
+            self.group_check_back(track, lent, verdict, failed, now);
+        }
     }
 
     /// The settings of the wait of `change` taken: the slice of the play
@@ -5560,32 +5598,43 @@ impl FrameConductor {
             // At home: no lot in flight, its input here; what the loop and its lot of steps read
             // of its entry and of its input, read in one search and one look at the input.
             // A track whose removal was accepted launches nothing more.
-            let Some((costs_seen, retry_at, home, global)) = entry_in(&mut self.entries, track)
-                .filter(|entry| {
-                    entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
-                })
-                .map(|entry| {
-                    let lot = track_lot(&mut entry.carrier);
-                    let global = reads_global
-                        && lot
-                            .as_deref()
-                            .is_some_and(|lot| lot.boundary.global_wake_taken());
-                    let home = HomeRead {
-                        served_last: entry.served_last,
-                        lot: lot.map(|lot| LotRead {
-                            wants_service: lot.wants_service,
-                            wait_retry: lot.wait_retry,
-                            mail: !lot.mailbox.is_empty(),
-                        }),
-                    };
-                    (entry.costs_seen, entry.retry_at, home, global)
-                })
+            let Some((costs_seen, retry_at, home, global, checks)) =
+                entry_in(&mut self.entries, track)
+                    .filter(|entry| {
+                        entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
+                    })
+                    .map(|entry| {
+                        let lot = track_lot(&mut entry.carrier);
+                        let global = reads_global
+                            && lot
+                                .as_deref()
+                                .is_some_and(|lot| lot.boundary.global_wake_taken());
+                        let home = HomeRead {
+                            served_last: entry.served_last,
+                            lot: lot.map(|lot| LotRead {
+                                wants_service: lot.wants_service,
+                                wait_retry: lot.wait_retry,
+                                mail: !lot.mailbox.is_empty(),
+                            }),
+                        };
+                        (
+                            entry.costs_seen,
+                            entry.retry_at,
+                            home,
+                            global,
+                            entry.group.checks,
+                        )
+                    })
             else {
                 continue;
             };
             let mut demand = services.pending(track);
             if global {
                 demand = demand.with(ServiceDemand::COMMANDS);
+            }
+            // The check of its group, once every other track of the group is home (`hold`).
+            if checks && self.group_check_ready(track) {
+                demand = demand.with(ServiceDemand::GROUP_CHECK);
             }
             // A measure of the costs of the propagation its world has not taken yet asks for
             // its lot of service too: one comparison, while a track has not taken it.
@@ -5791,10 +5840,18 @@ impl FrameConductor {
         };
         let costs = self.costs;
         let measure = self.costs_measure;
+        // A lot that checks the group of the track: what node S0 reads, lent before the entry is
+        // taken; given back on every way out.
+        let group_lent = if demand.contains(ServiceDemand::GROUP_CHECK) {
+            self.lend_group(track)
+        } else {
+            None
+        };
         // `at_home` found its entry and its input above; were either gone, what the facade lent
         // goes back to it, and the main state to the conductor: never dropped.
         let Some(entry) = entry_in(&mut self.entries, track) else {
             self.hand_back_lent(services, Some(bundle), main);
+            self.lent_back(track, group_lent);
             return;
         };
         // The measure in force, costs or none, not taken yet by the world.
@@ -5814,12 +5871,14 @@ impl FrameConductor {
         let slot = entry.slots.service;
         let Some(mut carrier) = entry.carrier.take() else {
             self.hand_back_lent(services, Some(bundle), main);
+            self.lent_back(track, group_lent);
             return;
         };
         // An input that is no lot of a track takes nothing lent: it all goes back.
         let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
             entry.carrier = Some(carrier);
             self.hand_back_lent(services, Some(bundle), main);
+            self.lent_back(track, group_lent);
             return;
         };
         let over_half = lot.returns.over_half();
@@ -5843,6 +5902,11 @@ impl FrameConductor {
         }
         lot.service.bundle = Some(bundle);
         lot.service.main = main;
+        // The lots of the other tracks of its group and the check, lent to node S0 (`hold`).
+        if let Some(lent) = group_lent {
+            lot.service.group_lots = lent.lots;
+            lot.service.group_check = lent.check;
+        }
         if let Some(sim) = self.tracks.get(track) {
             lot.plan = LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
         }
@@ -5885,15 +5949,18 @@ impl FrameConductor {
                 self.status.run_refused[LotKind::Service.rank()] += 1;
                 let mut input = refused.input;
                 let mut lent = (None, None);
+                let mut group_lent = None;
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     // Retried at the next cycle: the lot still waits.
                     lot.wants_service = true;
                     entry.end_trim(lot);
                     lent = (lot.service.bundle.take(), lot.service.main.take());
+                    group_lent = take_group_lent(lot);
                 }
                 entry.carrier = Some(input);
                 entry.retry_at = Some(retry_at(now, step, period));
                 self.hand_back_lent(services, lent.0, lent.1);
+                self.lent_back(track, group_lent);
             }
         }
     }
@@ -6145,6 +6212,10 @@ impl FrameConductor {
         if let Some(stepping) = entry.hold {
             cap = cap.min(stepping.left(first));
         }
+        // The step a hold of its group stops it at (`hold`).
+        if let Some(stop) = entry.group.stop {
+            cap = cap.min(t3dd_base::saturated_u32_of(stop.0.saturating_sub(first.0)));
+        }
         // The slot to be continued still counts its steps as pending, so that it never holds
         // more than its segment index.
         let pending = entry.ring.pending_ticks();
@@ -6254,6 +6325,12 @@ impl FrameConductor {
         lot.prepare(LotKind::Step, notify);
         // What the handlers of control judge on, written only when it changed.
         lot.control.set_view(view_of(sim, entry.hold));
+        // The ends a hold of its group posted, in their order, for node 1 to give back.
+        if finishing {
+            while let Some(finish) = entry.group.finishes.remove(0) {
+                lot.control.post(finish);
+            }
+        }
         lot.plan = plan;
         lot.slot = slot;
         // A resume from a pause goes with the first lot that plays a step, where node 10 ends

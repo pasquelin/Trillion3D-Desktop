@@ -5,162 +5,18 @@
 //! resume stops it, its answer saying so; a second control is refused while one holds; a step
 //! that plays no command reads nothing of the cell.
 
-use std::sync::Arc;
-
+use t3dd_base::TickIndex;
 use t3dd_base::test_support::allocations_of;
-use t3dd_base::{HostSet, KnownModule, ModuleName, Nanos, TickIndex, TrackId};
-use t3dd_command::test_support::KeptAnswers;
-use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry, Status};
-use t3dd_ecs::system;
+use t3dd_command::Status;
 use t3dd_frame::commands::{
-    FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand, PauseResult, ResumeResult,
-    StepResult, control_codes,
+    FramePauseCommand, FrameResumeCommand, FrameStepCommand, ResumeResult, StepResult,
+    control_codes,
 };
-use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::settings::FrameCommandSettings;
-use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_frame::track::TrackState;
 
-use super::commands::commands_on;
-use super::tally::{TALLY_READER, calls, tally_registry};
-use super::trial::{add_track_in, idle};
-use crate::l2_common::{Rig, STEP_120, within, world_of};
-
-/// A system of no work that runs at each step: it keeps the track awake, so that its steps are
-/// played.
-#[system(module = "tally", always)]
-pub(crate) fn awake() {}
-
-/// The modules the registry of these tests knows.
-static DIRECTORY: &[KnownModule] = &[
-    KnownModule {
-        name: ModuleName("tally"),
-        extra_domains: &[],
-        hosts: HostSet::ALL,
-    },
-    KnownModule {
-        name: ModuleName("frame"),
-        extra_domains: &[],
-        hosts: HostSet::ALL,
-    },
-];
-
-/// Fixed (test): the steps of time a test plays at most for an answer to come back.
-const STEPS_TO_ANSWER: u32 = 64;
-
-/// Fixed (test): the workers of frame of the tests.
-const WORKERS: u32 = 2;
-
-/// A conductor of tracks whose boundaries play the commands `frame.*` and those of the tally,
-/// on simulated time.
-struct Bench {
-    rig: Rig,
-    registry: Arc<Registry>,
-    source: CallSource,
-    now: u64,
-    answers: KeptAnswers,
-}
-
-impl Bench {
-    fn new() -> Self {
-        let rig = Rig::new(WORKERS, &FrameSettings::default());
-        let now = rig.conductor.time().0;
-        let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
-        assert!(rig.wake_for_calls_of(&registry));
-        Self {
-            rig,
-            registry,
-            source: CallSource::interface(9),
-            now,
-            answers: KeptAnswers::default(),
-        }
-    }
-
-    /// Adds a track `name` whose steps keep it awake, paused or not, its boundary opened.
-    fn track(&mut self, name: &str, paused: bool) -> TrackId {
-        let template =
-            StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), TALLY_READER);
-        let service = idle(&self.rig);
-        let world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
-        let (track, _) = add_track_in(
-            &mut self.rig,
-            name,
-            template,
-            &[StepSystem::core(&AWAKE)],
-            paused,
-            service,
-            world,
-        );
-        if let Err(error) = self.rig.conductor.open_boundary(track) {
-            panic!("the boundary opens: {error}");
-        }
-        track
-    }
-
-    /// Plays what is due at the next step of time.
-    fn step(&mut self) {
-        self.rig.settle(Nanos(self.now));
-        self.now += STEP_120;
-    }
-
-    /// Calls `name` with `args` on `track`: queued for its next boundary.
-    fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
-        let request = CallRequest {
-            track: Some(track),
-            ..CallRequest::json(name, args)
-        };
-        t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
-    }
-
-    /// Plays the steps of time until the first answer to `invocation` comes back.
-    fn first_answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
-        for _ in 0..STEPS_TO_ANSWER {
-            self.step();
-            if let Some(answer) = self.answers.take(&self.registry, invocation) {
-                return answer;
-            }
-        }
-        panic!("no answer to {invocation} in {STEPS_TO_ANSWER} steps");
-    }
-
-    /// Plays the steps of time until the final answer to `invocation` comes back, its `pending`
-    /// answers passed.
-    fn final_answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
-        for _ in 0..STEPS_TO_ANSWER {
-            self.step();
-            if let Some(answer) = self.answers.take_final(&self.registry, invocation) {
-                return answer;
-            }
-        }
-        panic!("no final answer to {invocation} in {STEPS_TO_ANSWER} steps");
-    }
-
-    /// The state of `track`.
-    fn state(&self, track: TrackId) -> TrackState {
-        match self.rig.conductor.tracks().get(track) {
-            Some(sim) => sim.state,
-            None => panic!("no track {track}"),
-        }
-    }
-
-    /// The steps `track` played.
-    fn steps(&self, track: TrackId) -> u64 {
-        self.rig.conductor.track_steps(track).unwrap_or_default()
-    }
-}
-
-/// The result of `answer`, of type `T`.
-fn result_of<T: t3dd_reflect::Reflect + Clone>(answer: &Envelope) -> T {
-    match answer.result_as::<T>() {
-        Some(result) => result.clone(),
-        None => panic!("no result of its type in {answer:?}"),
-    }
-}
-
-/// The step a pause answered.
-fn paused_at(answer: &Envelope) -> u64 {
-    result_of::<PauseResult>(answer).paused_at
-}
+use super::bench::{Bench, paused_at, result_of};
+use crate::l2_common::within;
 
 #[test]
 fn pause_cuts_the_lot_at_its_step() {
@@ -226,6 +82,7 @@ fn step_answers_after_its_steps() {
                 steps_played: 3,
                 last_tick: Some(2),
                 cut_short: false,
+                ..StepResult::default()
             }
         );
         assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(3) });
@@ -259,6 +116,7 @@ fn pause_ends_a_step_short() {
                 steps_played: at,
                 last_tick: at.checked_sub(1),
                 cut_short: true,
+                ..StepResult::default()
             }
         );
         assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(at) });

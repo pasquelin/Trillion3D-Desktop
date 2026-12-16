@@ -7,6 +7,7 @@ use std::sync::Arc;
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_collections::InlineVec;
 use t3dd_command::{Registry, WorldAccess, WorldRead};
 use t3dd_ecs::World;
 use t3dd_settings::PublishTarget;
@@ -21,6 +22,7 @@ use crate::conductor::{
 use crate::ring::{FrameRing, FrameSlot};
 use crate::settings::{FramePipelineSettings, FrameServiceSettings, read_copy};
 use crate::step::{CLOCK_RELOADS, ClockWaits, StepBindRefused, lot_of};
+use crate::track::GROUP_TRACKS;
 
 /// Node S1, the intake of the settings service: the lot begins and its budget is read, the
 /// entries the facade gave (new facts) are pushed, the buffers the tracks and the stages
@@ -383,6 +385,42 @@ fn trim_asked(lot: &TrackLot) -> bool {
         .bundle
         .as_ref()
         .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM))
+}
+
+/// Node S0, the check of a group (`docs/design/frame.md` amendment 17 point 153): only in the
+/// graph of service of the first track of a group that has a check. In a lot the conductor
+/// launched for the check, it holds the lots of the other tracks of the group and the check
+/// itself; it asks the check on the worlds of all, read only, and leaves the verdict for the
+/// conductor. In any other lot of service it reads one empty field.
+pub(crate) struct GroupCheckNode;
+
+impl ExclusiveTask for GroupCheckNode {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let TrackLot { world, service, .. } = lot_of(input)?;
+        let ServiceLoad {
+            group_lots,
+            group_check,
+            group_verdict,
+            ..
+        } = service;
+        let Some(check) = group_check.as_deref() else {
+            return Ok(ExclusiveOutcome::Continue);
+        };
+        let mut worlds = InlineVec::<&World, GROUP_TRACKS>::default();
+        // The group holds at most `GROUP_TRACKS` tracks: every push has its place.
+        let _ = worlds.push(&*world);
+        for other in group_lots.iter_mut() {
+            if let Some(other) = other.as_any_mut().downcast_mut::<TrackLot>() {
+                let _ = worlds.push(&other.world);
+            }
+        }
+        *group_verdict = Some(check.may_resume(worlds.as_slice()));
+        Ok(ExclusiveOutcome::Continue)
+    }
 }
 
 /// Node S5, the trim: what the settings service released is freed, off the frame of the

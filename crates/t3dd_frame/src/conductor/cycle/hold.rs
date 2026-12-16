@@ -1,0 +1,898 @@
+//! The holds of the groups of tracks under a control (`docs/design/frame.md` amendment 17
+//! points 151 to 155, amendment 19 points 174 and 177). A call of control on a track of a group
+//! leaves its order in the cell of the track; the conductor judges it when the lot of the track
+//! comes back, against the hold of the group at that instant (the table of decisions, point
+//! 154), and answers through the cells. A hold stops the tracks of the group at one common step,
+//! plays their steps together, runs the check of the group in a lot of service of its first
+//! track, and ends with one answer for each call it keeps.
+//!
+//! Cost: nothing without a group under a control (an empty list, an empty field per track). A
+//! hold lives in a list whose room is reserved when a track is added: no allocation in a cycle.
+
+use t3dd_base::{Nanos, TickIndex, TrackId};
+use t3dd_collections::InlineVec;
+use t3dd_command::{CommandError, HeldCall};
+use t3dd_tasks::RunInput;
+
+use super::{FrameConductor, entry_in};
+use crate::commands::{
+    ControlAsk, ControlEnd, ControlFinish, ControlOrder, LOOP_HELD_PLACES, MemberSteps,
+    control_errors, stepped,
+};
+use crate::conductor::TrackLot;
+use crate::track::{FrameError, GROUP_TRACKS, GroupCheck, GroupId, SimTrack, TrackState};
+
+/// Fixed (structure): the receipts a hold keeps, two per track of its group (point 156 (a)).
+const HOLD_RECEIPTS: usize = LOOP_HELD_PLACES * GROUP_TRACKS;
+
+/// What a hold of its group asks of a track, kept in its entry.
+#[derive(Debug, Default)]
+pub(super) struct MemberHold {
+    /// Whether a hold of its group counts it: it never sleeps.
+    pub(super) held: bool,
+    /// The step it pauses at, its lots capped there; none when it plays freely or waits paused.
+    pub(super) stop: Option<TickIndex>,
+    /// Paused by a fault of one of its lots, and not played since (point 155 (a)).
+    faulted: bool,
+    /// Its next lot of service runs the check of its group (node S0, point 153).
+    pub(super) checks: bool,
+    /// The ends of the calls it received that the hold posted: moved into its cell when its lot
+    /// of no step leaves (point 156 (c)).
+    pub(super) finishes: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
+}
+
+/// A call whose answer a hold keeps: the track that received it, its receipt, what it asked,
+/// and, for a `frame.step`, the step its steps began at.
+#[derive(Clone, Copy, Debug)]
+struct Receipt {
+    track: TrackId,
+    held: HeldCall,
+    ask: ControlAsk,
+    from: TickIndex,
+}
+
+/// What a hold does once the group is paused at its step, and checked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Next {
+    /// Play this many steps, then pause again.
+    Steps(u64),
+    /// Play again.
+    Resume,
+}
+
+/// The four states of a hold (point 151 to 155).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HoldKind {
+    /// Each track plays up to `at` and pauses there; then `next`, if a step or a resume waits
+    /// for the group to be realigned (amendment 19 point 177).
+    Stopping { at: TickIndex, next: Option<Next> },
+    /// Each track plays its steps from `from` and pauses at `until`.
+    Stepping { from: TickIndex, until: TickIndex },
+    /// The group, paused at `at`, is checked in a lot of service of its first track before
+    /// `next`; `paused` once a pause came meanwhile, which wins (amendment 19 point 174).
+    Checking {
+        next: Next,
+        at: TickIndex,
+        paused: bool,
+    },
+    /// A lot of `track` failed at `tick`: each track stops at its first step not planned, and
+    /// every call kept fails.
+    Failing { track: TrackId, tick: TickIndex },
+}
+
+/// The hold of a group under a control.
+pub(super) struct GroupHold {
+    group: GroupId,
+    kind: HoldKind,
+    /// The tracks it counts: those of the group when it began, less those that left.
+    members: InlineVec<TrackId, GROUP_TRACKS>,
+    /// The calls it answers, in the order they came.
+    receipts: InlineVec<Receipt, HOLD_RECEIPTS>,
+    /// The steps the tracks were at when a realignment began; empty without one.
+    realigned_from: MemberSteps,
+}
+
+/// What a lot of service launched for the check of a group carries besides its own: the lots of
+/// the other tracks of the group, and the check.
+pub(super) struct GroupLent {
+    pub(super) lots: InlineVec<Box<dyn RunInput>, { GROUP_TRACKS - 1 }>,
+    pub(super) check: Option<Box<dyn GroupCheck>>,
+}
+
+/// What `lot`, back or refused, was lent for the check of its group, taken out of it; none for
+/// any other lot: two empty fields read.
+pub(super) fn take_group_lent(lot: &mut TrackLot) -> Option<GroupLent> {
+    let service = &mut lot.service;
+    if service.group_lots.is_empty() && service.group_check.is_none() {
+        return None;
+    }
+    Some(GroupLent {
+        lots: core::mem::take(&mut service.group_lots),
+        check: service.group_check.take(),
+    })
+}
+
+impl FrameConductor {
+    /// What a lot of service of `track` that did not leave was lent for the check of its group,
+    /// given back, the check asked again.
+    pub(super) fn lent_back(&mut self, track: TrackId, lent: Option<GroupLent>) {
+        if let Some(lent) = lent {
+            self.give_group_back(track, lent, true);
+        }
+    }
+
+    /// A lot of `track`, of a group or counted by a hold, came back at `now`: a fault noted and
+    /// the hold made to fail, the track paused at the step its hold stops it at, the order the
+    /// lot carried judged, and the hold moved on.
+    pub(super) fn group_lot_back(
+        &mut self,
+        track: TrackId,
+        order: Option<ControlOrder>,
+        failed: bool,
+        now: Nanos,
+    ) {
+        let Some((state, next)) = self
+            .tracks
+            .get(track)
+            .map(|sim| (sim.state, sim.clock.next_tick()))
+        else {
+            return;
+        };
+        let paused = matches!(state, TrackState::Paused { .. });
+        let mut reached = false;
+        if let Some(member) = self.member(track) {
+            if failed {
+                member.faulted = true;
+                member.stop = None;
+            } else {
+                // A track that plays is no longer paused at its fault.
+                member.faulted &= paused;
+                if member.stop.is_some_and(|stop| next >= stop) {
+                    member.stop = None;
+                    reached = !paused;
+                }
+            }
+        }
+        if reached {
+            self.set_paused(track, true, now);
+        }
+        if failed && let Some(place) = self.hold_of(track) {
+            self.fail_hold(place, track, next, now);
+        }
+        if let Some(order) = order
+            && let Some(group) = self.tracks.get(track).and_then(SimTrack::group)
+        {
+            self.judge(track, group, order, now);
+        }
+        if let Some(place) = self.hold_of(track) {
+            self.advance(place, now);
+        }
+    }
+
+    /// Each hold looked at, once per cycle while one exists: a track removed or out of its group
+    /// leaves it, and a hold whose tracks all reached its step ends (point 155 (b)).
+    pub(super) fn sweep_holds(&mut self, now: Nanos) {
+        let mut place = self.holds.len();
+        // From the end: a hold that ends takes the place of the last one, already seen.
+        while place > 0 {
+            place -= 1;
+            self.advance(place, now);
+        }
+    }
+
+    /// Whether the lot of service of `track` may run the check of its group now: every other
+    /// track of the group home, its lot to lend.
+    pub(super) fn group_check_ready(&mut self, track: TrackId) -> bool {
+        let Some(place) = self.checking(track) else {
+            if let Some(member) = self.member(track) {
+                member.checks = false;
+            }
+            return false;
+        };
+        let members = self.holds.get(place).map(|hold| hold.members.clone());
+        members.is_some_and(|members| {
+            members
+                .iter()
+                .filter(|other| **other != track)
+                .all(|other| {
+                    entry_in(&mut self.entries, *other)
+                        .is_some_and(|entry| entry.flight.is_none() && entry.carrier.is_some())
+                })
+        })
+    }
+
+    /// The lots of the other tracks of the group of `track` and its check, lent to the lot of
+    /// service of `track` that runs the check.
+    pub(super) fn lend_group(&mut self, track: TrackId) -> Option<GroupLent> {
+        let place = self.checking(track)?;
+        let hold = self.holds.get(place)?;
+        let (group, members) = (hold.group, hold.members.clone());
+        let mut lots = InlineVec::default();
+        for other in members.iter().filter(|other| **other != track) {
+            if let Some(carrier) =
+                entry_in(&mut self.entries, *other).and_then(|entry| entry.carrier.take())
+            {
+                // One place per other track of the group: always room.
+                let _ = lots.push(carrier);
+            }
+        }
+        let check = self
+            .tracks
+            .group_mut(group)
+            .and_then(|found| found.check.take());
+        if let Some(member) = self.member(track) {
+            member.checks = false;
+        }
+        Some(GroupLent { lots, check })
+    }
+
+    /// What a lot of service of `track` lent for the check comes home: the lots to their tracks,
+    /// the check to its group. A lot that did not leave asks the check again.
+    pub(super) fn give_group_back(&mut self, track: TrackId, lent: GroupLent, again: bool) {
+        let GroupLent { mut lots, check } = lent;
+        while let Some(mut lot) = lots.pop() {
+            let owner = lot
+                .as_any_mut()
+                .downcast_mut::<TrackLot>()
+                .map(|lot| lot.track());
+            if let Some(entry) = owner.and_then(|owner| entry_in(&mut self.entries, owner)) {
+                entry.carrier = Some(lot);
+            }
+        }
+        let group = self
+            .checking(track)
+            .and_then(|place| self.holds.get(place))
+            .map(|hold| hold.group)
+            .or_else(|| self.tracks.get(track).and_then(SimTrack::group));
+        if let Some(found) = group.and_then(|group| self.tracks.group_mut(group))
+            && found.check.is_none()
+        {
+            found.check = check;
+        }
+        if again && let Some(member) = self.member(track) {
+            member.checks = true;
+        }
+    }
+
+    /// The lot of service of `track` that ran the check of its group came back at `now`: what it
+    /// lent goes home, then the group plays or stays paused (point 153), a pause that came
+    /// meanwhile winning (amendment 19 point 174).
+    pub(super) fn group_check_back(
+        &mut self,
+        track: TrackId,
+        lent: GroupLent,
+        verdict: Option<Result<(), FrameError>>,
+        failed: bool,
+        now: Nanos,
+    ) {
+        self.give_group_back(track, lent, false);
+        let Some(place) = self.checking(track) else {
+            return;
+        };
+        let Some(&GroupHold {
+            group,
+            kind: HoldKind::Checking { next, at, paused },
+            ..
+        }) = self.holds.get(place)
+        else {
+            return;
+        };
+        if paused {
+            let steps = self.paused_steps(place);
+            let hold = self.end_hold(place);
+            for receipt in hold.receipts.iter() {
+                let end = match receipt.ask {
+                    ControlAsk::Pause => ControlEnd::Paused {
+                        paused_at: at,
+                        unchanged: true,
+                        group,
+                        members: steps.clone(),
+                    },
+                    _ => ControlEnd::Failed(control_errors::superseded(track)),
+                };
+                self.post_end(receipt, end);
+            }
+            return;
+        }
+        let verdict = match verdict {
+            _ if failed => Err(control_errors::lot_failed(track, at)),
+            Some(Ok(())) => Ok(()),
+            Some(Err(error)) => Err(CommandError::from(error)),
+            None => Err(control_errors::check_missing(track)),
+        };
+        match verdict {
+            Ok(()) => self.proceed(place, next, at, now),
+            Err(error) => {
+                let hold = self.end_hold(place);
+                for receipt in hold.receipts.iter() {
+                    self.post_end(receipt, ControlEnd::Failed(error.clone()));
+                }
+            }
+        }
+    }
+
+    /// The order `order`, left by a handler on `track` of `group`, judged by the table of
+    /// decisions (point 154) against the hold of the group at `now`.
+    fn judge(&mut self, track: TrackId, group: GroupId, order: ControlOrder, now: Nanos) {
+        let receipt = order.held.map(|held| Receipt {
+            track,
+            held,
+            ask: order.ask,
+            from: TickIndex(0),
+        });
+        match self.holds.iter().position(|hold| hold.group == group) {
+            Some(place) => self.judge_held(place, track, order, receipt, now),
+            None => self.judge_free(track, group, order.ask, receipt, now),
+        }
+    }
+
+    /// An order on a group without a hold.
+    fn judge_free(
+        &mut self,
+        track: TrackId,
+        group: GroupId,
+        ask: ControlAsk,
+        receipt: Option<Receipt>,
+        now: Nanos,
+    ) {
+        let members = self.members_of(group);
+        let mut steps = MemberSteps::default();
+        for member in members.iter() {
+            if let Some(at) = self.paused_at(*member) {
+                // One place per track of the group.
+                let _ = steps.push((*member, at));
+            }
+        }
+        let all = steps.len() == members.len();
+        match ask {
+            ControlAsk::Pause if all => {
+                let paused_at = self.paused_at(track).unwrap_or(TickIndex(0));
+                let end = ControlEnd::Paused {
+                    paused_at,
+                    unchanged: true,
+                    group,
+                    members: steps,
+                };
+                self.answer(receipt, end);
+            }
+            ControlAsk::Pause => self.open_stop(group, &members, receipt, None, now),
+            ControlAsk::Step { .. } if !all => {
+                self.answer(
+                    receipt,
+                    ControlEnd::Failed(control_errors::not_paused(track)),
+                );
+            }
+            ControlAsk::Resume if steps.is_empty() => {
+                let resumed_at = self.next_of(track);
+                let end = ControlEnd::Resumed {
+                    resumed_at,
+                    unchanged: true,
+                    realigned_from: MemberSteps::default(),
+                };
+                self.answer(receipt, end);
+            }
+            ControlAsk::Step { steps } => {
+                self.open_stop(group, &members, receipt, Some(Next::Steps(steps)), now);
+            }
+            ControlAsk::Resume => self.open_stop(group, &members, receipt, Some(Next::Resume), now),
+        }
+    }
+
+    /// An order on a group whose hold is at `place`.
+    fn judge_held(
+        &mut self,
+        place: usize,
+        track: TrackId,
+        order: ControlOrder,
+        receipt: Option<Receipt>,
+        now: Nanos,
+    ) {
+        let Some(kind) = self.holds.get(place).map(|hold| hold.kind) else {
+            return;
+        };
+        let refused = ControlEnd::Failed(control_errors::in_progress(track, order.retry_after_ms));
+        match (kind, order.ask) {
+            // A pause joins the hold: the same answer at the same step.
+            (HoldKind::Stopping { next: None, .. }, ControlAsk::Pause) => {
+                self.keep(place, receipt, refused);
+            }
+            // A pause during a realignment: the group stays paused there, and the step or the
+            // resume that waited for it does not happen.
+            (HoldKind::Stopping { at, next: Some(_) }, ControlAsk::Pause) => {
+                let mut superseded = InlineVec::<Receipt, HOLD_RECEIPTS>::default();
+                if let Some(hold) = self.holds.get_mut(place) {
+                    superseded = core::mem::take(&mut hold.receipts);
+                    hold.kind = HoldKind::Stopping { at, next: None };
+                    hold.realigned_from.clear();
+                }
+                for kept in superseded.iter() {
+                    let end = ControlEnd::Failed(control_errors::superseded(track));
+                    self.post_end(kept, end);
+                }
+                self.keep(place, receipt, refused);
+            }
+            // A pause stops the steps at the common step of the group (point 152).
+            (HoldKind::Stepping { .. }, ControlAsk::Pause) => {
+                let members = self.members_at(place);
+                let mut at = TickIndex(0);
+                for member in members.iter() {
+                    at = at.max(self.first_unplanned(*member, now));
+                }
+                if let Some(hold) = self.holds.get_mut(place) {
+                    hold.kind = HoldKind::Stopping { at, next: None };
+                }
+                self.keep(place, receipt, refused);
+                for member in members.iter() {
+                    self.stop_member(*member, Some(at), now);
+                }
+            }
+            // A resume ends the steps: each track plays on from where it is.
+            (HoldKind::Stepping { from, .. }, ControlAsk::Resume) => {
+                let hold = self.end_hold(place);
+                for member in hold.members.iter() {
+                    if self.paused_at(*member).is_some() {
+                        self.set_paused(*member, false, now);
+                    }
+                }
+                for kept in hold.receipts.iter() {
+                    let next = self.first_unplanned(kept.track, now);
+                    let end = stepped(from, next, true, hold.realigned_from.clone());
+                    self.post_end(kept, end);
+                }
+                let resumed_at = self.next_of(track);
+                let end = ControlEnd::Resumed {
+                    resumed_at,
+                    unchanged: false,
+                    realigned_from: MemberSteps::default(),
+                };
+                self.answer(receipt, end);
+            }
+            // A pause during the check wins: noted, answered when the check comes back.
+            (HoldKind::Checking { next, at, .. }, ControlAsk::Pause) => {
+                if let Some(hold) = self.holds.get_mut(place) {
+                    hold.kind = HoldKind::Checking {
+                        next,
+                        at,
+                        paused: true,
+                    };
+                }
+                self.keep(place, receipt, refused);
+            }
+            _ => self.answer(receipt, refused),
+        }
+    }
+
+    /// A hold opened on `group`, for `receipt`: each track stops at the common step, the
+    /// greatest of the first steps the tracks have not planned (point 151), then `next` if a
+    /// step or a resume waits. A track paused by a fault when a pause opens the hold makes it
+    /// fail (point 155 (a)); a step or a resume makes it play again, realigned.
+    fn open_stop(
+        &mut self,
+        group: GroupId,
+        members: &InlineVec<TrackId, GROUP_TRACKS>,
+        receipt: Option<Receipt>,
+        next: Option<Next>,
+        now: Nanos,
+    ) {
+        let mut at = TickIndex(0);
+        let mut from = MemberSteps::default();
+        let mut fault = None;
+        let mut all_paused = true;
+        for member in members.iter() {
+            let first = self.first_unplanned(*member, now);
+            at = at.max(first);
+            let _ = from.push((*member, first));
+            let paused = self.paused_at(*member).is_some();
+            all_paused &= paused;
+            if fault.is_none() && paused && self.member(*member).is_some_and(|held| held.faulted) {
+                fault = Some((*member, first));
+            }
+        }
+        let kind = match (next, fault) {
+            (None, Some((track, tick))) => HoldKind::Failing { track, tick },
+            _ => HoldKind::Stopping { at, next },
+        };
+        let aligned = all_paused && from.iter().all(|(_, first)| *first == at);
+        let mut receipts = InlineVec::default();
+        if let Some(receipt) = receipt {
+            let _ = receipts.push(receipt);
+        }
+        // Room for one hold per track, reserved when the track was added.
+        self.holds.push(GroupHold {
+            group,
+            kind,
+            members: members.clone(),
+            receipts,
+            realigned_from: if next.is_some() && !aligned {
+                from
+            } else {
+                MemberSteps::default()
+            },
+        });
+        let stop = match kind {
+            HoldKind::Failing { .. } => None,
+            _ => Some(at),
+        };
+        for member in members.iter() {
+            if let Some(held) = self.member(*member) {
+                held.held = true;
+            }
+            self.stop_member(*member, stop, now);
+        }
+    }
+
+    /// The hold at `place` moved on: a track gone out of it, and the hold ended once its tracks
+    /// all reached its step.
+    fn advance(&mut self, place: usize, now: Nanos) {
+        self.check_members(place, now);
+        let Some(hold) = self.holds.get(place) else {
+            return;
+        };
+        let (group, kind) = (hold.group, hold.kind);
+        if hold.members.is_empty() {
+            self.end_hold(place);
+            return;
+        }
+        let members = hold.members.clone();
+        let all_at = |this: &Self, step: Option<TickIndex>| {
+            members.iter().all(|member| match this.paused_at(*member) {
+                Some(at) => step.is_none_or(|step| step == at),
+                None => false,
+            })
+        };
+        match kind {
+            HoldKind::Stopping { at, next } if all_at(self, Some(at)) => match next {
+                None => {
+                    let steps = self.paused_steps(place);
+                    let hold = self.end_hold(place);
+                    for receipt in hold.receipts.iter() {
+                        let end = match receipt.ask {
+                            ControlAsk::Step { .. } => {
+                                stepped(receipt.from, at, true, MemberSteps::default())
+                            }
+                            _ => ControlEnd::Paused {
+                                paused_at: at,
+                                unchanged: false,
+                                group,
+                                members: steps.clone(),
+                            },
+                        };
+                        self.post_end(receipt, end);
+                    }
+                }
+                Some(next) => self.start(place, next, at, now),
+            },
+            HoldKind::Stepping { from, until } if all_at(self, Some(until)) => {
+                let hold = self.end_hold(place);
+                for receipt in hold.receipts.iter() {
+                    let end = stepped(from, until, false, hold.realigned_from.clone());
+                    self.post_end(receipt, end);
+                }
+            }
+            HoldKind::Failing { track, tick } if all_at(self, None) => {
+                let hold = self.end_hold(place);
+                for receipt in hold.receipts.iter() {
+                    let end = ControlEnd::Failed(control_errors::lot_failed(track, tick));
+                    self.post_end(receipt, end);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The group of the hold at `place`, paused at `at`, aligned: checked first if it has a
+    /// check (point 153), else `next` at once.
+    fn start(&mut self, place: usize, next: Next, at: TickIndex, now: Nanos) {
+        let Some(group) = self.holds.get(place).map(|hold| hold.group) else {
+            return;
+        };
+        let first = self
+            .tracks
+            .group(group)
+            .filter(|found| found.check.is_some())
+            .and_then(|found| found.tracks.first().copied());
+        if let Some(first) = first {
+            if let Some(hold) = self.holds.get_mut(place) {
+                hold.kind = HoldKind::Checking {
+                    next,
+                    at,
+                    paused: false,
+                };
+            }
+            if let Some(member) = self.member(first) {
+                member.checks = true;
+            }
+            return;
+        }
+        self.proceed(place, next, at, now);
+    }
+
+    /// The group of the hold at `place`, paused at `at` and checked, plays: its steps, to pause
+    /// again at their end, or freely, the hold ended and the resume answered.
+    fn proceed(&mut self, place: usize, next: Next, at: TickIndex, now: Nanos) {
+        let members = self.members_at(place);
+        match next {
+            Next::Steps(steps) => {
+                let until = TickIndex(at.0.saturating_add(steps));
+                if let Some(hold) = self.holds.get_mut(place) {
+                    hold.kind = HoldKind::Stepping { from: at, until };
+                    for receipt in hold.receipts.iter_mut() {
+                        receipt.from = at;
+                    }
+                }
+                for member in members.iter() {
+                    self.set_paused(*member, false, now);
+                    if let Some(held) = self.member(*member) {
+                        held.stop = Some(until);
+                    }
+                }
+            }
+            Next::Resume => {
+                let hold = self.end_hold(place);
+                for member in members.iter() {
+                    self.set_paused(*member, false, now);
+                }
+                for receipt in hold.receipts.iter() {
+                    let end = ControlEnd::Resumed {
+                        resumed_at: at,
+                        unchanged: false,
+                        realigned_from: hold.realigned_from.clone(),
+                    };
+                    self.post_end(receipt, end);
+                }
+            }
+        }
+    }
+
+    /// A lot of `track`, of the hold at `place`, failed at `tick`: the hold fails, each track
+    /// stopping at its first step not planned (point 155 (a)).
+    fn fail_hold(&mut self, place: usize, track: TrackId, tick: TickIndex, now: Nanos) {
+        let Some(hold) = self.holds.get_mut(place) else {
+            return;
+        };
+        if matches!(hold.kind, HoldKind::Failing { .. }) {
+            return;
+        }
+        hold.kind = HoldKind::Failing { track, tick };
+        let members = hold.members.clone();
+        for member in members.iter() {
+            self.stop_member(*member, None, now);
+        }
+    }
+
+    /// The tracks of the hold at `place` that left it: removed, their receipts gone with their
+    /// table; out of the group, theirs failed `frame.control_group_changed` and the track
+    /// stopped at its first step not planned (point 155 (b)).
+    fn check_members(&mut self, place: usize, now: Nanos) {
+        let Some(group) = self.holds.get(place).map(|hold| hold.group) else {
+            return;
+        };
+        let mut rank = 0;
+        while let Some(member) = self
+            .holds
+            .get(place)
+            .and_then(|hold| hold.members.get(rank).copied())
+        {
+            let alive = self.tracks.get(member).is_some();
+            if alive && self.tracks.get(member).and_then(SimTrack::group) == Some(group) {
+                rank += 1;
+                continue;
+            }
+            let mut gone = InlineVec::<Receipt, HOLD_RECEIPTS>::default();
+            if let Some(hold) = self.holds.get_mut(place) {
+                hold.members.remove(rank);
+                let mut kept = 0;
+                while let Some(receipt) = hold.receipts.get(kept).copied() {
+                    if receipt.track == member {
+                        hold.receipts.remove(kept);
+                        let _ = gone.push(receipt);
+                    } else {
+                        kept += 1;
+                    }
+                }
+            }
+            if alive {
+                for receipt in gone.iter() {
+                    let end = ControlEnd::Failed(control_errors::group_changed(member));
+                    self.post_end(receipt, end);
+                }
+                if let Some(held) = self.member(member) {
+                    held.held = false;
+                }
+                self.stop_member(member, None, now);
+            }
+        }
+    }
+
+    /// The hold at `place` taken out, its tracks let go.
+    fn end_hold(&mut self, place: usize) -> GroupHold {
+        let hold = self.holds.swap_remove(place);
+        for member in hold.members.iter() {
+            if let Some(held) = self.member(*member) {
+                held.held = false;
+                held.stop = None;
+            }
+        }
+        hold
+    }
+
+    /// `receipt` kept by the hold at `place`; a full table refuses it with `refused`.
+    fn keep(&mut self, place: usize, receipt: Option<Receipt>, refused: ControlEnd) {
+        let Some(receipt) = receipt else {
+            return;
+        };
+        let full = self
+            .holds
+            .get_mut(place)
+            .is_none_or(|hold| hold.receipts.push(receipt).is_err());
+        if full {
+            self.post_end(&receipt, refused);
+        }
+    }
+
+    /// `track`, counted by a hold, stops at `at`, or at its first step not planned (`None`): a
+    /// lot in flight finishes, never cut; a track at home pauses there or plays up to it; a
+    /// track paused before `at` plays again up to it, a fault included.
+    fn stop_member(&mut self, track: TrackId, at: Option<TickIndex>, now: Nanos) {
+        let flight = entry_in(&mut self.entries, track)
+            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()));
+        let Some(state) = self.tracks.get(track).map(|sim| sim.state) else {
+            return;
+        };
+        if let Some(end) = flight {
+            if !matches!(state, TrackState::Paused { .. })
+                && let Some(held) = self.member(track)
+            {
+                held.stop = Some(at.unwrap_or(end));
+            }
+            return;
+        }
+        if let TrackState::Paused { at: paused } = state {
+            if let Some(at) = at
+                && paused < at
+            {
+                self.set_paused(track, false, now);
+                if let Some(held) = self.member(track) {
+                    held.stop = Some(at);
+                    held.faulted = false;
+                }
+            }
+            return;
+        }
+        let next = self.first_unplanned(track, now);
+        let stop = at.unwrap_or(next);
+        if next >= stop {
+            self.set_paused(track, true, now);
+        } else if let Some(held) = self.member(track) {
+            held.stop = Some(stop);
+        }
+    }
+
+    /// The first step `track` has not planned: the end of the plan of a lot in flight; else its
+    /// next step, an asleep track woken first, its slept steps counted (point 151).
+    fn first_unplanned(&mut self, track: TrackId, now: Nanos) -> TickIndex {
+        if let Some(end) = entry_in(&mut self.entries, track)
+            .and_then(|entry| entry.flight.as_ref().map(|flight| flight.plan.end()))
+        {
+            return end;
+        }
+        let Some(sim) = self.tracks.get_mut(track) else {
+            return TickIndex(0);
+        };
+        if matches!(sim.state, TrackState::Asleep { .. }) {
+            self.rest.wake(sim, now);
+            self.touched.track(track);
+        }
+        match sim.state {
+            TrackState::Paused { at } => at,
+            _ => sim.clock.next_tick(),
+        }
+    }
+
+    /// `track` paused or played again at `now`, the count of the tracks awake following.
+    fn set_paused(&mut self, track: TrackId, pause: bool, now: Nanos) {
+        let Some(sim) = self.tracks.get_mut(track) else {
+            return;
+        };
+        let before = sim.state;
+        if pause {
+            sim.pause(now);
+        } else {
+            sim.resume(now);
+        }
+        self.rest.moved(before, sim.state);
+        self.touched.track(track);
+    }
+
+    /// `end` posted for the call of `receipt`, given back by the next lot of no step of its
+    /// track.
+    fn post_end(&mut self, receipt: &Receipt, end: ControlEnd) {
+        let Some(entry) = entry_in(&mut self.entries, receipt.track) else {
+            return;
+        };
+        let finish = ControlFinish {
+            held: receipt.held,
+            end,
+        };
+        if entry.group.finishes.push(finish).is_ok() && !entry.finish_due {
+            entry.finish_due = true;
+            self.finishes_due += 1;
+        }
+    }
+
+    /// `end` posted for `receipt`, if the call held its answer.
+    fn answer(&mut self, receipt: Option<Receipt>, end: ControlEnd) {
+        if let Some(receipt) = receipt {
+            self.post_end(&receipt, end);
+        }
+    }
+
+    /// The place of the hold that counts `track`.
+    fn hold_of(&self, track: TrackId) -> Option<usize> {
+        self.holds
+            .iter()
+            .position(|hold| hold.members.contains(&track))
+    }
+
+    /// The place of the hold that counts `track` and checks its group.
+    fn checking(&self, track: TrackId) -> Option<usize> {
+        self.holds.iter().position(|hold| {
+            matches!(hold.kind, HoldKind::Checking { .. }) && hold.members.contains(&track)
+        })
+    }
+
+    /// The tracks of `group` in the table.
+    fn members_of(&self, group: GroupId) -> InlineVec<TrackId, GROUP_TRACKS> {
+        let mut members = InlineVec::default();
+        if let Some(found) = self.tracks.group(group) {
+            for track in found.tracks.iter() {
+                if self.tracks.get(*track).is_some() {
+                    let _ = members.push(*track);
+                }
+            }
+        }
+        members
+    }
+
+    /// The tracks the hold at `place` counts.
+    fn members_at(&self, place: usize) -> InlineVec<TrackId, GROUP_TRACKS> {
+        self.holds
+            .get(place)
+            .map(|hold| hold.members.clone())
+            .unwrap_or_default()
+    }
+
+    /// The step each track of the hold at `place` is paused at.
+    fn paused_steps(&self, place: usize) -> MemberSteps {
+        let mut steps = MemberSteps::default();
+        for member in self.members_at(place).iter() {
+            if let Some(at) = self.paused_at(*member) {
+                let _ = steps.push((*member, at));
+            }
+        }
+        steps
+    }
+
+    /// The step `track` is paused at.
+    fn paused_at(&self, track: TrackId) -> Option<TickIndex> {
+        match self.tracks.get(track)?.state {
+            TrackState::Paused { at } => Some(at),
+            _ => None,
+        }
+    }
+
+    /// The step `track` plays next, or is paused at.
+    fn next_of(&self, track: TrackId) -> TickIndex {
+        self.tracks
+            .get(track)
+            .map_or(TickIndex(0), |sim| match sim.state {
+                TrackState::Paused { at } => at,
+                _ => sim.clock.next_tick(),
+            })
+    }
+
+    /// What a hold asks of `track`.
+    fn member(&mut self, track: TrackId) -> Option<&mut MemberHold> {
+        entry_in(&mut self.entries, track).map(|entry| &mut entry.group)
+    }
+}

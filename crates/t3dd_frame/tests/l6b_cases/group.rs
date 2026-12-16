@@ -1,0 +1,406 @@
+//! The control of a group of tracks (`docs/design/frame.md` amendment 17 points 151 to 155,
+//! amendment 19 points 174 and 177): the handlers hold the answers, the conductor judges each
+//! order against the hold of the group and answers once; the tracks stop at one common step,
+//! play their steps together, pass the check of the group in a lot of service of its first
+//! track, and are realigned before they play when they were paused at different steps.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::{Envelope, Status};
+use t3dd_ecs::World;
+use t3dd_frame::commands::{
+    FramePauseCommand, FrameResumeCommand, FrameStepCommand, MemberStep, PauseResult, ResumeResult,
+    StepResult, control_codes,
+};
+use t3dd_frame::service::{GROUP_CHECK_NODE, ServiceTemplate, ServiceVariant};
+use t3dd_frame::track::{FrameError, GroupCheck, TrackState};
+
+use super::bench::{Bench, Service, paused_at, result_of};
+use crate::l2_common::within;
+
+/// Fixed (test): the steps of time played before a call, so that the tracks have played some.
+const WARM: u32 = 4;
+
+/// What a check of the tests saw, and whether it lets the group resume.
+#[derive(Default)]
+struct Seen {
+    calls: AtomicUsize,
+    worlds: AtomicUsize,
+}
+
+/// A check of the tests: counts its calls and the worlds it was given, and lets the group
+/// resume when `pass` says so.
+struct Counted {
+    seen: Arc<Seen>,
+    pass: bool,
+}
+
+impl GroupCheck for Counted {
+    fn may_resume(&self, worlds: &[&World]) -> Result<(), FrameError> {
+        self.seen.calls.fetch_add(1, Ordering::Relaxed);
+        self.seen.worlds.store(worlds.len(), Ordering::Relaxed);
+        if self.pass {
+            Ok(())
+        } else {
+            Err(t3dd_base::EngineError::new(
+                t3dd_frame::track::codes::GROUP_INVALID,
+                t3dd_base::message!("the worlds of the pair differ"),
+            ))
+        }
+    }
+}
+
+/// A pair `first`, `second`, both paused or both playing, without a check.
+fn pair(bench: &mut Bench, name: &str, paused: bool) -> (TrackId, TrackId) {
+    let first = bench.track(&format!("{name}.first"), paused);
+    let second = bench.track(&format!("{name}.second"), paused);
+    bench.group(&[first, second], None);
+    (first, second)
+}
+
+/// A pair, both paused at step 0, whose check `pass` says whether it may resume: the first
+/// track of the group has node S0 in its graph of service.
+fn checked_pair(bench: &mut Bench, name: &str, pass: bool) -> (TrackId, TrackId, Arc<Seen>) {
+    // The track added first is the main one: the checked track comes second, first of its group.
+    let other = bench.track(&format!("{name}.other"), true);
+    let first = bench.track_served(&format!("{name}.first"), true, Service::Checked);
+    let seen = Arc::new(Seen::default());
+    let check = Counted {
+        seen: Arc::clone(&seen),
+        pass,
+    };
+    bench.group(&[first, other], Some(Box::new(check)));
+    (first, other, seen)
+}
+
+/// The members a pause of a group answered.
+fn members(answer: &Envelope) -> Vec<MemberStep> {
+    result_of::<PauseResult>(answer).members
+}
+
+/// `track` and its step, as an answer says them.
+fn member(track: TrackId, tick: u64) -> MemberStep {
+    MemberStep {
+        track: u32::from(track.to_raw()),
+        tick,
+    }
+}
+
+#[test]
+fn group_pause_stops_at_common_step() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.group_pause", false);
+        bench.steps_of_time(WARM);
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        // Held: only the conductor sees the group.
+        assert_eq!(bench.first_answer(pause).status, Status::Pending);
+        let answer = bench.final_answer(pause);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let at = paused_at(&answer);
+        let result = result_of::<PauseResult>(&answer);
+        assert!(result.aligned, "{result:?}");
+        assert_eq!(result.members, [member(first, at), member(second, at)]);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(at) });
+            assert_eq!(bench.steps(track), at, "each played up to the common step");
+        }
+        // Paused already: nothing changes.
+        let again = bench.call(second, FramePauseCommand::NAME, "{}");
+        let answer = bench.final_answer(again);
+        assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+        assert_eq!(paused_at(&answer), at);
+        // A resume plays both again, from the same step.
+        let resume = bench.call(second, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(resume);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(result_of::<ResumeResult>(&answer).resumed_at, at);
+        bench.steps_of_time(WARM);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+            assert!(bench.steps(track) > at, "the group plays again");
+        }
+    });
+}
+
+#[test]
+fn group_step_plays_its_steps_together() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.group_step", true);
+        let step = bench.call(second, FrameStepCommand::NAME, r#"{"steps":3}"#);
+        let answer = bench.final_answer(step);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(
+            result_of::<StepResult>(&answer),
+            StepResult {
+                steps_played: 3,
+                last_tick: Some(2),
+                cut_short: false,
+                ..StepResult::default()
+            }
+        );
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(3) });
+            assert_eq!(bench.steps(track), 3);
+        }
+        // A step on a group that plays is refused.
+        let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(resume).status, Status::Done);
+        let refused = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1}"#);
+        let answer = bench.final_answer(refused);
+        assert_eq!(answer.error_code(), Some(control_codes::NOT_PAUSED));
+    });
+}
+
+#[test]
+fn crossed_controls_on_a_group_answer_once_each() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.crossed", false);
+        bench.steps_of_time(WARM);
+        // Two pauses at once, one on each track: the second joins the first, the same step.
+        let one = bench.call(first, FramePauseCommand::NAME, "{}");
+        let two = bench.call(second, FramePauseCommand::NAME, "{}");
+        let one = bench.final_answer(one);
+        let two = bench.final_answer(two);
+        assert_eq!(paused_at(&one), paused_at(&two), "{one:?} {two:?}");
+        assert_eq!((one.status, two.status), (Status::Done, Status::Done));
+        let at = paused_at(&one);
+        // A pause during the steps of a `frame.step`: both answer, the steps cut short, the group
+        // paused at one step.
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.steps_of_time(WARM);
+        let pause = bench.call(second, FramePauseCommand::NAME, "{}");
+        let paused = bench.final_answer(pause);
+        let stepped = bench.final_answer(step);
+        assert_eq!(paused.status, Status::Done, "{paused:?}");
+        assert_eq!(stepped.status, Status::Done, "{stepped:?}");
+        let stop = paused_at(&paused);
+        let ended = result_of::<StepResult>(&stepped);
+        assert!(ended.cut_short, "{ended:?}");
+        assert_eq!(ended.steps_played, stop - at);
+        for track in [first, second] {
+            assert_eq!(
+                bench.state(track),
+                TrackState::Paused {
+                    at: TickIndex(stop)
+                }
+            );
+        }
+        // Each answered once.
+        bench.steps_of_time(WARM);
+        assert!(!bench.answered(pause) && !bench.answered(step));
+    });
+}
+
+#[test]
+fn pause_during_the_check_of_a_group_wins() {
+    within(|| {
+        // One worker: the lots of a cycle come back in the order they left, by the number of their
+        // track, so that the resume, on the track added first, is judged before the pause.
+        let mut bench = Bench::with_workers(1);
+        let (first, other, seen) = checked_pair(&mut bench, "l6b.superseded", true);
+        let resume = bench.call(other, FrameResumeCommand::NAME, "{}");
+        let pause = bench.call(first, FramePauseCommand::NAME, "{}");
+        let resumed = bench.final_answer(resume);
+        let paused = bench.final_answer(pause);
+        assert_eq!(resumed.status, Status::Failed, "{resumed:?}");
+        assert_eq!(
+            resumed.error_code(),
+            Some(control_codes::CONTROL_SUPERSEDED)
+        );
+        assert_eq!(paused.status, Status::Unchanged, "{paused:?}");
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 1, "the check ran once");
+        for track in [first, other] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
+        }
+    });
+}
+
+#[test]
+fn a_control_under_way_refuses_another() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, second) = pair(&mut bench, "l6b.under_way", true);
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.step();
+        for track in [first, second] {
+            let again = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1}"#);
+            let answer = bench.final_answer(again);
+            assert_eq!(answer.status, Status::Failed, "{answer:?}");
+            assert_eq!(
+                answer.error_code(),
+                Some(control_codes::CONTROL_IN_PROGRESS)
+            );
+        }
+        // A resume stops the steps: both answer.
+        let resume = bench.call(second, FrameResumeCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(resume).status, Status::Done);
+        let ended = result_of::<StepResult>(&bench.final_answer(step));
+        assert!(ended.cut_short, "{ended:?}");
+        bench.steps_of_time(WARM);
+        for track in [first, second] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+        }
+    });
+}
+
+#[test]
+fn group_resume_runs_its_check_in_a_service_lot() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, other, seen) = checked_pair(&mut bench, "l6b.checked", true);
+        let resume = bench.call(other, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(resume);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(seen.worlds.load(Ordering::Relaxed), 2, "both worlds");
+        bench.steps_of_time(WARM);
+        for track in [first, other] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+        }
+        // A check that refuses: the group stays paused, its error the answer.
+        let mut bench = Bench::new();
+        let (first, other, seen) = checked_pair(&mut bench, "l6b.refused", false);
+        let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(resume);
+        assert_eq!(answer.status, Status::Failed, "{answer:?}");
+        assert_eq!(
+            answer.error_code(),
+            Some(t3dd_frame::track::codes::GROUP_INVALID)
+        );
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 1);
+        for track in [first, other] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(0) });
+        }
+    });
+}
+
+#[test]
+fn group_step_runs_its_check() {
+    within(|| {
+        let mut bench = Bench::new();
+        let (first, other, seen) = checked_pair(&mut bench, "l6b.checked_step", true);
+        let step = bench.call(first, FrameStepCommand::NAME, r#"{"steps":2}"#);
+        let answer = bench.final_answer(step);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        assert_eq!(result_of::<StepResult>(&answer).steps_played, 2);
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 1);
+        for track in [first, other] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(2) });
+        }
+    });
+}
+
+#[test]
+fn no_group_check_node_without_a_checked_group() {
+    within(|| {
+        let names = |template: ServiceTemplate| -> Vec<&'static str> {
+            template
+                .assemble()
+                .nodes
+                .iter()
+                .map(|node| node.name)
+                .collect()
+        };
+        assert!(!names(ServiceTemplate::track()).contains(&GROUP_CHECK_NODE));
+        let checked = names(ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup));
+        assert_eq!(checked.first(), Some(&GROUP_CHECK_NODE), "{checked:?}");
+        // A checked group whose first track has no node S0: its resume fails, said.
+        let mut bench = Bench::new();
+        let other = bench.track("l6b.no_node.other", true);
+        let first = bench.track_served("l6b.no_node.first", true, Service::Plain);
+        let seen = Arc::new(Seen::default());
+        let check = Counted {
+            seen: Arc::clone(&seen),
+            pass: true,
+        };
+        bench.group(&[first, other], Some(Box::new(check)));
+        let resume = bench.call(first, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(resume);
+        assert_eq!(
+            answer.error_code(),
+            Some(t3dd_command::codes::UNAVAILABLE),
+            "{answer:?}"
+        );
+        assert_eq!(seen.calls.load(Ordering::Relaxed), 0);
+    });
+}
+
+#[test]
+fn a_member_leaving_ends_its_receipts() {
+    within(|| {
+        let mut bench = Bench::new();
+        let first = bench.track("l6b.leaving.first", true);
+        let second = bench.track("l6b.leaving.second", true);
+        let group = bench.group(&[first, second], None);
+        let step = bench.call(second, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.steps_of_time(WARM);
+        assert!(
+            bench
+                .rig
+                .conductor
+                .tracks_mut()
+                .dissolve_group(group)
+                .is_some()
+        );
+        let answer = bench.final_answer(step);
+        assert_eq!(answer.status, Status::Failed, "{answer:?}");
+        assert_eq!(
+            answer.error_code(),
+            Some(control_codes::CONTROL_GROUP_CHANGED)
+        );
+        // Each stopped at its first step not planned.
+        bench.steps_of_time(WARM);
+        for track in [first, second] {
+            assert!(
+                matches!(bench.state(track), TrackState::Paused { .. }),
+                "{:?}",
+                bench.state(track)
+            );
+        }
+    });
+}
+
+#[test]
+fn misaligned_group_is_realigned_before_it_resumes() {
+    within(|| {
+        let mut bench = Bench::new();
+        let behind = bench.track("l6b.misaligned.behind", true);
+        let ahead = bench.track("l6b.misaligned.ahead", false);
+        bench.steps_of_time(WARM);
+        // Alone, the track ahead pauses at once where it is.
+        let pause = bench.call(ahead, FramePauseCommand::NAME, "{}");
+        let at = paused_at(&bench.final_answer(pause));
+        assert!(at > 0);
+        bench.group(&[behind, ahead], None);
+        // A pause says the group is not aligned, and changes nothing.
+        let pause = bench.call(behind, FramePauseCommand::NAME, "{}");
+        let answer = bench.final_answer(pause);
+        assert_eq!(answer.status, Status::Unchanged, "{answer:?}");
+        let result = result_of::<PauseResult>(&answer);
+        assert!(!result.aligned, "{result:?}");
+        assert_eq!(members(&answer), [member(behind, 0), member(ahead, at)]);
+        // A resume realigns, then plays both from the same step.
+        let resume = bench.call(behind, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(resume);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        let resumed = result_of::<ResumeResult>(&answer);
+        assert_eq!(resumed.resumed_at, at);
+        assert_eq!(
+            resumed.realigned_from,
+            [member(behind, 0), member(ahead, at)]
+        );
+        bench.steps_of_time(WARM);
+        for track in [behind, ahead] {
+            assert_eq!(bench.state(track), TrackState::Awake);
+            assert!(bench.steps(track) > at);
+        }
+    });
+}

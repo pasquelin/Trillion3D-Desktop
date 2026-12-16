@@ -1,0 +1,218 @@
+//! The bench of the tests of control: a conductor of tracks whose boundaries play the commands
+//! `frame.*` and those of the tally, on simulated time, and the calls and answers of a test.
+
+use std::sync::Arc;
+
+use t3dd_base::{HostSet, KnownModule, ModuleName, Nanos, TrackId};
+use t3dd_collections::InlineVec;
+use t3dd_command::test_support::KeptAnswers;
+use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
+use t3dd_ecs::system;
+use t3dd_frame::commands::{FRAME_SET, PauseResult};
+use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::service::{ServiceGraph, ServiceTemplate, ServiceVariant};
+use t3dd_frame::step::{StepSystem, StepTemplate};
+use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
+
+use super::commands::commands_on;
+use super::tally::{TALLY_READER, calls, tally_registry};
+use super::trial::{add_track_in, idle, service_graph};
+use crate::l2_common::{Rig, STEP_120, world_of};
+
+/// A system of no work that runs at each step: it keeps the track awake, so that its steps are
+/// played.
+#[system(module = "tally", always)]
+pub(crate) fn awake() {}
+
+/// The modules the registry of these tests knows.
+static DIRECTORY: &[KnownModule] = &[
+    KnownModule {
+        name: ModuleName("tally"),
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+    KnownModule {
+        name: ModuleName("frame"),
+        extra_domains: &[],
+        hosts: HostSet::ALL,
+    },
+];
+
+/// Fixed (test): the steps of time a test plays at most for an answer to come back.
+const STEPS_TO_ANSWER: u32 = 64;
+
+/// Fixed (test): the workers of frame of the tests.
+const WORKERS: u32 = 2;
+
+/// What graph of service a track of the bench has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Service {
+    /// The graph of service of the tests, which does nothing.
+    Idle,
+    /// The graph of the template, with node S0: the first track of a checked group.
+    Checked,
+    /// The graph of the template, without node S0.
+    Plain,
+}
+
+/// A conductor of tracks whose boundaries play the commands `frame.*` and those of the tally,
+/// on simulated time.
+pub(super) struct Bench {
+    pub(super) rig: Rig,
+    registry: Arc<Registry>,
+    source: CallSource,
+    now: u64,
+    answers: KeptAnswers,
+}
+
+impl Bench {
+    pub(super) fn new() -> Self {
+        Self::with_workers(WORKERS)
+    }
+
+    /// A bench of `workers` workers of frame: one runs the lots of a cycle in the order they
+    /// leave, and their returns come in that order.
+    pub(super) fn with_workers(workers: u32) -> Self {
+        let rig = Rig::new(workers, &FrameSettings::default());
+        let now = rig.conductor.time().0;
+        let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
+        assert!(rig.wake_for_calls_of(&registry));
+        Self {
+            rig,
+            registry,
+            source: CallSource::interface(9),
+            now,
+            answers: KeptAnswers::default(),
+        }
+    }
+
+    /// Adds a track `name` whose steps keep it awake, paused or not, its boundary opened.
+    pub(super) fn track(&mut self, name: &str, paused: bool) -> TrackId {
+        self.track_served(name, paused, Service::Idle)
+    }
+
+    /// Adds a track `name` as `track` does, with the graph of service `service`.
+    pub(super) fn track_served(&mut self, name: &str, paused: bool, service: Service) -> TrackId {
+        let template =
+            StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), TALLY_READER);
+        let service: ServiceGraph = match service {
+            Service::Idle => idle(&self.rig),
+            Service::Checked => service_graph(
+                &self.rig,
+                ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup),
+            ),
+            Service::Plain => service_graph(&self.rig, ServiceTemplate::track()),
+        };
+        let world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
+        let (track, _) = add_track_in(
+            &mut self.rig,
+            name,
+            template,
+            &[StepSystem::core(&AWAKE)],
+            paused,
+            service,
+            world,
+        );
+        if let Err(error) = self.rig.conductor.open_boundary(track) {
+            panic!("the boundary opens: {error}");
+        }
+        track
+    }
+
+    /// Groups `tracks`, with `check` before they resume.
+    pub(super) fn group(
+        &mut self,
+        tracks: &[TrackId],
+        check: Option<Box<dyn GroupCheck>>,
+    ) -> GroupId {
+        let Some(tracks) = InlineVec::from_slice(tracks) else {
+            panic!("a group of at most two tracks");
+        };
+        match self
+            .rig
+            .conductor
+            .tracks_mut()
+            .form_group(TrackGroup { tracks, check })
+        {
+            Ok(group) => group,
+            Err(error) => panic!("the group forms: {error}"),
+        }
+    }
+
+    /// Plays what is due at the next step of time.
+    pub(super) fn step(&mut self) {
+        self.rig.settle(Nanos(self.now));
+        self.now += STEP_120;
+    }
+
+    /// Plays `steps` steps of time.
+    pub(super) fn steps_of_time(&mut self, steps: u32) {
+        for _ in 0..steps {
+            self.step();
+        }
+    }
+
+    /// Calls `name` with `args` on `track`: queued for its next boundary.
+    pub(super) fn call(&mut self, track: TrackId, name: &str, args: &str) -> InvocationId {
+        let request = CallRequest {
+            track: Some(track),
+            ..CallRequest::json(name, args)
+        };
+        t3dd_command::test_support::queued(self.registry.call(&mut self.source, request))
+    }
+
+    /// Plays the steps of time until the first answer to `invocation` comes back.
+    pub(super) fn first_answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
+        for _ in 0..STEPS_TO_ANSWER {
+            self.step();
+            if let Some(answer) = self.answers.take(&self.registry, invocation) {
+                return answer;
+            }
+        }
+        panic!("no answer to {invocation} in {STEPS_TO_ANSWER} steps");
+    }
+
+    /// Plays the steps of time until the final answer to `invocation` comes back, its `pending`
+    /// answers passed.
+    pub(super) fn final_answer(&mut self, invocation: InvocationId) -> Box<Envelope> {
+        for _ in 0..STEPS_TO_ANSWER {
+            self.step();
+            if let Some(answer) = self.answers.take_final(&self.registry, invocation) {
+                return answer;
+            }
+        }
+        panic!("no final answer to {invocation} in {STEPS_TO_ANSWER} steps");
+    }
+
+    /// Whether an answer to `invocation`, final or not, came back since the last look, without
+    /// playing a step.
+    pub(super) fn answered(&mut self, invocation: InvocationId) -> bool {
+        self.answers.take(&self.registry, invocation).is_some()
+    }
+
+    /// The state of `track`.
+    pub(super) fn state(&self, track: TrackId) -> TrackState {
+        match self.rig.conductor.tracks().get(track) {
+            Some(sim) => sim.state,
+            None => panic!("no track {track}"),
+        }
+    }
+
+    /// The steps `track` played.
+    pub(super) fn steps(&self, track: TrackId) -> u64 {
+        self.rig.conductor.track_steps(track).unwrap_or_default()
+    }
+}
+
+/// The result of `answer`, of type `T`.
+pub(super) fn result_of<T: t3dd_reflect::Reflect + Clone>(answer: &Envelope) -> T {
+    match answer.result_as::<T>() {
+        Some(result) => result.clone(),
+        None => panic!("no result of its type in {answer:?}"),
+    }
+}
+
+/// The step a pause answered.
+pub(super) fn paused_at(answer: &Envelope) -> u64 {
+    result_of::<PauseResult>(answer).paused_at
+}
