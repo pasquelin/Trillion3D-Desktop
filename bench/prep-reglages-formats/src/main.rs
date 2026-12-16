@@ -1011,7 +1011,10 @@ mod tests {
             std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
                 .unwrap_or_default()
         };
-        let root = read("../../Cargo.toml");
+        let root = std::fs::read_to_string(
+            bench_runner::test_support::repository_root().join("Cargo.toml"),
+        )
+        .unwrap_or_default();
         let release = pinned_release_stripped();
         for (header, pinned, prefix) in [
             ("[profile.release]", &release[..], "profile.release."),
@@ -1043,9 +1046,7 @@ mod tests {
     #[test]
     fn the_level_of_the_minimal_program_is_the_floor_of_the_root() {
         let config = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join(REPOSITORY_CARGO_CONFIG),
+            bench_runner::test_support::repository_root().join(REPOSITORY_CARGO_CONFIG),
         )
         .unwrap_or_default();
         assert_eq!(floor_cpu(&config), Some("apple-m1"));
@@ -1072,8 +1073,7 @@ mod tests {
     fn the_root_files_of_the_copy_exist() {
         for file in ROOT_FILES {
             assert!(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../..")
+                bench_runner::test_support::repository_root()
                     .join(file)
                     .is_file(),
                 "{file}"

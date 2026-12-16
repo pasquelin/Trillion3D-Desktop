@@ -5,7 +5,6 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
 
 use common::{Scratch, git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
@@ -136,10 +135,9 @@ fn assert_refused<T>(generated: Result<T, crate_map::GenerateError>, reason: &st
 /// from it now: no generated file is out of date (review of LT4, zone C, T7).
 #[test]
 fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> {
-    let root = conformity_check::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
-        .map_err(|error| error.to_string())?;
-    let map = crate_map::generate(&root).map_err(|error| error.to_string())?;
-    let [index, head] = spec_index::generate(&root).map_err(|error| error.to_string())?;
+    let root = bench_runner::test_support::repository_root();
+    let map = crate_map::generate(root).map_err(|error| error.to_string())?;
+    let [index, head] = spec_index::generate(root).map_err(|error| error.to_string())?;
     for (path, made) in [(CRATE_MAP, map), index, head] {
         let kept = fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
         assert!(

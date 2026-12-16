@@ -1890,7 +1890,7 @@ mod tests {
     /// `allow_dependents` (criterion C-1, a one-line change in a crate no other depends on).
     #[test]
     fn the_default_modified_crate_of_this_workspace_is_a_leaf() -> Result<()> {
-        let workspace = Workspace::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join(".."))?;
+        let workspace = Workspace::load(bench_runner::test_support::repository_root())?;
         let mut options = options(Measure::Incremental)?;
         options.modified_crate = None;
         let modification = Modification::plan(&workspace, &options)?;

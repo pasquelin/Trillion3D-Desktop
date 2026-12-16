@@ -71,9 +71,17 @@ pub fn windows_process_list(listing: &str) -> Result<ProcessList, String> {
 }
 
 /// The root of the repository: two folders above this crate (`bench/shared`), wherever the test
-/// that reads it lies. The one writing of it for the tests of the benches and of the tooling.
+/// that reads it lies. The one writing of it for the tests of the benches and of the tooling
+/// (`xtask`, `tools/conformity`).
+///
+/// The path is clean, without `..`: a tool that compares it to the paths it reads finds them
+/// under it. A crate folder always has its two parents; were it not so, the same folder is given
+/// unresolved.
 pub fn repository_root() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.ancestors()
+        .nth(2)
+        .unwrap_or_else(|| Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
 }
 
 /// The texts `list`, owned: what a test gives where a bench takes its words or its settings.

@@ -750,14 +750,9 @@ const PREPARATORY_BENCHES: &[&str] = &[
 /// written since is checked, never added to the list.
 #[test]
 fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| Error::Failed {
-            message: "the tool lies in the repository".to_owned(),
-        })?;
+    let root = bench_runner::test_support::repository_root();
     let resolved =
-        crate::settings::resolve(&root, &crate::settings::Session::new()).map_err(|error| {
+        crate::settings::resolve(root, &crate::settings::Session::new()).map_err(|error| {
             Error::Failed {
                 message: format!("{error:?}"),
             }
@@ -780,13 +775,13 @@ fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
             bench_paths.push(path);
         }
     }
-    let read: std::collections::HashSet<PathBuf> = listed_files(&root, &bench_paths, &excluded)?
+    let read: std::collections::HashSet<PathBuf> = listed_files(root, &bench_paths, &excluded)?
         .into_iter()
         .collect();
-    let left_out = super::excluded_folders(&root, &excluded)?;
+    let left_out = super::excluded_folders(root, &excluded)?;
     let source = crate::math_api::SOURCE_FOLDER;
     for parts in [&[BENCHES, "*", source][..], &[BENCHES, "*", "*", source]] {
-        for folder in super::matching_places(&root, parts)? {
+        for folder in super::matching_places(root, parts)? {
             if !folder.is_dir() || super::lies_in(&left_out, &folder) {
                 continue;
             }
@@ -795,7 +790,7 @@ fn the_list_of_the_benches_left_out_is_closed() -> Result<()> {
                     read.contains(&file),
                     "`{}` is in no path of dev.hardcoded.check: every bench but the sixteen \
                      preparatory ones is read",
-                    super::shown(&root, &file)
+                    super::shown(root, &file)
                 );
             }
         }

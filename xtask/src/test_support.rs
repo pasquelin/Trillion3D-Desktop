@@ -62,9 +62,7 @@ pub const TOOLING_MANUAL: &str = "docs/help/en/tools/workspace-tools.md";
 /// The cells of each row of the table of the manual of the tooling whose heading line is
 /// `heading`, each cell trimmed; no row when the manual has no such heading.
 pub fn manual_table(heading: &str) -> Result<Vec<Vec<String>>> {
-    let manual = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join(TOOLING_MANUAL);
+    let manual = bench_runner::test_support::repository_root().join(TOOLING_MANUAL);
     let text = fs::read_to_string(&manual).map_err(Error::io(action::READ, &manual))?;
     Ok(text
         .lines()
