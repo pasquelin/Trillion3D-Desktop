@@ -1069,7 +1069,9 @@ impl TrackCommands {
         } else {
             self.waiting.push_back(envelope);
         }
-        while !self.waiting.is_empty() && registry.room_came_for(self.track) {
+        #[cfg(test)]
+        test_pause(&BEFORE_ASKING_ROOM);
+        while !self.waiting.is_empty() && registry.room_came_for(self.track, self.reads_out) {
             woke |= flush_waiting(registry, &mut self.waiting) > 0;
         }
         if woke {
@@ -1518,6 +1520,13 @@ impl Registry {
             ..
         } = commands;
         let gone = crate::gate::unknown_track(track);
+        // The answers that waited for room go first, before anything of the table is answered:
+        // a `pending` marked that its answer follows, or the `pending` of a call gone on as a
+        // job, is never passed by the end of a job already in its queue (answered that the track
+        // closed), a read finished or a cancel.
+        for envelope in waiting {
+            self.send_out(envelope);
+        }
         // The table of the track, its queue and its ends, only in its own generation: closed now,
         // or closed before in it (the calls refused at the removal, `close_track_of`); a track
         // born at the place since keeps its own. The calls still in its queue answer that it
@@ -1527,12 +1536,6 @@ impl Registry {
             #[cfg(test)]
             test_pause(&BEFORE_EMPTYING);
             self.answer_left(inbound, &crate::gate::track_closed(track));
-        }
-        // The answers that waited for room go first, whatever became of the table: a `pending`
-        // marked that its answer follows, or the `pending` of a call gone on as a job, is never
-        // passed by an end of a job, a read finished or a cancel.
-        for envelope in waiting {
-            self.send_out(envelope);
         }
         // The jobs whose end waited for room in its queue take up again: the track closed, their
         // end is answered that no track is open.
@@ -4543,6 +4546,9 @@ thread_local! {
     /// A pause of the tests, on the thread that closes a track for good, between the closing of
     /// its table in its generation and the emptying of its queue (`close_track_for_good`).
     pub(crate) static BEFORE_EMPTYING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that gives the end of a call held, between its first
+    /// put out of what waits and its ask for room (`TrackCommands::put_out_behind_waiting`).
+    pub(crate) static BEFORE_ASKING_ROOM: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread that deposits a call, between its admission and its
     /// push (`deposit`).
     pub(crate) static BEFORE_PUSH: TestPause = const { core::cell::RefCell::new(None) };

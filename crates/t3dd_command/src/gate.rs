@@ -1411,12 +1411,19 @@ impl Registry {
     /// amendment 82 point 11): to the queue of its local source, by the number of the source;
     /// any other answer, an answer of a replay first, to the outbound queue, or past it, its
     /// overflow, read after it, never lost; the endpoint is woken. Off the frame: the overflow is
-    /// under a lock. A boundary and node 2 put out through `send_local` then their own table.
+    /// under a lock. While the overflow holds anything, an answer goes behind it, never into
+    /// the queue ahead of it: the endpoint reads them in the order they were sent (one atomic
+    /// read). A boundary and node 2 put out through `send_local` then their own table.
     pub(crate) fn send_out(&self, envelope: Box<Envelope>) {
         let Err(envelope) = self.send_local(envelope) else {
             return;
         };
-        if let Err(envelope) = self.outbound.push(envelope) {
+        let queued = if self.overflowed.load(Ordering::Acquire) > 0 {
+            Err(envelope)
+        } else {
+            self.outbound.push(envelope)
+        };
+        if let Err(envelope) = queued {
             // Off the frame: a slow endpoint finds it after the queue, never lost.
             if let Ok(mut overflow) = self.overflow.lock() {
                 overflow.push_back(envelope);

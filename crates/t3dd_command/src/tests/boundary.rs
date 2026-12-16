@@ -955,3 +955,26 @@ fn a_deposit_pushed_after_the_emptying_answers_what_it_left() -> Outcome {
     );
     Ok(())
 }
+
+/// An answer sent while the overflow of the outbound queue holds any goes behind it, room in the
+/// queue or not: the endpoint reads the answers in the order they were sent.
+#[test]
+fn answers_sent_past_a_full_queue_keep_their_order() -> Outcome {
+    let mut values = settings();
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let room = values.outbound_capacity;
+    // The queue full, the last one into the overflow.
+    for seq in 0..=room {
+        registry.send_out(numbered(1, seq));
+    }
+    // The endpoint takes one: room in the queue, the overflow still holding one.
+    let first = registry.take_outbound().ok_or("an answer")?;
+    assert_eq!(first.invocation.seq, 0);
+    registry.send_out(numbered(1, room + 1));
+    let order: Vec<u32> = core::iter::from_fn(|| registry.take_outbound())
+        .map(|envelope| envelope.invocation.seq)
+        .collect();
+    assert_eq!(order, (1..=room + 1).collect::<Vec<_>>());
+    Ok(())
+}

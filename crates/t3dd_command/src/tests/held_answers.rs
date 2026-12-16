@@ -846,3 +846,90 @@ fn held_end_on_a_track_of_its_own_wake_asks_a_lot() -> Outcome {
     );
     Ok(())
 }
+
+/// A track of `holder` whose outbound queue is full after a boundary that held a call, its
+/// `pending` the last to fit, nothing waiting: the registry shared, the counted wakes of the
+/// service, the test's hold on the track, the call and its receipt.
+type FullAfterHold = (
+    std::sync::Arc<Registry>,
+    std::sync::Arc<core::sync::atomic::AtomicUsize>,
+    Held,
+    InvocationId,
+    HeldCall,
+);
+
+/// [`FullAfterHold`], made.
+fn full_after_hold() -> Outcome<FullAfterHold> {
+    let (registry, room) = with_small_outbound()?;
+    let registry = std::sync::Arc::new(registry);
+    let wakes = count_service_wakes(&registry);
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    for _ in 1..room {
+        queued(&registry, &mut held.source, "holder.cell.set")?;
+    }
+    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
+    held.step(&registry);
+    assert_eq!(held.track.commands.waiting(), 0);
+    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    Ok((registry, wakes, held, invocation, receipt))
+}
+
+/// Gives the end of `receipt`, the endpoint taking one envelope between the first put out of
+/// what waits and the ask for room: what it took.
+#[expect(
+    clippy::vec_box,
+    reason = "the boxes come from the outbound queue and go to the test as they are"
+)]
+fn give_with_room_made_meanwhile(
+    registry: &std::sync::Arc<Registry>,
+    held: &mut Held,
+    receipt: HeldCall,
+) -> Outcome<Vec<Box<Envelope>>> {
+    let taken = std::rc::Rc::new(core::cell::RefCell::new(Vec::new()));
+    let (endpoint, into) = (std::sync::Arc::clone(registry), std::rc::Rc::clone(&taken));
+    crate::boundary::BEFORE_ASKING_ROOM.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            into.borrow_mut().extend(endpoint.take_outbound());
+        }));
+    });
+    let given = held.give(registry, receipt, HeldOutcome::Done);
+    crate::boundary::BEFORE_ASKING_ROOM.with(|pause| *pause.borrow_mut() = None);
+    given?;
+    assert_eq!(taken.borrow().len(), 1, "the endpoint took an envelope");
+    Ok(taken.take())
+}
+
+#[test]
+fn held_end_goes_out_when_room_comes_before_its_ask() -> Outcome {
+    let (registry, wakes, mut held, invocation, receipt) = full_after_hold()?;
+    let before = wakes.load(core::sync::atomic::Ordering::SeqCst);
+    let mut taken = give_with_room_made_meanwhile(&registry, &mut held, receipt)?;
+    // Room came between its first put out and its ask: the end went out there, and no lot was
+    // asked, nothing else of the track waiting.
+    assert_eq!(held.track.commands.waiting(), 0);
+    assert_eq!(wakes.load(core::sync::atomic::Ordering::SeqCst), before);
+    taken.extend(held.answers.take_all(&registry));
+    assert_eq!(
+        statuses_of(&taken, invocation),
+        [Status::Pending, Status::Done]
+    );
+    Ok(())
+}
+
+#[test]
+fn room_come_for_an_end_keeps_the_wake_of_its_track() -> Outcome {
+    let (registry, wakes, mut held, _, receipt) = full_after_hold()?;
+    // A call left in the queue of the track, its mark lowered as by a boundary that read it
+    // and left it: the bit of room, lowered by the end, was also its way to a lot.
+    queued(&registry, &mut held.source, "holder.cell.set")?;
+    let inbound = registry.track(TrackId::MAIN).ok_or("the main track")?;
+    registry.calls_about_to_be_read(inbound);
+    let before = wakes.load(core::sync::atomic::Ordering::SeqCst);
+    give_with_room_made_meanwhile(&registry, &mut held, receipt)?;
+    assert_eq!(held.track.commands.waiting(), 0);
+    assert!(
+        wakes.load(core::sync::atomic::Ordering::SeqCst) > before,
+        "the wake of the call left in the queue was lost"
+    );
+    Ok(())
+}

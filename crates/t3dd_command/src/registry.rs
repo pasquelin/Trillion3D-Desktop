@@ -3027,7 +3027,11 @@ impl Registry {
     /// bit lowered by this ask: the caller then puts its answers out again itself, and asks
     /// again for what is left. `false`: the bit stays up, and the take of an envelope that makes
     /// room asks a lot of the track. A track without a word of room (never) asks a lot now.
-    pub(crate) fn room_came_for(&self, track: TrackId) -> bool {
+    ///
+    /// The bit is the track's, shared by all that waits for room there: lowered here, the wake a
+    /// take would have brought to the others is asked now, when its table was left full, its
+    /// queue holds calls, or `reads_out` (reads of its node 2 not all put out). No wake is lost.
+    pub(crate) fn room_came_for(&self, track: TrackId, reads_out: bool) -> bool {
         let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
             return false;
         };
@@ -3035,7 +3039,15 @@ impl Registry {
             self.wake_service_for(inbound);
             return false;
         }
-        self.want_room_for(inbound)
+        let came = self.want_room_for(inbound);
+        if came
+            && (reads_out
+                || inbound.table_full.load(Ordering::Relaxed)
+                || !inbound.inbound.is_empty())
+        {
+            self.wake_service_for(inbound);
+        }
+        came
     }
 
     /// A pass of node S2 begins: the ends of global jobs its workers left for want of room
