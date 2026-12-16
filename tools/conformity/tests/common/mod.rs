@@ -1,30 +1,11 @@
-//! What the tests make their repositories with: a folder of their own under the temporary
-//! folder of the system, its files, and git run there without the configuration of whoever runs
-//! the tests. Written once for the tests of this folder and those of the binary, which takes this
+//! What the tests make their repositories with, besides their folder
+//! (`bench_runner::test_support::TestFolder`): its files, and git run there without the
+//! configuration of whoever runs the tests. Written once for the tests of this folder and those of the binary, which takes this
 //! file by its path (`src/main.rs`).
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-
-/// A folder that lasts as long as the value, under the temporary folder of the system.
-pub struct Scratch(pub PathBuf);
-
-impl Scratch {
-    pub fn new(label: &str) -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("t3dd-conformity-{label}-{}", std::process::id()));
-        let _cleared = fs::remove_dir_all(&path).is_ok();
-        fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0).is_ok();
-    }
-}
 
 /// Writes `content` at `path`, its folders made.
 pub fn write(path: &Path, content: &str) -> Result<(), String> {

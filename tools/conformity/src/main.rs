@@ -359,12 +359,12 @@ mod tests {
     /// refusal does (review of LT4, zone B, F5).
     #[test]
     fn a_check_that_cannot_run_answers_in_json() -> Result<(), String> {
-        let outside = crate::test_common::Scratch::new("outside")?;
+        let outside = bench_runner::test_support::TestFolder::new("outside");
         let mut out = Vec::new();
         let mut errors = Vec::new();
         let status = run(
             &words("--json"),
-            &Ok(outside.0.clone()),
+            &Ok(outside.to_path_buf()),
             &mut out,
             &mut errors,
         );

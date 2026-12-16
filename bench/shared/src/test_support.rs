@@ -94,14 +94,14 @@ pub fn owned(list: &[&str]) -> Vec<String> {
 
 /// A folder of its own for one test, under the system's temporary folder, named after the test
 /// and the process: made empty, and removed when it goes, the test passed or failed. The one
-/// cleaning of a folder of a test of this crate and of the benches.
+/// cleaning of a folder of a test of this crate, of the benches and of `tools/conformity`.
 pub struct TestFolder(PathBuf);
 
 impl TestFolder {
     /// The folder of the test `test`, made empty.
     pub fn new(test: &str) -> Self {
         let folder =
-            std::env::temp_dir().join(format!("bench-runner-{}-{test}", std::process::id()));
+            std::env::temp_dir().join(format!("t3dd-bench-test-{}-{test}", std::process::id()));
         // Nothing to say when none was left.
         let _absent = std::fs::remove_dir_all(&folder);
         assert!(

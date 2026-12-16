@@ -7,7 +7,8 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Scratch, git, isolated_git, write};
+use bench_runner::test_support::TestFolder;
+use common::{git, isolated_git, write};
 
 /// The variable through which the test below gives the repository to read to the copy of this
 /// test binary it runs.
@@ -26,9 +27,9 @@ fn repository_following(folder: &Path, name: &str) -> Result<(), String> {
 
 #[test]
 fn git_reads_the_folder_it_is_given_whatever_the_environment_says() -> Result<(), String> {
-    let scratch = Scratch::new("git-isolation")?;
-    let read = scratch.0.join("read");
-    let elsewhere = scratch.0.join("elsewhere");
+    let scratch = TestFolder::new("git-isolation");
+    let read = scratch.join("read");
+    let elsewhere = scratch.join("elsewhere");
     repository_following(&read, "read.md")?;
     repository_following(&elsewhere, "elsewhere.md")?;
     let binary = std::env::current_exe().map_err(|error| error.to_string())?;

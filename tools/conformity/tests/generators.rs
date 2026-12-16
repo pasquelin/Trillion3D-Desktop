@@ -5,36 +5,37 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 
-use common::{Scratch, git, write};
+use bench_runner::test_support::TestFolder;
+use common::{git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
 
-impl Scratch {
-    /// Writes `text` at `path`, relative to the folder.
-    fn write(&self, path: &str, text: &str) -> Result<(), String> {
-        write(&self.0.join(path), text)
-    }
+/// Writes `text` at `path`, relative to `folder`.
+fn put(folder: &Path, path: &str, text: &str) -> Result<(), String> {
+    write(&folder.join(path), text)
+}
 
-    /// Writes a brief of the plan, `docs/plan/<name>`, that git follows: the folder is made a
-    /// repository of git the first time.
-    fn brief(&self, name: &str) -> Result<(), String> {
-        let path = format!("docs/plan/{name}");
-        self.write(&path, "# Brief\n")?;
-        if !self.0.join(".git").is_dir() {
-            git(&self.0, &["init", "-q"])?;
-        }
-        git(&self.0, &["add", &path])
+/// Writes a brief of the plan, `docs/plan/<name>`, that git follows: `folder` is made a
+/// repository of git the first time.
+fn write_brief(folder: &Path, name: &str) -> Result<(), String> {
+    let path = format!("docs/plan/{name}");
+    put(folder, &path, "# Brief\n")?;
+    if !folder.join(".git").is_dir() {
+        git(folder, &["init", "-q"])?;
     }
+    git(folder, &["add", &path])
 }
 
 #[test]
 fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String> {
-    let scratch = Scratch::new("generators-map")?;
+    let scratch = TestFolder::new("generators-map");
     for brief in ["P1-coeur.md", "P2-gpu.md"] {
-        scratch.brief(brief)?;
+        write_brief(&scratch, brief)?;
     }
-    scratch.write(
+    put(
+        &scratch,
         CRATE_TABLE,
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
          t3dd_late\tP2\t0\tdocs/design/gpu.md\tlib\tLate.\n\
@@ -42,7 +43,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
          \n\
          t3dd_top\tP1\t5\t-\tlib\tTop.\n",
     )?;
-    let map = crate_map::generate(&scratch.0).map_err(|error| error.to_string())?;
+    let map = crate_map::generate(&scratch).map_err(|error| error.to_string())?;
     let early = map.find("| `t3dd_early` | P1 | `core.md` | Early. |");
     let late = map.find("| `t3dd_late` | P2 | `gpu.md` | Late. |");
     assert!(early.is_some() && late.is_some() && early < late, "{map}");
@@ -58,8 +59,8 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
         ("t3dd_x\tP99\t0\t-\tlib\tX.\n", "unknown work package"),
         ("t3dd_x\tP1\t6\t-\tlib\tX.\n", "invalid layer"),
     ] {
-        scratch.write(CRATE_TABLE, row)?;
-        assert_refused(crate_map::generate(&scratch.0), reason);
+        put(&scratch, CRATE_TABLE, row)?;
+        assert_refused(crate_map::generate(&scratch), reason);
     }
     assert_eq!(CRATE_MAP, "docs/architecture/crates.md");
     Ok(())
@@ -69,7 +70,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
 /// a work package added to the plan needs no change of the tool (review of LT4, zone B, F4).
 #[test]
 fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
-    let scratch = Scratch::new("generators-plan")?;
+    let scratch = TestFolder::new("generators-plan");
     for brief in [
         "P1-coeur.md",
         "P1-lots.md",
@@ -80,9 +81,10 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
         "P9c-production.md",
         "plan-action.md",
     ] {
-        scratch.brief(brief)?;
+        write_brief(&scratch, brief)?;
     }
-    scratch.write(
+    put(
+        &scratch,
         CRATE_TABLE,
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
          t3dd_twin\tP11\t5\t-\tlib\tTwin.\n\
@@ -91,7 +93,7 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
          t3dd_late\tP10\t5\t-\tlib\tLate.\n\
          t3dd_film\tP9c\t5\t-\tlib\tFilm.\n",
     )?;
-    let map = crate_map::generate(&scratch.0).map_err(|error| error.to_string())?;
+    let map = crate_map::generate(&scratch).map_err(|error| error.to_string())?;
     let at = |name: &str| map.find(&format!("| `{name}` |"));
     let order: Vec<Option<usize>> = [
         "t3dd_core",
@@ -106,19 +108,18 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     assert!(order.iter().all(Option::is_some), "{map}");
     assert!(order.is_sorted(), "{map}");
     // A work package without a brief in the plan is refused.
-    scratch.write(CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
-    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
+    put(&scratch, CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
+    assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
-    scratch.write("docs/plan/P12-brouillon.md", "# Draft\n")?;
-    scratch.write(CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
-    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
+    put(&scratch, "docs/plan/P12-brouillon.md", "# Draft\n")?;
+    put(&scratch, CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
+    assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git follows but that is gone from the disk, its removal not yet
     // given to git (third review of LT4, D-2).
-    fs::remove_file(scratch.0.join("docs/plan/P11-jumeaux.md"))
-        .map_err(|error| error.to_string())?;
-    scratch.write(CRATE_TABLE, "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
-    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
+    fs::remove_file(scratch.join("docs/plan/P11-jumeaux.md")).map_err(|error| error.to_string())?;
+    put(&scratch, CRATE_TABLE, "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
+    assert_refused(crate_map::generate(&scratch), "unknown work package");
     Ok(())
 }
 
@@ -150,11 +151,12 @@ fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> 
 
 #[test]
 fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Result<(), String> {
-    let scratch = Scratch::new("generators-index")?;
+    let scratch = TestFolder::new("generators-index");
     let specs = spec_index::ordered_specs();
     for (name, of_p1) in &specs {
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
-        scratch.write(
+        put(
+            &scratch,
             &format!("docs/specs/{name}.md"),
             &format!(
                 "# Spec\n\n| **Chantier** | {work_package} |\n\n\
@@ -165,7 +167,7 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
         )?;
     }
     let [(index_path, index), (head_path, head)] =
-        spec_index::generate(&scratch.0).map_err(|error| error.to_string())?;
+        spec_index::generate(&scratch).map_err(|error| error.to_string())?;
     assert_eq!((index_path, head_path), (SPEC_INDEX, SPEC_HEAD));
     let (first, _) = specs.first().ok_or("no spec in the order")?;
     // 2 defects, 1 serious, 2 requirements, 1 question, 2 to check; 42 words, `vis-à-vis`
@@ -205,8 +207,8 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     assert!(!index.contains("@@") && !head.contains("@@"));
     // A spec of the order that is absent is refused.
     let (absent, _) = specs.last().ok_or("no spec in the order")?;
-    fs::remove_file(scratch.0.join(format!("docs/specs/{absent}.md")))
+    fs::remove_file(scratch.join(format!("docs/specs/{absent}.md")))
         .map_err(|error| error.to_string())?;
-    assert_refused(spec_index::generate(&scratch.0), "spec absent");
+    assert_refused(spec_index::generate(&scratch), "spec absent");
     Ok(())
 }
