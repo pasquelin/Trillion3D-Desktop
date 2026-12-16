@@ -78,6 +78,14 @@ pub enum Edit<'a> {
         /// The sibling they come after.
         after: Option<StableId>,
     },
+    /// Writes into the document the values its world holds (`scene.world.import`): what
+    /// the simulation did, kept. The command reads them from the world (`read_reflected`, the
+    /// authored types the call names); each replaces or adds the component of its type on its
+    /// object. One step for them all; all or nothing.
+    ImportFromWorld {
+        /// The values, each with its object.
+        values: &'a [WorldValue<'a>],
+    },
     /// Removes `object` and every object under it.
     DestroyObject {
         /// The object.
@@ -143,6 +151,15 @@ pub struct NewObject<'a> {
     pub name: Option<&'a str>,
     /// Its components.
     pub components: &'a [&'a dyn Reflect],
+}
+
+/// A value of a component an object holds in a world.
+#[derive(Clone, Copy)]
+pub struct WorldValue<'a> {
+    /// The object.
+    pub object: StableId,
+    /// The value, of a type of the world.
+    pub value: &'a dyn Reflect,
 }
 
 /// What a change does.

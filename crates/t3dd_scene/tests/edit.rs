@@ -31,7 +31,9 @@ use t3dd_ecs::{Component, ComponentDecl, ComponentSet, EcsError, FrozenTypes, Ro
 use t3dd_scene::document::{
     Document, DocumentKey, InstanceLink, OverrideAddress, OverrideEdit, codes as document_codes,
 };
-use t3dd_scene::edit::{Applied, ChangeKind, ChangeSet, Edit, EditedDocument, NewObject, codes};
+use t3dd_scene::edit::{
+    Applied, ChangeKind, ChangeSet, Edit, EditedDocument, NewObject, WorldValue, codes,
+};
 use t3dd_scene::settings::SceneEditSettings;
 
 use t3dd_scene::migrate::MigrationRegistry;
@@ -1138,5 +1140,74 @@ fn instance_edits_undo_and_redo() -> Outcome {
         assert_eq!(answer.map_err(|error| error.code()), Err(code));
     }
     assert_eq!(bench.text()?, texts[edits.len()]);
+    Ok(())
+}
+
+#[test]
+fn an_import_from_the_world_is_one_step() -> Outcome {
+    let mut bench = Bench::standard()?;
+    let rested = Placement {
+        position: [12.5, -0.25, -3.25],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    let lit = Placement {
+        position: [0.0, 4.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: [1.0, 1.0, 1.0],
+    };
+    let values = [
+        WorldValue {
+            object: CRATE,
+            value: &rested,
+        },
+        WorldValue {
+            object: LAMP,
+            value: &lit,
+        },
+    ];
+    let edit = Edit::ImportFromWorld { values: &values };
+    let mut plan = ChangeSet::new();
+    bench.edited()?.plan(&edit, &mut plan)?;
+    assert_eq!(plan.count(ChangeKind::ComponentReplaced), 1);
+    assert_eq!(plan.count(ChangeKind::ComponentAdded), 1);
+    let before = bench.text()?;
+    assert!(bench.call(&edit, StepGroup::Call)?);
+    let after = bench.text()?;
+    assert_eq!(bench.placement(CRATE)?, rested);
+    assert_eq!(bench.placement(LAMP)?, lit);
+    // One step: one undo gives both back.
+    bench.undo()?;
+    assert_eq!(bench.text()?, before);
+    bench.redo()?;
+    assert_eq!(bench.text()?, after);
+    // Nothing to import: no step. An object the document lacks: refused, nothing changed.
+    assert!(!bench.call(&Edit::ImportFromWorld { values: &[] }, StepGroup::Call)?);
+    let missing = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x77);
+    let refused = [
+        WorldValue {
+            object: CRATE_2,
+            value: &lit,
+        },
+        WorldValue {
+            object: missing,
+            value: &lit,
+        },
+    ];
+    let (edited, ids, changes) = bench.edited_with_ids()?;
+    let answer = edited
+        .apply(
+            &Edit::ImportFromWorld { values: &refused },
+            "scene.test",
+            None,
+            ids,
+            changes,
+        )
+        .map(drop);
+    assert_eq!(
+        answer.map_err(|error| error.code()),
+        Err(codes::OBJECT_NOT_FOUND)
+    );
+    assert_eq!(bench.text()?, after);
     Ok(())
 }

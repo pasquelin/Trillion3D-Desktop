@@ -16,7 +16,7 @@ use t3dd_reflect::{Reflect, ReflectError, resolve, resolve_mut};
 use crate::document::{
     Document, DocumentError, KeysReplaced, ObjectSlot, OrderKeys, Removed, Replaced,
 };
-use crate::edit::changes::{ChangeSet, Edit, NewObject};
+use crate::edit::changes::{ChangeSet, Edit, NewObject, WorldValue};
 use crate::edit::error::EditError;
 use crate::edit::kept::KeptValue;
 use crate::edit::plan::{found, plan, writable};
@@ -180,14 +180,25 @@ impl EditedDocument {
             return Ok(Applied::GestureGoesOn);
         }
         self.document.advance_revision();
-        let before = self.change(edit, true, ids)?;
-        let Some(before) = before else {
-            return Ok(Applied::Unchanged);
+        let parts = match *edit {
+            Edit::ImportFromWorld { values } => self.import(values, ids)?,
+            _ => match self.change(edit, true, ids)? {
+                Some(before) => OneOrMore::One([before]),
+                None => return Ok(Applied::Unchanged),
+            },
         };
-        self.mark_before(&before, false);
+        if parts.as_slice().is_empty() {
+            return Ok(Applied::Unchanged);
+        }
+        for before in parts.as_slice() {
+            self.mark_before(before, false);
+        }
         // A new step drops what could be redone: the history drops those steps too.
         self.redo.clear();
-        let joins = open.filter(|_| before.joins_gesture());
+        let joins = match parts.as_slice() {
+            [before] => open.filter(|_| before.joins_gesture()),
+            _ => None,
+        };
         let number = match joins {
             Some(step) => step,
             None => {
@@ -223,7 +234,7 @@ impl EditedDocument {
             number,
             joins,
             keys,
-            changes: OneOrMore::One([before]),
+            changes: parts,
         })))
     }
 
@@ -515,6 +526,8 @@ impl EditedDocument {
                     redo: Box::new(redo),
                 }))
             }
+            // Several changes: made by `import`, never one.
+            Edit::ImportFromWorld { .. } => Ok(None),
             Edit::DestroyObject { object } => {
                 let slot = writable(&self.document, object)?;
                 let mut removed = self.work.removed.pop().unwrap_or_default();
@@ -530,6 +543,33 @@ impl EditedDocument {
                 }))
             }
         }
+    }
+
+    /// Gives each object of `values` its component: the changes of one step, the state of
+    /// before of each. All or nothing: a refusal gives back what the others changed.
+    fn import(
+        &mut self,
+        values: &[WorldValue<'_>],
+        ids: &mut IdSource,
+    ) -> Result<OneOrMore<Before>, EditError> {
+        let mut parts = Vec::with_capacity(values.len());
+        for value in values {
+            let set = Edit::SetComponent {
+                object: value.object,
+                value: value.value,
+            };
+            match self.change(&set, true, ids) {
+                Ok(Some(before)) => parts.push(before),
+                Ok(None) => {}
+                Err(error) => {
+                    for before in parts.iter().rev() {
+                        self.undo_change(before)?;
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        Ok(OneOrMore::More(parts))
     }
 
     /// The things a change of a component took away, moved out of the buffer when there are

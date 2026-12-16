@@ -27,7 +27,7 @@ mod projection;
 mod step;
 mod track;
 
-pub use changes::{Change, ChangeKind, ChangeSet, Edit, NewObject};
+pub use changes::{Change, ChangeKind, ChangeSet, Edit, NewObject, WorldValue};
 pub use document::{Applied, EditedDocument};
 pub use error::{EditError, codes};
 pub use plan::plan;

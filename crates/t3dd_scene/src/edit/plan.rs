@@ -61,21 +61,12 @@ pub fn plan(
             });
         }
         Edit::SetComponent { object, value } => {
-            let slot = writable(document, object)?;
-            let name = value.type_desc().stable_name;
-            let component = types.type_by_name(name)?;
-            not_kept_read_only(document, slot, object, name)?;
-            let kind = if document.component(slot, component).is_some() {
-                ChangeKind::ComponentReplaced
-            } else {
-                ChangeKind::ComponentAdded
-            };
-            changes.push(Change {
-                kind,
-                key: change_key(object, Some(name), None),
-                component: Some(component),
-                objects: 0,
-            });
+            changes.push(component_set(document, types, object, value)?);
+        }
+        Edit::ImportFromWorld { values } => {
+            for value in values {
+                changes.push(component_set(document, types, value.object, value.value)?);
+            }
         }
         Edit::RemoveComponent { object, component } => {
             let slot = writable(document, object)?;
@@ -240,6 +231,30 @@ pub(crate) fn writable(document: &Document, object: StableId) -> Result<ObjectSl
         return Err(DocumentError::ReadOnly.into());
     }
     Ok(slot)
+}
+
+/// The change of giving `object` the component `value`, added or replaced.
+fn component_set(
+    document: &Document,
+    types: &FrozenTypes,
+    object: StableId,
+    value: &dyn t3dd_reflect::Reflect,
+) -> Result<Change, EditError> {
+    let slot = writable(document, object)?;
+    let name = value.type_desc().stable_name;
+    let component = types.type_by_name(name)?;
+    not_kept_read_only(document, slot, object, name)?;
+    let kind = if document.component(slot, component).is_some() {
+        ChangeKind::ComponentReplaced
+    } else {
+        ChangeKind::ComponentAdded
+    };
+    Ok(Change {
+        kind,
+        key: change_key(object, Some(name), None),
+        component: Some(component),
+        objects: 0,
+    })
 }
 
 /// The slot of `object`, an instance that can change: the only objects that take overrides.
