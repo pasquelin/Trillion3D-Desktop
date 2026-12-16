@@ -12,16 +12,11 @@ use common::{git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
 
-/// Writes `text` at `path`, relative to `folder`.
-fn put(folder: &Path, path: &str, text: &str) -> Result<(), String> {
-    write(&folder.join(path), text)
-}
-
 /// Writes a brief of the plan, `docs/plan/<name>`, that git follows: `folder` is made a
 /// repository of git the first time.
 fn write_brief(folder: &Path, name: &str) -> Result<(), String> {
     let path = format!("docs/plan/{name}");
-    put(folder, &path, "# Brief\n")?;
+    write(&folder.join(&path), "# Brief\n")?;
     if !folder.join(".git").is_dir() {
         git(folder, &["init", "-q"])?;
     }
@@ -34,9 +29,8 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
     for brief in ["P1-coeur.md", "P2-gpu.md"] {
         write_brief(&scratch, brief)?;
     }
-    put(
-        &scratch,
-        CRATE_TABLE,
+    write(
+        &scratch.join(CRATE_TABLE),
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
          t3dd_late\tP2\t0\tdocs/design/gpu.md\tlib\tLate.\n\
          t3dd_early\tP1\t0\tdocs/design/core.md\tlib\tEarly.\n\
@@ -59,7 +53,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
         ("t3dd_x\tP99\t0\t-\tlib\tX.\n", "unknown work package"),
         ("t3dd_x\tP1\t6\t-\tlib\tX.\n", "invalid layer"),
     ] {
-        put(&scratch, CRATE_TABLE, row)?;
+        write(&scratch.join(CRATE_TABLE), row)?;
         assert_refused(crate_map::generate(&scratch), reason);
     }
     assert_eq!(CRATE_MAP, "docs/architecture/crates.md");
@@ -83,9 +77,8 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     ] {
         write_brief(&scratch, brief)?;
     }
-    put(
-        &scratch,
-        CRATE_TABLE,
+    write(
+        &scratch.join(CRATE_TABLE),
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
          t3dd_twin\tP11\t5\t-\tlib\tTwin.\n\
          t3dd_body\tP3d\t5\t-\tlib\tBody.\n\
@@ -108,17 +101,17 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     assert!(order.iter().all(Option::is_some), "{map}");
     assert!(order.is_sorted(), "{map}");
     // A work package without a brief in the plan is refused.
-    put(&scratch, CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
+    write(&scratch.join(CRATE_TABLE), "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
-    put(&scratch, "docs/plan/P12-brouillon.md", "# Draft\n")?;
-    put(&scratch, CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
+    write(&scratch.join("docs/plan/P12-brouillon.md"), "# Draft\n")?;
+    write(&scratch.join(CRATE_TABLE), "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     // So is one whose brief git follows but that is gone from the disk, its removal not yet
     // given to git (third review of LT4, D-2).
     fs::remove_file(scratch.join("docs/plan/P11-jumeaux.md")).map_err(|error| error.to_string())?;
-    put(&scratch, CRATE_TABLE, "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
+    write(&scratch.join(CRATE_TABLE), "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch), "unknown work package");
     Ok(())
 }
@@ -155,9 +148,8 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     let specs = spec_index::ordered_specs();
     for (name, of_p1) in &specs {
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
-        put(
-            &scratch,
-            &format!("docs/specs/{name}.md"),
+        write(
+            &scratch.join(format!("docs/specs/{name}.md")),
             &format!(
                 "# Spec\n\n| **Chantier** | {work_package} |\n\n\
                  | `ABC-F1` | A serious one | D1, D16 | haute |\n\

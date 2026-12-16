@@ -1,7 +1,7 @@
 //! What the tests make their repositories with, besides their folder
 //! (`bench_runner::test_support::TestFolder`): its files, and git run there without the
-//! configuration of whoever runs the tests. Written once for the tests of this folder and those of the binary, which takes this
-//! file by its path (`src/main.rs`).
+//! configuration of whoever runs the tests. Written once for the tests of this folder and those
+//! of the binary, which takes this file by its path (`src/main.rs`).
 
 use std::fs;
 use std::path::Path;
