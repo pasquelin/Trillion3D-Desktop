@@ -1,0 +1,507 @@
+//! What the holder of the boundary of a track lends its handlers, and the answers they hold
+//! (docs/design/commandes.md, amendments 38 points 1 and 2, 40 point 1): a module of test,
+//! `holder`, reaches a cell the test lends as the loop lends the cell of control of a track, and
+//! holds the answer of a call that the test gives later at the boundary.
+
+use t3dd_base::test_support::Outcome;
+
+use super::*;
+use crate::boundary::{HeldCall, HeldEnd, HeldOutcome};
+use crate::codes;
+use crate::envelope::Status;
+use crate::gate::{CallRequest, CallTicket};
+use crate::ids::InvocationId;
+
+/// Fixed (test): the places of the cell of the test for the receipts of the calls held, past
+/// every place a test opens.
+const RECEIPTS: usize = 3;
+
+/// Fixed (test): the places of answers held the loop asks for each of its tracks.
+const LOOP_PLACES: usize = 2;
+
+/// Fixed (test): what the handler of `holder.answer.wait` writes in its result before it holds
+/// it, kept with the call held.
+const LEFT_BY_THE_HANDLER: i64 = 1;
+
+/// Fixed (test): the value the end of a call held writes in its result.
+const WRITTEN_AT_THE_END: i64 = 42;
+
+/// What the test lends the handlers of its track: as the cell of control of the loop, a state
+/// the handlers know the type of.
+#[derive(Default)]
+struct ControlCell {
+    /// How many times `holder.cell.set` reached it.
+    marks: u32,
+    /// The receipts of the calls held, in their order.
+    held: [Option<HeldCall>; RECEIPTS],
+}
+
+impl ControlCell {
+    /// The receipts, in their order.
+    fn receipts(&self) -> Vec<HeldCall> {
+        self.held.iter().flatten().copied().collect()
+    }
+}
+
+/// What a command of `holder` answers without a cell lent.
+fn no_cell() -> CommandError {
+    CommandError::new(
+        codes::UNAVAILABLE,
+        t3dd_base::message!("no cell lent to this call"),
+    )
+}
+
+/// The cell lent to the call of `ctx`.
+fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut ControlCell, CommandError> {
+    ctx.owner_state()
+        .and_then(|state| state.downcast_mut::<ControlCell>())
+        .ok_or_else(no_cell)
+}
+
+/// Marks the cell lent.
+fn holder_mark(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    cell_of(ctx)?.marks += 1;
+    Ok(Applied::Done)
+}
+
+/// Says whether a cell is lent to the reader.
+fn holder_seen(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ObserveCtx<'_>,
+) -> HandlerResult {
+    let seen = value_as_mut::<ValueResult>(out).ok_or_else(crate::gate::internal)?;
+    seen.value = i64::from(ctx.owner_state().is_some());
+    Ok(Applied::Done)
+}
+
+/// Holds the answer of the call, its receipt kept in the cell lent; a value left in its result.
+fn holder_hold(
+    _raw: &dyn Reflect,
+    out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    let held = ctx.site().hold_answer()?;
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = LEFT_BY_THE_HANDLER;
+    let place = cell_of(ctx)?
+        .held
+        .iter_mut()
+        .find(|place| place.is_none())
+        .ok_or_else(crate::gate::internal)?;
+    *place = Some(held);
+    Ok(Applied::Pending)
+}
+
+/// Holds the answer of a call at the gate, where no call is held.
+fn holder_hold_now(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut ControlCtx<'_>,
+) -> HandlerResult {
+    ctx.site().hold_answer()?;
+    Ok(Applied::Pending)
+}
+
+static HOLDER_MARK: CommandDecl = CommandDecl::new(
+    "holder.cell.set",
+    "Mark the cell lent to the call.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(holder_mark),
+)
+.examples(ONE)
+.plan(plan);
+
+static HOLDER_SEEN: CommandDecl = CommandDecl::new(
+    "holder.cell.get",
+    "Say whether a cell is lent to the call.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Observe(holder_seen),
+)
+.phase(Phase::Immediate)
+.examples(ONE);
+
+static HOLDER_HOLD: CommandDecl = CommandDecl::new(
+    "holder.answer.wait",
+    "Hold the answer of the call until the test gives it.",
+    desc!(crate::commands::NoArgs),
+    desc!(ValueResult),
+    Entry::Control(holder_hold),
+)
+.examples(ONE)
+.plan(plan);
+
+static HOLDER_HOLD_NOW: CommandDecl = CommandDecl::new(
+    "holder.answer.wait_now",
+    "Hold the answer of the call at the gate.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Control(holder_hold_now),
+)
+.phase(Phase::Immediate)
+.examples(ONE)
+.plan(plan);
+
+static HOLDER_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("holder")),
+    commands: &[&HOLDER_MARK, &HOLDER_SEEN, &HOLDER_HOLD, &HOLDER_HOLD_NOW],
+    topics: &[],
+};
+
+static HOLDER_DIRECTORY: &[KnownModule] = &[KnownModule {
+    name: ModuleName("holder"),
+    extra_domains: &[],
+    hosts: HostSet::ALL,
+}];
+
+/// A registry of the foundation and of `holder`.
+fn holder_registry() -> Outcome<Registry> {
+    let mut builder = RegistryBuilder::new(HOLDER_DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&HOLDER_SET)?;
+    Ok(builder.freeze()?)
+}
+
+/// Queues a call of `name` for the boundary of the main track: its invocation.
+fn queued(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome<InvocationId> {
+    match registry.call(source, CallRequest::json(name, "{}")) {
+        CallTicket::Queued(invocation) => Ok(invocation),
+        CallTicket::Ready(envelope) => Err(format!("answered at once: {envelope:?}").into()),
+    }
+}
+
+/// What a call of `name` answers at once, at the gate.
+fn answered_now(
+    registry: &Registry,
+    source: &mut CallSource,
+    name: &str,
+) -> Outcome<Box<Envelope>> {
+    match registry.call(source, CallRequest::json(name, "{}")) {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(_) => Err("queued for a boundary".into()),
+    }
+}
+
+/// The value of the result of `envelope`.
+fn value_of(envelope: &Envelope) -> Outcome<i64> {
+    Ok(envelope
+        .result_as::<ValueResult>()
+        .ok_or("a value in the result")?
+        .value)
+}
+
+/// The end `outcome` of a call held, `write` writing its result.
+fn end_of(outcome: HeldOutcome, write: &mut dyn FnMut(&mut dyn Reflect)) -> HeldEnd<'_> {
+    HeldEnd { outcome, write }
+}
+
+/// Writes [`WRITTEN_AT_THE_END`] into a result of `ValueResult`.
+fn write_the_end(result: &mut dyn Reflect) {
+    if let Some(result) = value_as_mut::<ValueResult>(result) {
+        result.value = WRITTEN_AT_THE_END;
+    }
+}
+
+/// What a test holds of its track: the track, the cell it lends, the source of its calls and
+/// the answers it took.
+struct Held {
+    track: Track,
+    cell: ControlCell,
+    source: CallSource,
+    answers: KeptAnswers,
+}
+
+impl Held {
+    /// The main track of `registry`, opened with `places` places for answers held.
+    fn open(registry: &Registry, places: usize) -> Outcome<Self> {
+        Ok(Self {
+            track: Track::open_holding(registry, TrackId::MAIN, places)?,
+            cell: ControlCell::default(),
+            source: interface(),
+            answers: KeptAnswers::default(),
+        })
+    }
+
+    /// One step lending the cell.
+    fn step(&mut self, registry: &Registry) {
+        self.track.step_lending(registry, &mut self.cell);
+    }
+
+    /// Gives the end `outcome` of `held` at the step the next boundary plays.
+    fn give(
+        &mut self,
+        registry: &Registry,
+        held: HeldCall,
+        outcome: HeldOutcome,
+    ) -> Result<(), CommandError> {
+        let tick = TickIndex(self.track.tick);
+        self.track
+            .commands
+            .answer_held(registry, tick, held, end_of(outcome, &mut write_the_end))
+    }
+
+    /// A call of `holder.answer.wait` held at the next boundary: its `pending` and its receipt.
+    fn held_call(&mut self, registry: &Registry) -> Outcome<(Box<Envelope>, HeldCall)> {
+        let invocation = queued(registry, &mut self.source, "holder.answer.wait")?;
+        let before = self.cell.receipts().len();
+        self.step(registry);
+        let pending = self.answers.take(registry, invocation).ok_or(NO_ANSWER)?;
+        let held = *self
+            .cell
+            .receipts()
+            .get(before)
+            .ok_or("the receipt of the call")?;
+        Ok((pending, held))
+    }
+
+    /// The final answer of `invocation`.
+    fn final_answer(
+        &mut self,
+        registry: &Registry,
+        invocation: InvocationId,
+    ) -> Outcome<Box<Envelope>> {
+        Ok(self
+            .answers
+            .take_final(registry, invocation)
+            .ok_or(NO_ANSWER)?)
+    }
+}
+
+#[test]
+fn owner_state_reaches_the_handler() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, 0)?;
+    // A call of a surface, at the boundary that lends the cell.
+    let call = queued(&registry, &mut held.source, "holder.cell.set")?;
+    held.step(&registry);
+    let answer = held.final_answer(&registry, call)?;
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    assert_eq!(held.cell.marks, 1);
+    // A command a system sent, drained before the boundary with the same cell.
+    let tick = TickIndex(held.track.tick);
+    let mut result = crate::commands::NoResult::default();
+    let track = &mut held.track;
+    crate::boundary::run_sent_erased(
+        &HOLDER_MARK,
+        &crate::commands::NoArgs::default(),
+        &mut result,
+        &mut track.world,
+        &mut track.commands.sent_calls(
+            &registry,
+            tick,
+            TrackId::MAIN,
+            &mut track.history,
+            Some(&mut held.cell),
+        ),
+    );
+    assert_eq!(held.cell.marks, 2);
+    Ok(())
+}
+
+#[test]
+fn owner_state_absent_off_the_boundary() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    // At the gate: nothing lent.
+    let read = answered_now(&registry, &mut held.source, "holder.cell.get")?;
+    assert_eq!(value_of(&read)?, 0, "{read:?}");
+    // At a boundary whose holder lends nothing: the command finds no cell.
+    let call = queued(&registry, &mut held.source, "holder.cell.set")?;
+    held.track.step(&registry);
+    let answer = held.final_answer(&registry, call)?;
+    assert_eq!(answer.error_code(), Some(codes::UNAVAILABLE), "{answer:?}");
+    // No answer is held at the gate.
+    let refused = answered_now(&registry, &mut held.source, "holder.answer.wait_now")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::UNAVAILABLE),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn held_answer_goes_pending_then_done() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (pending, receipt) = held.held_call(&registry)?;
+    // Its `pending`, marked that its answer follows, says no step applied.
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    assert!(pending.answer_follows);
+    assert_eq!(pending.applied_at_tick, None);
+    // Two boundaries later, its holder gives it: done, the result left by the handler written by
+    // the end, applied at the step of the end.
+    held.step(&registry);
+    held.step(&registry);
+    let tick = TickIndex(held.track.tick);
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    let done = held.final_answer(&registry, pending.invocation)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    assert_eq!(value_of(&done)?, WRITTEN_AT_THE_END);
+    assert_eq!(done.applied_at_tick, Some(tick));
+    assert!(!done.answer_follows);
+    // A failure is the end's own error.
+    let (pending, receipt) = held.held_call(&registry)?;
+    let refused = CommandError::new(
+        codes::UNAVAILABLE,
+        t3dd_base::message!("refused by the test"),
+    );
+    held.give(&registry, receipt, HeldOutcome::Failed(refused))?;
+    let failed = held.final_answer(&registry, pending.invocation)?;
+    assert_eq!(failed.error_code(), Some(codes::UNAVAILABLE), "{failed:?}");
+    Ok(())
+}
+
+#[test]
+fn held_answer_keeps_what_the_handler_left() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (pending, receipt) = held.held_call(&registry)?;
+    // An end that writes nothing: the result is the one the handler left.
+    let tick = TickIndex(held.track.tick);
+    held.track.commands.answer_held(
+        &registry,
+        tick,
+        receipt,
+        HeldEnd {
+            outcome: HeldOutcome::Done,
+            write: &mut |_| {},
+        },
+    )?;
+    let done = held.final_answer(&registry, pending.invocation)?;
+    assert_eq!(value_of(&done)?, LEFT_BY_THE_HANDLER);
+    Ok(())
+}
+
+#[test]
+fn held_answer_is_recorded_at_its_rank() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (pending, receipt) = held.held_call(&registry)?;
+    // Its end given at the next step, before the boundary that applies another call: the end
+    // ranks first, the call after it.
+    let other = queued(&registry, &mut held.source, "holder.cell.set")?;
+    let tick = held.track.tick;
+    held.give(&registry, receipt, HeldOutcome::Unchanged)?;
+    held.step(&registry);
+    let records = registry.calls(TrackId::MAIN);
+    let of = |invocation: InvocationId| -> Vec<(u64, u32, u8)> {
+        records
+            .iter()
+            .filter(|entry| entry.seq == invocation.seq)
+            .map(|entry| (entry.tick, entry.rank, entry.status))
+            .collect()
+    };
+    assert_eq!(
+        of(pending.invocation),
+        [
+            (tick - 1, 0, Status::Pending as u8),
+            (tick, 0, Status::Unchanged as u8)
+        ]
+    );
+    assert_eq!(of(other), [(tick, 1, Status::Done as u8)]);
+    let ended = held.final_answer(&registry, pending.invocation)?;
+    assert_eq!(ended.status, Status::Unchanged, "{ended:?}");
+    Ok(())
+}
+
+#[test]
+fn held_answer_given_once() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (pending, receipt) = held.held_call(&registry)?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    // A second end of the same receipt, and a receipt never given, fail: nothing goes out.
+    let again = held.give(&registry, receipt, HeldOutcome::Done);
+    assert_eq!(again.map_err(|error| error.code()), Err(codes::INTERNAL));
+    let never = HeldCall::new(InvocationId::NONE, 0);
+    let unknown = held.give(&registry, never, HeldOutcome::Done);
+    assert_eq!(unknown.map_err(|error| error.code()), Err(codes::INTERNAL));
+    let ends = held
+        .answers
+        .take_all(&registry)
+        .iter()
+        .filter(|envelope| envelope.invocation == pending.invocation)
+        .count();
+    assert_eq!(ends, 1);
+    Ok(())
+}
+
+#[test]
+fn held_places_follow_the_opener() -> Outcome {
+    let registry = holder_registry()?;
+    // A track opened without a place holds nothing: busy, worth retrying.
+    let mut bare = Held::open(&registry, 0)?;
+    let refused = queued(&registry, &mut bare.source, "holder.answer.wait")?;
+    bare.step(&registry);
+    let refused = bare.final_answer(&registry, refused)?;
+    assert_eq!(refused.error_code(), Some(codes::BUSY), "{refused:?}");
+    registry.close_track_for_good(bare.track.commands, None);
+    // Opened with the places of the loop: as many held, the next refused until one ends.
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    held.source = bare.source;
+    for _ in 0..LOOP_PLACES {
+        let (pending, _) = held.held_call(&registry)?;
+        assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    }
+    let past = queued(&registry, &mut held.source, "holder.answer.wait")?;
+    held.step(&registry);
+    let past = held.final_answer(&registry, past)?;
+    assert_eq!(past.error_code(), Some(codes::BUSY), "{past:?}");
+    let first = *held.cell.receipts().first().ok_or("a receipt")?;
+    held.give(&registry, first, HeldOutcome::Done)?;
+    let (pending, _) = held.held_call(&registry)?;
+    assert_eq!(pending.status, Status::Pending, "{pending:?}");
+    Ok(())
+}
+
+#[test]
+fn held_answer_allocates_one_envelope() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    // Warmed: a call held and given once, so that the rings and queues are made.
+    let (_, receipt) = held.held_call(&registry)?;
+    held.give(&registry, receipt, HeldOutcome::Done)?;
+    held.answers.take_all(&registry);
+    held.cell.held = [None; RECEIPTS];
+    // A boundary without an answer held: nothing.
+    let idle = allocation_counter::measure(|| held.step(&registry)).count_total;
+    assert_eq!(idle, 0);
+    // The boundary that holds a call: the one envelope handed over.
+    let invocation = queued(&registry, &mut held.source, "holder.answer.wait")?;
+    let holding = allocation_counter::measure(|| held.step(&registry)).count_total;
+    assert_eq!(holding, 1);
+    // Its end: nothing.
+    let receipt = *held.cell.receipts().first().ok_or("the receipt")?;
+    let mut given = Ok(());
+    let ending = allocation_counter::measure(|| {
+        given = held.give(&registry, receipt, HeldOutcome::Done);
+    })
+    .count_total;
+    given?;
+    assert_eq!(ending, 0);
+    let done = held.final_answer(&registry, invocation)?;
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    Ok(())
+}
+
+#[test]
+fn a_closed_track_answers_the_answers_it_held() -> Outcome {
+    let registry = holder_registry()?;
+    let mut held = Held::open(&registry, LOOP_PLACES)?;
+    let (pending, _) = held.held_call(&registry)?;
+    registry.close_track_for_good(held.track.commands, None);
+    let ended = held
+        .answers
+        .take_final(&registry, pending.invocation)
+        .ok_or("the call held answered")?;
+    assert_eq!(ended.error_code(), Some(codes::CANCELLED), "{ended:?}");
+    Ok(())
+}

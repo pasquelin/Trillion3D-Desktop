@@ -139,6 +139,7 @@ impl Bench {
                 play_limits: self.limits,
                 commands: &mut self.track,
                 hook: None,
+                owner_state: None,
             },
         );
         self.tick += 1;
