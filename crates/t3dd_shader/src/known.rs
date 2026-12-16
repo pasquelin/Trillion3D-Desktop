@@ -58,9 +58,11 @@ impl KnownCases {
         self.cases.len()
     }
 
-    /// The uses in fallback of a case, 0 if it was never captured.
-    pub fn uses(&self, recipe: RecipeId, values: AxisValues) -> u64 {
-        self.cases.get(&(recipe, values)).copied().unwrap_or(0)
+    /// The cases captured, each with its uses in fallback (`shader.fallback.list`).
+    pub fn cases(&self) -> impl Iterator<Item = (RecipeId, AxisValues, u64)> + '_ {
+        self.cases
+            .iter()
+            .map(|((recipe, values), uses)| (*recipe, *values, *uses))
     }
 
     /// The new cases counted and not captured, for lack of room.
@@ -88,6 +90,14 @@ mod tests {
         RecipeId::from_raw(handle_at(0))
     }
 
+    /// The uses in fallback of the case `values`, 0 if it was never captured.
+    fn uses(known: &KnownCases, values: AxisValues) -> u64 {
+        known
+            .cases()
+            .find(|(_, case, _)| *case == values)
+            .map_or(0, |(_, _, uses)| uses)
+    }
+
     /// `unforeseen_counted_once`, its part without a card: a case drawn many times is one case,
     /// its uses counted; past the room, a new case is counted and not captured.
     #[test]
@@ -111,12 +121,12 @@ mod tests {
             }
         );
         assert_eq!(known.distinct(), 2);
-        assert_eq!(known.uses(recipe(), AxisValues(1)), 5);
-        assert_eq!(known.uses(recipe(), AxisValues(3)), 0);
+        assert_eq!(uses(&known, AxisValues(1)), 5);
+        assert_eq!(uses(&known, AxisValues(3)), 0);
         assert_eq!(known.not_captured(), 1);
         let _ = table.get(recipe(), AxisValues(1));
         assert_eq!(known.drain(&queue), Drained::default());
-        assert_eq!(known.uses(recipe(), AxisValues(1)), 6);
+        assert_eq!(uses(&known, AxisValues(1)), 6);
         known.clear();
         assert_eq!(known.distinct(), 0);
     }

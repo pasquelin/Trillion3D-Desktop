@@ -38,6 +38,17 @@ pub enum UnforeseenFallback {
     Skip,
 }
 
+impl UnforeseenFallback {
+    /// Its word, as the settings and the commands say it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Branching => "branching",
+            Self::Neutral => "neutral",
+            Self::Skip => "skip",
+        }
+    }
+}
+
 /// A pipeline the table may give, and whether it is ready.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Candidate {

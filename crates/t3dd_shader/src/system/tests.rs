@@ -46,7 +46,7 @@ pub(crate) fn system() -> ShaderSystem {
 
 /// A package whose one interface reads [`DRAW_PUSH`] with the layout `hash`, and whose signature
 /// no key holds.
-fn package(hash: [u8; 32]) -> PackageBytes {
+pub(crate) fn package(hash: [u8; 32]) -> PackageBytes {
     let package = Package {
         header: Header {
             format_version: PACKAGE_FORMAT_VERSION,

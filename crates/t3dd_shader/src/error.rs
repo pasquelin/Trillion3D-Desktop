@@ -39,6 +39,21 @@ pub mod codes {
         /// the variant with branches, captured, never created. What to do: export the capture
         /// (`shader.inventory.export`) and pour it into the inventory.
         pub NOT_PREPARED = "shader.not_prepared";
+        /// A scope of preparation whose way is not written yet (`scene`, `recipe`,
+        /// `reconfigure`). What to do: prepare the whole inventory (`build`).
+        pub SCOPE_BLOCKED = "shader.scope_blocked";
+    }
+
+    /// The rank of `code` among the codes of the module, then those of the format, plus one: the
+    /// word an event of refusal carries; 0 for a code of neither.
+    pub fn rank_of(code: t3dd_base::ErrorCode) -> u64 {
+        LIST.codes
+            .iter()
+            .chain(t3dd_shader_package::codes::LIST.codes.iter())
+            .position(|known| **known == code)
+            .map_or(0, |rank| {
+                u64::try_from(rank).map_or(u64::MAX, |rank| rank + 1)
+            })
     }
 }
 

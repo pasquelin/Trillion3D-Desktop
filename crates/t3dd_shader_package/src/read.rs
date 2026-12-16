@@ -20,6 +20,9 @@ use crate::format::{
 /// it rise; a package of another version is refused (`shader.package_version`).
 pub const PACKAGE_FORMAT_VERSION: u32 = 1;
 
+/// Fixed (format): the extension of the file of a package, which the reading of a folder takes.
+pub const PACKAGE_EXTENSION: &str = "t3dshaders";
+
 /// Fixed (format): the alignment of the buffer a package is read into, the one `rkyv` gives its
 /// own buffers (`AlignedVec::ALIGNMENT`), enough for every archived type of the format.
 const PACKAGE_ALIGNMENT: usize = AlignedVec::<16>::ALIGNMENT;

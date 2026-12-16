@@ -49,6 +49,18 @@ pub enum AfterLoadPolicy {
     WaitOffline,
 }
 
+impl AfterLoadPolicy {
+    /// Its word, as the settings and the commands say it.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::FastLink => "fast_link",
+            Self::Background => "background",
+            Self::WaitOffline => "wait_offline",
+        }
+    }
+}
+
 /// What the system is configured with, read from the settings `shader.*`.
 #[derive(Clone, Copy, Debug)]
 pub struct ShaderConfig {
@@ -432,13 +444,6 @@ impl ShaderSystem {
         &self.known
     }
 
-    /// Forgets the capture of the session (`shader.inventory.clear`): the cases captured.
-    pub fn clear_capture(&mut self) -> usize {
-        let cleared = self.known.distinct();
-        self.known.clear();
-        cleared
-    }
-
     /// Loads a prepared package: its seal verified by the layer (one signature, once per
     /// package), its recipes declared under their handles. Creates no pipeline: the gate does
     /// (`prepare_inventory`). At the point of service.
@@ -654,15 +659,6 @@ impl ShaderSystem {
             .flatten()
             .find(|decl| decl.name == name)
             .map(|decl| decl.id)
-    }
-
-    /// The package of `path`, if it is loaded.
-    pub fn package_at(&self, path: &str) -> Option<PackageId> {
-        self.packages
-            .iter()
-            .flatten()
-            .find(|loaded| loaded.path == path)
-            .map(|loaded| loaded.id)
     }
 
     /// The loaded packages.
@@ -1435,4 +1431,4 @@ fn stages_of(sort: Sort, stages: &[StageRef]) -> Option<[Option<StageRef>; 3]> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

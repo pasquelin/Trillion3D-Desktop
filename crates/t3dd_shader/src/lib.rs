@@ -3,12 +3,19 @@
 //! of the variants. A pipeline is prepared at the loading and never waited for; this crate compiles
 //! nothing and signs nothing.
 
+mod commands;
+
+// The crate of the module `gpu`, the dependency `requires` asks: named, never called.
+use t3dd_gpu_module as _;
+
 pub mod error;
 pub mod fill;
 pub mod gate;
 pub mod known;
+pub mod module;
 pub mod order;
 pub mod recipe;
+pub mod settings;
 pub mod system;
 pub mod variants;
 
