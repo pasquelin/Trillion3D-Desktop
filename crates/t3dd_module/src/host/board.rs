@@ -2717,7 +2717,7 @@ mod tests {
                 let Some(entry) = board.entries.first() else {
                     return 1;
                 };
-                let counted = allocation_counter::measure(|| {
+                t3dd_base::test_support::allocations_of!(|| {
                     let mut turn = 0_u64;
                     while reads.load(Ordering::Acquire) < READS && !done.load(Ordering::Acquire) {
                         let at = usize::from(turn % 2 == 1);
@@ -2727,8 +2727,7 @@ mod tests {
                         board.counts.write_refusal(generation, name_head(code));
                         turn = turn.wrapping_add(1);
                     }
-                });
-                counted.count_total
+                })
             });
             // Raised as the reader ends, an assertion failed or not: the writer stops.
             let reader_done = Lift::releasing(&done);

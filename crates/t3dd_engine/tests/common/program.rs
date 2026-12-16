@@ -10,12 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{JoinHandle, Thread, ThreadId};
-use t3dd_base::test_support::allocations_of;
 
 use core::any::{Any, TypeId};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of};
 use t3dd_base::{HostKind, TickIndex};
 use t3dd_command::test_support::interface_person;
 use t3dd_command::{

@@ -3,7 +3,6 @@
 //! through the gate and sent by a system; the reload of its module; and the proof that a call
 //! through the code the expansion writes allocates nothing.
 
-use t3dd_base::test_support::allocations_of;
 use t3dd_base::{HostSet, IdSource, KnownModule, ModuleName};
 use t3dd_command::HostFacts;
 use t3dd_command::test_support::{CountingSink, OneResource, local_person, test_registry_after};
@@ -15,7 +14,7 @@ use t3dd_command::{command_args, command_result, command_set};
 
 use demo::{SumCommand, WalkCommand};
 use files::{ReadCommand, SaveCommand};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 /// The arguments of the walk of a player: two numbers, `Copy`, a game action's.
 #[command_args]

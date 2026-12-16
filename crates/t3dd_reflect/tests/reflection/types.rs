@@ -1,8 +1,6 @@
 //! Types reflected by hand: their descriptors and their `Reflect` written as any crate may
 //! write them, without the derivation. They cover every shape and every kind.
 
-use core::num::NonZeroU32;
-
 use t3dd_base::{
     AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
     TickIndex, Timecode, TimecodeFormat,
@@ -352,7 +350,7 @@ pub const MIDNIGHT: Timecode = Timecode {
 impl Default for Kinds {
     fn default() -> Self {
         Self {
-            target: RawHandle::new(0, NonZeroU32::MIN),
+            target: t3dd_base::test_support::handle_at(0),
             mesh: AssetId::from_bits(0),
             rate: Rate::whole(1),
             at: MIDNIGHT,

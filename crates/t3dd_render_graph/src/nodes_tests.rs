@@ -3,11 +3,10 @@
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::ModuleName;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_gpu::conformance::open_reference;
 use t3dd_gpu::test_support::watched_device;
 use t3dd_gpu::{
@@ -37,15 +36,9 @@ use crate::version::VersionCell;
 /// Fixed (test): the neutral objects of the output images of the tests, apart from every
 /// object and every view the tests make.
 const NEUTRAL: NeutralObjects = NeutralObjects {
-    texture: TextureId::from_raw(t3dd_base::RawHandle::new(
-        u32::MAX - 1,
-        core::num::NonZeroU32::MIN,
-    )),
+    texture: TextureId::from_raw(t3dd_base::test_support::handle_at(u32::MAX - 1)),
     texture_index: BindIndex(u32::MAX - 1),
-    buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
-        u32::MAX - 2,
-        core::num::NonZeroU32::MIN,
-    )),
+    buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::test_support::handle_at(u32::MAX - 2)),
     buffer_index: BindIndex(u32::MAX - 2),
     buffer_bytes: 256,
 };

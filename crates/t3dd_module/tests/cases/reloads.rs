@@ -6,8 +6,7 @@
 //! shows it.
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use t3dd_base::EngineError;
 use t3dd_command::Registry;
@@ -369,14 +368,14 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
     for round in 0..COUNTED_RELOADS {
         write_lanes(&mut service, &commands, WRITTEN_LANES + round);
         let mut told = ServeReport::default();
-        let telling = allocation_counter::measure(|| {
+        let telling = allocations_of!(|| {
             told = serve_with(&mut host, &mut ctx, &mut service);
         });
         assert_eq!(told.waits_told, 1, "{round}: {told:?}");
         at += 1;
         settings_lot(&mut service, &commands, at, None);
         let mut pushed = ServeReport::default();
-        let pushing = allocation_counter::measure(|| {
+        let pushing = allocations_of!(|| {
             pushed = serve_with(&mut host, &mut ctx, &mut service);
         });
         assert_eq!(pushed.reloads_said, 1, "{round}: {pushed:?}");
@@ -384,8 +383,8 @@ fn saying_and_telling_a_reload_allocates_nothing() -> Outcome {
         assert_eq!(settings_lot(&mut service, &commands, at, None), [1]);
         serve_with(&mut host, &mut ctx, &mut service);
         if round > 0 {
-            assert_eq!(telling.count_total, 0, "{round}: {telling:?}");
-            assert_eq!(pushing.count_total, 0, "{round}: {pushing:?}");
+            assert_eq!(telling, 0, "{round}");
+            assert_eq!(pushing, 0, "{round}");
         }
     }
     let mut said = false;

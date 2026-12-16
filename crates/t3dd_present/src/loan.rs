@@ -359,14 +359,11 @@ impl SurfaceLoan {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
 
     use super::*;
 
     fn case() -> SurfaceLoan {
-        SurfaceLoan::new(WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN)))
+        SurfaceLoan::new(WindowId::from_raw(t3dd_base::test_support::handle_at(0)))
     }
 
     /// A creation asked takes the case once: a second asker finds it taken, and only the case

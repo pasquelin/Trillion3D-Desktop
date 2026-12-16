@@ -96,7 +96,7 @@ fn output(builder: &mut PassSetBuilder) -> DeclaredTexture {
     builder.import_texture(
         name_key("output"),
         ImportedTexture::Fixed {
-            texture: TextureId::from_raw(t3dd_base::RawHandle::new(1, core::num::NonZeroU32::MIN)),
+            texture: TextureId::from_raw(t3dd_base::test_support::handle_at(1)),
             version: VersionCell::new(),
         },
         Use::Present,
@@ -890,7 +890,7 @@ fn a_change_of_layout_waits_like_a_write() -> Result<(), RenderGraphError> {
     let shown = builder.import_texture(
         name_key("shown"),
         ImportedTexture::Fixed {
-            texture: TextureId::from_raw(t3dd_base::RawHandle::new(2, core::num::NonZeroU32::MIN)),
+            texture: TextureId::from_raw(t3dd_base::test_support::handle_at(2)),
             version: VersionCell::new(),
         },
         Use::Sampled(ReadStage::Fragment),
@@ -1514,10 +1514,7 @@ fn the_uses_of_buffers_and_of_a_local_read_give_their_access() -> Result<(), Ren
     let args = builder.import_buffer(
         name_key("args"),
         crate::declare::ImportedBuffer::Fixed {
-            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
-                3,
-                core::num::NonZeroU32::MIN,
-            )),
+            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::test_support::handle_at(3)),
             version: VersionCell::new(),
         },
         Use::IndirectArgs,
@@ -1553,10 +1550,7 @@ fn the_uses_of_buffers_and_of_a_local_read_give_their_access() -> Result<(), Ren
     let args = builder.import_buffer(
         name_key("args"),
         crate::declare::ImportedBuffer::Fixed {
-            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::RawHandle::new(
-                3,
-                core::num::NonZeroU32::MIN,
-            )),
+            buffer: t3dd_gpu::BufferId::from_raw(t3dd_base::test_support::handle_at(3)),
             version: VersionCell::new(),
         },
         Use::IndirectArgs,

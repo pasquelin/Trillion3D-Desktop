@@ -375,7 +375,7 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
         assert_eq!(trace(&derived_shape), trace(&shape));
     }
     // A variant whose field has no starting value is built from the value read.
-    let handle = RawHandle::new(4, NonZeroU32::MIN);
+    let handle = t3dd_base::test_support::handle_at(4);
     let mut aim = derived::Aim::Nowhere;
     transfer(&handwritten::Aim::At(handle), &mut aim)?;
     assert_eq!(aim, derived::Aim::At(handle));
@@ -410,7 +410,7 @@ fn values_go_from_one_twin_to_the_other() -> Outcome {
     // Types without a starting value: written in place.
     let pinned = handwritten::Pinned { target: handle };
     let mut derived_pinned = derived::Pinned {
-        target: RawHandle::new(0, NonZeroU32::MIN),
+        target: t3dd_base::test_support::handle_at(0),
     };
     transfer(&pinned, &mut derived_pinned)?;
     assert_eq!(derived_pinned.target, handle);

@@ -491,7 +491,7 @@ mod tests {
 
     /// The texture of rank `rank`.
     fn handle(rank: u32) -> TextureId {
-        TextureId::from_raw(t3dd_base::RawHandle::new(rank, core::num::NonZeroU32::MIN))
+        TextureId::from_raw(t3dd_base::test_support::handle_at(rank))
     }
 
     /// The texture of rank `rank`, its view at the same index.

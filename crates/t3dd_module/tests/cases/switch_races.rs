@@ -5,8 +5,7 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, Outcome, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 use super::common::{
     CAUSE_COMMAND, CAUSE_FAILURE, CAUSE_HOST_STOP, Heard, Held, HeldStep, Inert, KeptOpener, Latch,

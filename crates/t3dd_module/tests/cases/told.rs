@@ -8,7 +8,7 @@ use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
@@ -495,12 +495,12 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
         put_facts(&mut service, &commands, facts);
         let told = QUIET_TOLD.load(Ordering::Relaxed);
         let mut report = ServeReport::default();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             report = serve_with(&mut host, &mut ctx, &mut service);
         });
         assert_eq!(report.facts_told, 1, "{what}: {report:?}");
         assert_eq!(QUIET_TOLD.load(Ordering::Relaxed), told + 1, "{what}");
-        assert_eq!(counted.count_total, 0, "{what}: {counted:?}");
+        assert_eq!(counted, 0, "{what}");
     }
     scheduler.stop();
     assert!(closed(host), "the host kept its board");

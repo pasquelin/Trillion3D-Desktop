@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::persist::{
-    MemoryStorage, StorageBackend, StorageError, StorageLock, StorageOp, StoragePath,
+    MemoryStorage, PendingNames, StorageBackend, StorageError, StorageLock, StorageOp, StoragePath,
     StorageResult, StorageStart, StorageTicket, StorageWake,
 };
 
@@ -84,5 +84,9 @@ impl<S: StorageSpy> StorageBackend for Spied<S> {
     ) -> Result<StorageLock, StorageError> {
         self.spy.lock(LockAsked::Create { path, attempts })?;
         self.inner.create_locked(path, attempts)
+    }
+
+    fn pending_names(&self) -> Option<&PendingNames> {
+        self.inner.pending_names()
     }
 }

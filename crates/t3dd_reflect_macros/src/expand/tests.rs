@@ -7,7 +7,7 @@
 use syn::{DeriveInput, parse_quote};
 
 use super::{derive, snake_case};
-use t3dd_macro_support::test_support::written_by;
+use t3dd_macro_support::test_support::{compact, written_by};
 
 /// The text of the refusal of `input`; a failure when the derivation accepts it.
 fn refused(input: &DeriveInput) -> Result<String, String> {
@@ -683,7 +683,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
             }
         },
     )?;
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let spaceless = compact(&code);
     for part in [
         // The value of the constant, made a bound by its type, checked with the written one.
         "derive_support::Bound::Int(0i128),::t3dd_reflect::derive_support::NamedBound(limits::COUNT_MAX).bound()",
@@ -696,7 +696,7 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
         // The refusal of a range says every rule a named bound is checked against.
         "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
     ] {
-        holds(&compact, part)?;
+        holds(&spaceless, part)?;
     }
     // Two numbers are checked at the expansion, and written without a check of order.
     let code = written_by(
@@ -709,9 +709,9 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
             }
         },
     )?;
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    holds(&compact, ".with_length(1u32,64u32)")?;
-    if compact.contains("isabovethegreatest") || compact.contains("checked_length") {
+    let spaceless = compact(&code);
+    holds(&spaceless, ".with_length(1u32,64u32)")?;
+    if spaceless.contains("isabovethegreatest") || spaceless.contains("checked_length") {
         return Err(format!("a check of order for two numbers: {code}"));
     }
     let text = refused(&parse_quote! {

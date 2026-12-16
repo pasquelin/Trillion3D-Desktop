@@ -1,7 +1,6 @@
 //! The catalogue, the events, the record and the replay of a script, the options.
 
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::*;
 use crate::envelope::Status;

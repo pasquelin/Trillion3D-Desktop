@@ -8,8 +8,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::ids::{AuthorKind, CallOrigin};
 use crate::{COMMAND_LIST, COMMAND_SEARCH, EVENT_READ, SESSION_INFO};
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 fn ready(ticket: CallTicket) -> Outcome<Box<Envelope>> {
     ticket.ready().ok_or_else(|| "an envelope now".into())

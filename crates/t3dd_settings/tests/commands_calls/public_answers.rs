@@ -276,7 +276,7 @@ impl Tool {
 
     /// The copies of former versions the storage keeps.
     fn kept_copies(&self) -> usize {
-        t3dd_settings::test_support::backup_copies(&self.storage)
+        crate::host::backup_copies(&self.storage)
     }
 }
 

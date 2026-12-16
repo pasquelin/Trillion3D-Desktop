@@ -7,10 +7,9 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, handle_at};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, allocations_of, handle_at};
 use t3dd_base::{ArgValue, HasErrorCode, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
 use t3dd_journal::{

@@ -70,7 +70,7 @@ const STABLE_PHRASES: [&str; 4] = [
 
 /// Whether the host whose crate is at `crate_root` takes from this crate every refusal its keys of
 /// request make, where each is written once: `Err` names each file of its `src` that writes one
-/// again, with what was found ([`refusals_written_again`]), or the folder that cannot be read.
+/// again, with what was found (`refusals_written_again`), or the folder that cannot be read.
 /// The one check of the hosts that keep calls under a key (`t3dd_mcp`, `t3dd_link`;
 /// commandes.md amendment 109). Read whole, off any frame.
 pub fn refusals_written_once(crate_root: &std::path::Path) -> Result<(), String> {

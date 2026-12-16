@@ -414,10 +414,7 @@ impl EntityIds for Handles {
                 self.0.len() - 1
             }
         };
-        Some(RawHandle::new(
-            u32::try_from(at).ok()?,
-            core::num::NonZeroU32::MIN,
-        ))
+        Some(t3dd_base::test_support::handle_at(u32::try_from(at).ok()?))
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {

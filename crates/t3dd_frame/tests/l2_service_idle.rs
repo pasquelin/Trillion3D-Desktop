@@ -870,11 +870,11 @@ fn the_service_reasons_allocate_nothing() {
         let mut round = |bench: &mut Bench| {
             lent.asks.store(1, Ordering::Release);
             let at = now(bench);
-            let idle = allocation_counter::measure(|| bench.rig.settle_with(&mut lent, at));
+            let idle = allocations_of!(|| bench.rig.settle_with(&mut lent, at));
             bench.outside.end_a_job();
             let at = now(bench);
             let done = allocations_of!(|| bench.rig.settle_with(&mut lent, at));
-            idle.count_total + done
+            idle + done
         };
         round(&mut bench);
         let counted: u64 = (1..jobs).map(|_| round(&mut bench)).sum();

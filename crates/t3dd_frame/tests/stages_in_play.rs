@@ -575,7 +575,7 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         // The deposit and the drop of the lease allocate nothing, on the thread of the module.
         let mut request = Some(quiet(&rig.scheduler, "window"));
         let mut lease = None;
-        let deposited = allocation_counter::measure(|| {
+        let deposited = allocations_of!(|| {
             if let Some(request) = request.take() {
                 lease = board.add_stage(request).ok();
             }
@@ -583,7 +583,7 @@ fn a_lease_dropped_while_waiting_adds_nothing() {
         assert!(lease.is_some(), "deposited");
         let dropped = allocations_of!(|| drop(lease.take()));
         assert_eq!(
-            (deposited.count_total, dropped),
+            (deposited, dropped),
             (0, 0),
             "nothing allocated by the deposit nor by the drop"
         );

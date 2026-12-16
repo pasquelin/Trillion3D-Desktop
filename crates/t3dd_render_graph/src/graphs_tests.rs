@@ -5,10 +5,9 @@
 use core::num::NonZeroUsize;
 use core::sync::atomic::AtomicU64;
 use std::sync::Arc;
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::ModuleName;
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_of, name_key};
 use t3dd_gpu::{GpuDevice, LoadAction, StoreAction, TextureFormat};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 

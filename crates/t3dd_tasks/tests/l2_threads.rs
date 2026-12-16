@@ -17,8 +17,7 @@ use core::time::Duration;
 use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, held_until};
+use t3dd_base::test_support::{Lift, TEST_INNER_WAIT_LIMIT, allocations_of, held_until};
 
 use attach_answer::AttachAnswer;
 use l2_common::{one_level, quiet_config, until, within};
@@ -356,13 +355,13 @@ fn perf_hint_empty_costs_nothing() {
         scheduler.set_perf_hint(Box::new(NoPerfHint));
         assert!(until(|| before.closes.load(Ordering::Acquire) == 1
             && scheduler.status().perf_hint == PerfHintState::Absent));
-        let info = allocations_of!(|| {
+        let counted = allocations_of!(|| {
             for lot in 0..LOTS {
                 scheduler.report_lot_duration(NanoDuration(lot));
             }
             scheduler.set_target_frame_period(image_period::IMAGE_PERIOD);
         });
-        assert_eq!(info, 0);
+        assert_eq!(counted, 0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

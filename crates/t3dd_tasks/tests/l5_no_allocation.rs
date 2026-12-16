@@ -45,7 +45,7 @@ fn throttle_events_allocate_nothing() {
         let mut events = ThrottleEvents::new(&registry);
         let (calm, bridled, absent) = (reading(Some(false)), reading(Some(true)), reading(None));
         let mut emitted = 0_u32;
-        let info = allocations_of!(|| {
+        let counted = allocations_of!(|| {
             // Calm, bridled, calm again, absent: both topics are told, and an absent fact
             // between two values tells nothing.
             for round in 0..1_000_u32 {
@@ -59,7 +59,7 @@ fn throttle_events_allocate_nothing() {
                 }
             }
         });
-        assert_eq!(info, 0, "allocations at the service point");
+        assert_eq!(counted, 0, "allocations at the service point");
         assert_eq!(emitted, 500, "bridled then calm, at each turn");
     });
 }
@@ -87,12 +87,12 @@ fn state_topics_pump_allocates_nothing() {
             panic!("{error}");
         }
         let mut emitted = 0_u32;
-        let info = allocations_of!(|| {
+        let counted = allocations_of!(|| {
             for _ in 0..1_000 {
                 emitted += events.observe(&registry, &scheduler);
             }
         });
-        assert_eq!(info, 0, "allocations of the pump");
+        assert_eq!(counted, 0, "allocations of the pump");
         assert_eq!(emitted, 1, "the change told once");
     });
 }

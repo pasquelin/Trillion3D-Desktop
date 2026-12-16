@@ -10,10 +10,11 @@ use core::time::Duration;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::thread::{self, JoinHandle, ThreadId};
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::MemoryAccount;
-use t3dd_base::test_support::{TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{
+    TEST_INNER_WAIT_LIMIT, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of, until_within,
+};
 use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Rate};
 use t3dd_collections::NameId;
 use t3dd_gpu::conformance::open_reference;
@@ -887,7 +888,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     for _ in 0..WARMED {
         card_ran += run(&mut me, card_graph);
     }
-    let card = allocation_counter::measure(|| {
+    let card = allocations_of!(|| {
         for _ in WARMED..MEASURED_FROM {
             card_ran += run(&mut me, card_graph);
         }
@@ -909,7 +910,7 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
         "each copy recorded"
     );
     assert_eq!(
-        ours, card.count_total,
+        ours, card,
         "the path of the conductor allocates beyond the card"
     );
     drop(me);
@@ -982,7 +983,7 @@ fn following_the_displays_allocates_nothing() {
         "the range read equal to the one held"
     );
     let mut rounds = 0_u64;
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for version in 1..=WARMED {
             if !watch.due(version, &entry) {
                 continue;
@@ -1001,7 +1002,7 @@ fn following_the_displays_allocates_nothing() {
         }
     });
     assert_eq!(rounds, WARMED, "each round looked, compared and read");
-    assert_eq!(counted.count_total, 0, "following the displays allocates");
+    assert_eq!(counted, 0, "following the displays allocates");
     drop(surface);
 }
 
@@ -1041,7 +1042,7 @@ fn present_loop_allocates_nothing() {
     // execution on the processor), which a shipped game never takes.
     let output = output.unwrap_or_else(|| panic!("an output"));
     let mut card_presented = 0_u64;
-    let card = allocation_counter::measure(|| {
+    let card = allocations_of!(|| {
         for image in MEASURED_FROM..MEASURED_TO {
             let Some(device) = rig.access.enter() else {
                 return;
@@ -1070,7 +1071,7 @@ fn present_loop_allocates_nothing() {
         "the card alone presented each image"
     );
     assert_eq!(
-        ours, card.count_total,
+        ours, card,
         "the work on an image allocates nothing past what the card does"
     );
     assert_eq!(

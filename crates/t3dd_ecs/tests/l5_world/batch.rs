@@ -8,8 +8,8 @@ use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SectionId;
 use t3dd_ecs::{
     AppliedFrom, BatchOrigin, BatchProgress, CellKey, ComponentKey, CreationBatch, EcsError,
-    EcsRules, EntityHandle, StableIdentity, StructureKind, StructureObserver, StructureRecord,
-    World,
+    EcsRules, EntityHandle, FingerprintForm, StableIdentity, StructureKind, StructureObserver,
+    StructureRecord, World,
 };
 
 use crate::machine;
@@ -17,7 +17,6 @@ use crate::support::{
     Aims, CHUNK_SIZES, Health, Heavy, PartOf, Position, Recorder, Velocity, reflected, type_key,
     types,
 };
-use t3dd_ecs::FingerprintForm;
 
 /// What the observers of a world received: the origin of each application and its creations.
 pub type Seen = Recorder<Vec<(AppliedFrom, u32)>>;

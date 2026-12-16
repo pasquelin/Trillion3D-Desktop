@@ -4,7 +4,6 @@
 //! start after what it saw, the end of a job as a line of end; the replay waits for that end.
 
 use std::sync::Arc;
-use t3dd_base::test_support::allocations_of;
 
 use super::*;
 use crate::codes;
@@ -14,7 +13,7 @@ use crate::gate::{CallRequest, CallTicket};
 use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::test_support::KeptAnswers;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 // --- The commands of these tests -------------------------------------------------------------
 

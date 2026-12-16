@@ -10,9 +10,8 @@
 use core::any::Any;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use t3dd_base::test_support::allocations_of;
 
-use t3dd_base::test_support::{Lift, Outcome, held_until};
+use t3dd_base::test_support::{Lift, Outcome, allocations_of, held_until};
 use t3dd_base::{EngineError, MonotonicClock, NO_MODULES};
 use t3dd_command::{CallRequest, Registry, Status};
 use t3dd_module::commands::{BackgroundCancelled, BackgroundList, HostStatus};

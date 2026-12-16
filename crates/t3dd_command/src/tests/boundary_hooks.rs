@@ -3,8 +3,7 @@
 //! ranks, what node S2 holds of its own.
 
 use core::sync::atomic::{AtomicUsize, Ordering};
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 use t3dd_base::{NanoDuration, StableId};
 
@@ -356,15 +355,14 @@ fn boundary_with_and_without_hook_allocates_nothing() -> Outcome {
         );
         // Every other step through a hook that allocates nothing: neither does the boundary.
         let counted = if round % 2 == 0 {
-            allocation_counter::measure(|| {
+            allocations_of!(|| {
                 track.step(&registry);
             })
         } else {
-            allocation_counter::measure(|| {
+            allocations_of!(|| {
                 track.step_with(&registry, Some(&mut hook));
             })
-        }
-        .count_total;
+        };
         assert_eq!(counted, 0, "round {round}");
         let _ = drain(&registry);
         hook.before.clear();

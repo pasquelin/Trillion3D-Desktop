@@ -570,7 +570,7 @@ fn lists_arrays_and_optional_values() -> Outcome {
 
     // Items without a starting value are made from the values read.
     let mut handles = Handles {
-        targets: vec![RawHandle::new(9, core::num::NonZeroU32::MIN)],
+        targets: vec![t3dd_base::test_support::handle_at(9)],
     };
     let events = [
         E::TableStart,

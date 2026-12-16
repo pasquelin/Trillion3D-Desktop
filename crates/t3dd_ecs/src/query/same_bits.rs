@@ -315,9 +315,9 @@ mod tests {
         // Each type, then the same with one part changed: the last part as much as the first.
         let one = NonZeroU32::MIN;
         let two = one.saturating_add(1);
-        let handle = RawHandle::new(3, one);
-        assert!(handle.same_bits(&RawHandle::new(3, one)));
-        assert!(!handle.same_bits(&RawHandle::new(4, one)));
+        let handle = t3dd_base::test_support::handle_at(3);
+        assert!(handle.same_bits(&t3dd_base::test_support::handle_at(3)));
+        assert!(!handle.same_bits(&t3dd_base::test_support::handle_at(4)));
         assert!(!handle.same_bits(&RawHandle::new(3, two)));
         let rate = Rate::new(30_000, 1001)?;
         assert!(rate.same_bits(&Rate::new(30_000, 1001)?));

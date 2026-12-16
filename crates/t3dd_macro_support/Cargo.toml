@@ -16,14 +16,14 @@ design = "docs/design/workspace.md"
 # The analysis of the syntax, and nothing of the engine (docs/design/workspace.md amendment 33,
 # point 2): only the crates of procedural macros take this crate, so it is built for the machine
 # that compiles and never enters a program. No `web-target`: it compiles on that machine only.
+[dependencies]
+syn = { workspace = true }
+proc-macro2 = { workspace = true }
+
 [features]
 # The aids the tests of the crates of macros share (`test_support`), asked only by a
 # `[dev-dependencies]`, behind the two barriers of the rule of the test aids.
 test-support = []
-
-[dependencies]
-syn = { workspace = true }
-proc-macro2 = { workspace = true }
 
 [lints]
 workspace = true

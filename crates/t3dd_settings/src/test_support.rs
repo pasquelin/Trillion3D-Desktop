@@ -168,15 +168,6 @@ pub fn text_at(storage: &MemoryStorage, path: &StoragePath) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
-/// The copies of former versions `storage` keeps (reglages.md amendment 70).
-pub fn backup_copies(storage: &MemoryStorage) -> usize {
-    storage
-        .snapshot()
-        .keys()
-        .filter(|path| path.root == StorageRoot::Backup)
-        .count()
-}
-
 /// The name `text`, interned; panics when it does not intern.
 pub fn interned(text: &str) -> NameId {
     match intern(text) {

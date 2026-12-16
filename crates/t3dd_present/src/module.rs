@@ -1603,9 +1603,7 @@ mod layer_tests {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
 
-    use t3dd_base::RawHandle;
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_tasks::{NativeThreads, Scheduler, SchedulerConfig};
     use t3dd_topology::test_support::one_level_machine;
@@ -1673,7 +1671,7 @@ mod tests {
     }
 
     fn window() -> WindowId {
-        WindowId::from_raw(RawHandle::new(0, NonZeroU32::MIN))
+        WindowId::from_raw(t3dd_base::test_support::handle_at(0))
     }
 
     /// The board refuses the stage of an output whose thread started meanwhile: the output fails,

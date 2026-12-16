@@ -489,9 +489,9 @@ mod tests {
     /// The allocations `push` makes, counted: a reallocation counts as one.
     fn allocations_of(push: impl FnOnce() -> Result<(), ReflectError>) -> u64 {
         let mut pushed = Ok(());
-        let counted = allocation_counter::measure(|| pushed = push());
+        let counted = t3dd_base::test_support::allocations_of!(|| pushed = push());
         assert_eq!(pushed, Ok(()));
-        counted.count_total
+        counted
     }
 
     /// The items a long reading adds: no heap of their own, so that only the room of the list

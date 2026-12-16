@@ -10,8 +10,7 @@ use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::jobs::JobState;
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, until_within};
+use t3dd_base::test_support::{Outcome, TEST_WAIT_LIMIT, allocations_of, until_within};
 
 /// A state a module publishes with the registry: frozen, nothing that changes.
 struct FrozenLabel {
@@ -596,10 +595,7 @@ fn gi_write_apply(
             }
             // A step recorded by the first slice: said by the answer after the last.
             ctx.pushed(UndoRef {
-                document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                    0,
-                    core::num::NonZeroU32::MIN,
-                )),
+                document: DocumentId::from_raw(t3dd_base::test_support::handle_at(0)),
                 step: crate::ids::StepNumber(2),
             });
             return Ok(JobStep::Continue);
@@ -608,10 +604,7 @@ fn gi_write_apply(
     if value == FAILS_WITH_A_STEP {
         // The end of a failed job may record a step too: the envelope says it.
         ctx.pushed(UndoRef {
-            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                0,
-                core::num::NonZeroU32::MIN,
-            )),
+            document: DocumentId::from_raw(t3dd_base::test_support::handle_at(0)),
             step: crate::ids::StepNumber(1),
         });
     }
@@ -1490,7 +1483,7 @@ fn handed_state_released_when_the_job_cannot_start() -> Outcome {
 
 /// A job of test: the word of its handle in a wait.
 fn some_job() -> crate::ids::JobId {
-    crate::ids::JobId::from_raw(t3dd_base::RawHandle::new(3, core::num::NonZeroU32::MIN))
+    crate::ids::JobId::from_raw(t3dd_base::test_support::handle_at(3))
 }
 
 #[test]
@@ -1558,10 +1551,7 @@ fn gi_slice_set(
     if world.value == 0 {
         world.value = 1;
         ctx.pushed(UndoRef {
-            document: DocumentId::from_raw(t3dd_base::RawHandle::new(
-                0,
-                core::num::NonZeroU32::MIN,
-            )),
+            document: DocumentId::from_raw(t3dd_base::test_support::handle_at(0)),
             step: crate::ids::StepNumber(3),
         });
         ctx.again();

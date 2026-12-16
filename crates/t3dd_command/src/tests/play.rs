@@ -1,8 +1,7 @@
 //! The game actions: the stamp of the gate, the order and the checks of node 1, the dates
 //! on other bases.
 
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{Rate, RationalTime, Timecode, TimecodeFormat};
 
 use super::*;

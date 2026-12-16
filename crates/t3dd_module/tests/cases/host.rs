@@ -4,8 +4,7 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Fault, Heard, Log, Step, WITNESS_SYSTEM, Witness, ask, behind, closed, command_settings,

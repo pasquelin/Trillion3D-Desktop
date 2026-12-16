@@ -7,9 +7,7 @@ use t3dd_alloc::{
     pressure_parts, trim_requested_epoch,
 };
 use t3dd_base::NanoDuration;
-use t3dd_base::test_support::allocations_of;
-
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 #[test]
 fn a_task_arena_allocates_nothing_once_warm() -> Outcome {

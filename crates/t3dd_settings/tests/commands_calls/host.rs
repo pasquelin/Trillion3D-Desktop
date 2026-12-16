@@ -946,7 +946,7 @@ impl Host {
 
     /// The copies of former versions the storage keeps.
     pub fn kept_copies(&self) -> usize {
-        t3dd_settings::test_support::backup_copies(&self.storage)
+        backup_copies(&self.storage)
     }
 
     /// Writes `text` at `path`, as a person editing the file by hand.
@@ -990,3 +990,14 @@ pub fn value(host: &mut Host, name: &str) -> Outcome<String> {
 
 /// The invocation of a queued call.
 pub use t3dd_command::test_support::queued;
+
+/// The copies of former versions `storage` keeps: the one count of the hosts and tools of these
+/// tests (`MemoryStorage::snapshot` is opened by the test option of `t3dd_command`, which this
+/// program has and the test option of this crate does not ask; reglages.md amendment 70).
+pub fn backup_copies(storage: &MemoryStorage) -> usize {
+    storage
+        .snapshot()
+        .keys()
+        .filter(|path| path.root == StorageRoot::Backup)
+        .count()
+}

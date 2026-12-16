@@ -1091,12 +1091,12 @@ fn service_only_lot_allocates_nothing_when_nothing_changes() {
     loop {
         let level = t3dd_alloc::pressure();
         let due = lot.next_pressure_reading();
-        let round = allocation_counter::measure(|| {
+        let round = allocations_of!(|| {
             lot.run_until(&|lot| lot.next_pressure_reading() != due);
         });
         if t3dd_alloc::pressure() == level {
             assert_eq!(
-                round.count_total, reading,
+                round, reading,
                 "a round of the loop where nothing changes allocates nothing but the reading of the system"
             );
             break;

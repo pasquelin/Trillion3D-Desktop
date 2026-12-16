@@ -7,7 +7,6 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Barrier;
-use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::ArgValue;
 use t3dd_journal::{
@@ -17,7 +16,7 @@ use t3dd_journal::{
 
 mod common;
 use common::fix_the_budget;
-use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, until_within};
+use t3dd_base::test_support::{Lift, TEST_RUN_LIMIT, allocations_of, until_within};
 
 /// The records written by every thread together.
 const RECORDS: u64 = 1_000_000;

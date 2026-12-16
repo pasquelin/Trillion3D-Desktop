@@ -323,15 +323,12 @@ impl NoticeRing {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
-
-    use t3dd_base::RawHandle;
 
     use super::*;
 
     /// The window of slot `index`.
     fn window(index: u32) -> WindowId {
-        WindowId::from_raw(RawHandle::new(index, NonZeroU32::MIN))
+        WindowId::from_raw(t3dd_base::test_support::handle_at(index))
     }
 
     /// A reader that lags far behind a resize with the mouse never makes the ring lose a notice:

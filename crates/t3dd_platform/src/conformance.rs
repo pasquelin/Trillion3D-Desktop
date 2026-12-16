@@ -1966,7 +1966,7 @@ mod tests {
             Err(crate::codes::LOOP_FAILED)
         );
         // Whatever the window named, the loop gone is said first.
-        let any = WindowId::from_raw(t3dd_base::RawHandle::new(0, core::num::NonZeroU32::MIN));
+        let any = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
         assert_eq!(
             client
                 .request_changes(any, &[WindowChange::Focus])

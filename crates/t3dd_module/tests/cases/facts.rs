@@ -5,8 +5,7 @@
 
 use std::sync::Mutex;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Inert, closed, commands, install_launch, prepared_host, present, scheduler, switch_and_serve,

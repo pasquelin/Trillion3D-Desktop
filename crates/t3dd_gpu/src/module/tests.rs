@@ -6,11 +6,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use core::time::Duration;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use t3dd_base::test_support::allocations_of;
 use t3dd_topology::{CpuTopology, ReadBack, ThreadClass};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, allocations_of};
 use t3dd_base::{HostKind, HostProfile, HostSet, MonotonicClock, NO_MODULES, TickIndex};
 use t3dd_command::grammar::cited_below::JOURNAL_READ;
 use t3dd_command::test_support::{CommandGate, Heard};

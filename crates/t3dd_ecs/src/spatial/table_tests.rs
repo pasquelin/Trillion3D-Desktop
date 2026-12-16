@@ -5,8 +5,7 @@
 //! counts are counts, never a duration.
 
 use core::sync::atomic::Ordering;
-use t3dd_base::test_support::allocations_of;
-use t3dd_base::test_support::{Draws, Outcome};
+use t3dd_base::test_support::{Draws, Outcome, allocations_of};
 
 use t3dd_alloc::{TrimReport, TrimScope};
 

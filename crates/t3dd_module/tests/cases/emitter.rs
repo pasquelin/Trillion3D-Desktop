@@ -6,8 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Heard, Inert, closed, command_settings, commands, host_facts, install_launch, prepared_host,

@@ -2,7 +2,6 @@
 //! the arguments lent by the caller, the envelopes kept by their source and given back, the
 //! journal of the arguments written in its place.
 
-use core::num::NonZeroU32;
 use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
@@ -142,7 +141,7 @@ impl Default for KindsArgs {
             label: String::new(),
             name: None,
             stable: StableId::from_bits(0),
-            target: RawHandle::new(0, NonZeroU32::MIN),
+            target: t3dd_base::test_support::handle_at(0),
             position: WorldPosition::default(),
             inner: KindsInner::default(),
             items: Vec::new(),
@@ -480,7 +479,7 @@ fn args_written_in_place_equal_the_canonical_copy() -> Outcome {
         label: String::from("quote \" and \u{e9}"),
         name: Some(intern("world.kind")?),
         stable: StableId::from_bits(7),
-        target: RawHandle::new(3, NonZeroU32::MIN),
+        target: t3dd_base::test_support::handle_at(3),
         position: WorldPosition::from_array([1.5, -2.25, 1.0e12]),
         inner: KindsInner { depth: 9 },
         items: vec![1, 2, 65_535],
