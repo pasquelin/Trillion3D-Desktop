@@ -642,6 +642,9 @@ setting frame.cadence.lock_tolerance_ppm
 setting frame.channels.max
 setting frame.clock.external_timeout_periods
 setting frame.clock_mode
+setting frame.command.hold_stall_ms
+setting frame.command.idle_check_max_ticks
+setting frame.command.step_max
 setting frame.consumers.late_reserve
 setting frame.consumers.max_channels
 setting frame.consumers.max_per_stage
