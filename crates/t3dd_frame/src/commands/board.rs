@@ -105,6 +105,52 @@ impl StateWord {
     }
 }
 
+/// The control that holds a track, as the board keeps it (`frame.md` amendment 14 point 137
+/// (e)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HoldWord {
+    /// No control holds it.
+    Free,
+    /// A track alone plays the steps of a `frame.step`.
+    Stepping,
+    /// A track alone plays the steps of a `frame.idle.check`.
+    IdleChecking,
+    /// Its group stops at a common step.
+    GroupStopping,
+    /// Its group plays the steps of a `frame.step`.
+    GroupStepping,
+    /// Its group is checked before it plays again.
+    GroupChecking,
+    /// A lot of its group failed: each track stops, and the calls fail.
+    GroupFailing,
+}
+
+// Every variant at its rank, the word the board keeps it as.
+t3dd_base::define_choice_table!(pub(crate) HoldWord {
+    Free,
+    Stepping,
+    IdleChecking,
+    GroupStopping,
+    GroupStepping,
+    GroupChecking,
+    GroupFailing
+} read wide);
+
+impl HoldWord {
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Free => "none",
+            Self::Stepping => "stepping",
+            Self::IdleChecking => "idle_checking",
+            Self::GroupStopping => "group_stopping",
+            Self::GroupStepping => "group_stepping",
+            Self::GroupChecking => "group_checking",
+            Self::GroupFailing => "group_failing",
+        }
+    }
+}
+
 /// When the next step of a track is due, as the board keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DueWord {
@@ -240,7 +286,32 @@ in_words! {
         pub due: DueWord,
         /// The real instant its next step is due, when it is due at one.
         pub due_at: Option<u64>,
+        /// The control that holds it.
+        pub hold: TrackHold,
     }
+}
+
+in_words! {
+    /// The control that holds a track, and the answers it holds for the calls the track
+    /// received: kept in its record (`frame.md` amendment 14 point 137 (e)).
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct TrackHold {
+        /// What holds it.
+        pub kind: HoldWord,
+        /// The step it pauses at, or stops at, under the control; none when free.
+        pub until: Option<u64>,
+        /// The answers the control holds for the calls the track received.
+        pub receipts: u32,
+    }
+}
+
+impl TrackHold {
+    /// No control.
+    pub const FREE: Self = Self {
+        kind: HoldWord::Free,
+        until: None,
+        receipts: 0,
+    };
 }
 
 in_words! {
@@ -1207,6 +1278,7 @@ fn track_record(conductor: &FrameConductor, id: TrackId, track: &SimTrack) -> Tr
         counts: conductor.track_counts(id, track),
         due,
         due_at,
+        hold: conductor.track_hold(id),
     }
 }
 

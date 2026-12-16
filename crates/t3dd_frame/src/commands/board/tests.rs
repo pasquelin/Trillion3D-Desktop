@@ -20,9 +20,9 @@ use t3dd_topology::CpuTopology;
 use super::{
     BOARD_RECORDS, ClockMode, ClockSourceKind, ConductorCycle, ConductorEvents, ConductorHolds,
     ConductorRecord, ConductorTallies, CycleCounts, CycleTally, CycleWords, DueWord, FrameLoad,
-    MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
-    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackProgress,
-    TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
+    HoldWord, MainServiceCounts, OutputImages, OutputPlace, OutputRecord, RoleWord, SourceStanding,
+    SourceTally, StateWord, StatusBoard, StatusReader, StepMode, TrackCounts, TrackHold,
+    TrackProgress, TrackRecord, ViewRecord, ViewRunState, ViewTable, WaitMethod,
 };
 use crate::clock::SimSpeed;
 use crate::commands::{Words, WordsIn, WordsOut};
@@ -459,6 +459,11 @@ fn records_read_back_as_written() {
         },
         due: DueWord::NextBeat,
         due_at: Some(129),
+        hold: TrackHold {
+            kind: HoldWord::GroupChecking,
+            until: Some(130),
+            receipts: 131,
+        },
     };
     read_back([track]);
     read_back(RoleWord::ALL.map(|role| TrackRecord { role, ..track }));
@@ -469,6 +474,10 @@ fn records_read_back_as_written() {
         ..track
     }));
     read_back(DueWord::ALL.map(|due| TrackRecord { due, ..track }));
+    read_back(HoldWord::ALL.map(|kind| TrackRecord {
+        hold: TrackHold { kind, ..track.hold },
+        ..track
+    }));
     read_back([false, true].map(|live| TrackRecord { live, ..track }));
     read_back([false, true].map(|in_flight| TrackRecord {
         counts: TrackCounts {
@@ -642,7 +651,8 @@ fn records_read_back_as_written() {
         source: None,
         ..conductor
     }]);
-    // Each record keeps as many words as when its words were written field by field.
+    // Each record keeps as many words as when its words were written field by field; a track,
+    // three more since, those of its hold.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -650,7 +660,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [37, 17, 4, 45]
+        [40, 17, 4, 45]
     );
 }
 

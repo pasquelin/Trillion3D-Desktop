@@ -407,6 +407,10 @@ fn misaligned_group_is_realigned_before_it_resumes() {
         let result = result_of::<PauseResult>(&answer);
         assert!(!result.aligned, "{result:?}");
         assert_eq!(members(&answer), [member(behind, 0), member(ahead, at)]);
+        // The state says it too, for each track of the group.
+        for track in [behind, ahead] {
+            assert_eq!(bench.describe(track).aligned, Some(false));
+        }
         // A resume realigns, then plays both from the same step.
         let resume = bench.call(behind, FrameResumeCommand::NAME, "{}");
         let answer = bench.final_answer(resume);
@@ -421,6 +425,8 @@ fn misaligned_group_is_realigned_before_it_resumes() {
         for track in [behind, ahead] {
             assert_eq!(bench.state(track), TrackState::Awake);
             assert!(bench.steps(track) > at);
+            // A group that plays says no alignment.
+            assert_eq!(bench.describe(track).aligned, None);
         }
     });
 }

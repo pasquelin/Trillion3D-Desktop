@@ -19,6 +19,30 @@ use super::bench::{Bench, paused_at, result_of};
 use crate::l2_common::within;
 
 #[test]
+fn status_says_the_hold_of_a_step() {
+    within(|| {
+        let mut bench = Bench::new();
+        let track = bench.track("l6b.status.step", true);
+        bench.step();
+        let free = bench.describe(track);
+        assert_eq!(free.hold, "none");
+        assert_eq!((free.hold_until, free.held_answers), (None, 0));
+        let step = bench.call(track, FrameStepCommand::NAME, r#"{"steps":1000}"#);
+        assert_eq!(bench.first_answer(step).status, Status::Pending);
+        bench.step();
+        let held = bench.describe(track);
+        assert_eq!(held.hold, "stepping", "{held:?}");
+        assert_eq!((held.hold_until, held.held_answers), (Some(1000), 1));
+        assert_eq!(held.aligned, None, "a track alone");
+        let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(step).status, Status::Done);
+        assert_eq!(bench.final_answer(pause).status, Status::Done);
+        bench.step();
+        assert_eq!(bench.describe(track).hold, "none");
+    });
+}
+
+#[test]
 fn pause_cuts_the_lot_at_its_step() {
     within(|| {
         let mut bench = Bench::new();

@@ -272,6 +272,7 @@ choice_words!(
     super::RoleWord => super::RoleWord::Authority,
     super::StateWord => super::StateWord::Awake,
     super::DueWord => super::DueWord::Now,
+    super::HoldWord => super::HoldWord::Free,
     StepMode => StepMode::Fixed,
     ClockMode => ClockMode::Realtime,
     WaitMethod => WaitMethod::Park,

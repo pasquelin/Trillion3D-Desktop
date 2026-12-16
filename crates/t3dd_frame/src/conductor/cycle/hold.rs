@@ -17,8 +17,8 @@ use t3dd_tasks::RunInput;
 use super::{FrameConductor, entry_in};
 use crate::clock::{ClockMode, Due};
 use crate::commands::{
-    ControlAsk, ControlEnd, ControlFinish, ControlOrder, LOOP_HELD_PLACES, MemberSteps,
-    control_errors, stepped,
+    ControlAsk, ControlEnd, ControlFinish, ControlOrder, HoldWord, LOOP_HELD_PLACES, MemberSteps,
+    TrackHold, control_errors, stepped,
 };
 use crate::conductor::TrackLot;
 use crate::track::{FrameError, GROUP_TRACKS, GroupCheck, GroupId, SimTrack, TrackState};
@@ -188,6 +188,12 @@ impl FrameConductor {
         // From the end: a hold that ends takes the place of the last one, already seen.
         while place > 0 {
             place -= 1;
+            // What the board says of each track it counts follows it: a mark each.
+            if let Some(hold) = self.holds.get(place) {
+                for member in hold.members.iter() {
+                    self.touched.track(*member);
+                }
+            }
             if self.watch_stall(place, now) {
                 continue;
             }
@@ -896,6 +902,7 @@ impl FrameConductor {
                 held.held = false;
                 held.stop = None;
             }
+            self.touched.track(*member);
         }
         hold
     }
@@ -1013,6 +1020,46 @@ impl FrameConductor {
     fn answer(&mut self, receipt: Option<Receipt>, end: ControlEnd) {
         if let Some(receipt) = receipt {
             self.post_end(&receipt, end);
+        }
+    }
+
+    /// The control that holds `track`, as the board of the state keeps it (`frame.md`
+    /// amendment 14 point 137 (e)): the steps of a track alone, or the hold of its group, the
+    /// step it pauses or stops at, and the answers held for the calls the track received. One
+    /// test of a field and of the length of a list without a control.
+    pub(crate) fn track_hold(&self, track: TrackId) -> TrackHold {
+        if let Some(stepping) = self.entry(track).and_then(|entry| entry.hold) {
+            return TrackHold {
+                kind: if stepping.check {
+                    HoldWord::IdleChecking
+                } else {
+                    HoldWord::Stepping
+                },
+                until: Some(stepping.until.0),
+                receipts: u32::from(stepping.holds_answer()),
+            };
+        }
+        if self.holds.is_empty() {
+            return TrackHold::FREE;
+        }
+        let Some(hold) = self.hold_of(track).and_then(|place| self.holds.get(place)) else {
+            return TrackHold::FREE;
+        };
+        let (kind, until) = match hold.kind {
+            HoldKind::Stopping { at, .. } => (HoldWord::GroupStopping, at),
+            HoldKind::Stepping { until, .. } => (HoldWord::GroupStepping, until),
+            HoldKind::Checking { at, .. } => (HoldWord::GroupChecking, at),
+            HoldKind::Failing { tick, .. } => (HoldWord::GroupFailing, tick),
+        };
+        let receipts = hold
+            .receipts
+            .iter()
+            .filter(|receipt| receipt.track == track)
+            .count();
+        TrackHold {
+            kind,
+            until: Some(until.0),
+            receipts: t3dd_base::saturated_u32(receipts),
         }
     }
 

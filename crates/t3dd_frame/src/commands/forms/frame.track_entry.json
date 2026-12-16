@@ -1,6 +1,6 @@
 {
   "name": "frame.track_entry",
-  "fingerprint": 18056457927548890456,
+  "fingerprint": 10426844051929203085,
   "schema": {
     "type": "object",
     "properties": {
@@ -199,6 +199,37 @@
             "type": "string",
             "pattern": "^[0-9]{1,20}$",
             "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "hold": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "hold_until": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "held_answers": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "aligned": {
+        "anyOf": [
+          {
+            "type": "boolean"
           },
           {
             "type": "null"
@@ -448,6 +479,41 @@
           }
         ],
         "description": "The real instant its next step is due, when it is due at one, in nanoseconds."
+      },
+      "hold": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "The control that holds it: `none`, `stepping` or `idle_checking` for a track alone,\n`group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its\ngroup."
+      },
+      "hold_until": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^[0-9]{1,20}$",
+            "x-t3dd-int": "u64"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The step it pauses or stops at under the control; none when free."
+      },
+      "held_answers": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The answers the control holds for the calls the track received."
+      },
+      "aligned": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Whether the tracks of its group, all paused, are paused at the same step; none for a\ntrack alone or a group that plays. Not after a control that failed or stalled, or a\nfault out of any control: the next step or resume of the group realigns them."
       }
     },
     "additionalProperties": false,
@@ -490,7 +556,11 @@
       "service_lots_refused": "23",
       "dated_entries": 24,
       "due": "at",
-      "due_at_ns": "25"
+      "due_at_ns": "25",
+      "hold": "group_stepping",
+      "hold_until": "26",
+      "held_answers": 27,
+      "aligned": true
     },
     {
       "track": 0,
@@ -528,7 +598,11 @@
       "service_lots_refused": "0",
       "dated_entries": 0,
       "due": "",
-      "due_at_ns": null
+      "due_at_ns": null,
+      "hold": "",
+      "hold_until": null,
+      "held_answers": 0,
+      "aligned": null
     }
   ]
 }

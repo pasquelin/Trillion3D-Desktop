@@ -3,7 +3,9 @@
 //! track and an output stage, the same schema, documentation included, the same fingerprint, the
 //! same JSON for the same values. Each form is kept in `forms/`: the form of the structures as
 //! `develop` held them at `c1b2614e5`, before the parts, passed through the `form_of` of this
-//! branch, for the values below and the default value.
+//! branch, for the values below and the default value. The form of a track gained since the four
+//! fields of its control (`hold`, `hold_until`, `held_answers`, `aligned`, `frame.md` amendment 14
+//! point 137 (e), amendment 19 point 177), written once more.
 
 use t3dd_command::test_support::written_as_kept;
 
@@ -144,6 +146,10 @@ fn a_track_is_answered_as_before() -> Result<(), String> {
         },
         due: "at".to_owned(),
         due_at_ns: Some(25),
+        hold: "group_stepping".to_owned(),
+        hold_until: Some(26),
+        held_answers: 27,
+        aligned: Some(true),
     };
     written_as_kept(
         &[&now, &TrackEntry::default()],

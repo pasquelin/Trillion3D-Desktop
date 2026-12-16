@@ -43,7 +43,7 @@ mod set {
 
     use super::super::board::{
         ConductorCycle, ConductorHolds, ConductorRecord, ConductorTallies, CycleCounts,
-        OutputImages, OutputPlace, OutputRecord, SourceTally, StatusReader, TrackCounts,
+        OutputImages, OutputPlace, OutputRecord, SourceTally, StateWord, StatusReader, TrackCounts,
         TrackProgress, TrackRecord, ViewRecord, count_of,
     };
     use super::super::consumers::{ChannelList, ConsumerList};
@@ -206,6 +206,19 @@ mod set {
         pub due: String,
         /// The real instant its next step is due, when it is due at one, in nanoseconds.
         pub due_at_ns: Option<u64>,
+        /// The control that holds it: `none`, `stepping` or `idle_checking` for a track alone,
+        /// `group_stopping`, `group_stepping`, `group_checking` or `group_failing` for its
+        /// group.
+        #[reflect(trusted)]
+        pub hold: String,
+        /// The step it pauses or stops at under the control; none when free.
+        pub hold_until: Option<u64>,
+        /// The answers the control holds for the calls the track received.
+        pub held_answers: u32,
+        /// Whether the tracks of its group, all paused, are paused at the same step; none for a
+        /// track alone or a group that plays. Not after a control that failed or stalled, or a
+        /// fault out of any control: the next step or resume of the group realigns them.
+        pub aligned: Option<bool>,
     }
 
     impl TrackEntry {
@@ -238,7 +251,45 @@ mod set {
                 counts: record.counts,
                 due: record.due.as_str().to_owned(),
                 due_at_ns: record.due_at,
+                hold: record.hold.kind.as_str().to_owned(),
+                hold_until: record.hold.until,
+                held_answers: record.hold.receipts,
+                aligned: None,
             }
+        }
+
+        /// The entry of `record`, its alignment read from the records of its group in
+        /// `reader`.
+        fn of_group(record: &TrackRecord, main: Option<u16>, reader: &StatusReader) -> Self {
+            Self {
+                aligned: record.group.and_then(|group| aligned_of(reader, group)),
+                ..Self::of(record, main)
+            }
+        }
+    }
+
+    /// Whether the tracks of `group`, all paused, are paused at the same step: none when one
+    /// plays. A pass over the records of the tracks, on the caller's thread.
+    fn aligned_of(reader: &StatusReader, group: u16) -> Option<bool> {
+        let mut first = None;
+        let mut aligned = true;
+        let flow = reader.tracks(|record| {
+            if record.group != Some(group) {
+                return ControlFlow::Continue(());
+            }
+            let at = match record.state {
+                StateWord::Paused => record.progress.state_tick,
+                _ => None,
+            };
+            let Some(at) = at else {
+                return ControlFlow::Break(());
+            };
+            aligned &= *first.get_or_insert(at) == at;
+            ControlFlow::Continue(())
+        });
+        match flow {
+            ControlFlow::Break(()) => None,
+            ControlFlow::Continue(()) => first.map(|_| aligned),
         }
     }
 
@@ -1377,11 +1428,11 @@ mod set {
             None => None,
         };
         let tracks = match &named {
-            Some(record) => vec![TrackEntry::of(record, main)],
+            Some(record) => vec![TrackEntry::of_group(record, main, &reader)],
             None => {
                 let mut tracks = Vec::new();
                 let ControlFlow::<Infallible>::Continue(()) = reader.tracks(|record| {
-                    tracks.push(TrackEntry::of(&record, main));
+                    tracks.push(TrackEntry::of_group(&record, main, &reader));
                     ControlFlow::Continue(())
                 });
                 tracks
@@ -1525,7 +1576,11 @@ mod set {
     ) -> Result<TrackEntry, CommandError> {
         let reader = reader_of(ctx)?;
         let main = conductor_of(&reader)?.main_track;
-        Ok(TrackEntry::of(&find_track(&reader, &args.track)?, main))
+        Ok(TrackEntry::of_group(
+            &find_track(&reader, &args.track)?,
+            main,
+            &reader,
+        ))
     }
 }
 

@@ -376,6 +376,12 @@ impl StepHold {
         t3dd_base::saturated_u32_of(self.until.0.saturating_sub(next.0))
     }
 
+    /// Whether it holds the answer of its call.
+    #[inline]
+    pub(crate) fn holds_answer(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The end of the steps, the track's next step being `next`.
     fn end(&self, next: TickIndex, cut_short: bool) -> Option<ControlFinish> {
         let held = self.held?;

@@ -8,7 +8,9 @@ use t3dd_collections::InlineVec;
 use t3dd_command::test_support::KeptAnswers;
 use t3dd_command::{CallRequest, CallSource, Envelope, InvocationId, Registry};
 use t3dd_ecs::{EcsError, World, WorldId, system};
-use t3dd_frame::commands::{FRAME_SET, PauseResult};
+use t3dd_frame::commands::{
+    FRAME_SET, FrameTrackDescribeCommand, PauseResult, StatusBoard, TrackEntry,
+};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceGraph, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{StepSystem, StepTemplate};
@@ -77,6 +79,8 @@ pub(super) struct Bench {
     source: CallSource,
     now: u64,
     answers: KeptAnswers,
+    /// The registry the board of the state is published with, for `frame.track.describe`.
+    status: Registry,
 }
 
 impl Bench {
@@ -92,7 +96,12 @@ impl Bench {
 
     /// A bench of `workers` workers whose conductor runs at `settings`.
     pub(super) fn with(workers: u32, settings: &FrameSettings) -> Self {
-        let rig = Rig::new(workers, settings);
+        let mut rig = Rig::new(workers, settings);
+        let (board, reader) = StatusBoard::new();
+        rig.conductor.set_status_board(Some(Box::new(board)));
+        let status =
+            t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])
+                .unwrap_or_else(|said| panic!("{said}"));
         let now = rig.conductor.time().0;
         let registry = Arc::new(commands_on(None, DIRECTORY, &[&calls::SET, &FRAME_SET]));
         assert!(rig.wake_for_calls_of(&registry));
@@ -102,6 +111,7 @@ impl Bench {
             source: CallSource::interface(9),
             now,
             answers: KeptAnswers::default(),
+            status,
         }
     }
 
@@ -272,6 +282,15 @@ impl Bench {
             Some(sim) => sim.state,
             None => panic!("no track {track}"),
         }
+    }
+
+    /// What `frame.track.describe` says of `track`, as the last cycle left it.
+    pub(super) fn describe(&self, track: TrackId) -> TrackEntry {
+        t3dd_command::test_support::result_at_once(
+            &self.status,
+            FrameTrackDescribeCommand::NAME,
+            &format!(r#"{{"track":"{}"}}"#, track.to_raw()),
+        )
     }
 
     /// The steps `track` played.

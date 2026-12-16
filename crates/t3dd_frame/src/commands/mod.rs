@@ -16,8 +16,8 @@ mod declared;
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
     ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
-    MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally, StatusBoard,
-    StatusReader, TrackCounts, TrackProgress,
+    HoldWord, MainServiceCounts, OutputImages, OutputPlace, SourceStanding, SourceTally,
+    StatusBoard, StatusReader, TrackCounts, TrackHold, TrackProgress,
 };
 pub(crate) use board::{TouchedMarks, count_of};
 pub use consumers::{
@@ -27,11 +27,11 @@ pub use consumers::{
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
-pub(crate) use control::{IdleRecord, IdleWriter};
 pub(crate) use control::{
     ControlAsk, ControlEnd, ControlFinish, ControlOrder, MemberSteps, StepHold, apply_order,
     errors as control_errors, stepped, view_of,
 };
+pub(crate) use control::{IdleRecord, IdleWriter};
 pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
