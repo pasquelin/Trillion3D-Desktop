@@ -27,7 +27,8 @@ pub(crate) fn config() -> ShaderConfig {
         policy: AfterLoadPolicy::Never,
         capture: true,
         development: false,
-        keep_bytes: true,
+        keep_bytes: Some(true),
+        reload: false,
         distinct_slots: 64,
     }
 }
@@ -84,7 +85,11 @@ fn layout_mismatch_refused_at_load() {
         panic!("the reference device");
     };
     let mut system = system();
-    let Err(refused) = prepare_package("test.package", package([4; 32]), system.layouts()) else {
+    let Err(refused) = prepare_package(
+        Path::new("test.package"),
+        package([4; 32]),
+        system.layouts(),
+    ) else {
         panic!("a mismatch is refused");
     };
     assert_eq!(
@@ -96,7 +101,11 @@ fn layout_mismatch_refused_at_load() {
     );
     assert_eq!(refused.code(), crate::codes::LAYOUT_MISMATCH);
     // The same layout passes that check, and meets the seal: no key signed it.
-    let Ok(prepared) = prepare_package("test.package", package([3; 32]), system.layouts()) else {
+    let Ok(prepared) = prepare_package(
+        Path::new("test.package"),
+        package([3; 32]),
+        system.layouts(),
+    ) else {
         panic!("the layout compiled in the game is taken");
     };
     let Err(sealed) = system.load_package(&device, prepared) else {
@@ -225,4 +234,71 @@ fn wait_offline_refused_from_the_start() {
         UnforeseenQueue::new(NonZeroUsize::MIN),
     );
     assert_eq!(system.config().policy, AfterLoadPolicy::Never);
+}
+
+/// The rule of `keep_bytes` reads the policy in force: a `wait_offline` refused under a clock of
+/// real time keeps `never`, and the bytes go back. Fault seen failing: the rule read on the policy
+/// asked, the bytes kept for a policy refused.
+#[test]
+fn the_bytes_follow_the_policy_in_force() {
+    let mut system = system();
+    let asked = ShaderConfig {
+        policy: AfterLoadPolicy::WaitOffline,
+        keep_bytes: None,
+        ..config()
+    };
+    assert!(asked.keeps_bytes());
+    assert_eq!(
+        system.configure(asked, true),
+        Err(ShaderError::WaitOfflineRefused)
+    );
+    assert_eq!(system.config().policy, AfterLoadPolicy::Never);
+    assert!(!system.config().keeps_bytes());
+}
+
+/// After the loading, the bytes are due back when a configuration gives them back, and no longer
+/// due when the next one keeps them. Fault seen failing: a due raised and never lowered, the bytes
+/// given back under `keep`.
+#[test]
+fn the_bytes_due_follow_the_configuration() {
+    let mut system = system();
+    let release = ShaderConfig {
+        keep_bytes: Some(false),
+        ..config()
+    };
+    assert_eq!(system.configure(release, true), Ok(()));
+    assert!(!system.release_due, "nothing due before the loading ends");
+    system.loading_done = true;
+    assert_eq!(system.configure(release, true), Ok(()));
+    assert!(system.release_due);
+    assert_eq!(system.configure(config(), true), Ok(()));
+    assert!(!system.release_due);
+}
+
+/// A reading again is asked once until it ends, and asked again only after a reading lost or
+/// ended. Fault seen failing: a package asked again at each request while its reading was in
+/// flight, read twice and more.
+#[test]
+fn a_reading_again_is_asked_once() {
+    let mut system = system();
+    let package = PackageId::from_raw(handle_at(0));
+    let woken = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+    let count = std::sync::Arc::clone(&woken);
+    system.wake_with(Box::new(move || {
+        count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }));
+    system.ask_reread(package);
+    system.ask_reread(package);
+    assert_eq!(system.reread, vec![package]);
+    assert_eq!(woken.load(core::sync::atomic::Ordering::Relaxed), 1);
+    // Taken without a package loaded at its handle: nothing to read, nothing in flight.
+    assert!(system.take_reread().is_empty());
+    system.reread.clear();
+    system.rereading.push(package);
+    system.ask_reread(package);
+    assert!(system.reread.is_empty(), "not asked while it is read again");
+    system.reread_lost(package);
+    system.ask_reread(package);
+    assert_eq!(system.reread, vec![package]);
+    assert_eq!(woken.load(core::sync::atomic::Ordering::Relaxed), 2);
 }

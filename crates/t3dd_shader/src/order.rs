@@ -60,18 +60,21 @@ impl PrepareItem {
 
 /// The estimated length of each item, in microseconds shifted by [`LENGTH_FRACTION_BITS`]: the
 /// measured time, or the bytes of its artifacts at the measured time per byte of its package (of
-/// every package when its own measured none); the bytes alone when nothing is measured at all.
+/// every package when its own measured none); when the measured ones hold no byte, their mean
+/// time, so that two units are never compared; the bytes alone when nothing is measured at all.
 fn lengths(items: &[PrepareItem]) -> impl Fn(&PrepareItem) -> u128 + use<> {
     let mut per_package: HashMap<u32, (u128, u128)> = HashMap::new();
     let mut all = (0_u128, 0_u128);
+    let mut measured = 0_u128;
     for item in items.iter().filter(|item| item.measured_micros > 0) {
         let micros = u128::from(item.measured_micros);
         let bytes = u128::from(item.artifact_bytes);
         let package = per_package.entry(item.package()).or_default();
-        package.0 += micros;
-        package.1 += bytes;
-        all.0 += micros;
-        all.1 += bytes;
+        package.0 = package.0.saturating_add(micros);
+        package.1 = package.1.saturating_add(bytes);
+        all.0 = all.0.saturating_add(micros);
+        all.1 = all.1.saturating_add(bytes);
+        measured += 1;
     }
     move |item: &PrepareItem| {
         if item.measured_micros > 0 {
@@ -83,10 +86,13 @@ fn lengths(items: &[PrepareItem]) -> impl Fn(&PrepareItem) -> u128 + use<> {
             .copied()
             .filter(|(_, measured_bytes)| *measured_bytes > 0)
             .unwrap_or(all);
-        // Nothing measured (no byte measured): the bytes alone keep their order.
-        (bytes * micros)
-            .checked_div(measured_bytes)
-            .unwrap_or(bytes)
+        match bytes.saturating_mul(micros).checked_div(measured_bytes) {
+            Some(estimated) => estimated,
+            // Times measured, but no byte to scale them by: their mean.
+            None if measured > 0 => (all.0 << LENGTH_FRACTION_BITS) / measured,
+            // Nothing measured: the bytes alone keep their order.
+            None => bytes,
+        }
     }
 }
 
@@ -240,6 +246,21 @@ mod tests {
         assert_eq!(
             keys(PrepareQueue::new(items, PrepareOrder::LongestFirst)),
             vec![1, 2, 4, 3]
+        );
+    }
+
+    /// Times measured on items of no byte: an item never measured takes their mean time, never its
+    /// bytes. Fault seen failing: its 1 000 bytes compared with microseconds, which put it first.
+    #[test]
+    fn measured_times_without_bytes_are_one_unit() {
+        let items = vec![
+            item(1, false, 100, 0),
+            item(2, false, 0, 1_000),
+            item(3, false, 300, 0),
+        ];
+        assert_eq!(
+            keys(PrepareQueue::new(items, PrepareOrder::LongestFirst)),
+            vec![3, 2, 1]
         );
     }
 

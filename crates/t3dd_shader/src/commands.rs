@@ -546,8 +546,8 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .filter(|(recipe, _, _, _)| *recipe == id)
-                    .map(|(_, _, _, uses)| uses)
+                    .filter(|(name, _, _)| t3dd_collections::name_text(*name) == line.name)
+                    .map(|(_, _, uses)| uses)
                     .sum(),
             })
         })?
@@ -853,7 +853,7 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .map(|(_, name, values, uses)| {
+                    .map(|(name, values, uses)| {
                         (t3dd_collections::name_text(name), values.0, uses)
                     }),
             )
@@ -977,7 +977,7 @@ mod set {
                     .system
                     .known_cases()
                     .cases()
-                    .map(|(_, name, values, uses)| FallbackEntry {
+                    .map(|(name, values, uses)| FallbackEntry {
                         recipe: t3dd_collections::name_text(name).to_owned(),
                         values: values.0,
                         level: level.to_owned(),
@@ -1078,11 +1078,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let package = package_of(&args.package)?;
-        ctx.with_module_state::<ShaderState, _>(|state| {
-            state.system.unload_package(package).map_err(refusal)?;
-            state.ask_service();
-            Ok::<(), CommandError>(())
-        })??;
+        ctx.with_module_state::<ShaderState, _>(|state| state.unload(package).map_err(refusal))??;
         Ok(Applied::Done)
     }
 

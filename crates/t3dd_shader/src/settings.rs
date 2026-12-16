@@ -411,17 +411,12 @@ impl ShaderSettings {
             },
             capture: self.inventory.capture.unwrap_or(rules.development),
             development: rules.development,
-            // The rule (§3.10, §9): given back only when nothing can create after the gate: a
-            // policy that creates, a reloading, or a host of development keeps them.
-            keep_bytes: match self.package.keep_bytes {
-                Some(KeepBytesChoice::Keep) => true,
-                Some(KeepBytesChoice::ReleaseAfterLoad) => false,
-                None => {
-                    rules.development
-                        || self.after_load.policy != PolicyChoice::Never
-                        || self.reload.enabled == Some(true)
-                }
-            },
+            // Its rule is read by the system against the policy in force (`keeps_bytes`).
+            keep_bytes: self
+                .package
+                .keep_bytes
+                .map(|choice| choice == KeepBytesChoice::Keep),
+            reload: self.reload.enabled == Some(true),
             distinct_slots: self.unforeseen.distinct_slots,
         }
     }
@@ -443,7 +438,7 @@ mod tests {
         };
         let config = settings.config(shipped);
         assert!(!config.capture);
-        assert!(!config.keep_bytes);
+        assert!(!config.keeps_bytes());
         assert_eq!(config.in_flight, 16);
         assert_eq!(config.policy, AfterLoadPolicy::Never);
         let editor = FactSet::new()
@@ -470,11 +465,11 @@ mod tests {
             allowed_units: 8,
         };
         let mut settings = ShaderSettings::default();
-        assert!(!settings.config(shipped).keep_bytes);
+        assert!(!settings.config(shipped).keeps_bytes());
         settings.after_load.policy = PolicyChoice::Background;
-        assert!(settings.config(shipped).keep_bytes);
+        assert!(settings.config(shipped).keeps_bytes());
         settings.after_load.policy = PolicyChoice::Never;
         settings.reload.enabled = Some(true);
-        assert!(settings.config(shipped).keep_bytes);
+        assert!(settings.config(shipped).keeps_bytes());
     }
 }

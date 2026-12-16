@@ -5,6 +5,7 @@
 
 use core::num::NonZeroUsize;
 use core::time::Duration;
+use std::path::{Path, PathBuf};
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
 use t3dd_gpu::GpuDevice;
@@ -32,7 +33,8 @@ fn config() -> ShaderConfig {
         policy: AfterLoadPolicy::Never,
         capture: true,
         development: false,
-        keep_bytes: true,
+        keep_bytes: Some(true),
+        reload: false,
         distinct_slots: 64,
     }
 }
@@ -56,7 +58,7 @@ fn load(
     device: &GpuDevice,
     bytes: t3dd_shader_package::PackageBytes,
 ) -> PackageId {
-    let Ok(prepared) = prepare_package(PATH, bytes, system.layouts()) else {
+    let Ok(prepared) = prepare_package(Path::new(PATH), bytes, system.layouts()) else {
         panic!("the package of the test shaders is prepared");
     };
     let loaded = system.load_package(device, prepared);
@@ -148,7 +150,7 @@ fn unloading_leaves_the_queue_and_the_gate() {
 fn bytes_given_back_once_nothing_waits() {
     on_device(|shaders, device, host| {
         let mut system = system_of(ShaderConfig {
-            keep_bytes: false,
+            keep_bytes: Some(false),
             ..config()
         });
         let _ = load(&mut system, device, package_of(shaders));
@@ -169,7 +171,7 @@ fn bytes_given_back_once_nothing_waits() {
 fn bytes_read_again_for_a_late_creation() {
     on_device(|shaders, device, host| {
         let mut system = system_of(ShaderConfig {
-            keep_bytes: false,
+            keep_bytes: Some(false),
             policy: AfterLoadPolicy::Background,
             ..config()
         });
@@ -195,11 +197,14 @@ fn bytes_read_again_for_a_late_creation() {
         };
         assert_eq!(fallback.quality, PipelineQuality::Branching);
         let reread = system.take_reread();
-        assert_eq!(reread, vec![(package, PATH.to_owned())]);
-        let Ok(reread) = reread_package(bytes()) else {
-            panic!("the package read again is checked");
-        };
-        assert_eq!(system.restore_bytes(package, reread), Ok(()));
+        assert_eq!(reread, vec![(package, PathBuf::from(PATH))]);
+        // Asked again while it is read: not read twice.
+        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        assert!(system.take_reread().is_empty());
+        assert_eq!(
+            system.restore_bytes(package, reread_package(bytes())),
+            Ok(())
+        );
         let Ok(created) =
             system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3))
         else {
@@ -285,5 +290,139 @@ fn the_declared_order_spans_the_packages() {
             .map(|recipe| of_first.contains(recipe))
             .collect();
         assert_eq!(order, vec![true, true, true, false, false, false]);
+    });
+}
+
+/// Under the policy `never`, a request after the loading whose bytes were given back is refused,
+/// never read again. Fault seen failing: the bytes given back looked at before the policy, the
+/// package read again for a creation the policy refuses.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn no_reading_again_under_never() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            keep_bytes: Some(false),
+            ..config()
+        });
+        let inventory = vec![shipped(0, 0, 10), shipped(1, 0, 900)];
+        let bytes = package_with(shaders, test_recipes(shaders), inventory);
+        let _ = load(&mut system, device, bytes);
+        assert_eq!(system.prepare_inventory(), 2);
+        until_open(&mut system, device, host);
+        system.mark_loading_done();
+        assert_eq!(system.packages()[0].held_bytes, 0);
+        let Some(triangle) = system.recipe_named("test.triangle") else {
+            panic!("the recipe of the triangle is declared");
+        };
+        // A variant declared and not made: the policy refuses it, its fallback answers.
+        let _ = system.request(device, triangle, AxisValues(1), Need::OnDemand, OwnerKey(3));
+        assert!(system.take_reread().is_empty());
+        assert_eq!(system.counts().refused_after_load, 1);
+    });
+}
+
+/// A package loaded after the loading gives its bytes back too, once nothing waits. Fault seen
+/// failing: bytes due at the end of the loading only, kept for good by a package loaded later.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn a_package_loaded_late_gives_its_bytes_back() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            keep_bytes: Some(false),
+            ..config()
+        });
+        system.mark_loading_done();
+        let _ = load(&mut system, device, package_of(shaders));
+        assert!(system.packages()[0].held_bytes > 0);
+        until_open(&mut system, device, host);
+        let _ = system.serve(device);
+        assert_eq!(system.packages()[0].held_bytes, 0);
+    });
+}
+
+/// The neutral matter of a slot is kept while another loaded package holds one too: the one loaded
+/// last draws, the one before takes over when it goes. Fault seen failing: one neutral matter per
+/// slot, the one before forgotten, the slot left without fallback or the unloading refused.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn another_neutral_matter_takes_over() {
+    on_device(|shaders, device, _host| {
+        let mut system = system_of(config());
+        let neutral = |system: &mut ShaderSystem, name: &str| {
+            load(
+                system,
+                device,
+                package_with(shaders, vec![slotted(shaders, name, true)], Vec::new()),
+            )
+        };
+        let first = neutral(&mut system, "test.neutral_first");
+        let second = neutral(&mut system, "test.neutral_second");
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.drawn", false)],
+                Vec::new(),
+            ),
+        );
+        assert_eq!(system.unload_package(second), Ok(()));
+        // The first took over: it now holds the fallback of the drawn recipe.
+        assert_eq!(
+            system.unload_package(first),
+            Err(ShaderError::PackageInUse { owners: 1 })
+        );
+    });
+}
+
+/// A creation whose own bytes are kept but whose neutral matter's package gave its bytes back asks
+/// that package read again, and falls back meanwhile. Fault seen failing: the creation of the
+/// fallback from bytes given back, the main creation failed.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn the_neutral_matter_bytes_are_read_again() {
+    on_device(|shaders, device, host| {
+        let mut system = system_of(ShaderConfig {
+            keep_bytes: Some(false),
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        });
+        let neutral = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.neutral", true)],
+                Vec::new(),
+            ),
+        );
+        system.mark_loading_done();
+        let _ = system.serve(device);
+        assert_eq!(system.packages()[0].held_bytes, 0);
+        // The package drawn from keeps its bytes: only the neutral matter's are given back.
+        let keep = ShaderConfig {
+            policy: AfterLoadPolicy::Background,
+            ..config()
+        };
+        assert_eq!(system.configure(keep, true), Ok(()));
+        let _ = load(
+            &mut system,
+            device,
+            package_with(
+                shaders,
+                vec![slotted(shaders, "test.drawn", false)],
+                Vec::new(),
+            ),
+        );
+        until_open(&mut system, device, host);
+        let Some(drawn) = system.recipe_named("test.drawn") else {
+            panic!("the drawn recipe is declared");
+        };
+        let asked = system.request(device, drawn, AxisValues(0), Need::OnDemand, OwnerKey(4));
+        assert_eq!(asked, Err(ShaderError::NotPrepared));
+        assert_eq!(system.counts().failed, 0);
+        let reread = system.take_reread();
+        assert_eq!(reread.len(), 1);
+        assert_eq!(reread[0].0, neutral);
     });
 }

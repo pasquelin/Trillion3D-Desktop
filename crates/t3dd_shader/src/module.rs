@@ -47,13 +47,23 @@ const ACCOUNT: &str = "shader.pipelines";
 /// A reading lost or not posted: its package refused.
 const LOST_READING: ShaderError = ShaderError::PackageRefused { part: "reading" };
 
-/// One reading asked: a file or a folder of packages, or the file of a loaded package whose bytes
-/// a creation needs again.
+/// What a reading reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Reading {
+    /// A path asked: the packages of a folder, or the package of a file.
+    Path,
+    /// A file listed in a folder: its package, never a folder again (a link that loops back
+    /// lists nothing more).
+    File,
+    /// The file of the loaded package whose bytes a creation needs again.
+    Restore(PackageId),
+}
+
+/// One reading asked.
 #[derive(Clone, Debug)]
 struct Asked {
     path: PathBuf,
-    /// The loaded package the bytes read give back, for a reading again.
-    restore: Option<PackageId>,
+    reading: Reading,
 }
 
 impl Asked {
@@ -61,7 +71,7 @@ impl Asked {
     fn load(path: PathBuf) -> Self {
         Self {
             path,
-            restore: None,
+            reading: Reading::Path,
         }
     }
 }
@@ -109,6 +119,20 @@ impl ShaderState {
     /// Asks a point of service: a command that changed what the module serves.
     pub fn ask_service(&self) {
         self.service.request();
+    }
+
+    /// Unloads `package` (`ShaderSystem::unload_package`), its readings again asked and not
+    /// posted let go with it.
+    ///
+    /// # Errors
+    ///
+    /// `shader.unknown_package`, `shader.package_in_use`.
+    pub fn unload(&mut self, package: PackageId) -> Result<(), ShaderError> {
+        self.system.unload_package(package)?;
+        self.asked
+            .retain(|asked| asked.reading != Reading::Restore(package));
+        self.service.request();
+        Ok(())
     }
 }
 
@@ -166,7 +190,10 @@ impl ModuleDefinition for ShaderModule {
         let unforeseen = UnforeseenQueue::new(slots);
         let config = settings.config(rules);
         let table = VariantTableBuilder::new().build(config.fallback, config.capture, &unforeseen);
-        let system = ShaderSystem::new(config, COMPILED_LAYOUTS, account, unforeseen);
+        let mut system = ShaderSystem::new(config, COMPILED_LAYOUTS, account, unforeseen);
+        let service = context.opener().service_requester();
+        let wake = service.clone();
+        system.wake_with(Box::new(move || wake.request()));
         let mut asked = VecDeque::new();
         if let Some(dir) = &settings.package.dir {
             asked.push_back(Asked::load(PathBuf::from(dir)));
@@ -179,7 +206,7 @@ impl ModuleDefinition for ShaderModule {
                 settings,
                 rules,
                 asked,
-                service: context.opener().service_requester(),
+                service,
             },
             opener: context.opener().clone(),
             clock: context.clock(),
@@ -225,6 +252,7 @@ impl PreparedModule for Prepared {
             emitters: self.emitters,
             clock: self.clock,
             pacing: self.pacing,
+            reading: Reading::Path,
         }))
     }
 }
@@ -284,10 +312,10 @@ struct ServiceEnd {
 enum GateWatch {
     /// Open.
     Open,
-    /// Closed since this moment, not yet said.
-    Closed { since: u64 },
-    /// Closed too long, and said, for this closing.
-    Said,
+    /// Closed since this moment, by its closing of that number, not yet said.
+    Closed { since: u64, closing: u32 },
+    /// Closed too long, and said, for its closing of that number.
+    Said { closing: u32 },
 }
 
 /// The pace of the module, apart from its host so that it is tested alone: its works in flight,
@@ -372,36 +400,43 @@ impl<T: Copy + PartialEq> Pacing<T> {
     /// The end of a point of service at `now`: the loading said done once nothing is asked or read
     /// and the gate is open; the gate closed past its warning said once per closing; the next due
     /// set: `now` plus the period while a creation is in flight or a building of the table is
-    /// owed, and the moment of the warning while the gate stays closed.
+    /// owed, and the moment of the warning while the gate stays closed. `closed` is the number of
+    /// the closing of the gate (`LoadGate::closings`), `None` when it is open: a gate that opened
+    /// and closed again between two points of service is a new closing.
     fn end_of_service(
         &mut self,
         now: u64,
         nothing_asked: bool,
         in_flight: bool,
-        gate_open: bool,
+        closed: Option<u32>,
     ) -> ServiceEnd {
         let mut end = ServiceEnd::default();
-        if self.opening && nothing_asked && self.reading.is_none() && gate_open {
+        if self.opening && nothing_asked && self.reading.is_none() && closed.is_none() {
             self.opening = false;
             end.loading_done = true;
         }
         let mut due = (in_flight || (self.table_again && self.table.is_none()))
             .then(|| now.saturating_add(self.period_ns));
-        let since = match self.gate {
-            _ if gate_open => None,
-            GateWatch::Open => Some(now),
-            GateWatch::Closed { since } => Some(since),
-            GateWatch::Said => None,
-        };
-        if gate_open {
+        let Some(closing) = closed else {
             self.gate = GateWatch::Open;
-        } else if let Some(since) = since {
+            self.due = due;
+            return end;
+        };
+        let since = match self.gate {
+            GateWatch::Closed {
+                since,
+                closing: seen,
+            } if seen == closing => Some(since),
+            GateWatch::Said { closing: seen } if seen == closing => None,
+            _ => Some(now),
+        };
+        if let Some(since) = since {
             let warn_at = since.saturating_add(self.warn_after_ns);
             if now >= warn_at {
-                self.gate = GateWatch::Said;
+                self.gate = GateWatch::Said { closing };
                 end.late_ms = Some((now - since) / NS_PER_MS);
             } else {
-                self.gate = GateWatch::Closed { since };
+                self.gate = GateWatch::Closed { since, closing };
                 due = Some(due.map_or(warn_at, |due| due.min(warn_at)));
             }
         }
@@ -418,6 +453,8 @@ struct Running {
     /// The clock of the engine: the dues of service are read on it.
     clock: MonotonicClock,
     pacing: Pacing<BackgroundTicket>,
+    /// What the reading in flight reads.
+    reading: Reading,
 }
 
 /// The traits of the works of the module: a reading of a file blocks, a building does not.
@@ -473,33 +510,49 @@ impl Running {
             };
             let work = ReadWork {
                 path: asked.path,
-                restore: asked.restore,
+                reading: asked.reading,
                 layouts,
                 max_bytes,
                 outcome: None,
             };
             match self.opener.spawn_background(Box::new(work), traits(true)) {
-                Ok(ticket) => self.pacing.reading = Some(ticket),
-                Err(_) => self.refuse(state, &LOST_READING),
+                Ok(ticket) => {
+                    self.pacing.reading = Some(ticket);
+                    self.reading = asked.reading;
+                }
+                Err(_) => self.lost(state, asked.reading, false),
             }
         }
     }
 
+    /// A reading of `reading` lost, or not posted: a package to load refused and said; a listing
+    /// lost (`listed`) nothing; a reading again nothing, its package asked again by a next request.
+    fn lost(&self, state: &mut ShaderState, reading: Reading, listed: bool) {
+        match reading {
+            Reading::Restore(package) => state.system.reread_lost(package),
+            Reading::Path if listed => {}
+            Reading::Path | Reading::File => self.refuse(state, &LOST_READING),
+        }
+    }
+
     /// Takes the end of a reading: a folder's packages asked in its place, a package prepared
-    /// loaded (or its bytes given back), each refusal said.
+    /// loaded (or its bytes given back), each refusal said. Bytes read again for a package
+    /// unloaded meanwhile are let go in silence.
     fn read_ended(&self, work: ReadWork, device: Option<&GpuDevice>, state: &mut ShaderState) {
         let prepared = match work.outcome {
             Some(ReadOutcome::Listed(files)) => {
                 for path in files.into_iter().rev() {
-                    state.asked.push_front(Asked::load(path));
+                    state.asked.push_front(Asked {
+                        path,
+                        reading: Reading::File,
+                    });
                 }
                 return;
             }
             Some(ReadOutcome::Reread { package, reread }) => {
-                let restored =
-                    reread.and_then(|reread| state.system.restore_bytes(package, reread));
-                if let Err(error) = restored {
-                    self.refuse(state, &error);
+                match state.system.restore_bytes(package, reread) {
+                    Ok(()) | Err(ShaderError::UnknownPackage) => {}
+                    Err(error) => self.refuse(state, &error),
                 }
                 return;
             }
@@ -579,10 +632,17 @@ impl RunningModule for Running {
                 self.build_table(&mut state, false);
             }
             Ended::Read { lost } => {
-                if lost {
-                    self.refuse(&mut state, &LOST_READING);
-                } else if let Some(Ok(read)) = work.map(|work| work.downcast::<ReadWork>()) {
-                    self.read_ended(*read, device.as_deref(), &mut state);
+                let read = work
+                    .and_then(|work| work.downcast::<ReadWork>().ok())
+                    .map(|read| *read);
+                match read {
+                    Some(read) if !lost => self.read_ended(read, device.as_deref(), &mut state),
+                    read => {
+                        let listed = read.is_some_and(|read| {
+                            matches!(read.outcome, Some(ReadOutcome::Listed(_)))
+                        });
+                        self.lost(&mut state, self.reading, listed);
+                    }
                 }
                 // The next reading posted now, without waiting for a point of service.
                 self.post_reading(&mut state);
@@ -602,8 +662,8 @@ impl RunningModule for Running {
         // The readings first: they need no device, and what is asked never waits on one.
         for (package, path) in state.system.take_reread() {
             state.asked.push_back(Asked {
-                path: PathBuf::from(path),
-                restore: Some(package),
+                path,
+                reading: Reading::Restore(package),
             });
         }
         self.post_reading(&mut state);
@@ -623,9 +683,10 @@ impl RunningModule for Running {
         self.build_table(&mut state, changed);
         let gate = state.system.load_gate();
         let (waiting, in_flight) = state.system.waiting();
-        let end =
-            self.pacing
-                .end_of_service(now, state.asked.is_empty(), in_flight > 0, gate.is_open());
+        let closed = (!gate.is_open()).then(|| gate.closings());
+        let end = self
+            .pacing
+            .end_of_service(now, state.asked.is_empty(), in_flight > 0, closed);
         if end.loading_done {
             state.system.mark_loading_done();
         }
@@ -673,8 +734,8 @@ pub(crate) enum ReadOutcome {
 /// a file, so that a reading holds one package at most.
 pub(crate) struct ReadWork {
     path: PathBuf,
-    /// The loaded package whose bytes this reading gives back.
-    restore: Option<PackageId>,
+    /// What it reads.
+    reading: Reading,
     layouts: &'static [(&'static str, t3dd_collections::ContentHash)],
     /// The most bytes of a file read (`shader.package.max_bytes`).
     max_bytes: u64,
@@ -684,17 +745,24 @@ pub(crate) struct ReadWork {
 impl ReadWork {
     /// Reads `self.path`: the list of the packages of a folder, or the package of a file.
     pub(crate) fn run(&mut self) {
-        if let Some(package) = self.restore {
-            let reread = PackageBytes::read_file(&self.path, self.max_bytes)
-                .map_err(ShaderError::from)
-                .and_then(reread_package);
-            self.outcome = Some(ReadOutcome::Reread { package, reread });
-            return;
-        }
-        self.outcome = Some(match std::fs::read_dir(&self.path) {
-            Ok(entries) => {
+        let listed = match self.reading {
+            Reading::Restore(package) => {
+                let reread = PackageBytes::read_file(&self.path, self.max_bytes)
+                    .map_err(ShaderError::from)
+                    .and_then(reread_package);
+                self.outcome = Some(ReadOutcome::Reread { package, reread });
+                return;
+            }
+            Reading::Path => std::fs::read_dir(&self.path).ok(),
+            Reading::File => None,
+        };
+        self.outcome = Some(match listed {
+            Some(entries) => {
+                // Regular files only: a folder, a link or a pipe named as a package is not read.
                 let mut files: Vec<PathBuf> = entries
-                    .filter_map(|entry| Some(entry.ok()?.path()))
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+                    .map(|entry| entry.path())
                     .filter(|path| {
                         path.extension()
                             .is_some_and(|extension| extension == PACKAGE_EXTENSION)
@@ -703,12 +771,10 @@ impl ReadWork {
                 files.sort();
                 ReadOutcome::Listed(files)
             }
-            Err(_) => ReadOutcome::Read(
+            None => ReadOutcome::Read(
                 PackageBytes::read_file(&self.path, self.max_bytes)
                     .map_err(ShaderError::from)
-                    .and_then(|bytes| {
-                        prepare_package(&self.path.to_string_lossy(), bytes, self.layouts)
-                    })
+                    .and_then(|bytes| prepare_package(&self.path, bytes, self.layouts))
                     .map(Box::new),
             ),
         });

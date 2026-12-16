@@ -19,10 +19,11 @@ pub struct Drained {
     pub not_captured: u32,
 }
 
-/// The known cases, each with the name of its recipe and its uses in fallback.
+/// The known cases, each with its uses in fallback. A case is known by the name of its recipe, not
+/// by its handle: a package loaded again is the same case, counted once.
 #[derive(Debug)]
 pub struct KnownCases {
-    cases: HashMap<(RecipeId, AxisValues), (NameId, u64)>,
+    cases: HashMap<(NameId, AxisValues), u64>,
     room: usize,
     not_captured: u64,
 }
@@ -57,15 +58,18 @@ impl KnownCases {
     ) -> Drained {
         let mut drained = Drained::default();
         while let Some(Unforeseen { recipe, values }) = queue.take() {
-            let key = (recipe, values);
-            if let Some((_, uses)) = self.cases.get_mut(&key) {
+            // A case whose recipe is gone is let go before any room is looked at: never counted
+            // as not captured.
+            let Some(name) = name_of(recipe) else {
+                continue;
+            };
+            let key = (name, values);
+            if let Some(uses) = self.cases.get_mut(&key) {
                 *uses = uses.saturating_add(1);
-            } else if let Some(name) = name_of(recipe)
-                && self.cases.len() < self.room
-            {
-                self.cases.insert(key, (name, 1));
+            } else if self.cases.len() < self.room {
+                self.cases.insert(key, 1);
                 drained.new_cases = drained.new_cases.saturating_add(1);
-            } else if self.cases.len() >= self.room {
+            } else {
                 self.not_captured = self.not_captured.saturating_add(1);
                 drained.not_captured = drained.not_captured.saturating_add(1);
             }
@@ -78,12 +82,12 @@ impl KnownCases {
         self.cases.len()
     }
 
-    /// The cases captured, each with the name its recipe had and its uses in fallback
+    /// The cases captured, each with the name of its recipe and its uses in fallback
     /// (`shader.fallback.list`, `shader.inventory.export`).
-    pub fn cases(&self) -> impl Iterator<Item = (RecipeId, NameId, AxisValues, u64)> + '_ {
+    pub fn cases(&self) -> impl Iterator<Item = (NameId, AxisValues, u64)> + '_ {
         self.cases
             .iter()
-            .map(|((recipe, values), (name, uses))| (*recipe, *name, *values, *uses))
+            .map(|((name, values), uses)| (*name, *values, *uses))
     }
 
     /// The new cases counted and not captured, for lack of room.
@@ -115,8 +119,8 @@ mod tests {
     fn uses(known: &KnownCases, values: AxisValues) -> u64 {
         known
             .cases()
-            .find(|(_, _, case, _)| *case == values)
-            .map_or(0, |(_, _, _, uses)| uses)
+            .find(|(_, case, _)| *case == values)
+            .map_or(0, |(_, _, uses)| uses)
     }
 
     /// The name of every recipe of the tests.
@@ -155,5 +159,35 @@ mod tests {
         assert_eq!(uses(&known, AxisValues(1)), 6);
         known.clear();
         assert_eq!(known.distinct(), 0);
+    }
+
+    /// A case of a recipe gone is let go, even with no room left; a recipe loaded again under a new
+    /// handle is the same case. Fault seen failing: the gone case counted as not captured, and the
+    /// same case captured twice, once per handle.
+    #[test]
+    fn a_case_is_known_by_its_recipe_name() {
+        let queue = UnforeseenQueue::new(NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN));
+        let again = RecipeId::from_raw(handle_at(1));
+        let gone = RecipeId::from_raw(handle_at(2));
+        let mut builder = VariantTableBuilder::new();
+        for recipe in [recipe(), again, gone] {
+            builder.recipe(recipe, None, None);
+        }
+        let table = builder.build(UnforeseenFallback::Branching, true, &queue);
+        let mut known = KnownCases::new(1, true);
+        let _ = table.get(recipe(), AxisValues(1));
+        let _ = table.get(again, AxisValues(1));
+        let _ = table.get(gone, AxisValues(1));
+        let name_of = |recipe: RecipeId| (recipe != gone).then(|| named(recipe)).flatten();
+        assert_eq!(
+            known.drain(&queue, name_of),
+            Drained {
+                new_cases: 1,
+                not_captured: 0
+            }
+        );
+        assert_eq!(known.distinct(), 1);
+        assert_eq!(uses(&known, AxisValues(1)), 2);
+        assert_eq!(known.not_captured(), 0);
     }
 }

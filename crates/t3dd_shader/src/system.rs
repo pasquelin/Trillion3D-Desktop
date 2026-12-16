@@ -11,6 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_collections::{ContentHash, NameId};
@@ -75,10 +76,24 @@ pub struct ShaderConfig {
     /// Whether the host is a development one: the entries of the inventory reachable in
     /// development only enter the gate there.
     pub development: bool,
-    /// `shader.package.keep_bytes`: whether the bytes of the artifacts stay after the gate.
-    pub keep_bytes: bool,
+    /// `shader.package.keep_bytes`: whether the bytes of the artifacts stay after the gate;
+    /// `None` for its rule (`keeps_bytes`).
+    pub keep_bytes: Option<bool>,
+    /// `shader.reload.enabled`: the packages may be loaded again.
+    pub reload: bool,
     /// `shader.unforeseen.distinct_slots`.
     pub distinct_slots: u32,
+}
+
+impl ShaderConfig {
+    /// Whether the bytes of the artifacts stay after the gate: the choice of
+    /// `shader.package.keep_bytes`, or its rule (§3.10, §9): given back only when nothing can
+    /// create after the gate, kept under a policy that creates, a reloading, or a host of
+    /// development. The policy read is the one in force: a `wait_offline` refused is not.
+    pub fn keeps_bytes(&self) -> bool {
+        self.keep_bytes
+            .unwrap_or(self.development || self.reload || self.policy != AfterLoadPolicy::Never)
+    }
 }
 
 /// One stage of a variant: its artifact, its stage and its entry point.
@@ -145,7 +160,7 @@ struct LoadedPackage {
     /// The number of its loading, in the order of the loadings: the head of the rank of its
     /// entries in the queue of the gate.
     load: u32,
-    path: String,
+    path: PathBuf,
     api: PackageApi,
     compiler: String,
     /// Its bytes; `None` once given back after the gate (`release_after_load`).
@@ -303,9 +318,10 @@ pub struct ShaderSystem {
     queue: PrepareQueue,
     queued: HashSet<u64>,
     in_flight: Vec<usize>,
-    /// The neutral matter of each slot (family, pass), kept with the declarations and the
-    /// unloadings: a creation finds it without walking the recipes.
-    neutrals: HashMap<(String, String), RecipeId>,
+    /// The neutral matters of each slot (family, pass), in the order of their loadings, kept with
+    /// the declarations and the unloadings: a creation finds the last one loaded without walking
+    /// the recipes, and one unloaded leaves its place to the one before.
+    neutrals: HashMap<(String, String), Vec<RecipeId>>,
     /// The loadings made: the number of the next one.
     loads: u32,
     gate: LoadGate,
@@ -314,8 +330,14 @@ pub struct ShaderSystem {
     /// empty (`release_after_load`).
     release_due: bool,
     /// The packages whose bytes were given back and that a creation needs again: read again by a
-    /// work of the background (§3.10).
+    /// work of the background (§3.10). Asked here until `take_reread`, then in
+    /// `rereading` until their reading ends: one reading again at a time per package.
     reread: Vec<PackageId>,
+    /// The packages taken by `take_reread` whose reading has not ended.
+    rereading: Vec<PackageId>,
+    /// What asks a point of service of the module: a creation or a reading again asked by a
+    /// request.
+    wake: Option<Box<dyn Fn() + Send + Sync>>,
     paused: bool,
     unforeseen: std::sync::Arc<UnforeseenQueue>,
     known: KnownCases,
@@ -426,6 +448,8 @@ impl ShaderSystem {
             loading_done: false,
             release_due: false,
             reread: Vec::new(),
+            rereading: Vec::new(),
+            wake: None,
             paused: false,
             unforeseen,
             known: KnownCases::new(room, config.capture),
@@ -457,10 +481,10 @@ impl ShaderSystem {
         if config.capture {
             self.known.reserve();
         }
-        if self.loading_done && !config.keep_bytes {
-            self.release_due = true;
-        }
         self.config = ShaderConfig { policy, ..config };
+        // Due when the bytes go back under the configuration in force, and no longer due when
+        // they stay.
+        self.release_due = self.loading_done && !self.config.keeps_bytes();
         if refused {
             Err(ShaderError::WaitOfflineRefused)
         } else {
@@ -579,7 +603,7 @@ impl ShaderSystem {
             if decl.neutral
                 && let Some(slot) = &decl.slot
             {
-                self.neutrals.insert(slot.clone(), decl.id);
+                self.neutrals.entry(slot.clone()).or_default().push(decl.id);
             }
             self.recipes[index] = Some(decl);
         }
@@ -617,13 +641,18 @@ impl ShaderSystem {
             recipes: ids,
             inventory,
         });
+        // A package loaded after the loading gives its bytes back too, once nothing waits.
+        if self.loading_done && !self.config.keeps_bytes() {
+            self.release_due = true;
+        }
         self.changed = true;
         Ok(package)
     }
 
     /// Unloads `package`: refused while one of its pipelines has an owner, or while a recipe of
-    /// another package draws with a neutral matter it holds (each such recipe counted as an owner,
-    /// `shader.package_in_use`): its fallback would go with it. Its creations waiting in the queue of
+    /// another package draws with a neutral matter it holds that no other loaded package can take
+    /// over (each such recipe counted as an owner, `shader.package_in_use`): its fallback would go
+    /// with it. Its creations waiting in the queue of
     /// the gate leave it, as ended without failure. Its pipelines are forgotten by the module; the
     /// layer keeps them until its device closes, as it destroys no pipeline yet.
     ///
@@ -636,10 +665,11 @@ impl ShaderSystem {
             .as_ref()
             .map(|loaded| loaded.recipes.iter().copied().collect())
             .unwrap_or_default();
+        // The slots whose every neutral matter goes with the package: no other takes over.
         let held_neutrals: HashSet<&(String, String)> = self
             .neutrals
             .iter()
-            .filter(|(_, recipe)| gone.contains(recipe))
+            .filter(|(_, recipes)| recipes.iter().all(|recipe| gone.contains(recipe)))
             .map(|(slot, _)| slot)
             .collect();
         let drawn_with = self
@@ -673,8 +703,12 @@ impl ShaderSystem {
                 *slot = None;
             }
         }
-        self.neutrals.retain(|_, recipe| !gone.contains(recipe));
+        self.neutrals.retain(|_, recipes| {
+            recipes.retain(|recipe| !gone.contains(recipe));
+            !recipes.is_empty()
+        });
         self.reread.retain(|reread| *reread != package);
+        self.rereading.retain(|reread| *reread != package);
         let queued = &mut self.queued;
         let gate = &self.gate;
         self.queue.retain(|item| {
@@ -778,7 +812,7 @@ impl ShaderSystem {
             .flatten()
             .map(|loaded| PackageLine {
                 id: loaded.id,
-                path: loaded.path.clone(),
+                path: loaded.path.to_string_lossy().into_owned(),
                 api: loaded.api,
                 compiler: loaded.compiler.clone(),
                 recipes: t3dd_base::saturated_u32(loaded.recipes.len()),
@@ -913,7 +947,7 @@ impl ShaderSystem {
     /// Says the loading done: from now on a request creates nothing but what its policy allows.
     pub fn mark_loading_done(&mut self) {
         self.loading_done = true;
-        self.release_due = !self.config.keep_bytes;
+        self.release_due = !self.config.keeps_bytes();
         self.release_if_due();
     }
 
@@ -928,35 +962,82 @@ impl ShaderSystem {
         }
     }
 
-    /// The package whose bytes `recipe` would be created from, when they were given back.
-    fn bytes_given_back(&self, recipe: RecipeId) -> Option<PackageId> {
+    /// The package of `recipe`, when its bytes were given back.
+    fn given_back(&self, recipe: RecipeId) -> Option<PackageId> {
         let loaded = package_in(&self.packages, self.recipe(recipe)?.package)?;
         loaded.bytes.is_none().then_some(loaded.id)
     }
 
-    /// The packages to read again for a creation, with their paths, taken once.
-    pub(crate) fn take_reread(&mut self) -> Vec<(PackageId, String)> {
+    /// The packages whose bytes were given back that the creation of `recipe` needs: its own (its
+    /// variant with branches is in it too), and the one of the neutral matter of its slot when that
+    /// fallback is not made yet.
+    fn bytes_given_back(&self, recipe: RecipeId) -> [Option<PackageId>; 2] {
+        let neutral = self
+            .recipe(recipe)
+            .filter(|decl| !decl.neutral)
+            .and_then(|decl| self.neutral_in(decl.slot.as_ref()?))
+            .filter(|neutral| !self.by_key.contains_key(&(neutral.id, neutral.branching)))
+            .and_then(|neutral| self.given_back(neutral.id));
+        [self.given_back(recipe), neutral]
+    }
+
+    /// Asks `package` read again, once: not while it is asked or read again already.
+    fn ask_reread(&mut self, package: PackageId) {
+        if !self.reread.contains(&package) && !self.rereading.contains(&package) {
+            self.reread.push(package);
+            self.wake();
+        }
+    }
+
+    /// Asks a point of service of the module, when it gave a way to.
+    fn wake(&self) {
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+
+    /// Gives the system the way to ask a point of service of its module: a request that creates
+    /// or asks a reading again calls it.
+    pub(crate) fn wake_with(&mut self, wake: Box<dyn Fn() + Send + Sync>) {
+        self.wake = Some(wake);
+    }
+
+    /// The packages to read again for a creation, with their paths, taken once: each read again
+    /// until `restore_bytes` or `reread_lost`.
+    pub(crate) fn take_reread(&mut self) -> Vec<(PackageId, PathBuf)> {
         let packages = &self.packages;
-        self.reread
+        let taken: Vec<(PackageId, PathBuf)> = self
+            .reread
             .drain(..)
             .filter_map(|package| Some((package, package_in(packages, package)?.path.clone())))
-            .collect()
+            .collect();
+        self.rereading
+            .extend(taken.iter().map(|(package, _)| *package));
+        taken
+    }
+
+    /// The reading again of `package` was lost: a next request asks it again.
+    pub(crate) fn reread_lost(&mut self, package: PackageId) {
+        self.rereading.retain(|reread| *reread != package);
     }
 
     /// Gives `package` its bytes again, read again from its file: the same package, byte for byte
     /// (the hash of its archived form unchanged: its signed table, its signature and every artifact
-    /// at the same place). The next request creates from them.
+    /// at the same place). The next request creates from them. Its reading again ended, whatever
+    /// `reread` holds: a next request may ask another.
     ///
     /// # Errors
     ///
-    /// `shader.unknown_package` for a package unloaded meanwhile; `shader.package_refused` for a
-    /// file that changed since its loading.
+    /// The refusal of the reading; `shader.unknown_package` for a package unloaded meanwhile;
+    /// `shader.package_refused` for a file that changed since its loading.
     pub(crate) fn restore_bytes(
         &mut self,
         package: PackageId,
-        reread: RereadPackage,
+        reread: Result<RereadPackage, ShaderError>,
     ) -> Result<(), ShaderError> {
+        self.reread_lost(package);
         let index = self.package_slot(package)?;
+        let reread = reread?;
         let loaded = self.packages[index]
             .as_mut()
             .ok_or(ShaderError::UnknownPackage)?;
@@ -984,10 +1065,12 @@ impl ShaderSystem {
     /// creates). A combination its recipe does not declare is an unforeseen case: deposited, and
     /// answered by the variant with branches.
     ///
+    /// A creation, or a reading again of bytes given back, asks a point of service.
+    ///
     /// # Errors
     ///
     /// `shader.unknown_recipe`; `shader.not_prepared` when nothing may be created and no
-    /// fallback is made; `shader.package_refused` when its bytes were given back.
+    /// fallback is made.
     pub fn request(
         &mut self,
         device: &GpuDevice,
@@ -1022,21 +1105,23 @@ impl ShaderSystem {
                 self.config.policy,
                 AfterLoadPolicy::Background | AfterLoadPolicy::WaitOffline
             );
-        match (self.bytes_given_back(recipe), creates) {
-            (None, true) => {
+        if !creates {
+            // The policy first: nothing is read again for a creation it refuses.
+            self.counts.refused_after_load += 1;
+        } else {
+            let given_back = self.bytes_given_back(recipe);
+            if given_back.iter().all(Option::is_none) {
                 let queued = self.take_queued(recipe, variant);
                 let gate = GateEntry::of(queued, need == Need::ForLoad);
                 let rank = self.create(device, recipe, variant, need, gate)?;
+                self.wake();
                 return Ok(self.own(rank, owner, quality));
             }
-            // Its bytes were given back after the gate: read again in the background, the next
-            // request creates from them.
-            (Some(package), _) => {
-                if !self.reread.contains(&package) {
-                    self.reread.push(package);
-                }
+            // Bytes it needs were given back after the gate: read again in the background, the
+            // next request creates from them.
+            for package in given_back.into_iter().flatten() {
+                self.ask_reread(package);
             }
-            (None, false) => self.counts.refused_after_load += 1,
         }
         match self.by_key.get(&(recipe, branching)).copied() {
             Some(rank) => Ok(self.own(rank, owner, PipelineQuality::Branching)),
@@ -1058,7 +1143,7 @@ impl ShaderSystem {
     /// The neutral matter of `slot` (its family and pass), if a loaded package declares one: read
     /// in the index of the neutral matters.
     fn neutral_in(&self, slot: &(String, String)) -> Option<&RecipeDecl> {
-        self.recipe(*self.neutrals.get(slot)?)
+        self.recipe(*self.neutrals.get(slot)?.last()?)
     }
 
     /// Adds `owner` to the pipeline of `rank`.
@@ -1435,7 +1520,7 @@ fn line_of(decl: &RecipeDecl) -> RecipeLine {
 /// with the one compiled in the game, its fixed states and targets filled once. Its seal is
 /// verified when it is loaded, by the layer.
 pub struct PreparedPackage {
-    path: String,
+    path: PathBuf,
     bytes: PackageBytes,
     hash: ContentHash,
     table: Range<usize>,
@@ -1486,7 +1571,7 @@ pub(crate) fn reread_package(bytes: PackageBytes) -> Result<RereadPackage, Shade
 /// The refusal of the format; `shader.layout_mismatch`; `shader.package_refused` for a stage, a
 /// format or a name the engine does not read.
 pub fn prepare_package(
-    path: &str,
+    path: &Path,
     bytes: PackageBytes,
     layouts: &[(&'static str, ContentHash)],
 ) -> Result<PreparedPackage, ShaderError> {
@@ -1624,7 +1709,7 @@ pub fn prepare_package(
     let compiler = view.compiler().to_owned();
     let held_bytes = view.artifact_bytes();
     Ok(PreparedPackage {
-        path: path.to_owned(),
+        path: path.to_path_buf(),
         hash,
         table,
         signature,

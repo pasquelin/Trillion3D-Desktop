@@ -52,8 +52,8 @@ module `gpu`.
 | `shader.prepare.pause`, `shader.prepare.resume` | suspends or resumes the creations of the queue |
 | `shader.fallback.list` | the unforeseen cases captured, with their uses in fallback |
 | `shader.package.list` | the packages loaded, their API and the bytes they hold |
-| `shader.package.load` | reads a package, or every package of a folder, in the background |
-| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds |
+| `shader.package.load` | reads a package, or every package of a folder (its regular files only), in the background |
+| `shader.package.unload` | unloads a package, refused while one of its pipelines has an owner or while another package draws with a neutral matter it holds and no other loaded package holds one for the same slot |
 | `shader.stats.read` | the counters of the module |
 | `shader.trim` | counts the pipelines no content asks |
 
@@ -76,7 +76,7 @@ captured or not), `shader.pipeline_ready`, `shader.gate_late` (the gate closed p
 | `shader.prepare.poll_ms` | 10 | how often the creations in flight are read, while one is |
 | `shader.inventory.capture` | empty: on in development, off in a shipped game | whether the unforeseen cases are captured |
 | `shader.package.dir` | empty | the folder the packages are read from at the opening |
-| `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, policy `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background |
+| `shader.package.keep_bytes` | empty: given back only when nothing can create after the gate (a shipped game, the policy in force `never`, no reloading) | whether the bytes of the artifacts stay after the gate; a creation that finds them given back reads its package again in the background, once at a time |
 | `shader.package.max_bytes` | 1 GiB | the most bytes a file of a package may hold; a longer file is refused unread |
 | `shader.pieces.mode` | `auto` | whole pipelines or linked pieces (read by a later lot) |
 | `shader.reload.enabled`, `shader.reload.vulkan_shader_objects` | empty, `auto` | the reloading of shaders (read by a later lot) |

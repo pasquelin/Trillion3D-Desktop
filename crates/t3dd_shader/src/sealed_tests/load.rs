@@ -296,7 +296,8 @@ fn prepared_at_load_then_drawn_without_creation() {
         policy: AfterLoadPolicy::Never,
         capture: true,
         development: false,
-        keep_bytes: true,
+        keep_bytes: Some(true),
+        reload: false,
         distinct_slots: 64,
     };
     let mut system = ShaderSystem::new(
@@ -305,8 +306,11 @@ fn prepared_at_load_then_drawn_without_creation() {
         account,
         UnforeseenQueue::new(NonZeroUsize::MIN.saturating_add(15)),
     );
-    let Ok(prepared) = prepare_package("test.t3dshaders", package_of(&shaders), system.layouts())
-    else {
+    let Ok(prepared) = prepare_package(
+        std::path::Path::new("test.t3dshaders"),
+        package_of(&shaders),
+        system.layouts(),
+    ) else {
         panic!("the package of the test shaders is prepared");
     };
     let loaded = system.load_package(&device, prepared);

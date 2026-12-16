@@ -23,7 +23,7 @@ fn the_module_declares_itself() {
 fn reading(path: PathBuf) -> ReadWork {
     ReadWork {
         path,
-        restore: None,
+        reading: Reading::Path,
         layouts: system().layouts(),
         max_bytes: u64::MAX,
         outcome: None,
@@ -77,6 +77,41 @@ fn package_is_read_by_a_background_work() {
     assert_eq!(work.name(), "shader.read_packages");
 }
 
+/// A folder lists its regular files only, and a file listed is read as a file, never listed
+/// again: a folder named as a package, or a link that loops back to its folder, lists nothing
+/// more. Fault seen failing: an entry named as a package listed whatever it was, and a folder
+/// listed again, the readings asked without end.
+#[test]
+fn a_folder_lists_its_files_only() {
+    let folder = std::env::temp_dir().join(format!("t3dd_shader_list_{}", std::process::id()));
+    let inner = folder.join(format!("inner.{PACKAGE_EXTENSION}"));
+    let Ok(()) = std::fs::create_dir_all(&inner) else {
+        panic!("a folder of the test");
+    };
+    #[cfg(unix)]
+    let linked =
+        std::os::unix::fs::symlink(&folder, folder.join(format!("loop.{PACKAGE_EXTENSION}")));
+    #[cfg(unix)]
+    assert!(linked.is_ok(), "a link of the test");
+    let mut work = reading(folder.clone());
+    work.run();
+    let listed = work.outcome.take();
+    let mut file = ReadWork {
+        reading: Reading::File,
+        ..reading(inner.clone())
+    };
+    file.run();
+    let _ = std::fs::remove_dir_all(&folder);
+    let Some(ReadOutcome::Listed(files)) = listed else {
+        panic!("a folder is listed");
+    };
+    assert!(files.is_empty(), "nothing but regular files: {files:?}");
+    assert!(matches!(
+        file.outcome,
+        Some(ReadOutcome::Read(Err(ShaderError::Package(_))))
+    ));
+}
+
 /// The pace of a module of the default settings, its period 10 ms, its warning 10 s.
 fn pacing() -> Pacing<u32> {
     Pacing::new(&ShaderSettings::default())
@@ -91,9 +126,9 @@ const NOW: u64 = 7_000_000_000;
 #[test]
 fn the_due_follows_the_clock() {
     let mut pacing = pacing();
-    let _ = pacing.end_of_service(NOW, true, true, true);
+    let _ = pacing.end_of_service(NOW, true, true, None);
     assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
-    let _ = pacing.end_of_service(NOW, true, false, true);
+    let _ = pacing.end_of_service(NOW, true, false, None);
     assert_eq!(pacing.due, None);
 }
 
@@ -103,13 +138,17 @@ fn the_due_follows_the_clock() {
 #[test]
 fn the_loading_ends_without_a_package() {
     let mut pacing = pacing();
-    assert!(!pacing.end_of_service(NOW, false, false, true).loading_done);
+    assert!(!pacing.end_of_service(NOW, false, false, None).loading_done);
     pacing.reading = Some(1);
-    assert!(!pacing.end_of_service(NOW, true, false, true).loading_done);
+    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
     let _ = pacing.ended(1, true);
-    assert!(!pacing.end_of_service(NOW, true, false, false).loading_done);
-    assert!(pacing.end_of_service(NOW, true, false, true).loading_done);
-    assert!(!pacing.end_of_service(NOW, true, false, true).loading_done);
+    assert!(
+        !pacing
+            .end_of_service(NOW, true, false, Some(1))
+            .loading_done
+    );
+    assert!(pacing.end_of_service(NOW, true, false, None).loading_done);
+    assert!(!pacing.end_of_service(NOW, true, false, None).loading_done);
 }
 
 /// A building of the table that could not be posted, or that was lost, is owed and posted again:
@@ -120,7 +159,7 @@ fn a_lost_table_is_built_again() {
     let mut pacing = pacing();
     assert!(pacing.table_wanted(true));
     pacing.table_posted(None);
-    let _ = pacing.end_of_service(NOW, true, false, true);
+    let _ = pacing.end_of_service(NOW, true, false, None);
     assert_eq!(pacing.due, Some(NOW + 10 * NS_PER_MS));
     assert!(pacing.table_wanted(false));
     pacing.table_posted(Some(4));
@@ -149,25 +188,57 @@ fn a_lost_reading_is_said() {
 fn a_gate_closed_too_long_is_said() {
     let mut pacing = pacing();
     let warn = 10_000 * NS_PER_MS;
-    assert_eq!(pacing.end_of_service(NOW, true, false, false).late_ms, None);
+    assert_eq!(
+        pacing.end_of_service(NOW, true, false, Some(1)).late_ms,
+        None
+    );
     assert_eq!(pacing.due, Some(NOW + warn));
     assert_eq!(
         pacing
-            .end_of_service(NOW + warn, true, false, false)
+            .end_of_service(NOW + warn, true, false, Some(1))
             .late_ms,
         Some(10_000)
     );
     assert_eq!(
         pacing
-            .end_of_service(NOW + 2 * warn, true, false, false)
+            .end_of_service(NOW + 2 * warn, true, false, Some(1))
             .late_ms,
         None
     );
-    let _ = pacing.end_of_service(NOW + 2 * warn, true, false, true);
-    let _ = pacing.end_of_service(NOW + 3 * warn, true, false, false);
+    let _ = pacing.end_of_service(NOW + 2 * warn, true, false, None);
+    let _ = pacing.end_of_service(NOW + 3 * warn, true, false, Some(2));
     assert_eq!(
         pacing
-            .end_of_service(NOW + 4 * warn, true, false, false)
+            .end_of_service(NOW + 4 * warn, true, false, Some(2))
+            .late_ms,
+        Some(10_000)
+    );
+}
+
+/// A gate that opened and closed again between two points of service is a new closing, said again
+/// when it stays closed too long. Fault seen failing: the closing said once, the gate seen closed
+/// at both points, never said again.
+#[test]
+fn a_gate_closed_again_unseen_is_said_again() {
+    let mut pacing = pacing();
+    let warn = 10_000 * NS_PER_MS;
+    let _ = pacing.end_of_service(NOW, true, false, Some(1));
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + warn, true, false, Some(1))
+            .late_ms,
+        Some(10_000)
+    );
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + 2 * warn, true, false, Some(2))
+            .late_ms,
+        None
+    );
+    assert_eq!(pacing.due, Some(NOW + 3 * warn));
+    assert_eq!(
+        pacing
+            .end_of_service(NOW + 3 * warn, true, false, Some(2))
             .late_ms,
         Some(10_000)
     );

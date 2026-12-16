@@ -11,6 +11,8 @@ use std::sync::Arc;
 struct GateCounts {
     pending: AtomicU32,
     failed: AtomicU32,
+    /// The closings of the gate: each entry into an open gate.
+    closings: AtomicU32,
 }
 
 /// What a reader of the gate holds.
@@ -35,6 +37,12 @@ impl LoadGate {
         self.counts.failed.load(Ordering::Acquire)
     }
 
+    /// The closings of the gate so far: a reader that compares two readings knows the gate opened
+    /// and closed again between them.
+    pub fn closings(&self) -> u32 {
+        self.counts.closings.load(Ordering::Acquire)
+    }
+
     /// Whether the gate is passed: no creation pending.
     pub fn is_open(&self) -> bool {
         self.pending() == 0
@@ -43,14 +51,22 @@ impl LoadGate {
     /// One creation enters the gate: written by the module as it hands a creation `ForLoad` to the
     /// layer.
     pub fn enter(&self) {
+        // Counted before the gate closes: a reader that sees it closed sees this closing.
+        if self.counts.pending.load(Ordering::Acquire) == 0 {
+            self.counts.closings.fetch_add(1, Ordering::AcqRel);
+        }
         self.counts.pending.fetch_add(1, Ordering::AcqRel);
     }
 
     /// One creation of the gate ended, ready or failed: written by the module at its point of
     /// service, as the ends of the creations arrive.
     pub fn leave(&self, failed: bool) {
-        // Never below zero: an end without its entry is a fault of the module, not a wrap, and
-        // counts no failure.
+        // The failure counted before the gate may open: a reader that sees it open sees its
+        // failures. Never below zero: an end without its entry is a fault of the module, not a
+        // wrap, and its failure is taken back.
+        if failed {
+            self.counts.failed.fetch_add(1, Ordering::AcqRel);
+        }
         let left = self
             .counts
             .pending
@@ -58,8 +74,8 @@ impl LoadGate {
                 pending.checked_sub(1)
             })
             .is_ok();
-        if left && failed {
-            self.counts.failed.fetch_add(1, Ordering::AcqRel);
+        if failed && !left {
+            self.counts.failed.fetch_sub(1, Ordering::AcqRel);
         }
     }
 }
@@ -87,5 +103,11 @@ mod tests {
         // end that matched no entry.
         gate.leave(true);
         assert_eq!(reader.failed(), 1);
+        // Each entry into an open gate is a closing. Fault seen failing: no count of the closings,
+        // a gate closed twice between two readings seen as one closing.
+        assert_eq!(reader.closings(), 1);
+        gate.enter();
+        gate.enter();
+        assert_eq!(reader.closings(), 2);
     }
 }
