@@ -1218,12 +1218,12 @@ impl crate::play::BoundaryHook for SlowChangeHook<'_> {
         &mut self,
         _call: crate::ids::InvocationId,
         _change: &crate::play::PlayerChange,
-    ) -> crate::play::ChangeRoute {
+    ) -> Result<crate::play::ChangeRoute, CommandError> {
         self.asked += 1;
         self.registry
             .boundary_clock_advance
             .store(self.advance_ns, Ordering::Relaxed);
-        crate::play::ChangeRoute::Here
+        Ok(crate::play::ChangeRoute::Here)
     }
 }
 

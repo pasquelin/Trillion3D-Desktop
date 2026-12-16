@@ -61,8 +61,9 @@ allocation-counter = { workspace = true }
 jsonschema = { workspace = true }
 # The test aids of the commands: a world of the tests (`test_support::ResourceList`), and the
 # modules of the tests of the surfaces with their registry and their compositions of parity
-# (`test_support::surface_modules`).
-t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+# (`test_support::surface_modules`); the changes of players dated for a group, whose call a
+# boundary holds until its end (`paired-tracks`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support", "paired-tracks"] }
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
 
 [lints]

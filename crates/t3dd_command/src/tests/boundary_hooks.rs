@@ -18,7 +18,7 @@ use crate::ids::{InvocationId, SourceId};
 use crate::play::{BoundaryHook, ChangeRoute, PlayStamp, PlayerChange};
 
 /// What a hook of test saw, its tables reserved before the boundary.
-struct RecordingHook {
+struct RecordingHook<'r> {
     /// The stamps of the actions before they are applied.
     before: Vec<PlayStamp>,
     /// The stamps and moves of the actions applied.
@@ -27,26 +27,43 @@ struct RecordingHook {
     changes: Vec<(InvocationId, PlayerChange)>,
     /// The player whose actions it refuses.
     refused: Option<PlayerId>,
-    /// Where it sends a change of players.
-    route: ChangeRoute,
+    /// The registry it dates a change of players in, for the group of the main track alone, far
+    /// past any step a test plays; none, it applies it here.
+    group: Option<&'r Registry>,
 }
 
 /// Places of the tables of a hook of test, past what a test sends.
 const HOOK_PLACES: usize = 512;
 
-impl RecordingHook {
-    fn new(route: ChangeRoute) -> Self {
+/// The steps past the next one a change of players dated by a hook of test aims at: past any
+/// step a test of this file plays.
+#[cfg(feature = "paired-tracks")]
+const FAR_STEPS: u64 = 1 << 20;
+
+impl<'r> RecordingHook<'r> {
+    /// A hook that applies every change of players here.
+    fn new() -> Self {
         Self {
             before: Vec::with_capacity(HOOK_PLACES),
             after: Vec::with_capacity(HOOK_PLACES),
             changes: Vec::with_capacity(HOOK_PLACES),
             refused: None,
-            route,
+            group: None,
+        }
+    }
+
+    /// A hook that dates every change of players in `registry`, for the group of the main
+    /// track alone.
+    #[cfg(feature = "paired-tracks")]
+    fn grouped(registry: &'r Registry) -> Self {
+        Self {
+            group: Some(registry),
+            ..Self::new()
         }
     }
 }
 
-impl BoundaryHook for RecordingHook {
+impl BoundaryHook for RecordingHook<'_> {
     fn before_input(&mut self, stamp: &PlayStamp, _command: CommandId) -> Result<(), CommandError> {
         self.before.push(*stamp);
         if self.refused == Some(stamp.player) {
@@ -67,9 +84,37 @@ impl BoundaryHook for RecordingHook {
         self.after.push((*stamp, dx));
     }
 
-    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute {
+    fn player_change(
+        &mut self,
+        call: InvocationId,
+        change: &PlayerChange,
+    ) -> Result<ChangeRoute, CommandError> {
         self.changes.push((call, *change));
-        self.route
+        let Some(registry) = self.group else {
+            return Ok(ChangeRoute::Here);
+        };
+        #[cfg(feature = "paired-tracks")]
+        {
+            let next = registry
+                .track(TrackId::MAIN)
+                .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
+            let receipt = registry.date_player_change(
+                TrackId::MAIN,
+                &[TrackId::MAIN],
+                crate::play::DatedPlayerChange {
+                    call,
+                    change: *change,
+                    at: TickIndex(next + FAR_STEPS),
+                    answered_by: TrackId::MAIN,
+                },
+            )?;
+            Ok(ChangeRoute::DatedForGroup(receipt))
+        }
+        #[cfg(not(feature = "paired-tracks"))]
+        {
+            let _ = registry;
+            Ok(ChangeRoute::Here)
+        }
     }
 }
 
@@ -112,7 +157,7 @@ fn boundary_hook_sees_each_action_in_stamp_order() -> Outcome {
             moved(&registry, &mut sources[usize::try_from(player)?], dx)?;
         }
     }
-    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    let mut hook = RecordingHook::new();
     let report = track.step_with(&registry, Some(&mut hook));
     assert_eq!(report.play_applied, 8);
     assert_eq!(hook.before.len(), 8);
@@ -148,7 +193,7 @@ fn boundary_hook_refusal_fails_the_call() -> Outcome {
             i32::try_from(player)? + 1,
         )?);
     }
-    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    let mut hook = RecordingHook::new();
     hook.refused = Some(PlayerId::from_raw(1));
     let report = track.step_with(&registry, Some(&mut hook));
     assert_eq!((report.play_applied, report.play_refused), (2, 1));
@@ -193,7 +238,7 @@ fn change_players(
     registry: &Registry,
     track: &mut Track,
     request: CallRequest<'_>,
-    hook: &mut RecordingHook,
+    hook: &mut RecordingHook<'_>,
 ) -> Outcome<Box<Envelope>> {
     let mut source = interface();
     let CallTicket::Queued(invocation) = registry.call(&mut source, request) else {
@@ -205,12 +250,13 @@ fn change_players(
         .ok_or_else(|| "no envelope".into())
 }
 
+#[cfg(feature = "paired-tracks")]
 #[test]
 fn player_change_dated_for_group_is_not_applied_here() -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 1)?;
     let before = players(&mut track)?;
-    let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
+    let mut group = RecordingHook::grouped(&registry);
     let added = change_players(
         &registry,
         &mut track,
@@ -237,8 +283,15 @@ fn player_change_dated_for_group_is_not_applied_here() -> Outcome {
         (Status::Pending, Status::Pending)
     );
     assert_eq!(players(&mut track)?, before);
+    Ok(())
+}
+
+#[test]
+fn player_change_routed_here_is_applied_here() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
     // Applied here when the hook says so.
-    let mut here = RecordingHook::new(ChangeRoute::Here);
+    let mut here = RecordingHook::new();
     let added = change_players(
         &registry,
         &mut track,
@@ -272,6 +325,18 @@ fn registry_finds_the_player_commands_at_its_freeze() -> Outcome {
 
 #[test]
 fn player_removal_unread_fails_the_call() -> Outcome {
+    removal_unread_fails_the_call(|_| RecordingHook::new())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn player_removal_unread_fails_the_call_in_a_group() -> Outcome {
+    removal_unread_fails_the_call(|registry| RecordingHook::grouped(registry))
+}
+
+/// A removal whose arguments hold no player fails its call before the hook `hook` makes, which
+/// dates its changes for a group or not: never deposited for a group, never applied.
+fn removal_unread_fails_the_call(hook: for<'r> fn(&'r Registry) -> RecordingHook<'r>) -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 1)?;
     let before = players(&mut track)?;
@@ -288,7 +353,7 @@ fn player_removal_unread_fails_the_call() -> Outcome {
         .inbound
         .push(envelope)
         .map_err(|_| "a place in the queue")?;
-    let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
+    let mut group = hook(&registry);
     let report = track.step_with(&registry, Some(&mut group));
     let answered = KeptAnswers::default()
         .take(&registry, invocation)
@@ -345,7 +410,7 @@ fn boundary_with_and_without_hook_allocates_nothing() -> Outcome {
     let mut first = agent(50, 0);
     let mut second = agent(51, 1);
     let mut source = interface();
-    let mut hook = RecordingHook::new(ChangeRoute::Here);
+    let mut hook = RecordingHook::new();
     for round in 0..32 {
         moved(&registry, &mut first, 1)?;
         moved(&registry, &mut second, -1)?;

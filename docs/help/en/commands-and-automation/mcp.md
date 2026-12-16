@@ -190,6 +190,18 @@ the host holds until its answer leaves at once: its place among the calls served
 (`mcp.concurrent_calls`) is given back, and nothing more answers it. A call cancelled before it
 reached the host never reaches it.
 
+A change of players that the engine dates for a group of tracks (`play.player.add`,
+`play.player.remove` in a session whose worlds play in step) first answers `pending`, and its
+real answer comes once the change applies, at its step. The host that serves MCP does not hand
+you that first `pending`: it holds the call until its real answer, for `job.wait_max_ms` at
+most. If that time runs out first, you get the `pending`, without the mark that says an answer
+follows; ask the call's state again later. A call cancelled while it is held leaves at once,
+with no answer. A call cancelled while it still waits for the step that runs it keeps its place
+among the calls served at once until the engine answers it, then leaves, with no answer.
+
+You see this only once the changes of players dated for a group are plugged into the loop of
+the engine; until then, a change of players answers at its step, as any other call.
+
 If the connection breaks on an error of its input, the answers already queued are still
 written, each line whole; if its output fails, they are dropped. Either way, the calls still in
 flight are cancelled; a job is cancelled only for a call you had cancelled yourself; and the

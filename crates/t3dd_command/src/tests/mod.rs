@@ -10,6 +10,7 @@ macro_rules! desc {
 mod boundary;
 mod boundary_hooks;
 mod catalog;
+mod dated_players;
 mod ending;
 mod endpoint_waits;
 mod events;

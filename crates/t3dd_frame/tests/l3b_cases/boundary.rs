@@ -1094,8 +1094,12 @@ impl BoundaryHook for CountingHook {
         self.0.after.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn player_change(&mut self, _: InvocationId, _: &PlayerChange) -> ChangeRoute {
-        ChangeRoute::Here
+    fn player_change(
+        &mut self,
+        _: InvocationId,
+        _: &PlayerChange,
+    ) -> Result<ChangeRoute, CommandError> {
+        Ok(ChangeRoute::Here)
     }
 }
 
