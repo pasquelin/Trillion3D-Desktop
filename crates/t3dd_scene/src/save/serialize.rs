@@ -49,6 +49,8 @@ pub struct SaveSerializer {
     shards: Vec<String>,
     /// The types on the stack of the walk of `may_hold_list`.
     walked: Vec<TypeId>,
+    /// The records a save in shards writes, by their place.
+    written: Vec<bool>,
 }
 
 impl SaveSerializer {
@@ -82,12 +84,17 @@ impl SaveSerializer {
         layout: &ShardLayout,
         dirty: &[bool],
     ) -> Result<(&str, &[String]), SaveError> {
-        let written: Vec<bool> = layout.written(dirty).collect();
-        self.refuse_heavy_inline(document, limits, Some(&written))?;
-        self.writer.migrate_all(limits.migrate_all);
-        self.writer.only_records(written.into_iter());
-        let tree = self.writer.write_tree(document, &mut self.tree);
-        self.writer.all_records();
+        let mut written = core::mem::take(&mut self.written);
+        written.clear();
+        written.extend(layout.written(dirty));
+        let refused = self.refuse_heavy_inline(document, limits, Some(&written));
+        let tree = refused.and_then(|()| {
+            self.writer.migrate_all(limits.migrate_all);
+            self.writer
+                .write_tree_of(document, Some(&written), &mut self.tree)
+                .map_err(SaveError::from)
+        });
+        self.written = written;
         tree?;
         self.text.clear();
         self.trees.write_head(&self.tree, &mut self.text);
@@ -117,9 +124,11 @@ impl SaveSerializer {
             for (row, &owner) in column.owners.iter().enumerate() {
                 let live = document.live_at(owner as usize).is_some()
                     && only.is_none_or(|only| only.get(owner as usize).copied().unwrap_or(true));
-                let Some(value) = live
-                    .then(|| u32::try_from(row).ok())
-                    .flatten()
+                if !live {
+                    continue;
+                }
+                let Some(value) = u32::try_from(row)
+                    .ok()
                     .and_then(|row| column.values.row(row))
                 else {
                     continue;

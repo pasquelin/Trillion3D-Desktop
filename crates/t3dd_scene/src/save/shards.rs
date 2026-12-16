@@ -193,7 +193,7 @@ impl ShardLayout {
     }
 
     /// Whether each record is to be written, by its place, given the dirty shards `dirty`: the
-    /// filter of the writer (`DocumentWriter::only_records`).
+    /// filter of the writer (`DocumentWriter::write_tree_of`).
     pub(crate) fn written<'a>(&'a self, dirty: &'a [bool]) -> impl Iterator<Item = bool> + 'a {
         self.of_record
             .iter()

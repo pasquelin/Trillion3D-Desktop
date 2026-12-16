@@ -196,11 +196,6 @@ fn renumber_ids(
 ) {
     found.clear();
     let bytes = text.as_bytes();
-    let digits = |range: core::ops::Range<usize>| {
-        bytes
-            .get(range)
-            .is_some_and(|part| part.iter().all(u8::is_ascii_hexdigit))
-    };
     for dash in memchr::memchr_iter(b'-', bytes) {
         let Some(start) = dash.checked_sub(ID_PART_DIGITS) else {
             continue;
@@ -211,7 +206,8 @@ fn renumber_ids(
             .and_then(|before| bytes.get(before))
             .is_some_and(u8::is_ascii_hexdigit)
             && !bytes.get(end).is_some_and(u8::is_ascii_hexdigit);
-        if !bounded || !digits(start..dash) || !digits(dash + 1..end) {
+        // The digits and the dash: `StableId::parse` checks them.
+        if !bounded {
             continue;
         }
         if let Some(&new) = bytes
@@ -381,7 +377,9 @@ impl Document {
 const INSTANCE_KEY: &str = "instance_of";
 const INSTANCE_PATH_KEY: &str = "path";
 
-/// Fixed (format): the key an inline table is read under, alone, by `with_path`.
+/// Fixed (format): the key an inline table is read under, alone, by `with_path`, and the start
+/// of the text it is read in.
+const LINK_KEY: &str = "link";
 const READ_KEY: &str = "link = ";
 
 /// The inline table `link` with `path` as its key `path`: that key's value replaced, or the key
@@ -398,7 +396,7 @@ fn with_path(link: &str, path: &str) -> Option<(String, (u32, u32))> {
     {
         return None;
     }
-    let table = values.find(ROOT, READ_KEY.trim_end_matches(" = "))?;
+    let table = values.find(ROOT, LINK_KEY)?;
     let mut quoted = String::new();
     write_text(path, false, &mut quoted);
     let (from, to, before) = match values.find(table, INSTANCE_PATH_KEY) {
@@ -485,13 +483,17 @@ impl MigratedOrigins {
 
     /// The block `key` of the record `at` as its file had it: its text and its version.
     pub(crate) fn of(&self, at: u32, key: ComponentKey) -> Option<(&str, u32)> {
-        let first = self.origins.partition_point(|kept| kept.at < at);
-        self.origins
-            .get(first..)?
+        self.of_record(at)
             .iter()
-            .take_while(|kept| kept.at == at)
             .find(|kept| kept.key == key)
             .map(|kept| (self.text(kept), kept.version))
+    }
+
+    /// The blocks of the record `at`: one run of the list, sorted by object.
+    fn of_record(&self, at: u32) -> &[Origin] {
+        let first = self.origins.partition_point(|kept| kept.at < at);
+        let end = self.origins.partition_point(|kept| kept.at <= at);
+        self.origins.get(first..end).unwrap_or_default()
     }
 
     fn text(&self, origin: &Origin) -> &str {
@@ -502,14 +504,7 @@ impl MigratedOrigins {
 
     /// Copies those of the record `at` of `from`.
     fn copy_record(&mut self, from: &Self, at: u32) {
-        let first = from.origins.partition_point(|kept| kept.at < at);
-        for origin in from
-            .origins
-            .get(first..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|kept| kept.at == at)
-        {
+        for origin in from.of_record(at) {
             self.keep(at, (origin.key, origin.version), from.text(origin));
         }
     }
@@ -520,8 +515,14 @@ impl MigratedOrigins {
             return;
         }
         let old = core::mem::take(self);
+        // Already sorted: each goes at the end.
         for origin in old.origins.iter().filter(|origin| keep(origin.at)) {
-            self.keep(origin.at, (origin.key, origin.version), old.text(origin));
+            let start = to_u32(self.texts.len());
+            self.texts.push_str(old.text(origin));
+            self.origins.push(Origin {
+                text: (start, to_u32(self.texts.len())),
+                ..*origin
+            });
         }
     }
 

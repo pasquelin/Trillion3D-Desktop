@@ -55,9 +55,6 @@ pub struct DocumentWriter {
     migrate_all: bool,
     /// The stable names of the blocks of the object being written kept as the file had them.
     origin_names: Vec<&'static str>,
-    /// The records to write, by their place, when not all (`only_records`): the objects of the
-    /// shards a save writes.
-    only: Option<Vec<bool>>,
 }
 
 impl DocumentWriter {
@@ -71,20 +68,6 @@ impl DocumentWriter {
     /// the reading as the file had it.
     pub fn migrate_all(&mut self, all: bool) {
         self.migrate_all = all;
-    }
-
-    /// Writes, until `all_records`, only the objects of the records `keep` marks, by their
-    /// place: those of the shards a save writes. A block kept outside any object that followed
-    /// one left out is left out with it, never moved.
-    pub(crate) fn only_records(&mut self, keep: impl Iterator<Item = bool>) {
-        let only = self.only.get_or_insert_with(Vec::new);
-        only.clear();
-        only.extend(keep);
-    }
-
-    /// Writes every object again.
-    pub(crate) fn all_records(&mut self) {
-        self.only = None;
     }
 
     /// Writes `document` in canonical text into `out`.
@@ -106,6 +89,19 @@ impl DocumentWriter {
     pub fn write_tree(
         &mut self,
         document: &Document,
+        out: &mut SourceTree,
+    ) -> Result<DocumentWritten, SceneError> {
+        self.write_tree_of(document, None, out)
+    }
+
+    /// Builds the syntax tree of `document` into `out`, emptied first: only the objects of the
+    /// records `only` marks, by their place, when given (those of the shards a save writes). A
+    /// block kept outside any object that followed one left out is left out with it, never
+    /// moved.
+    pub(crate) fn write_tree_of(
+        &mut self,
+        document: &Document,
+        only: Option<&[bool]>,
         out: &mut SourceTree,
     ) -> Result<DocumentWritten, SceneError> {
         out.clear();
@@ -138,10 +134,7 @@ impl DocumentWriter {
             if !record.has(flag::LIVE) {
                 continue;
             }
-            let left_out = self
-                .only
-                .as_ref()
-                .is_some_and(|only| !only.get(at).copied().unwrap_or(true));
+            let left_out = only.is_some_and(|only| !only.get(at).copied().unwrap_or(true));
             if left_out {
                 self.leave_loose_after(record.id);
             } else {

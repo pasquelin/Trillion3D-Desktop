@@ -69,6 +69,15 @@ pub(crate) mod flag {
 /// starting after it; a record at `AS_READ` is as its file had it (`scene.save.migrate`).
 pub(crate) const AS_READ: u64 = 0;
 
+/// The first revision a document carries, the revision `Revision(0)` says.
+const FIRST_REVISION: u64 = AS_READ + 1;
+
+/// The public revision of a raw one, counted from `FIRST_REVISION`; a record at `AS_READ` says
+/// the first.
+fn public_revision(raw: u64) -> Revision {
+    Revision(raw.saturating_sub(FIRST_REVISION))
+}
+
 /// One object: eighty bytes (its identity aligned on sixteen), its values in the columns.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ObjectRecord {
@@ -412,7 +421,7 @@ impl Document {
             tail: Vec::new(),
             references: References::default(),
             referrers: Referrers::default(),
-            revision: AS_READ + 1,
+            revision: FIRST_REVISION,
             waste: Waste::default(),
             work: Work::default(),
             compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
@@ -452,7 +461,7 @@ impl Document {
         self.tail.clear();
         self.references.clear();
         self.referrers.clear();
-        self.revision = AS_READ + 1;
+        self.revision = FIRST_REVISION;
         self.origins.clear();
         self.waste = Waste::default();
         self.work.renewed.clear();
@@ -481,7 +490,7 @@ impl Document {
 
     /// The revision of the document: the change it is at.
     pub fn revision(&self) -> Revision {
-        Revision(self.revision - (AS_READ + 1))
+        public_revision(self.revision)
     }
 
     /// Moves the document to its next revision, which the next changes carry.
@@ -607,16 +616,13 @@ impl Document {
             .records
             .get(at)
             .filter(|record| record.has(flag::LIVE))?;
-        Some((
-            record.id,
-            Revision(record.revision.saturating_sub(AS_READ + 1)),
-        ))
+        Some((record.id, public_revision(record.revision)))
     }
 
     /// The revision of the document at the last change of `slot`.
     pub fn object_revision(&self, slot: ObjectSlot) -> Option<Revision> {
         self.record(slot)
-            .map(|record| Revision(record.revision.saturating_sub(AS_READ + 1)))
+            .map(|record| public_revision(record.revision))
     }
 
     /// Whether `slot` is read only: its identity is twice in the document.

@@ -27,7 +27,7 @@ use crate::save::error::SaveError;
 use crate::save::files::{SaveFile, check_unchanged};
 use crate::save::hints::{apply_path_hints, refresh_path_hints};
 use crate::save::serialize::{SaveLimits, SaveSerializer};
-use crate::save::shards::{ShardLayout, ShardStamp, shard_count_of, shard_paths};
+use crate::save::shards::{ShardLayout, ShardStamp, shard_count_of, shard_path};
 use crate::settings::SceneSaveSettings;
 
 /// The share of the nominal step `nominal_step` the snapshot of a save takes at the boundary
@@ -429,19 +429,22 @@ impl SaveWork {
             .filter_map(|(id, _)| self.copy.index.get(id).copied());
         layout.dirty(&self.copy, saved, stamps, hinted, &mut dirty);
         let (header, shards) = serializer.serialize_shards(&self.copy, limits, &layout, &dirty)?;
+        // The files of the dirty shards only: a clean shard costs no path.
         let mut paths = Vec::new();
-        shard_paths(&self.plan.path, count, &mut paths)?;
+        for (shard, _) in (0_u32..).zip(&dirty).filter(|&(_, &dirty)| dirty) {
+            let path = shard_path(&self.plan.path, shard, count)
+                .ok_or_else(|| SaveError::BadPath(self.plan.path.clone()))?;
+            paths.push((shard as usize, path));
+        }
         let header_hash = ContentHash::of(header.as_bytes());
         let header_changed = self.plan.known != Some(header_hash);
         let mut files = Vec::with_capacity(paths.len() + 1);
-        for (shard, path) in paths.iter().enumerate() {
-            if dirty.get(shard).copied().unwrap_or(false) {
-                files.push(SaveFile {
-                    path,
-                    known: stamps.get(shard).and_then(|stamp| stamp.file),
-                    bytes: shards.get(shard).map_or(&[][..], String::as_bytes),
-                });
-            }
+        for (shard, path) in &paths {
+            files.push(SaveFile {
+                path,
+                known: stamps.get(*shard).and_then(|stamp| stamp.file),
+                bytes: shards.get(*shard).map_or(&[][..], String::as_bytes),
+            });
         }
         // The header last: checked always, written when its text changed.
         files.push(SaveFile {
