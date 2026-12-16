@@ -3,6 +3,7 @@
 //! on a display driven in `lockstep`, the steps of an image a function of its number alone; an
 //! effect time that never goes back when the rate of the effects changes.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{NS_PER_SECOND, Nanos, Rate, RationalTime};
 use t3dd_frame::cadence::{EffectClock, EffectClockRules};
 
@@ -48,7 +49,7 @@ fn effect_clock_has_no_drift() {
     let mut shown: u128 = 0;
     let mut run: u64 = 0;
     // A million images, the rate of the display changing every thousand.
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for image in 0..1_000_000_u64 {
             let rate = mixed[(image / 1000) as usize % mixed.len()];
             let span = image_of(rate, image);
@@ -56,7 +57,7 @@ fn effect_clock_has_no_drift() {
             run += u64::from(clock.advance(span));
         }
     });
-    assert_eq!(counted.count_total, 0, "nothing allocated");
+    assert_eq!(counted, 0, "nothing allocated");
     assert_eq!(run, truth(shown), "every step once");
     assert_eq!(clock.given_up(), 0);
     // The effect time is the start of the step under way, to the nanosecond.

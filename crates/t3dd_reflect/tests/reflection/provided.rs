@@ -2,11 +2,8 @@
 //! 2, point 15): color spaces, units of light, keys of names, indices and durations of the
 //! foundation; and what the containers and the copy do with items without a starting value.
 
-use core::num::NonZeroU32;
-
-use t3dd_base::{
-    ColorSpace, NameKey, NanoDuration, PhotometricUnit, RawHandle, TickIndex, TimecodeFormat,
-};
+use t3dd_base::test_support::handle_at;
+use t3dd_base::{ColorSpace, NameKey, NanoDuration, PhotometricUnit, TickIndex, TimecodeFormat};
 use t3dd_reflect::{
     Reflect, ReflectError, Reflected, ValueEvent as E, check_field_paths_fit, copy_value,
 };
@@ -15,10 +12,6 @@ use crate::Outcome;
 use crate::reader::read_into;
 use crate::trace::trace;
 use crate::types::{Aim, FILM, Foundation, Pinned, Track};
-
-fn handle(index: u32) -> RawHandle {
-    RawHandle::new(index, NonZeroU32::MIN)
-}
 
 /// A value of the added types.
 fn foundation() -> Result<Foundation, t3dd_base::BaseError> {
@@ -144,11 +137,11 @@ fn a_format_of_time_code_is_made_from_itself() -> Outcome {
 #[test]
 fn a_variant_is_copied_from_its_source() -> Outcome {
     // `at` has no starting value: the copy takes the variant from the source, whole.
-    let source = Aim::At(handle(4));
+    let source = Aim::At(handle_at(4));
     let mut target = Aim::Nowhere;
     copy_value(&mut target, &source)?;
     assert_eq!(target, source);
-    let mut target = Aim::At(handle(9));
+    let mut target = Aim::At(handle_at(9));
     copy_value(&mut target, &source)?;
     assert_eq!(target, source);
     copy_value(&mut target, &Aim::Nowhere)?;
@@ -159,23 +152,58 @@ fn a_variant_is_copied_from_its_source() -> Outcome {
 #[test]
 fn a_list_replaced_whole_or_not_at_all() -> Outcome {
     // Items without a starting value cannot be made: a list that would grow stays as it was.
-    let mut list = vec![Pinned { target: handle(1) }];
-    let other = vec![Pinned { target: handle(2) }, Pinned { target: handle(3) }];
+    let mut list = vec![Pinned {
+        target: handle_at(1),
+    }];
+    let other = vec![
+        Pinned {
+            target: handle_at(2),
+        },
+        Pinned {
+            target: handle_at(3),
+        },
+    ];
     assert_eq!(list.set_from(&other), Err(ReflectError::NoDefault));
-    assert_eq!(list, [Pinned { target: handle(1) }]);
+    assert_eq!(
+        list,
+        [Pinned {
+            target: handle_at(1)
+        }]
+    );
     // As long or shorter, they are assigned in place.
-    let mut list = vec![Pinned { target: handle(1) }, Pinned { target: handle(4) }];
+    let mut list = vec![
+        Pinned {
+            target: handle_at(1),
+        },
+        Pinned {
+            target: handle_at(4),
+        },
+    ];
     assert_eq!(list.set_from(&other), Ok(()));
     assert_eq!(list, other);
-    assert_eq!(list.set_from(&vec![Pinned { target: handle(5) }]), Ok(()));
-    assert_eq!(list, [Pinned { target: handle(5) }]);
+    assert_eq!(
+        list.set_from(&vec![Pinned {
+            target: handle_at(5)
+        }]),
+        Ok(())
+    );
+    assert_eq!(
+        list,
+        [Pinned {
+            target: handle_at(5)
+        }]
+    );
     // A composite that holds such a list copies, as the copy of a variant does.
     let source = Track {
-        pins: vec![Pinned { target: handle(6) }],
+        pins: vec![Pinned {
+            target: handle_at(6),
+        }],
         ..Track::default()
     };
     let mut target = Track {
-        pins: vec![Pinned { target: handle(7) }],
+        pins: vec![Pinned {
+            target: handle_at(7),
+        }],
         ..Track::default()
     };
     copy_value(&mut target, &source)?;

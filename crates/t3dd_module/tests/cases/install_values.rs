@@ -6,13 +6,13 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Latch, ask, behind, closed, commands, launched, present, scheduler, serve_with,
     settings_service, write_setting,
 };
-use super::settings::{TunedSettings, WRITTEN_WIDTH};
+use super::settings::{TunedSettings, WRITTEN_WIDTH, declares_tuned};
 use t3dd_base::EngineError;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, ModuleHost, PrepareContext, PreparedModule,
@@ -204,9 +204,7 @@ struct QuietTuned {
 
 impl ModuleDefinition for QuietTuned {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.settings(TunedSettings::DECL);
-        })
+        super::common::declaring(declares_tuned)
     }
 
     fn prepare(
@@ -258,14 +256,14 @@ fn installing_a_module_allocates_no_field_bits() -> Outcome {
         serve_with(host, ctx, &mut service);
         assert!(behind(&scheduler)?);
         let mut report = ServeReport::default();
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             report = serve_with(host, ctx, &mut service);
         });
         assert_eq!(report.installed, 1, "{report:?}");
         ask(host, "tuned", false, invocation + 1)?;
         assert_eq!(serve_with(host, ctx, &mut service).stopped, 1);
         invocation += 2;
-        Ok(counted.count_total)
+        Ok(counted)
     };
     install(&mut host, &mut ctx)?;
     assert_eq!(install(&mut host, &mut ctx)?, 0);

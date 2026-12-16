@@ -4,6 +4,7 @@
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -60,11 +61,8 @@ fn settings_mailbox_moves_allocate_nothing() {
             }
         };
         play(&mut rig, 20);
-        let allocations = allocation_counter::measure(|| play(&mut rig, versions));
-        assert_eq!(
-            allocations.count_total, 0,
-            "the moves of the buffers allocate nothing"
-        );
+        let allocations = allocations_of!(|| play(&mut rig, versions));
+        assert_eq!(allocations, 0, "the moves of the buffers allocate nothing");
         // Every version made reached its track, in its order, and came back; none stayed on
         // the route or was refused there.
         let applied: Vec<u64> = other_probe

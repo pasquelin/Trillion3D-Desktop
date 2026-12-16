@@ -12,6 +12,7 @@ mod l2_common;
 mod l4_common;
 
 use core::num::NonZeroU32;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_alloc::FrameBuffer;
 use t3dd_base::test_support::name_key;
@@ -226,7 +227,7 @@ fn interpolation_delay_moves_slowly_and_rises_when_starved() {
 #[test]
 fn interpolation_delay_measures_without_allocation() {
     let mut meter = meter_of(256);
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for step in 0..100_000_u64 {
             // Delays across the closed classes and the open one.
             meter.record((step * 7_919) % (6 * STEP_NS));
@@ -239,7 +240,7 @@ fn interpolation_delay_measures_without_allocation() {
             }
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert!(meter.centile().is_some());
     // The window changes at its reload only, which forgets the delays measured, but not D:
     // the image after moves from the D before.
@@ -639,7 +640,7 @@ fn cadence_allocates_nothing_once_warm() {
         inputs(144.0, InterpolationMode::Auto),
     ];
     let mut tick = 0_u64;
-    let alloc = allocation_counter::measure(|| {
+    let alloc = allocations_of!(|| {
         for image in 0..1_000_u64 {
             slot.restart(TickIndex(tick));
             slot.publication_mut().set_real_anchor(anchor());
@@ -659,7 +660,7 @@ fn cadence_allocates_nothing_once_warm() {
             assert!(stage.read_changed(&still).is_none());
         }
     });
-    assert_eq!(alloc.count_total, 0);
+    assert_eq!(alloc, 0);
     assert!(cadence.changes() > 0);
 }
 

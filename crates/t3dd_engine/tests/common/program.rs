@@ -14,7 +14,7 @@ use std::thread::{JoinHandle, Thread, ThreadId};
 use core::any::{Any, TypeId};
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of};
 use t3dd_base::{HostKind, TickIndex};
 use t3dd_command::test_support::interface_person;
 use t3dd_command::{
@@ -394,10 +394,10 @@ fn window_thread(
                     let _said = said.send(play(&mut track));
                 }
                 Ok(Order::PlayCounted(said)) => {
-                    let counted = allocation_counter::measure(|| {
+                    let counted = allocations_of!(|| {
                         let _report = play(&mut track);
                     });
-                    let _said = said.send(counted.count_total);
+                    let _said = said.send(counted);
                 }
                 Ok(Order::Deposit(said)) => {
                     let ticket = match registry.call(

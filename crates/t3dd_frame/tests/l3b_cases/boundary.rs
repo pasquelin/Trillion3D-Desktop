@@ -9,6 +9,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::KeptAnswers;
@@ -1161,8 +1162,12 @@ impl BoundaryHook for CountingHook {
         self.0.after.fetch_add(1, Ordering::AcqRel);
     }
 
-    fn player_change(&mut self, _: InvocationId, _: &PlayerChange) -> ChangeRoute {
-        ChangeRoute::Here
+    fn player_change(
+        &mut self,
+        _: InvocationId,
+        _: &PlayerChange,
+    ) -> Result<ChangeRoute, CommandError> {
+        Ok(ChangeRoute::Here)
     }
 }
 
@@ -1240,7 +1245,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
     for step in quiet..quiet + QUIET_WARM {
         rig.settle(at(step));
     }
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for step in quiet + QUIET_WARM..quiet + QUIET_WARM + QUIET_COUNTED {
             rig.settle(at(step));
         }
@@ -1260,7 +1265,7 @@ fn hooked_rounds(hooked: Option<&Arc<HookCalls>>) -> HookedRun {
         played: played(&registry, main),
         lots: rig.conductor.track_lots(main).map(|(lots, _)| lots),
         nodes,
-        quiet_allocations: counted.count_total,
+        quiet_allocations: counted,
     }
 }
 

@@ -4,13 +4,12 @@
 //! The tests of this file run together in one process and share its journal: each writes on
 //! its own channel and reads that channel back.
 
-use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT};
+use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, allocations_of, handle_at};
 use t3dd_base::{ArgValue, HasErrorCode, RawHandle, TickIndex};
 use t3dd_journal::test_support::settle;
 use t3dd_journal::{
@@ -75,10 +74,6 @@ fn read_channel(channel: &str) -> Collected {
     };
     read_after(0, &filter, &mut seen);
     seen
-}
-
-fn handle(index: u32) -> RawHandle {
-    RawHandle::new(index, NonZeroU32::MIN)
 }
 
 #[test]
@@ -259,11 +254,11 @@ t3dd_base::define_handle! {
 #[test]
 fn journal_subject_roundtrip() {
     assert_eq!(RECORD_BYTES, 128);
-    let entity = handle(41);
-    let other = handle(42);
+    let entity = handle_at(41);
+    let other = handle_at(42);
     // The ring of this thread exists before the counted part.
     journal!(info, "test.records.subject", "first");
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         journal!(
             warn,
             "test.records.subject",
@@ -282,8 +277,7 @@ fn journal_subject_roundtrip() {
             "no target"
         );
         journal!(warn, "test.records.subject", "no subject {}", 3_u32);
-    })
-    .count_total;
+    });
     assert_eq!(allocations, 0, "a record with a subject allocates nothing");
     settle();
 
@@ -324,7 +318,7 @@ fn journal_subject_roundtrip() {
         by_handle(SubjectFilter::Tick(TickIndex(8))),
         ["no target {braces}"]
     );
-    assert!(by_handle(SubjectFilter::Handle(handle(43))).is_empty());
+    assert!(by_handle(SubjectFilter::Handle(handle_at(43))).is_empty());
 }
 
 /// Distinct sites, each told apart by its line, which is its index.

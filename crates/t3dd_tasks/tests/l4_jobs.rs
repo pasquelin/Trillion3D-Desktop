@@ -36,7 +36,8 @@ use t3dd_tasks::{
     JobTraits, Scheduler, SchedulerConfig, SettingNumber, SteppedJob, SteppedJobState, TaskContext,
     TaskError, TaskSettings, TaskTraits,
 };
-use t3dd_topology::{EnergyState, ThermalLevel};
+use t3dd_topology::ThermalLevel;
+use t3dd_topology::test_support::energy_state;
 
 /// The families the steps of the jobs of the commands ran on, and the steps run.
 static COMMAND_FAMILIES: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
@@ -372,15 +373,6 @@ fn a_job_cancelled_before_its_first_step_never_runs_and_one_cancelled_later_ends
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-/// An energy state with the thermal level `thermal`.
-fn energy(thermal: ThermalLevel) -> EnergyState {
-    EnergyState {
-        low_power: Some(false),
-        thermal: Some(thermal),
-        absent: Vec::new(),
-    }
-}
-
 /// A job in steps of `priority` started while hot, then the machine cooled: how many steps it
 /// ran while hot, and whether it ended with all its steps once cool.
 fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
@@ -389,7 +381,7 @@ fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
     let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
     let handle = spawner.spawn_job(job, traits(priority))?;
     assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-    scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
     // The step that ran at the heat ends: a job that gives way is then paused, its place in
     // the list of the pauses; one that does not keeps stepping.
     let paused = priority == JobPriority::Background;
@@ -404,7 +396,7 @@ fn while_hot(priority: JobPriority) -> Result<(u64, bool), TaskError> {
     let at_heat = ran.load(Ordering::Acquire);
     std::thread::sleep(Duration::from_millis(100));
     let hot_steps = ran.load(Ordering::Acquire) - at_heat;
-    scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+    scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
     let ended = until(|| spawner.job_state(handle) == SteppedJobState::Finished)
         && ran.load(Ordering::Acquire) == HOT_STEPS;
     Ok((hot_steps, ended))
@@ -642,7 +634,7 @@ fn a_job_paused_for_energy_is_reached_by_its_cancel() {
         let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
         let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
         assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
         assert!(until(|| scheduler.status().jobs.paused == 1));
         let status = scheduler.status().jobs;
         assert!(status.paused_for_heat && !status.paused_for_low_power);
@@ -677,7 +669,7 @@ fn a_command_job_paused_for_energy_and_cancelled_by_its_registry_gives_its_place
         assert_eq!(envelope.status, Status::Pending);
         let job = envelope.job.ok_or("a job")?;
         assert!(until(|| WATCH_STEPS.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
         assert!(
             until(|| scheduler.status().jobs.paused == 1),
             "the job never paused"
@@ -849,7 +841,7 @@ fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
         let spawner = scheduler.job_spawner();
         let places = scheduler.status().jobs;
         let rounds = (places.command_places + places.stepped_places) as usize;
-        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
         for _ in 0..rounds {
             let mut handles = Vec::new();
             for _ in 0..4 {
@@ -874,7 +866,7 @@ fn cancels_during_a_long_pause_never_fill_the_list_of_the_pauses() {
             ));
         }
         assert!(until(|| scheduler.status().jobs.paused == 4));
-        scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
         assert!(
             until(|| counted.iter().all(|(handle, ran)| {
                 spawner.job_state(*handle) == SteppedJobState::Finished
@@ -1640,7 +1632,7 @@ fn job_state_says_queued_and_paused() {
         let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
         let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
         assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
         assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Paused {
@@ -1649,7 +1641,7 @@ fn job_state_says_queued_and_paused() {
             }
         )));
         assert!(spawner.cancel_job(handle));
-        scheduler.set_energy_state(&energy(ThermalLevel::Cool));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Cool));
         assert!(until(
             || spawner.job_state(handle) == SteppedJobState::Cancelled
         ));
@@ -1669,7 +1661,7 @@ fn a_job_paused_at_the_stop_reads_finished_and_leaves_the_paused_count() {
         let (job, ran, _) = working_steps(HOT_STEPS, Duration::from_millis(1));
         let handle = spawner.spawn_job(job, traits(JobPriority::Background))?;
         assert!(until(|| ran.load(Ordering::Acquire) >= 3));
-        scheduler.set_energy_state(&energy(ThermalLevel::Hot));
+        scheduler.set_energy_state(&energy_state(false, ThermalLevel::Hot));
         assert!(until(|| matches!(
             spawner.job_state(handle),
             SteppedJobState::Paused { .. }

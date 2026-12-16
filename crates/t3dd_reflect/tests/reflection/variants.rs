@@ -6,7 +6,7 @@
 use t3dd_base::{ColorSpace, PhotometricUnit};
 use t3dd_reflect::{
     ChosenVariant, FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueEvent as E,
-    ValueKind, ValueVisitor, value_as,
+    ValueKind, ValueVisitor,
 };
 
 use crate::Outcome;
@@ -69,17 +69,11 @@ impl Reflect for Picks {
     }
 
     fn set_from(&mut self, other: &dyn Reflect) -> Result<(), ReflectError> {
-        let other = value_as::<Self>(other).ok_or(ReflectError::TypeMismatch)?;
-        self.clone_from(other);
-        Ok(())
+        crate::types::set_by_clone(self, other)
     }
 
     fn visit(&self, visitor: &mut dyn ValueVisitor) {
-        visitor.begin_list(self.0.len());
-        for item in &self.0 {
-            item.visit(visitor);
-        }
-        visitor.end_list();
+        self.0.visit(visitor);
     }
 
     fn item_count(&self) -> usize {

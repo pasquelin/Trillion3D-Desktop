@@ -7,13 +7,7 @@ use t3dd_alloc::{
     pressure_parts, trim_requested_epoch,
 };
 use t3dd_base::NanoDuration;
-
-use t3dd_base::test_support::Outcome;
-
-/// Counts the allocations `work` makes on this thread.
-fn allocations(work: impl FnOnce()) -> u64 {
-    allocation_counter::measure(work).count_total
-}
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 #[test]
 fn a_task_arena_allocates_nothing_once_warm() -> Outcome {
@@ -26,9 +20,9 @@ fn a_task_arena_allocates_nothing_once_warm() -> Outcome {
     let mut arena = WorkerArena::with_policy(declare_account("test.hot.arena")?, 4096, policy);
     // One stage warms it: the reset keeps the largest chunk, where the next stage fits.
     stage(&mut arena);
-    assert_eq!(allocations(|| stage(&mut arena)), 0);
+    assert_eq!(allocations_of!(|| stage(&mut arena)), 0);
     assert_eq!(
-        allocations(|| {
+        allocations_of!(|| {
             let _ = arena.end_stage(None);
         }),
         0
@@ -70,7 +64,7 @@ fn a_high_water_arena_allocates_nothing_over_many_windows() -> Outcome {
     // chunk to the peak it read; from then on, each reset finds the chunk already right.
     stage(&mut arena);
     stage(&mut arena);
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..8 {
             stage(&mut arena);
         }
@@ -90,7 +84,7 @@ fn a_pool_with_room_allocates_nothing() -> Outcome {
             overflow: PoolOverflow::Refuse,
         };
         let mut pool = Pool::new(declare_account("test.hot.pool")?, limits)?;
-        let counted = allocations(|| {
+        let counted = allocations_of!(|| {
             let mut handles = [None; 1024];
             for (at, slot) in handles.iter_mut().enumerate() {
                 *slot = pool.insert(at).ok();
@@ -119,7 +113,7 @@ fn a_frame_buffer_under_its_mark_allocates_nothing() -> Outcome {
         buffer.push(value);
     }
     buffer.recycle();
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for value in 0..10_000_u32 {
             buffer.push(value);
         }
@@ -132,7 +126,7 @@ fn a_frame_buffer_under_its_mark_allocates_nothing() -> Outcome {
 
 #[test]
 fn reading_the_pressure_and_the_trim_number_allocates_nothing() {
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..1000 {
             std::hint::black_box((pressure(), pressure_parts(), trim_requested_epoch()));
         }
@@ -153,7 +147,7 @@ fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
     };
     let mut buffer =
         DirectBuffer::<u32>::with_policy(declare_account("test.hot.direct")?, 1 << 16, &policy)?;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for (at, value) in buffer.as_mut_slice().iter_mut().enumerate() {
             *value = u32::try_from(at).unwrap_or(0);
         }
@@ -188,7 +182,7 @@ fn a_pressure_reading_on_the_apple_systems_allocates_nothing() -> Outcome {
     // A first poll, uncounted, so that nothing done once is counted.
     std::hint::black_box(watcher.poll(false));
     const POLLS: u64 = 16;
-    let counted = allocations(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..POLLS {
             std::hint::black_box(watcher.poll(false));
         }

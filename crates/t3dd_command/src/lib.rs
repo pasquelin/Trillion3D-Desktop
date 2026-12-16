@@ -190,8 +190,9 @@ pub use persist::{
 };
 pub use play::{
     Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
-    LatePolicy, PlayBindings, PlayLimits, PlayStamp, PlayValues, PlayerChange, PlayerRow,
-    PlayerTable, StampTarget, TimeBase, TimeBaseIndex, TimeBaseName,
+    DatedPlayerChange, DepositedChange, LatePolicy, PlayBindings, PlayLimits, PlayStamp,
+    PlayValues, PlayerChange, PlayerChangeOutcome, PlayerRow, PlayerTable, StampTarget, TimeBase,
+    TimeBaseIndex, TimeBaseName,
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};

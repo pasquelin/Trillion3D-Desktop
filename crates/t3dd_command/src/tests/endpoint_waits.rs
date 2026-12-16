@@ -198,15 +198,6 @@ fn a_dropped_wait_leaves_its_source_and_its_deadline() -> Outcome {
     Ok(())
 }
 
-/// Counts the wakes of the endpoint of a registry.
-pub(super) struct CountedWakes(pub(super) std::sync::Arc<core::sync::atomic::AtomicU32>);
-
-impl crate::OutboundWaker for CountedWakes {
-    fn wake(&self) {
-        self.0.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// How many waits of events count themselves on `topic`.
 fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
     registry.events.waited[usize::from(topic.0)].load(core::sync::atomic::Ordering::SeqCst)
@@ -219,8 +210,8 @@ fn waits_on(registry: &Registry, topic: crate::events::TopicId) -> u32 {
 #[test]
 fn the_sorter_wakes_the_endpoint_for_a_topic_read_or_waited_on() -> Outcome {
     let registry = registry()?;
-    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))));
     let woken = || wakes.load(core::sync::atomic::Ordering::SeqCst);
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
@@ -405,8 +396,8 @@ fn a_held_read_of_events_reads_again_only_past_where_it_looked() -> Outcome {
 #[test]
 fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_endpoint() -> Outcome {
     let registry = registry()?;
-    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))));
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let reader = crate::ids::SourceId::live(99);
     let read = registry
@@ -458,8 +449,8 @@ fn a_wait_of_events_counted_after_the_pass_that_numbered_its_event_wakes_the_end
 #[test]
 fn a_wait_of_events_that_registers_keeps_the_level_it_read() -> Outcome {
     let registry = registry()?;
-    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-    assert!(registry.set_waker(Box::new(CountedWakes(std::sync::Arc::clone(&wakes)))));
+    let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
+    assert!(registry.set_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes)))));
     let finished = registry.topic("job.finished").ok_or("the topic")?;
     let progress = registry.topic("job.progress").ok_or("the other topic")?;
     let reader = crate::ids::SourceId::live(99);

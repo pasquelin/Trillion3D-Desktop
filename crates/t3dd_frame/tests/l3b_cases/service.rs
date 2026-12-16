@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::TEST_MODULE;
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_while, until_within};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -350,10 +351,10 @@ fn service_lot_without_graphs_allocates_nothing() {
         // conductor is counted here; the nodes S1, S2 and S6, which run on the workers, are
         // counted by the test of the crate `service_at_rest_allocates_nothing`, which plays the
         // graph of service on the counted thread.
-        let counted = allocation_counter::measure(|| {
+        let counted = allocations_of!(|| {
             served(&mut rig, &[main, other], start, 8..72);
         });
-        assert_eq!(counted.count_total, 0);
+        assert_eq!(counted, 0);
         let after = lots(&rig);
         assert!(
             after

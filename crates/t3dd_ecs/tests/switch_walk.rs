@@ -9,6 +9,8 @@
 mod accesses;
 #[path = "common/changed_rows.rs"]
 mod changed_rows;
+#[path = "common/lamp_steps.rs"]
+mod lamp_steps;
 #[path = "common/machine.rs"]
 mod machine;
 #[path = "common/page_rules.rs"]
@@ -21,8 +23,9 @@ mod page_rules;
 mod track;
 
 use std::collections::{HashMap, HashSet};
+use t3dd_base::test_support::allocations_of;
 
-use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::change::{NodeSet, WorldVersion};
 use t3dd_ecs::query::{
     AccessMode, AnyRowsChanged, Enabled, QueryState, RowFilter, Switch, SwitchMut,
 };
@@ -33,6 +36,9 @@ use t3dd_ecs::{
 use t3dd_reflect::Reflect;
 
 use crate::changed_rows::changed;
+use lamp_steps::{
+    ENTITIES, FIRST_STEP, NODES, WARM_STEPS, WITH_FLAG, WITHOUT_LAMP, has_lamp, node, open, steps,
+};
 use t3dd_ecs::test_support::type_key;
 
 use t3dd_base::test_support::Outcome;
@@ -57,29 +63,14 @@ struct Spot(u32);
 
 static SWITCHES: ComponentSet = component_set!(switch: Lamp, Flag, Spot);
 
-/// The nodes of the steps of these tests.
-const NODES: u32 = 4;
-
-/// One rank in this many holds a spot alone, without a lamp.
-const WITHOUT_LAMP: u32 = 5;
-
-/// One rank in this many holds a flag too.
-const WITH_FLAG: u32 = 3;
-
 /// One row in this many has its lamp flipped at each step of the walk that allocates nothing.
 const FLIP_EVERY: usize = 4;
-
-/// The base of the first step of the trial.
-const FIRST_STEP: u64 = 10;
 
 /// The base of the step after it.
 const NEXT_STEP: u64 = 20;
 
 /// The version a query without a filter of changes is given: the start of the world.
 const FROM_START: WorldVersion = WorldVersion(0);
-
-/// The entities made before the first step.
-const ENTITIES: u32 = 600;
 
 /// The entities born in the first step.
 const ARRIVALS: u32 = 100;
@@ -104,9 +95,6 @@ const MANY_ENTITIES: u32 = 2000;
 
 /// The entities that walk reads by handle at each step.
 const BODIES: usize = 100;
-
-/// The steps run before the one measured, so that every buffer has its room.
-const WARM_STEPS: usize = 40;
 
 /// The rows of a word of switches.
 const WORD_ROWS: u32 = u64::BITS;
@@ -148,27 +136,6 @@ fn world() -> Result<World, EcsError> {
         &t3dd_ecs::test_support::types_of(&[&SWITCHES])?,
         &trial_rules(),
     )
-}
-
-/// The versions of the step of base `base`.
-fn steps(base: u64) -> VersionRange {
-    t3dd_ecs::test_support::step_versions(base, u64::from(NODES))
-}
-
-/// The version of the node of rank `rank` of the step of base `base`.
-fn node(base: u64, rank: u64) -> WorldVersion {
-    WorldVersion(base + rank)
-}
-
-/// Opens the step of base `base`, then enters its first node.
-fn open(world: &mut World, base: u64) -> Result<(), EcsError> {
-    world.open_step(steps(base), crate::track::next(world))?;
-    world.enter_node(node(base, 1))
-}
-
-/// Whether the rank `rank` holds a lamp.
-fn has_lamp(rank: u32) -> bool {
-    !rank.is_multiple_of(WITHOUT_LAMP)
 }
 
 /// The entities of `entities`, made by `populate` from rank 0, that hold a lamp.
@@ -663,7 +630,7 @@ fn switch_walk_allocates_nothing() -> Outcome {
         base += stride;
     }
     let mut outcome = Ok(Seen::default());
-    let allocations = allocation_counter::measure(|| outcome = frame(&mut world, base)).count_total;
+    let allocations = allocations_of!(|| outcome = frame(&mut world, base));
     // Every access ran on rows in the step measured.
     let seen = outcome?;
     assert!(seen.lamps > 0, "{seen:?}");

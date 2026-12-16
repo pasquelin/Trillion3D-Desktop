@@ -289,7 +289,7 @@ impl SameBits for WorldPosition {
 #[cfg(test)]
 mod tests {
     use t3dd_base::NAME_KEY_MAX_BYTES;
-    use t3dd_base::test_support::Outcome;
+    use t3dd_base::test_support::{Outcome, handle_at, handle_at_generation};
 
     use super::*;
 
@@ -313,12 +313,10 @@ mod tests {
     #[test]
     fn every_part_of_a_type_of_the_socle_is_compared() -> Result<(), t3dd_base::BaseError> {
         // Each type, then the same with one part changed: the last part as much as the first.
-        let one = NonZeroU32::MIN;
-        let two = one.saturating_add(1);
-        let handle = RawHandle::new(3, one);
-        assert!(handle.same_bits(&RawHandle::new(3, one)));
-        assert!(!handle.same_bits(&RawHandle::new(4, one)));
-        assert!(!handle.same_bits(&RawHandle::new(3, two)));
+        let handle = handle_at(3);
+        assert!(handle.same_bits(&handle_at(3)));
+        assert!(!handle.same_bits(&handle_at(4)));
+        assert!(!handle.same_bits(&handle_at_generation(3, 2)));
         let rate = Rate::new(30_000, 1001)?;
         assert!(rate.same_bits(&Rate::new(30_000, 1001)?));
         assert!(!rate.same_bits(&Rate::new(30_000, 1003)?));
@@ -440,7 +438,6 @@ mod tests {
         use crate::identity::{
             Authority, CellKey64, CellKey128, Name, Predicted, ReplicationGroup, StableIdentity,
         };
-        let handle = |index| RawHandle::new(index, NonZeroU32::MIN);
         differs(Nanos(1), Nanos(2));
         differs(NanoDuration(1), NanoDuration(2));
         differs(TickIndex(1), TickIndex(2));
@@ -457,12 +454,12 @@ mod tests {
         );
         differs(first, second);
         differs(
-            EntityHandle::from_raw(handle(1)),
-            EntityHandle::from_raw(handle(2)),
+            EntityHandle::from_raw(handle_at(1)),
+            EntityHandle::from_raw(handle_at(2)),
         );
         differs(
-            AssetHandle::from_raw(handle(1)),
-            AssetHandle::from_raw(handle(2)),
+            AssetHandle::from_raw(handle_at(1)),
+            AssetHandle::from_raw(handle_at(2)),
         );
         differs(CellKey64::new(1, 2, 3, 4)?, CellKey64::new(1, 2, 3, 5)?);
         differs(CellKey128::new(1, 2, 3, 4)?, CellKey128::new(1, 2, 3, 5)?);

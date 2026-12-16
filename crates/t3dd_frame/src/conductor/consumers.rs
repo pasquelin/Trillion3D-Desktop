@@ -1250,14 +1250,14 @@ mod tests {
         let mut late = LateChannel::new((account(), 2));
         late.restart();
         let room = late.records.capacity();
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             let mut filler = late.filler();
             assert!(filler.push(TransformRecord::default()));
             assert!(filler.push(TransformRecord::default()));
             assert!(!filler.push(TransformRecord::default()), "past the reserve");
             assert!(!filler.push(TransformRecord::default()), "past the reserve");
         });
-        assert_eq!(counted.count_total, 0, "nothing grows in the image");
+        assert_eq!(counted, 0, "nothing grows in the image");
         late.follow();
         assert_eq!(late.over(), 2, "the records refused, counted");
         assert_eq!(late.records.len(), 2);

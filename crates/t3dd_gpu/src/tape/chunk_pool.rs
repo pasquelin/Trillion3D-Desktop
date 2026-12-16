@@ -399,31 +399,25 @@ mod tests {
             1,
             crate::settings::tape::RESERVOIR_BYTES_LOWEST,
         );
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             assert!(matches!(
                 Tapes::new(&options, 1),
                 Err(GpuError::ReservoirPastItsCeiling { .. })
             ));
         });
-        assert_eq!(
-            counted.count_total, 0,
-            "refused before any chunk is reserved"
-        );
+        assert_eq!(counted, 0, "refused before any chunk is reserved");
     }
 
     #[test]
     fn a_value_out_of_range_is_refused_before_the_reservoir_is_made() {
         let mut options = TapeOptions::default();
         options.kept.service_budget_us = 0;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             assert!(matches!(
                 Tapes::new(&options, 1),
                 Err(GpuError::SettingOutOfRange { .. })
             ));
         });
-        assert_eq!(
-            counted.count_total, 0,
-            "refused before any chunk is reserved"
-        );
+        assert_eq!(counted, 0, "refused before any chunk is reserved");
     }
 }

@@ -4,14 +4,13 @@
 //! tests is read or written; one test at a time; the loop of a host served on a thread of its
 //! own; the rest of that loop, and a record of the journal written at rest.
 
-use core::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, TestFolder, until_within};
-use t3dd_base::{HostKind, HostProfile, RawHandle, TickIndex};
+use t3dd_base::{HostKind, HostProfile, TickIndex};
 use t3dd_engine::test_support::{launch_arguments, user_folders};
 use t3dd_engine::{HostLaunch, HostState, LoopWaker, ProgramCommands, RunningHost, start};
 use t3dd_journal::{JournalFilter, SubjectFilter};
@@ -284,7 +283,7 @@ impl RecordAtRest {
     pub fn write() -> Self {
         let after = t3dd_journal::newest_sequence();
         let tick = TickIndex(RECORDS_AT_REST.fetch_add(1, Ordering::Relaxed));
-        let subject = RawHandle::new(0, NonZeroU32::MIN);
+        let subject = t3dd_base::test_support::handle_at(0);
         t3dd_journal::journal!(
             error,
             AT_REST,

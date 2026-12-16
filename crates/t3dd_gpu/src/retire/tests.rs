@@ -61,7 +61,7 @@ use crate::settings::memory::{
 use crate::system::GpuSystem;
 use crate::tape::format::EXTENT_AXES;
 use crate::tape::recorder::CommandTape;
-use crate::test_support::adapter_of;
+use crate::test_support::{adapter_of, length_of};
 use crate::watch::ReserveCount;
 
 /// The reference backend over one simulated adapter of Vulkan's column.
@@ -1325,11 +1325,6 @@ fn send_all(ranges: &mut RangeBuffer, seen: &mut dyn FnMut(u64, &[u8])) {
             Ok(length_of(bytes))
         })
         .unwrap_or_else(|error| panic!("sent: {error}"));
-}
-
-/// The length of `bytes`, as a send counts it.
-fn length_of(bytes: &[u8]) -> u64 {
-    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
 }
 
 /// A heap of `bytes` in the memory of the device.

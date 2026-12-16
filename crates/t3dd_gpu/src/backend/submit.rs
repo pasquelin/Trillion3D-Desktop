@@ -950,12 +950,12 @@ mod tests {
         let mut list = BatchList::with_capacity(2);
         let capacity = list.batches.capacity();
         let mut given = None;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             assert!(list.push(filled(1)).is_ok());
             assert!(list.push(filled(2)).is_ok());
             given = list.push(filled(3)).err();
         });
-        assert_eq!(counted.count_total, 0, "no allocation");
+        assert_eq!(counted, 0, "no allocation");
         assert_eq!(
             given
                 .as_mut()

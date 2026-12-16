@@ -602,7 +602,7 @@ mod tests {
         let _ = rule.after_step(&lot, false, true, STEP_GRAPH);
         lot.plan.first = TickIndex(1);
         let _ = rule.after_step(&lot, true, true, STEP_GRAPH);
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for tick in 2..ROUNDS {
                 lot.plan.first = TickIndex(tick);
                 // An earlier step of a lot, then its last: one in two writes, and is said.
@@ -610,7 +610,7 @@ mod tests {
                 let _ = rule.after_step(&lot, tick % 2 == 1, true, STEP_GRAPH);
             }
         });
-        assert_eq!(counted.count_total, 0, "{counted:?}");
+        assert_eq!(counted, 0);
         Ok(())
     }
 }

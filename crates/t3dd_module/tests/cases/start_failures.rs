@@ -7,7 +7,7 @@ use super::common::{
     serve_with, settings_service, world,
 };
 use super::facts::{GIVEN, P_SILENT};
-use super::settings::TunedSettings;
+use super::settings::{TunedSettings, declares_tuned};
 use t3dd_base::EngineError;
 use t3dd_base::test_support::{Lift, Outcome};
 use t3dd_module::{
@@ -21,9 +21,7 @@ struct Touchy;
 
 impl ModuleDefinition for Touchy {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
-        super::common::declaring(|declared| {
-            declared.settings(TunedSettings::DECL);
-        })
+        super::common::declaring(declares_tuned)
     }
 
     fn prepare(

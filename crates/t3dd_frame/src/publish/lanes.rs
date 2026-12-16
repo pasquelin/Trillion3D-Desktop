@@ -840,12 +840,12 @@ mod tests {
             lot_of(&mut lanes, &mut case, &shape);
         }
         lanes.release_capacity_keeping(OF_WHOLE_NEED);
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for _ in 0..3 {
                 lot_of(&mut lanes, &mut case, &shape);
             }
         });
-        assert_eq!(counted.count_total, 0);
+        assert_eq!(counted, 0);
     }
 
     #[test]

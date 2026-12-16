@@ -291,5 +291,10 @@ impl Refusals {
     }
 }
 
+// The aids the tests of the crates of macros share, under the two barriers of the rule of the test
+// aids (workspace.md amendment 60).
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub mod test_support;
+
 #[cfg(test)]
 mod tests;

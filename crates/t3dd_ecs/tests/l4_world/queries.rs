@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
@@ -850,19 +851,16 @@ fn the_walks_of_a_frame_allocate_nothing() -> Outcome {
     // frame after it test it, and keep nothing.
     world.create_now(&mut Bundle::default().heading(0.0))?;
     // The counter counts: an allocation made on purpose is seen.
-    let witness =
-        allocation_counter::measure(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))))
-            .count_total;
+    let witness = allocations_of!(|| drop(std::hint::black_box(Vec::<u8>::with_capacity(1))));
     assert_eq!(witness, 1);
     // The frame after it, whose plans sum the chunks again, then a point of application with
     // nothing waiting, then the next frame, whose plans give the sums they kept.
     let (mut outcome, mut applied, mut next) = (Ok(0), Ok(()), Ok(0));
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = frame(&mut world, base);
         applied = world.write_queued_now().map(drop);
         next = frame(&mut world, base + STRIDE);
-    })
-    .count_total;
+    });
     applied?;
     // The rows changed, three times (by the filter, by their marks, by the walk of changes),
     // the rows read by handle, the rows of the groups, then those of the cell 1.

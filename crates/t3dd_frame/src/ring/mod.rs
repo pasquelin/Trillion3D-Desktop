@@ -2195,22 +2195,19 @@ mod tests {
         for at in 0..warm {
             round(&mut ring, at * 3, &mut out);
         }
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for at in warm..warm + 20 {
                 round(&mut ring, at * 3, &mut out);
             }
         });
-        assert_eq!(
-            counted.count_total, 0,
-            "passing with settings allocates nothing"
-        );
+        assert_eq!(counted, 0, "passing with settings allocates nothing");
         assert_eq!(ring.waiting_slots(), 0);
         // The ring replaced by a larger one, off the frame: the new one takes the boxes, makes
         // those of its slots more, and allocates nothing on rounds through all its slots.
         let mut replaced = ring_of(6, TWO_SKIPPING);
         replaced.take_settings_from(&mut ring);
         let after = warm + 20;
-        let counted = allocation_counter::measure(|| {
+        let counted = t3dd_base::test_support::allocations_of!(|| {
             for at in after..after + 20 {
                 // Five slots at once, then a round: every slot of the ring goes through.
                 let first = at * 8;
@@ -2223,6 +2220,6 @@ mod tests {
                 round(&mut replaced, first + 5, &mut out);
             }
         });
-        assert_eq!(counted.count_total, 0, "a ring replaced allocates nothing");
+        assert_eq!(counted, 0, "a ring replaced allocates nothing");
     }
 }

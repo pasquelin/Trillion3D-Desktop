@@ -14,7 +14,7 @@ use t3dd_command::{command_args, command_result, command_set};
 
 use demo::{SumCommand, WalkCommand};
 use files::{ReadCommand, SaveCommand};
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 
 /// The arguments of the walk of a player: two numbers, `Copy`, a game action's.
 #[command_args]
@@ -426,13 +426,12 @@ fn call_through_the_expansion_allocates_nothing() -> Outcome {
     // Warm: the first call of each path, then counted.
     t3dd_command::run_sent::<demo::WalkCommand>(&walk, &mut world, &mut sink);
     t3dd_command::run_sent::<demo::SetCounterCommand>(&counter, &mut world, &mut sink);
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..64 {
             t3dd_command::run_sent::<demo::WalkCommand>(&walk, &mut world, &mut sink);
             t3dd_command::run_sent::<demo::SetCounterCommand>(&counter, &mut world, &mut sink);
         }
-    })
-    .count_total;
+    });
     assert_eq!(counted, 0);
     assert_eq!(world.0.walked, (0.5, -1.0));
     assert_eq!(world.0.counter, 7);

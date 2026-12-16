@@ -13,8 +13,8 @@ use t3dd_command::HostFacts;
 use t3dd_base::test_support::{Outcome, TestFolder};
 use t3dd_base::{HostKind, HostProfile, TrackId};
 use t3dd_command::{Registry, RegistryBuilder};
-use t3dd_ecs::test_support::test_world;
-use t3dd_ecs::{TypeRegistry, World};
+use t3dd_ecs::World;
+use t3dd_ecs::test_support::empty_world;
 use t3dd_module::{RunningModule, ServiceContext};
 use t3dd_settings::FieldBits;
 
@@ -48,11 +48,6 @@ const WAITS_FOR_ITS_JOB_MS: u32 = 60_000;
 /// Fixed (structure): the events one turn of a test takes at most.
 const EVENTS_OF_A_TURN: usize = 16;
 
-/// A world of the main track, empty.
-fn world() -> Outcome<World> {
-    Ok(test_world(TypeRegistry::new())?)
-}
-
 /// The module running over the endpoint of a test, told of its settings as node S3 tells it:
 /// at its installation and at each change of `link.*`, every field marked. Dropped, it stops
 /// the endpoint, as the module stopped does.
@@ -67,7 +62,7 @@ impl Told {
     fn over(endpoint: &Endpoint) -> Outcome<Self> {
         Ok(Self {
             running: crate::module::running_over(endpoint.handle()),
-            world: world()?,
+            world: empty_world()?,
             every: FieldBits::all(LinkSettings::DECL.settings.len()),
         })
     }

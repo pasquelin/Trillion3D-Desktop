@@ -7,6 +7,7 @@
 use syn::{DeriveInput, parse_quote};
 
 use super::{derive, snake_case};
+use t3dd_macro_support::test_support::{compact, written_by};
 
 /// The text of the refusal of `input`; a failure when the derivation accepts it.
 fn refused(input: &DeriveInput) -> Result<String, String> {
@@ -14,13 +15,6 @@ fn refused(input: &DeriveInput) -> Result<String, String> {
         Ok(_) => Err(format!("`{}` was accepted", input.ident)),
         Err(error) => Ok(error.to_string()),
     }
-}
-
-/// The code the derivation writes for `input`, as text.
-fn written(input: &DeriveInput) -> Result<String, String> {
-    derive(input)
-        .map(|code| code.to_string())
-        .map_err(|error| format!("`{}` was refused: {error}", input.ident))
 }
 
 /// Whether `text` holds `part`; the failure says both.
@@ -411,7 +405,7 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
         },
     ];
     for input in &inputs {
-        let code = written(input)?;
+        let code = written_by(derive, input)?;
         holds(&code, ":: commands :: __support :: reflect :: Reflected")?;
         if code.contains("t3dd_reflect") {
             return Err(format!("`t3dd_reflect` is named in: {code}"));
@@ -478,7 +472,7 @@ fn the_reflection_is_named_by_the_path_the_type_gives() -> Result<(), String> {
             #[reflect(name = "demo.report", crate = #path)]
             struct Report { count: u32 }
         };
-        written(&input)?;
+        written_by(derive, &input)?;
     }
     Ok(())
 }
@@ -497,7 +491,7 @@ fn marks_of_trust_and_paths_are_written_as_their_flags() -> Result<(), String> {
             plain: String,
         }
     };
-    let code = written(&input)?;
+    let code = written_by(derive, &input)?;
     for flag in ["UNTRUSTED", "TRUSTED", "PATH", "READ_ONLY"] {
         holds(
             &code,
@@ -650,7 +644,7 @@ fn refusals_at_compile_time_are_written_with_the_field() -> Result<(), String> {
         ),
     ];
     for (input, expected) in &cases {
-        holds(&written(input)?, expected)?;
+        holds(&written_by(derive, input)?, expected)?;
     }
     Ok(())
 }
@@ -673,20 +667,23 @@ fn variant_names_in_snake_case() {
 
 #[test]
 fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String> {
-    let code = written(&parse_quote! {
-        #[reflect(name = "demo.counter")]
-        struct Counter {
-            #[reflect(range(0..=limits::COUNT_MAX))]
-            count: u64,
-            #[reflect(range(-OFFSET_MAX..=OFFSET_MAX))]
-            offset: i32,
-            #[reflect(length(NAME_MIN..=64))]
-            name: String,
-            #[reflect(length(1..=Self::TAG_MAX))]
-            tag: String,
-        }
-    })?;
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    let code = written_by(
+        derive,
+        &parse_quote! {
+            #[reflect(name = "demo.counter")]
+            struct Counter {
+                #[reflect(range(0..=limits::COUNT_MAX))]
+                count: u64,
+                #[reflect(range(-OFFSET_MAX..=OFFSET_MAX))]
+                offset: i32,
+                #[reflect(length(NAME_MIN..=64))]
+                name: String,
+                #[reflect(length(1..=Self::TAG_MAX))]
+                tag: String,
+            }
+        },
+    )?;
+    let spaceless = compact(&code);
     for part in [
         // The value of the constant, made a bound by its type, checked with the written one.
         "derive_support::Bound::Int(0i128),::t3dd_reflect::derive_support::NamedBound(limits::COUNT_MAX).bound()",
@@ -699,19 +696,22 @@ fn bounds_named_by_constants_are_checked_at_compile_time() -> Result<(), String>
         // The refusal of a range says every rule a named bound is checked against.
         "integerboundswithinwhatitsintegerholds,finiteboundsforafloat,theleastfirst",
     ] {
-        holds(&compact, part)?;
+        holds(&spaceless, part)?;
     }
     // Two numbers are checked at the expansion, and written without a check of order.
-    let code = written(&parse_quote! {
-        #[reflect(name = "demo.label")]
-        struct Label {
-            #[reflect(length(1..=64))]
-            text: String,
-        }
-    })?;
-    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    holds(&compact, ".with_length(1u32,64u32)")?;
-    if compact.contains("isabovethegreatest") || compact.contains("checked_length") {
+    let code = written_by(
+        derive,
+        &parse_quote! {
+            #[reflect(name = "demo.label")]
+            struct Label {
+                #[reflect(length(1..=64))]
+                text: String,
+            }
+        },
+    )?;
+    let spaceless = compact(&code);
+    holds(&spaceless, ".with_length(1u32,64u32)")?;
+    if spaceless.contains("isabovethegreatest") || spaceless.contains("checked_length") {
         return Err(format!("a check of order for two numbers: {code}"));
     }
     let text = refused(&parse_quote! {
@@ -771,25 +771,31 @@ fn a_refusal_names_the_field_and_the_setting_to_raise() -> Result<(), String> {
 fn a_structure_without_a_flattened_field_is_written_as_before() -> Result<(), String> {
     // The derivation of a structure that flattens nothing names no joined descriptors: its
     // ranks stay the arms of one `match`.
-    let plain = written(&parse_quote! {
-        #[reflect(name = "demo.plain")]
-        struct Plain {
-            hits: u64,
-        }
-    })?;
+    let plain = written_by(
+        derive,
+        &parse_quote! {
+            #[reflect(name = "demo.plain")]
+            struct Plain {
+                hits: u64,
+            }
+        },
+    )?;
     if plain.contains("FlattenedFields") {
         return Err(format!(
             "a structure without a flattened field joins: {plain}"
         ));
     }
-    let flat = written(&parse_quote! {
-        #[reflect(name = "demo.report")]
-        struct Report {
-            name: String,
-            #[reflect(flatten)]
-            counts: Counts,
-        }
-    })?;
+    let flat = written_by(
+        derive,
+        &parse_quote! {
+            #[reflect(name = "demo.report")]
+            struct Report {
+                name: String,
+                #[reflect(flatten)]
+                counts: Counts,
+            }
+        },
+    )?;
     holds(&flat, "FlattenedFields")?;
     holds(&flat, "joined_fields")
 }

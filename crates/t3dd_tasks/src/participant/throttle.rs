@@ -1398,8 +1398,9 @@ mod measure_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let closed = std::thread::scope(|scope| {
             scope.spawn(|| {
-                let info = allocation_counter::measure(|| throttle.close(shared, epoch));
-                let _ = sender.send(info.count_total);
+                let _ = sender.send(t3dd_base::test_support::allocations_of!(
+                    || throttle.close(shared, epoch)
+                ));
             });
             let closed = receiver.recv_timeout(TEST_WAIT_LIMIT).ok();
             drop(held);

@@ -3,6 +3,7 @@
 //! scheduler, so that their allocations are read exactly; the deadline a shut gate keeps.
 
 use t3dd_base::{SimInstant, TickIndex, tick_start};
+use t3dd_base::test_support::allocations_of;
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
@@ -178,14 +179,13 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
         light(world, gate_open)?;
         let (step, version) = open(world)?;
         let mut blocks: Result<u32, EcsError> = Ok(0);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             blocks = (|| {
                 let plan = task.plan_at(version).blocks;
                 task.run_blocks(0, 0..plan)?;
                 Ok(plan)
             })();
-        })
-        .count_total;
+        });
         close_step(world, step);
         Ok((blocks?, allocations))
     };
@@ -421,14 +421,13 @@ fn a_node_that_waits_a_duration_allocates_nothing() -> Result<(), EcsError> {
         light(&mut world, at % 3 != 2)?;
         let (step, version) = open_in_mode(&mut world, variable_step)?;
         let mut blocks: Result<u32, EcsError> = Ok(0);
-        let allocations = allocation_counter::measure(|| {
+        let allocations = allocations_of!(|| {
             blocks = (|| {
                 let plan = task.plan_at(version).blocks;
                 task.run_blocks(0, 0..plan)?;
                 Ok(plan)
             })();
-        })
-        .count_total;
+        });
         close_step(&mut world, step);
         if blocks? > 0 {
             ran[usize::from(variable_step)] += 1;
@@ -462,13 +461,10 @@ fn a_resimulation_walks_the_predicted_rows_only_and_allocates_nothing() -> Resul
     let mut allocations = Vec::new();
     for _ in 0..8 {
         let (step, version) = open(&mut world)?;
-        allocations.push(
-            allocation_counter::measure(|| {
-                let plan = task.plan_at(version).blocks;
-                assert!(task.run_blocks(0, 0..plan).is_ok());
-            })
-            .count_total,
-        );
+        allocations.push(allocations_of!(|| {
+            let plan = task.plan_at(version).blocks;
+            assert!(task.run_blocks(0, 0..plan).is_ok());
+        }));
         close_step(&mut world, step);
     }
     // After the first steps, nothing allocated.
@@ -538,10 +534,9 @@ fn a_query_of_the_predicted_rows_writes_no_other_by_its_handle() -> Result<(), E
         let mut query = world.query(&mut predicted, version)?;
         let mut write = |entity| {
             let mut written = Ok(());
-            let allocations = allocation_counter::measure(|| {
+            let allocations = allocations_of!(|| {
                 written = query.get_mut(entity, |mut place| place.x = 1.0);
-            })
-            .count_total;
+            });
             (written, allocations)
         };
         for _ in 0..3 {

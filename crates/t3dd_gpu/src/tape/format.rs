@@ -812,7 +812,7 @@ impl<'w> CommandWords<'w> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::num::NonZeroU32;
+    use t3dd_base::test_support::handle_at_generation;
 
     /// The words written, for a test.
     struct Words(Vec<u32>);
@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn handles_ranges_and_attachments_read_back_as_written() {
-        let raw = RawHandle::new(12_345, NonZeroU32::MIN.saturating_add(6));
+        let raw = handle_at_generation(12_345, 7);
         let range = BufferRange {
             buffer: BufferRef::Buffer(BufferId::from_raw(raw)),
             offset: u64::from(u32::MAX) + 9,

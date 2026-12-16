@@ -13,6 +13,7 @@ mod documents;
 
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
@@ -1874,14 +1875,14 @@ fn idle_projection_allocates_nothing() -> Outcome {
     // Warm: the first passage at rest.
     apply_pending(TRACK, &mut world, AMPLE, &service)?;
     let mut outcome = Ok(ApplyProgress::default());
-    let counted = allocation_counter::measure(|| {
+    let counted = allocations_of!(|| {
         for _ in 0..1_000 {
             outcome = apply_pending(TRACK, &mut world, AMPLE, &service);
             let _ = has_work(&world);
         }
     });
     outcome?;
-    assert_eq!(counted.count_total, 0);
+    assert_eq!(counted, 0);
     Ok(())
 }
 

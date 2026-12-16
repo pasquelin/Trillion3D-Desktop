@@ -8031,12 +8031,12 @@ mod tests {
         for _ in 0..places {
             free.made(4);
         }
-        let allocations = allocation_counter::measure(|| {
+        let allocations = t3dd_base::test_support::allocations_of!(|| {
             for place in 0..places {
                 free.keep(4, place);
             }
         });
-        assert_eq!(allocations.count_total, 0);
+        assert_eq!(allocations, 0);
         assert_eq!(free.take(4), Some(places - 1), "the last given back first");
     }
 

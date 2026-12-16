@@ -32,6 +32,11 @@ const _: () = assert!(
     "the bound of a wait of the tests on a device is under the default of gpu.wait.max_ms"
 );
 
+/// The length of `bytes`, as a send of the tests counts it (gpu.md amendment 74).
+pub fn length_of(bytes: &[u8]) -> u64 {
+    u64::try_from(bytes.len()).unwrap_or(u64::MAX)
+}
+
 /// [`TEST_DEVICE_WAIT_LIMIT`] in the nanoseconds a device takes.
 pub const TEST_DEVICE_WAIT: t3dd_base::NanoDuration =
     t3dd_base::NanoDuration::from_duration(TEST_DEVICE_WAIT_LIMIT);

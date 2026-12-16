@@ -1,6 +1,7 @@
 //! The table of the references of a freeze, and the bound of its walk (docs/design/ecs.md
 //! amendment 34 points 12 and 13).
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_reflect::{ReflectError, Reflected};
 
 use super::reference_table::{DESCRIPTIONS_WALKED, STACK_LOWEST, TABLE_WALKED, TABLES_MADE};
@@ -521,14 +522,13 @@ fn the_table_walk_allocates_nothing() -> Result<(), EcsError> {
     let key = key::<Mixed>(&types)?;
     let mut value = mixed(1, 100);
     let mut outcome = Ok(());
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         outcome = types
             .reference_table()
             .map_references(key, &mut value, &mut |held| {
                 EntityHandle::first_of(held.raw().index() + 1)
             });
-    })
-    .count_total;
+    });
     outcome?;
     assert_eq!(value, mixed(2, 100));
     assert_eq!(allocations, 0);
@@ -622,8 +622,7 @@ fn applied_round(
         deferred.create(&mut ReflectedValues(&[(Knot::DECL, deep)]));
     })?;
     let mut applied = Err(EcsError::Busy);
-    let allocations =
-        allocation_counter::measure(|| applied = world.write_queued_now()).count_total;
+    let allocations = allocations_of!(|| applied = world.write_queued_now());
     let report = applied?;
     for entity in holders_of::<Twig>(world)?
         .into_iter()
@@ -678,10 +677,9 @@ fn batch_allocations<T: Component + Reflected>(
     mut batch: CreationBatch,
 ) -> Result<u64, EcsError> {
     let mut applied = Err(EcsError::Busy);
-    let allocations = allocation_counter::measure(|| {
+    let allocations = allocations_of!(|| {
         applied = world.apply_creation_batch(&mut batch, BatchOrigin::World);
-    })
-    .count_total;
+    });
     applied?;
     for entity in holders_of::<T>(world)? {
         world.destroy_now(entity)?;
