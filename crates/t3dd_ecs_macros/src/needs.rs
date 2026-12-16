@@ -90,11 +90,6 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 true #(&& <#types as #need>::gate(&state.#ranks, plan))*
             }
 
-            fn open_or_on_cadence(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
-                let _ = (state, plan);
-                true #(&& <#types as #need>::open_or_on_cadence(&state.#ranks, plan))*
-            }
-
             fn reopens_at(
                 state: &Self::State,
                 plan: &#support::NeedPlan<'_>,

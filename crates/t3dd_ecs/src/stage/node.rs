@@ -69,14 +69,6 @@ pub trait SystemBody: Send + Sync + 'static {
     /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
     fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
 
-    /// Whether every parameter is open or shut by a cadence of steps alone
-    /// (`SystemNeed::open_or_on_cadence`): read once, when the gate is shut past a deadline. The
-    /// gate alone by default, so that a body written by hand holds no deadline; `#[system]`
-    /// writes the answer of its parameters.
-    fn open_or_on_cadence(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
-        Self::gate(states, plan)
-    }
-
     /// The instant from which the end of a step reopens a gate shut by cadences alone
     /// (`SystemNeed::reopens_at`): the latest of those its shut parameters give, `None` when
     /// one of them gives none. Read once, when the gate is shut past a deadline. None by
@@ -394,15 +386,13 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 if cell.reached(versions.tick(), versions) {
                     state.held = state.held.min(cell.load());
                     cell.store(DeadlineWords::NONE);
-                    // Shut by a cadence alone, which the steps reopen: the step it reopens at,
-                    // when known, is the deadline the end of the step reads, and the track
-                    // sleeps until it; otherwise the next step, which keeps the track awake
-                    // until the gate opens. Shut for another reason, it waits in the node for
-                    // the gate to open.
-                    let next = TickIndex(versions.tick().0.saturating_add(1));
-                    match B::reopens_at(&state.states, &plan) {
-                        Some(at) => cell.ask_reopen(at, next, versions.mode()),
-                        None => cell.set_held(B::open_or_on_cadence(&state.states, &plan)),
+                    // Shut by a cadence alone: the step it reopens at is the deadline the end of
+                    // the step reads, and the track sleeps until it. Shut for another reason,
+                    // it waits in the node for the gate to open, and the cell holds nothing (a
+                    // cell held holds no step, so is never reached here).
+                    if let Some(at) = B::reopens_at(&state.states, &plan) {
+                        let next = TickIndex(versions.tick().0.saturating_add(1));
+                        cell.ask_reopen(at, next, versions.mode());
                     }
                 }
             }

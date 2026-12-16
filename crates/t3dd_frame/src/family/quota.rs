@@ -683,40 +683,40 @@ pub struct QuotaNeed {
 }
 
 impl QuotaNeed {
-    /// Whether its node may run at `plan`: on the cadence of its family, or off it when
-    /// `off_cadence` (what a deadline held reads), within the passes of the step, with a share
-    /// of the quota. Shut without the state of its family.
-    fn gate(&self, plan: &NeedPlan<'_>, off_cadence: bool) -> bool {
-        let Ok(steps) = plan.share().resource_read_at::<FamilySteps>(self.key) else {
-            return false;
-        };
-        let Some(place) = steps.place(self.rank) else {
-            return false;
-        };
-        steps.families.get(place.family).is_some_and(|step| {
-            (step.open || off_cadence)
-                && self.pass < step.passes.get()
-                && step.share_of(place.slot) > 0
-        })
-    }
-
-    /// When its node, shut off the cadence of its family alone, reopens: the next instant of
-    /// the rate of the family, which the step that ends at or after it opens (`RateOpening`),
-    /// read as it is. `None` open, past the passes of the step, without a share of the quota,
-    /// or for a family without a rate of its own. A few reads, no allocation.
-    fn reopens_at(&self, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+    /// What `read` answers of the step of its family at `plan`, given whether the family is on
+    /// its cadence and its next opening, when its node plays this step: within the passes of
+    /// the step, with a share of the quota. `None` past them, or without the state of its
+    /// family. A few reads, no allocation.
+    fn playing<R>(
+        &self,
+        plan: &NeedPlan<'_>,
+        read: impl FnOnce(bool, Option<RateOpening>) -> R,
+    ) -> Option<R> {
         let steps = plan
             .share()
             .resource_read_at::<FamilySteps>(self.key)
             .ok()?;
         let place = steps.place(self.rank)?;
         let step = steps.families.get(place.family)?;
-        let on_cadence_alone =
-            !step.open && self.pass < step.passes.get() && step.share_of(place.slot) > 0;
-        on_cadence_alone
-            .then_some(step.rate)
-            .flatten()
-            .map(|rate| SimInstant(rate.at_ns))
+        (self.pass < step.passes.get() && step.share_of(place.slot) > 0)
+            .then(|| read(step.open, step.rate))
+    }
+
+    /// Whether its node may run at `plan`: on the cadence of its family, within the passes of
+    /// the step, with a share of the quota. Shut without the state of its family.
+    fn gate(&self, plan: &NeedPlan<'_>) -> bool {
+        self.playing(plan, |open, _| open).unwrap_or(false)
+    }
+
+    /// When its node, shut off the cadence of its family alone, reopens: the next instant of
+    /// the rate of the family, which the step that ends at or after it opens (`RateOpening`),
+    /// read as it is. `None` open, past the passes of the step, without a share of the quota,
+    /// or for a family without a rate of its own.
+    fn reopens_at(&self, plan: &NeedPlan<'_>) -> Option<SimInstant> {
+        self.playing(plan, |open, rate| {
+            rate.filter(|_| !open).map(|rate| SimInstant(rate.at_ns))
+        })
+        .flatten()
     }
 }
 
@@ -825,13 +825,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        state.gate(plan, false)
-    }
-
-    /// Off the cadence of its family alone, the count of the steps reopens it: its pass and
-    /// its share of the quota there. A quota of zero holds no deadline.
-    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        state.gate(plan, true)
+        state.gate(plan)
     }
 
     fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {

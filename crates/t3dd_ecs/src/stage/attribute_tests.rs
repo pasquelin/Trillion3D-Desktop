@@ -37,11 +37,8 @@ static GATE: ComponentSet = crate::component_set!(gate: Position);
 #[reflect(name = "gate.lamp")]
 struct Lamp {
     open: bool,
-    /// Whether, shut, it is shut by a cadence, which the count of the steps reopens; otherwise
-    /// as a quota of zero.
-    on_cadence: bool,
-    /// Shut by its cadence, the instant from which the end of a step reopens it, in
-    /// nanoseconds of simulated time; 0 when it is not known.
+    /// Shut by a cadence, the instant from which the end of a step reopens it, in nanoseconds
+    /// of simulated time; 0 when shut for another reason, as a quota of zero.
     reopens_ns: u64,
 }
 
@@ -74,19 +71,12 @@ impl SystemNeed for Door {
             .is_ok_and(|lamp| lamp.open)
     }
 
-    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        let _ = state;
-        plan.share()
-            .resource_read::<Lamp>()
-            .is_ok_and(|lamp| lamp.open || lamp.on_cadence)
-    }
-
     fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
         let _ = state;
         plan.share()
             .resource_read::<Lamp>()
             .ok()
-            .filter(|lamp| !lamp.open && lamp.on_cadence && lamp.reopens_ns > 0)
+            .filter(|lamp| !lamp.open && lamp.reopens_ns > 0)
             .map(|lamp| SimInstant(lamp.reopens_ns))
     }
 
@@ -139,7 +129,6 @@ fn world(count: u32) -> Result<World, EcsError> {
     let mut world = World::new(&types, &small_page_rules())?;
     world.insert_resource(Lamp {
         open: false,
-        on_cadence: true,
         reopens_ns: 0,
     })?;
     let switch = types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?;
@@ -181,16 +170,6 @@ fn light(world: &mut World, open: bool) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Shuts the lamp of `world`, by a cadence or not (`on_cadence`).
-fn shut(world: &mut World, on_cadence: bool) -> Result<(), EcsError> {
-    *world.resource_mut::<Lamp>()? = Lamp {
-        open: false,
-        on_cadence,
-        reopens_ns: 0,
-    };
-    Ok(())
-}
-
 #[test]
 fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world(4 * 1024)?;
@@ -226,48 +205,6 @@ fn a_shut_gate_plans_nothing_and_allocates_nothing() -> Result<(), EcsError> {
     Ok(())
 }
 
-#[test]
-fn a_shut_gate_holds_its_deadline_to_the_next_step() -> Result<(), EcsError> {
-    let mut world = world(4)?;
-    let task = bound(&mut world, &DOZE, false)?;
-    let frame = |world: &mut World| -> Result<u32, EcsError> {
-        let (step, version) = open(world)?;
-        let plan = task.plan_at(version).blocks;
-        task.run_blocks(0, 0..plan)?;
-        close_step(world, step);
-        Ok(plan)
-    };
-    // Its first run asks to be called back two steps on.
-    light(&mut world, true)?;
-    assert_eq!(frame(&mut world)?, 1);
-    let asked = track_tick(&world) + 2;
-    assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(asked)));
-    // Off its cadence past its deadline: what the end of the step reads never names a step
-    // gone by, but the next one, at each step until the gate opens: a track that sleeps stays
-    // awake for it, and its node no longer compares it at each step.
-    light(&mut world, false)?;
-    for _ in 0..5 {
-        assert_eq!(frame(&mut world)?, 0);
-        let now = track_tick(&world);
-        assert_eq!(
-            world.next_deadline(GraphSlot(0)),
-            Some(TickIndex(now + 1)),
-            "the deadline its shut gate holds, at {now}"
-        );
-    }
-    // Its gate open again, the deadline it kept is due: it runs, though nothing it reads moved,
-    // and asks again.
-    light(&mut world, true)?;
-    assert_eq!(frame(&mut world)?, 1);
-    assert_eq!(
-        world.next_deadline(GraphSlot(0)),
-        Some(TickIndex(track_tick(&world) + 2))
-    );
-    // Not yet due: nothing.
-    assert_eq!(frame(&mut world)?, 0);
-    Ok(())
-}
-
 /// The steps between two openings of the cadence of the test of the reopening.
 const CADENCE_PERIOD: u64 = 4;
 
@@ -280,7 +217,6 @@ fn on_cadence(world: &mut World) -> Result<(), EcsError> {
     let anchor = crate::change::step::test_time(0).anchor;
     *world.resource_mut::<Lamp>()? = Lamp {
         open: tick.is_multiple_of(CADENCE_PERIOD),
-        on_cadence: true,
         reopens_ns: tick_start(anchor, TickIndex(reopens)).0 + 1,
     };
     Ok(())
@@ -323,7 +259,7 @@ fn a_gate_shut_by_a_cadence_gives_the_step_it_reopens_at() -> Result<(), EcsErro
 }
 
 #[test]
-fn a_gate_shut_off_its_cadence_alone_holds_a_deadline() -> Result<(), EcsError> {
+fn a_gate_shut_without_a_reopening_keeps_its_deadline_in_its_node() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let task = bound(&mut world, &DOZE, false)?;
     let frame = |world: &mut World| -> Result<u32, EcsError> {
@@ -333,26 +269,32 @@ fn a_gate_shut_off_its_cadence_alone_holds_a_deadline() -> Result<(), EcsError> 
         close_step(world, step);
         Ok(plan)
     };
+    // Its first run asks to be called back two steps on.
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
     let asked = track_tick(&world) + 2;
-    // Shut past its deadline for another reason than a cadence (a quota of zero, a module
-    // off): the steps alone never reopen it, and the end of the step reads no deadline past
-    // it, which would keep its track awake for nothing.
-    shut(&mut world, false)?;
+    assert_eq!(world.next_deadline(GraphSlot(0)), Some(TickIndex(asked)));
+    // Shut past its deadline without a step it reopens at (a quota of zero, a module off):
+    // the end of the step reads the deadline until it passes, then nothing, never a step gone
+    // by, which would keep its track awake for nothing; its node no longer compares it at each
+    // step.
+    light(&mut world, false)?;
     for _ in 0..5 {
         assert_eq!(frame(&mut world)?, 0);
         let now = track_tick(&world);
         let pending = (now < asked).then_some(TickIndex(asked));
         assert_eq!(world.next_deadline(GraphSlot(0)), pending, "at {now}");
     }
-    // Open again, the deadline it kept in its node is due: it runs, and asks again.
+    // Open again, the deadline its node kept is due: it runs, though nothing it reads moved,
+    // and asks again.
     light(&mut world, true)?;
     assert_eq!(frame(&mut world)?, 1);
     assert_eq!(
         world.next_deadline(GraphSlot(0)),
         Some(TickIndex(track_tick(&world) + 2))
     );
+    // Not yet due: nothing.
+    assert_eq!(frame(&mut world)?, 0);
     Ok(())
 }
 

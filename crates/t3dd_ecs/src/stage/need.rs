@@ -78,25 +78,14 @@ pub trait SystemNeed {
         true
     }
 
-    /// Whether the gate of the parameter is open, or shut by a cadence of steps alone, which
-    /// the count of the steps reopens (a family off its cadence): read only when the gate of
-    /// the node is shut past a deadline its system asked for, once. The node then holds that
-    /// deadline for the next step (`DeadlineCell::asked_step`), which keeps its track awake
-    /// until the gate opens; a gate shut for another reason (a quota of zero, a module off)
-    /// holds none, and the deadline waits in the node for it to open. The gate alone by
-    /// default: a parameter without a cadence never holds a deadline.
-    fn open_or_on_cadence(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
-        Self::gate(state, plan)
-    }
-
     /// When its gate is shut by a cadence alone and the parameter knows when it reopens: the
     /// instant of simulated time from which the end of a step reopens it — the first step that
     /// ends at or after it is the first it opens at. Read once, when the gate of the node is
     /// shut past a deadline its system asked for: the node keeps that step as the deadline the
     /// end of the step reads (the step it falls on at a fixed step, the instant compared at a
     /// variable one), so that its track sleeps until the gate opens. `None` by default: an
-    /// open gate, one shut for another reason, or one whose reopening is not known, whose
-    /// deadline is held to the next step (`open_or_on_cadence`).
+    /// open gate, or one shut for another reason (a quota of zero, a module off), which holds
+    /// nothing: the deadline waits in the node for the gate to open.
     fn reopens_at(state: &Self::State, plan: &NeedPlan<'_>) -> Option<SimInstant> {
         let _ = (state, plan);
         None
