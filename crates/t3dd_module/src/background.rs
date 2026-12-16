@@ -496,6 +496,18 @@ pub(crate) enum TakenEnd {
     Handed(BackgroundDone),
 }
 
+/// What a job that falls without its end found (`Shelf::fall`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Fall {
+    /// It fell during its post: the post gives its case back or pushes its end.
+    InPost,
+    /// Out of its post: whether its ticket was cancelled.
+    Out {
+        /// Whether its ticket was cancelled — at rest or not.
+        cancelled: bool,
+    },
+}
+
 /// What reads the module of a shelf, and says its ends wait: the board of the engine, or the
 /// state of the model.
 pub(crate) trait ModuleLook {
@@ -746,6 +758,22 @@ impl<K: ShelfKit> Shelf<K> {
             .gate
             .compare_exchange(GATE_OPEN, GATE_PASSED, Ordering::AcqRel)
             != Err(GATE_CLOSED)
+    }
+
+    /// The fall of the job of `ticket` without its end, `begun` when a step passed its gate. The
+    /// gate passed first when no step did: a cancel at rest that comes after answers false; one
+    /// that closed it before answered true, and the fall is cancelled without a look at the flag,
+    /// which that cancel may not have raised yet (`docs/design/core.md` amendment 100 point 1: a
+    /// true always ends `Cancelled` with the work). Then the post asked (`fell_in_post`), then the
+    /// flag of the case read.
+    pub(crate) fn fall(&self, ticket: BackgroundTicket, begun: bool) -> Fall {
+        let closed = !begun && !self.pass_gate(ticket);
+        if self.fell_in_post(ticket) {
+            return Fall::InPost;
+        }
+        Fall::Out {
+            cancelled: closed || self.case_of(ticket.case).cancelled.load(Ordering::Acquire),
+        }
     }
 
     /// The end of every life but `living` (0: none lives), at node S3, never a wait: each case
@@ -1072,10 +1100,10 @@ impl SteppedJob for BackgroundJob {
 }
 
 impl Drop for BackgroundJob {
-    /// Fallen without its end: during its post, the post gives its case back or pushes its end;
-    /// out of it, its life living, `Cancelled` with its work when its ticket was cancelled,
-    /// `Interrupted` otherwise — the work dropped, caught —; its life ended, the work dropped and
-    /// an end let go.
+    /// Fallen without its end (`Shelf::fall`, its gate passed first): during its post, the post
+    /// gives its case back or pushes its end; out of it, its life living, `Cancelled` with its
+    /// work when its ticket was cancelled, `Interrupted` otherwise — the work dropped, caught —;
+    /// its life ended, the work dropped and an end let go.
     fn drop(&mut self) {
         if self.done {
             return;
@@ -1083,20 +1111,22 @@ impl Drop for BackgroundJob {
         let Some((entry, shelf)) = self.shelf() else {
             return;
         };
-        if shelf.fell_in_post(self.ticket) {
+        let fall = shelf.fall(self.ticket, self.begun);
+        let lives = entry.lives(self.instance);
+        // The gate passed by the fall: the push does not pass it again.
+        self.begun = true;
+        if fall == Fall::InPost {
             self.done = true;
             self.let_go_work();
             return;
         }
-        if !entry.lives(self.instance) {
+        if !lives {
             self.let_go_ended();
             return;
         }
-        let cancelled = shelf
-            .case_of(self.ticket.case)
-            .cancelled
-            .load(Ordering::Acquire);
-        if cancelled && let Some(work) = self.work.take() {
+        if fall == (Fall::Out { cancelled: true })
+            && let Some(work) = self.work.take()
+        {
             self.push(Some(BackgroundEnd::Cancelled(work)));
             return;
         }
