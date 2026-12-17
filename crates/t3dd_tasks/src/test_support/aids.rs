@@ -428,6 +428,7 @@ pub fn one_node_graph(
 }
 
 /// A slot of graph of `scheduler`; a failure of the test, said, when none is left.
+#[track_caller]
 pub fn reserved_slot(scheduler: &Scheduler) -> GraphSlot {
     scheduler
         .reserve_graph_slot()
@@ -435,11 +436,13 @@ pub fn reserved_slot(scheduler: &Scheduler) -> GraphSlot {
 }
 
 /// `spec` [`bound`], then installed in `slot`; a failure of the test, said, when it is refused.
+#[track_caller]
 pub fn installed(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
     install_bound(scheduler, slot, bound(scheduler, spec));
 }
 
 /// `graph`, already bound, installed in `slot`; a failure of the test, said, when it is refused.
+#[track_caller]
 pub fn install_bound(scheduler: &Scheduler, slot: GraphSlot, graph: BoundGraph) {
     if let Err(refused) = scheduler.install_graph(slot, graph) {
         panic!("the graph of the test is installed: {}", refused.error);
