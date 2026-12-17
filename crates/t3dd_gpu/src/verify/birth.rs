@@ -5,6 +5,8 @@
 
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
+use atomic_refcell::AtomicRefCell;
+
 use t3dd_base::RawHandle;
 
 use crate::memory::kinds::DeviceObject;
@@ -29,16 +31,17 @@ impl Facts {
         placed: None,
     };
 
-    /// The facts of a resource of `bytes` bytes, `mips` levels and `layers` layers, as its
-    /// making `made` gave its backing: placed in a heap, its heap and its range; else none.
+    /// The facts of a resource of `mips` levels and `layers` layers, as its making `made` gave
+    /// its backing: placed in a heap, its heap and its range, of the bytes `bytes` reads, what
+    /// it takes in the heap; else none, `bytes` not read.
     pub(crate) fn of<N>(
         made: &Result<(N, Backing, u64), GpuError>,
-        bytes: u64,
+        bytes: impl FnOnce() -> u64,
         (mips, layers): (u32, u32),
     ) -> Self {
         let placed = match made {
             Ok((_, Backing::Placed { heap, offset }, _)) => {
-                Some((heap.raw().index(), *offset, bytes))
+                Some((heap.raw().index(), *offset, bytes()))
             }
             _ => None,
         };
@@ -63,18 +66,16 @@ struct Birth {
     bytes: AtomicU64,
 }
 
-/// The facts of the buffers and of the textures of a device, one per slot of their tables,
-/// reserved at the opening when the verifier tracks (nothing otherwise).
-#[derive(Debug)]
-pub(crate) struct Births {
+/// The facts of the buffers and of the textures of a device, one per slot of their tables.
+#[derive(Debug, Default)]
+struct Tables {
     buffers: Box<[Birth]>,
     textures: Box<[Birth]>,
 }
 
-impl Births {
-    /// The facts of `buffers` buffers and `textures` textures: none for a verifier that does not
-    /// track, which reserves none.
-    pub(crate) fn new(buffers: usize, textures: usize) -> Self {
+impl Tables {
+    /// The tables of `buffers` and `textures` slots.
+    fn of(buffers: usize, textures: usize) -> Self {
         let slots =
             |count: usize| -> Box<[Birth]> { (0..count).map(|_| Birth::default()).collect() };
         Self {
@@ -83,8 +84,7 @@ impl Births {
         }
     }
 
-    /// The table of `object` and its slot and generation; `None` for neither a buffer nor a
-    /// texture.
+    /// The slot of `object` and its generation; `None` for neither a buffer nor a texture.
     fn slot_of(&self, object: DeviceObject) -> Option<(&Birth, u32)> {
         let (texture, raw) = buffer_or_texture(object)?;
         let table = if texture {
@@ -95,11 +95,45 @@ impl Births {
         let birth = table.get(usize::try_from(raw.index()).ok()?)?;
         Some((birth, raw.generation().get()))
     }
+}
+
+/// The facts of the objects of a device, reserved while the verifier tracks (nothing
+/// otherwise): reserved and given back at a service point, read and written by shared borrows,
+/// each a few atomics.
+#[derive(Debug)]
+pub(crate) struct Births {
+    tables: AtomicRefCell<Tables>,
+}
+
+impl Births {
+    /// The facts of `buffers` buffers and `textures` textures: none for a verifier that does not
+    /// track, which reserves none.
+    pub(crate) fn new(buffers: usize, textures: usize) -> Self {
+        Self {
+            tables: AtomicRefCell::new(Tables::of(buffers, textures)),
+        }
+    }
+
+    /// Reserves the facts of `buffers` buffers and `textures` textures in place of those held,
+    /// none given back by zeros: at a service point, off the frame. `false` while a creation or
+    /// a judgement reads them: nothing changed, the service point asks again. The facts held
+    /// before are forgotten: an object made before is unknown.
+    pub(crate) fn reserve(&self, buffers: usize, textures: usize) -> bool {
+        let Ok(mut tables) = self.tables.try_borrow_mut() else {
+            return false;
+        };
+        *tables = Tables::of(buffers, textures);
+        true
+    }
 
     /// Writes the facts of `object`, just made: called by the thread that made it, whose slot
-    /// is its alone since it took it from the stock of ranks. Nothing when nothing is reserved.
+    /// is its alone since it took it from the stock of ranks. Nothing when nothing is reserved,
+    /// or while a service point changes the reservation (the object is then unknown).
     pub(crate) fn write(&self, object: DeviceObject, facts: Facts) {
-        let Some((birth, generation)) = self.slot_of(object) else {
+        let Ok(tables) = self.tables.try_borrow() else {
+            return;
+        };
+        let Some((birth, generation)) = tables.slot_of(object) else {
             return;
         };
         // The sequence opened: a reader that reads the facts below reads 0 again after them.
@@ -123,7 +157,8 @@ impl Births {
     /// The facts of `object`, when its slot holds them for its generation: `None` when its
     /// slot was taken again (the object gone), or written while read, or never written.
     pub(crate) fn read(&self, object: DeviceObject) -> Option<Facts> {
-        let (birth, generation) = self.slot_of(object)?;
+        let tables = self.tables.try_borrow().ok()?;
+        let (birth, generation) = tables.slot_of(object)?;
         // Acquire: the facts written before this generation are seen below.
         if birth.generation.load(Ordering::Acquire) != generation {
             return None;

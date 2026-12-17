@@ -131,6 +131,8 @@ fn verifier_refuses_missing_cut_on_every_backend() {
         }
         other => panic!("a cut missing: {other:?}"),
     }
+    // The refusal is a fault found too, kept in the ring.
+    assert_eq!(faults(&device), vec![codes::CUT_MISSING]);
     let cut = pass_tape(
         &device,
         3,
@@ -398,6 +400,21 @@ fn api_validation_requested_is_said() {
     assert_eq!(asked.verify.api_validation_text(), "needs_relaunch");
     let unasked = tracked_device();
     assert_eq!(unasked.verify.api_validation_text(), "off");
+}
+
+/// `gpu.status` says the check of the declared accesses: `on` by default, `off` when the project
+/// turned it off. Fault seen failing: the field not written, it says nothing.
+#[test]
+fn the_status_says_the_check_of_the_declared_accesses() {
+    let status = |options: &DeviceOptions| {
+        let device = device(options);
+        crate::commands::status::live_status(crate::commands::status::GpuStatus::default(), &device)
+            .declared_access_check
+    };
+    assert_eq!(status(&DeviceOptions::default()), "on");
+    let mut off = DeviceOptions::default();
+    off.validate.declared_accesses = false;
+    assert_eq!(status(&off), "off");
 }
 
 /// Tapes recorded by several threads at once, then submitted in one list: the cut forgotten in
@@ -748,6 +765,118 @@ fn a_deposited_list_keeps_its_entry() {
     read_after(4, by_background);
 }
 
+/// A list of an image that the verifier refuses as it leaves its deposit (`gpu.cut_missing`, a
+/// write then a read without a cut) is discarded with its refusal: its batches give their cases
+/// back, the image is said refused, and its case serves the next image, which goes. Fault seen
+/// failing: the refused list not discarded, its cases stay taken.
+#[test]
+fn a_deposited_list_refused_by_the_verifier_is_discarded() {
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
+    let device = std::sync::Arc::new(device(&options));
+    let mut images = crate::encode::tests::images(&device, 2, true);
+    let main = device.queues().native(QueueRole::Main);
+    let reference = crate::retire::tests::reference(&device);
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let tape = |pass, writes| {
+        crate::encode::ImageTape::Recorded(pass_tape(
+            &device,
+            pass,
+            &[copy_access(target, writes)],
+            &[],
+            scratch,
+        ))
+    };
+    reference.hold_token(main, true);
+    // A background submission waits first behind the token: the image list goes behind it,
+    // judged only as it leaves.
+    let ahead = buffer(&device);
+    let first = background_tape(&device, 9, &[copy_access(ahead, true)], &[], scratch);
+    let queued = device.submit_background(QueueRole::Main, &[&first], &[], None);
+    assert!(
+        matches!(queued, Ok(crate::submit::BackgroundSubmit::Queued(_))),
+        "{queued:?}"
+    );
+    assert_eq!(device.claim_image_cases(0), Ok(()));
+    let refused = crate::encode::tests::refused_images(&device);
+    crate::encode::tests::lend_all(&device, vec![tape(1, true), tape(2, false)]);
+    images.run();
+    assert!(device.take_back_image_tapes().is_some());
+    assert_eq!(device.image_case_word(main, 0), Some(u64::MAX), "deposited");
+    reference.hold_token(main, false);
+    device.drain_every_queue();
+    assert_ne!(device.image_case_word(main, 0), Some(u64::MAX), "left");
+    assert_eq!(
+        reference.image_cases_taken(main),
+        0,
+        "its batches discarded"
+    );
+    assert!(crate::encode::tests::refused_images(&device) > refused);
+    // The next image, in order, goes.
+    let refused = crate::encode::tests::refused_images(&device);
+    assert_eq!(device.claim_image_cases(0), Ok(()));
+    crate::encode::tests::lend_all(&device, vec![tape(3, true)]);
+    images.run();
+    assert!(device.take_back_image_tapes().is_some());
+    device.drain_every_queue();
+    assert_eq!(crate::encode::tests::refused_images(&device), refused);
+    assert_eq!(reference.image_cases_taken(main), 0);
+}
+
+/// A background submission that the verifier refuses as it leaves its deposit is discarded:
+/// its ticket says the refusal, its case of ticket and its reserves are given back, and the next
+/// background submission on its queue leaves. Fault seen failing: the refused list not
+/// discarded, its batch stays in the list of one place, and the next deposit waits forever.
+#[test]
+fn a_deposited_background_refused_by_the_verifier_is_discarded() {
+    use crate::submit::{BackgroundState, BackgroundSubmit};
+
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
+    let device = device(&options);
+    let main = device.queues().native(QueueRole::Main);
+    let reference = crate::retire::tests::reference(&device);
+    let free = device.free_ticket_cases(main);
+    let held = reference.background_reserves_held();
+    let (target, scratch) = (buffer(&device), buffer(&device));
+    let write = background_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+    let read = background_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+    reference.hold_token(main, true);
+    // A first submission waits behind the token: the faulty one goes behind it, judged only as
+    // it leaves.
+    let ahead = buffer(&device);
+    let first = background_tape(&device, 9, &[copy_access(ahead, true)], &[], scratch);
+    let first = device.submit_background(QueueRole::Main, &[&first], &[], None);
+    assert!(
+        matches!(first, Ok(BackgroundSubmit::Queued(_))),
+        "{first:?}"
+    );
+    let queued = device
+        .submit_background(QueueRole::Main, &[&write, &read], &[], None)
+        .unwrap_or_else(|error| panic!("deposited: {error}"));
+    let BackgroundSubmit::Queued(ticket) = queued else {
+        panic!("deposited behind the token: {queued:?}");
+    };
+    reference.hold_token(main, false);
+    device.drain_every_queue();
+    assert_eq!(
+        device.background_state(ticket),
+        Ok(BackgroundState::Refused(codes::CUT_MISSING))
+    );
+    assert_eq!(device.free_ticket_cases(main), free, "its case given back");
+    crate::submit::tests::service_point(&device);
+    assert_eq!(
+        reference.background_reserves_held(),
+        held,
+        "its batch discarded"
+    );
+    let again = device.submit_background(QueueRole::Main, &[&write], &[], None);
+    assert!(
+        matches!(again, Ok(BackgroundSubmit::Submitted(_))),
+        "the next leaves: {again:?}"
+    );
+}
+
 /// A background submission of more passes than `gpu.validate.background_passes` is refused by
 /// `gpu.table_full`, nothing deposited, its case of ticket given back. Fault seen failing: the
 /// entry not filled, it goes.
@@ -976,4 +1105,87 @@ fn an_entry_full_names_the_setting_of_its_part() {
             None
         ]
     );
+}
+
+/// `gpu.validate.tracking` turned on while the device runs: the verifier reserves its state at
+/// the next service point and judges from there; an object made before is unknown to it and
+/// never refused (a write then a read of it without a cut goes), one made after is judged (the
+/// same list refused, `gpu.cut_missing`). Turned off, it judges nothing at once and gives its
+/// state back at the next service point. Faults seen failing: the change not carried, the list
+/// on the buffer made after goes; the facts of the objects not reserved again, nothing is ever
+/// judged.
+#[test]
+fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = false;
+    let device = device(&options);
+    let scratch = buffer(&device);
+    let before = buffer(&device);
+    let unordered = |target| {
+        let write = pass_tape(&device, 1, &[copy_access(target, true)], &[], scratch);
+        let read = pass_tape(&device, 2, &[copy_access(target, false)], &[], scratch);
+        list_of(
+            &device,
+            &[(&write, PassKinds::NONE), (&read, PassKinds::NONE)],
+        )
+    };
+    let status = |device: &GpuDevice| {
+        device
+            .verify
+            .status(true, &mut |_| {})
+            .unwrap_or_else(|error| panic!("a status: {error}"))
+    };
+    assert!(!status(&device).tracking);
+    device.verify.want_tracking(true);
+    assert!(!status(&device).tracking, "taken at the service point");
+    device.verify.serve();
+    assert!(status(&device).tracking);
+    assert!(status(&device).capacity > 0, "its state reserved");
+    judge(&device, &unordered(before), Some(1))
+        .unwrap_or_else(|error| panic!("an object made before is unknown: {error}"));
+    let after = buffer(&device);
+    assert!(matches!(
+        judge(&device, &unordered(after), Some(2)),
+        Err(GpuError::CutMissing { .. })
+    ));
+    device.verify.want_tracking(false);
+    assert!(!status(&device).tracking, "off at once");
+    judge(&device, &unordered(after), Some(3))
+        .unwrap_or_else(|error| panic!("nothing judged once off: {error}"));
+    device.verify.serve();
+    assert_eq!(status(&device).capacity, 0, "its state given back");
+}
+
+/// The ring of the faults finds a fingerprint kept by its table of hashes: a fault found again
+/// is counted on its place, one replaced leaves the table, and every fault kept is found after
+/// many replacements, the table never holding a fault gone. Faults seen failing: a fault replaced
+/// left in the table, a later fault of its bucket is counted on the place of another; the buckets
+/// after a hole not shifted back, a fault kept is no longer found and kept twice.
+#[test]
+fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
+    /// Fixed (test): the places of the ring, and the faults found, three rounds of it.
+    const PLACES: usize = 16;
+    const FOUND: u32 = 48;
+    let fault = |pass| VerifyFault {
+        code: codes::CUT_MISSING,
+        pass,
+        resource: None,
+        queue: Some(QueueRole::Main),
+        count: 1,
+        seen: 0,
+    };
+    let mut ring = FaultRing::with_places(PLACES, (0, 0));
+    for pass in 0..FOUND {
+        assert!(ring.keep(fault(pass)), "new: {pass}");
+    }
+    assert_eq!(ring.faults.len(), PLACES);
+    // The last ones kept, each found once, counted on its place.
+    for pass in FOUND - FOUND / 3..FOUND {
+        assert!(!ring.keep(fault(pass)), "kept: {pass}");
+    }
+    assert!(ring.faults.iter().all(|kept| kept.count == 2));
+    // One replaced long ago is new again.
+    assert!(ring.keep(fault(0)));
+    let kept = ring.index.iter().filter(|rank| **rank != NO_CASE).count();
+    assert_eq!(kept, PLACES, "one bucket per fault kept");
 }

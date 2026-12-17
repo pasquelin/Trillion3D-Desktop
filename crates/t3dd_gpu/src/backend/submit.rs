@@ -153,14 +153,12 @@ pub struct DeclaredPass {
     pub cuts: u32,
 }
 
-/// An access a pass declares, resolved: the handle, to name it and for the verifier; its native
-/// slot, for the boundary.
+/// An access a pass declares, resolved: the handle, to name it and for the verifier; the word of
+/// its native object, for the boundary.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DeclaredUse {
     /// The buffer or the texture.
     pub object: DeviceObject,
-    /// Its native object, as the handle table resolved it.
-    pub slot: NativeSlot,
     /// The word the boundary of the realization names it by, resolved once at the filling
     /// (`ObjectBackend::boundary_word`); 0 where the boundary judges nothing.
     pub boundary: u64,

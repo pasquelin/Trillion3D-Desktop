@@ -106,6 +106,38 @@ pub(crate) fn handle_word_of(object: DeviceObject) -> Option<HandleWord> {
     Some(HandleWord::of(kind, raw))
 }
 
+/// Whether an entry of `places` holds the passes of `tapes`, the tape of rank `rank` marked
+/// towards `head(rank)`: their accesses of a buffer or a texture and their cuts counted, an
+/// access whose object is gone counted all the same (a bound, never short). Nothing written.
+///
+/// # Errors
+///
+/// `EntryFull` for the part that would not hold.
+pub(crate) fn fits(
+    places: EntryPlaces,
+    tapes: &[&CommandTape],
+    head: impl Fn(u32) -> PassKinds,
+) -> Result<(), EntryFull> {
+    if tapes.len() > places.passes {
+        return Err(EntryFull::Passes);
+    }
+    let (mut uses, mut cuts) = (0_usize, 0_usize);
+    for (rank, tape) in (0_u32..).zip(tapes) {
+        uses += tape
+            .accesses()
+            .filter(|access| handle_word_of(access.resource).is_some())
+            .count();
+        cuts += border_cuts(tape).count() + usize::from(head_cut(head(rank)).is_some());
+    }
+    if uses > places.uses {
+        return Err(EntryFull::Uses);
+    }
+    if cuts > places.cuts {
+        return Err(EntryFull::Cuts);
+    }
+    Ok(())
+}
+
 /// The cuts of the border of `tape`: those it holds before its first command that serves a
 /// sort of pass.
 fn border_cuts(tape: &CommandTape) -> impl Iterator<Item = SyncCut> + '_ {
@@ -273,7 +305,6 @@ pub(crate) fn declare_tape(
         match handles.resolve(word) {
             Resolved::Live(slot) => entry.add_use(DeclaredUse {
                 object: access.resource,
-                slot,
                 boundary: boundary.boundary_word(slot),
                 stages: access.stages,
                 accesses: access.accesses,

@@ -70,7 +70,7 @@ use crate::queue::timeline::TimelinePoint;
 use crate::retire::widen;
 use crate::tape::cut::PassKinds;
 use crate::tape::recorder::CommandTape;
-use crate::verify::entry::{BACKGROUND_ENTRY, LIST_ENTRY, declare_tape, entry_full};
+use crate::verify::entry::{BACKGROUND_ENTRY, LIST_ENTRY, declare_tape, entry_full, fits};
 use crate::watch::image_thread;
 
 /// The node that submits the batches of an image (§3.11), exclusive, after the encoding. It
@@ -648,8 +648,10 @@ impl GpuDevice {
     ///
     /// # Errors
     ///
-    /// What the verifier refuses (`gpu.cut_missing`, `gpu.layout_mismatch`; `gpu.queue_busy`
-    /// while another queue holds its state), nothing sent; what the realization refuses.
+    /// What the verifier refuses (`gpu.cut_missing`, `gpu.layout_mismatch`), nothing sent and
+    /// the list discarded, as the realization discards a list it refuses; `gpu.queue_busy` while
+    /// another queue holds its state, the list left as it was, to go again; what the realization
+    /// refuses, the list discarded by it.
     pub(crate) fn submit_list(
         &self,
         queue: NativeQueue,
@@ -661,6 +663,10 @@ impl GpuDevice {
             // Refused while another queue held the state: its holder rereads, never this one.
             Err(GpuError::QueueBusy) => return Err(GpuError::QueueBusy),
             Err(error) => {
+                // Discarded as the realization discards a list it refuses: whoever sent it, a
+                // deposit drained included, finds it empty, its cases and its kept forms given
+                // back. A batch of another device or generation is never in a list of the layer.
+                let _ = self.backend_ref().discard(list);
                 // Refused after holding the state, given back: a list another queue deposited
                 // meanwhile is read again now, as after a send.
                 if self.verify.take_contended() {
@@ -1508,9 +1514,9 @@ impl GpuDevice {
         let owed = self.image.owed_now(self, queue);
         // One rank at most: never full.
         let _ = cuts.add(0, owed);
-        if let Err(error) =
-            self.declare_background(deposits, case, (role, tapes, waits_given), &cuts)
-        {
+        // Its entry checked to hold it before the encoding, so that a submission it cannot hold
+        // is refused before any batch is made; filled after.
+        if let Err(error) = self.background_fits(deposits, case, tapes, &cuts) {
             give_encoding_back(tapes);
             // A place per case: never full.
             let _ = deposits.free_tickets.push(case);
@@ -1527,6 +1533,7 @@ impl GpuDevice {
             return Err(error);
         }
         say_skipped(&report, "a background submission");
+        self.declare_background(deposits, case, (role, tapes, waits_given), &cuts);
         if let Some(lease) = lease {
             ring.give_lease(lease);
         }
@@ -1580,37 +1587,65 @@ impl GpuDevice {
         }
     }
 
-    /// Declares in the entry of the case of ticket `case` the passes of `tapes`, a background
-    /// submission on `role` after `waits`, its tapes marked by `cuts` (`docs/design/gpu.md`
-    /// amendment 79 line 1), and its waits by logical queue: each queue it waits for at its
-    /// value, `SAME_QUEUE` for one folded on its native queue. Nothing when the entry is not
-    /// reserved.
+    /// Checks that the entry of the case of ticket `case` holds the passes of `tapes`, marked by
+    /// `cuts`, before they are encoded (`docs/design/gpu.md` amendment 79 line 1 (d)): counted at
+    /// most, never written. Nothing when the entry is not reserved.
     ///
     /// # Errors
     ///
-    /// `gpu.table_full` when a pass, an access or a cut finds no place, said in the journal.
-    fn declare_background(
+    /// `gpu.table_full` when its passes, its accesses or its cuts would not hold, said in the
+    /// journal.
+    fn background_fits(
         &self,
         deposits: &QueueDeposits,
         case: u32,
-        (role, tapes, waits): (QueueRole, &[&CommandTape], &[TimelinePoint]),
+        tapes: &[&CommandTape],
         cuts: &HeadCuts,
     ) -> Result<(), GpuError> {
-        let Some(mut entry) = deposits
+        let Some(entry) = deposits
             .tickets
             .get(widen(case))
-            .and_then(|ticket| ticket.entry.try_borrow_mut().ok())
+            .and_then(|ticket| ticket.entry.try_borrow().ok())
         else {
             return Ok(());
         };
         if !entry.reserved() {
             return Ok(());
         }
+        let head = |rank| cuts.after_of(rank).unwrap_or(PassKinds::NONE);
+        fits(entry.places(), tapes, head).map_err(|full| entry_full(full, &entry, BACKGROUND_ENTRY))
+    }
+
+    /// Declares in the entry of the case of ticket `case` the passes of `tapes`, a background
+    /// submission on `role` after `waits`, once encoded, its tapes marked by `cuts`
+    /// (`docs/design/gpu.md` amendment 79 line 1 (b)), and its waits by logical queue: each queue
+    /// it waits for at its value, `SAME_QUEUE` for one folded on its native queue. Nothing when
+    /// the entry is not reserved. Never full: `background_fits` counted it first.
+    fn declare_background(
+        &self,
+        deposits: &QueueDeposits,
+        case: u32,
+        (role, tapes, waits): (QueueRole, &[&CommandTape], &[TimelinePoint]),
+        cuts: &HeadCuts,
+    ) {
+        let Some(mut entry) = deposits
+            .tickets
+            .get(widen(case))
+            .and_then(|ticket| ticket.entry.try_borrow_mut().ok())
+        else {
+            return;
+        };
+        if !entry.reserved() {
+            return;
+        }
         entry.clear();
         for (rank, tape) in (0_u32..).zip(tapes) {
             let head = cuts.after_of(rank).unwrap_or(PassKinds::NONE);
             if let Err(full) = declare_tape(&mut entry, tape, head, self) {
-                return Err(entry_full(full, &entry, BACKGROUND_ENTRY));
+                // Never, the entry counted first: judged as nothing rather than in part.
+                entry_full(full, &entry, BACKGROUND_ENTRY);
+                entry.clear();
+                return;
             }
         }
         let queues = self.queues();
@@ -1620,7 +1655,6 @@ impl GpuDevice {
         {
             entry.add_wait(DeclaredWait::between(queues, role, point.role, point.value));
         }
-        Ok(())
     }
 
     /// The waits of `waits` brought to the highest value per native queue, each checked against

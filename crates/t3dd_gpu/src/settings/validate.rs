@@ -2,12 +2,13 @@
 //! §3.9 and §9; amendments 76 and 77): whether the check kept in the shipped game judges the
 //! submissions and the share of the memory budget its records take, whether the strict verifier
 //! replays them in development and what it reserves, how many accesses a pass declares, and
-//! whether the validation of the API is asked. A device reads them at its opening. Each default
-//! and each bound is written once, here.
+//! whether the validation of the API is asked. A device reads them at its opening, and
+//! `gpu.validate.tracking` at each change too. Each default and each bound is written once, here.
 
-use t3dd_reflect::Reflect;
-use t3dd_settings::Settings;
+use t3dd_reflect::{Reflect, value_as};
+use t3dd_settings::{SettingSetValue, Settings};
 
+use crate::device::GpuDevice;
 use crate::model::error::GpuError;
 use crate::settings::memory::within;
 
@@ -70,10 +71,12 @@ pub struct GpuValidateSettings {
     /// Whether the strict verifier replays every submission, in the real order of the queues,
     /// against the most demanding model: the layouts of each subresource, the true logical
     /// queues, the aliases, a resource read before it is written or declared once retired.
+    /// Turned on, it reserves its state at the next service point of the module, off the frame,
+    /// and judges from there, an object made before unknown to it; turned off, it stops judging
+    /// at once and gives its state back at the next service point.
     #[setting(default = by_host(development = true, shipped = false), machine = none,
               origin = "reasoning: the detection is never turned off in development, the recording in parallel included",
-              sources = "project, platform, user, session", writer = author,
-              takes_effect = reload(module, reason = "the verifier reserves its cases at the opening of the device"))]
+              sources = "project, platform, user, session", writer = author)]
     pub tracking: bool,
 
     /// The cases of subresources the verifier reserves, 8 bytes each (a layout and a link); past them, a texture is
@@ -193,6 +196,16 @@ impl GpuValidateSettings {
     /// Whether anything reads a declared entry: the check of the boundary or the verifier.
     pub(crate) const fn declares(&self) -> bool {
         self.declared_accesses || self.tracking
+    }
+}
+
+/// Carries a change of `gpu.validate.tracking` to the open `device`: at the service point of
+/// the module, once per change; the verifier takes it at its next service point
+/// (`Verifier::serve`). The other settings of `gpu.validate` take effect at the reloading of
+/// the module.
+pub(crate) fn carry_validate_setting(device: &GpuDevice, values: &dyn SettingSetValue) {
+    if let Some(validate) = value_as::<GpuValidateSettings>(values) {
+        device.verify.want_tracking(validate.tracking);
     }
 }
 

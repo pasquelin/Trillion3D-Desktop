@@ -2,8 +2,9 @@
 //! it leaves on its native queue, against the state of every resource its passes declare, the
 //! state reserved at the opening, one writer at a time, never a lock nor an allocation.
 
+use core::hash::{Hash, Hasher};
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use t3dd_base::{ErrorCode, HasErrorCode, RawHandle};
@@ -21,6 +22,7 @@ use crate::settings::memory::ObjectSizes;
 use crate::tape::cut::{AccessMask, Layout, StageMask, SyncCut};
 use crate::verify::LastAccess;
 use crate::verify::birth::{Births, Facts, buffer_or_texture};
+use crate::verify::entry::{background_entry_places, declared_entry_places};
 
 /// Fixed (format): a free list or a link that names no case.
 const NO_CASE: u32 = u32::MAX;
@@ -81,13 +83,6 @@ struct Subresource {
     next: u32,
 }
 
-/// A change the judgement made, to undo when the list is not sent.
-#[derive(Clone, Copy, Debug)]
-enum Undo {
-    Object(bool, u32, Tracked),
-    Case(u32, Subresource),
-}
-
 /// The state of every resource the passes declared, reserved at the opening.
 #[derive(Debug)]
 struct TrackState {
@@ -105,10 +100,65 @@ struct TrackState {
     free: [u32; CLASSES],
     /// The textures tracked whole, their run not found.
     coarse: u64,
-    undo: Vec<Undo>,
+    /// The objects a judgement changed, as they were: their table, their rank, their state.
+    undo_objects: Vec<(bool, u32, Tracked)>,
+    /// The cases of subresources a judgement changed, as they were.
+    undo_cases: Vec<(u32, Subresource)>,
     /// The changes not undone, their log full.
     lost_undo: u64,
 }
+
+impl TrackState {
+    /// A state that holds nothing: the verifier does not track.
+    const EMPTY: Self = Self {
+        buffers: Vec::new(),
+        textures: Vec::new(),
+        heads: Vec::new(),
+        links: Vec::new(),
+        clock: 0,
+        cases: Vec::new(),
+        free: [NO_CASE; CLASSES],
+        coarse: 0,
+        undo_objects: Vec::new(),
+        undo_cases: Vec::new(),
+        lost_undo: 0,
+    };
+
+    /// A state of `sizes`, reserved now, every slot unseen: off the frame.
+    fn reserved(sizes: &TrackSizes) -> Self {
+        Self {
+            buffers: vec![Tracked::UNSEEN; sizes.buffers],
+            textures: vec![Tracked::UNSEEN; sizes.textures],
+            heads: vec![NO_CASE; sizes.heaps],
+            links: vec![(NO_CASE, NO_CASE); sizes.buffers.saturating_add(sizes.textures)],
+            cases: Vec::with_capacity(widen(sizes.cases)),
+            undo_objects: Vec::with_capacity(sizes.undo_objects),
+            undo_cases: Vec::with_capacity(sizes.undo_cases),
+            ..Self::EMPTY
+        }
+    }
+}
+
+/// What the verifier reserves when it tracks, read once at the opening, whether it tracks then
+/// or not: `gpu.validate.tracking` turns it on and off while the device runs.
+#[derive(Clone, Copy, Debug)]
+struct TrackSizes {
+    buffers: usize,
+    textures: usize,
+    heaps: usize,
+    cases: u32,
+    /// The changes of objects a list may make: one per access, and one per cut (a `Discard`).
+    undo_objects: usize,
+    /// The changes of cases a list may make: `UNDO_CASES_PER_CUT` per cut.
+    undo_cases: usize,
+    ring: usize,
+}
+
+/// Fixed (structure): the cases of subresources the log keeps per cut of a list, a cut `Layout`
+/// changing one case per subresource of its range: the levels of a 2D texture of the largest
+/// side the layer admits (a side of 32 768 texels, 16 levels). A range of more (an array, a
+/// cube) counts the rest in `lost_undo`, never refused; a case is 12 bytes in the log.
+const UNDO_CASES_PER_CUT: usize = 16;
 
 impl TrackState {
     /// The table of the textures when `texture`, else of the buffers.
@@ -157,13 +207,168 @@ impl VerifyFault {
     }
 }
 
-/// The ring of the faults, deduplicated by fingerprint.
+/// The ring of the faults, deduplicated by fingerprint: a fault already kept is found by a small
+/// table of the hashes of the fingerprints, in a few probes whatever the size of the ring.
 #[derive(Debug)]
 struct FaultRing {
     faults: Vec<VerifyFault>,
+    /// The places of the ring (`gpu.validate.error_ring`).
+    places: usize,
+    /// Per bucket, the rank in `faults` of a fault whose fingerprint hashes to it or before;
+    /// `NO_CASE` for none: open addressing, linear probing, twice the places of the ring rounded
+    /// to a power of two, so that a probe ends at an empty bucket soon.
+    index: Vec<u32>,
     next: usize,
     found: u64,
     mark: u64,
+}
+
+impl FaultRing {
+    /// A ring of `places` faults, reserved now; its counts `found` and `mark`.
+    fn with_places(places: usize, (found, mark): (u64, u64)) -> Self {
+        let buckets = if places == 0 {
+            0
+        } else {
+            places.saturating_mul(2).next_power_of_two()
+        };
+        Self {
+            faults: Vec::with_capacity(places),
+            places,
+            index: vec![NO_CASE; buckets],
+            next: 0,
+            found,
+            mark,
+        }
+    }
+
+    /// The bucket the fingerprint of `fault` hashes to; the index not empty.
+    fn home(&self, fault: &VerifyFault) -> usize {
+        let mut hasher = std::hash::DefaultHasher::new();
+        (fault.code, fault.pass, fault.resource, fault.queue).hash(&mut hasher);
+        // Truncated on a 32-bit target: only its low bits are kept, by the mask.
+        (hasher.finish() as usize) & self.index.len().wrapping_sub(1)
+    }
+
+    /// The bucket that holds the rank of the fault of the fingerprint of `fault`, if kept.
+    fn bucket_of(&self, fault: &VerifyFault) -> Option<usize> {
+        if self.index.is_empty() {
+            return None;
+        }
+        let mask = self.index.len() - 1;
+        let mut bucket = self.home(fault);
+        // Each bucket read once at most: an empty one ends the probe long before.
+        for _ in 0..self.index.len() {
+            let rank = *self.index.get(bucket)?;
+            if rank == NO_CASE {
+                return None;
+            }
+            if self
+                .faults
+                .get(widen(rank))
+                .is_some_and(|kept| kept.same(fault))
+            {
+                return Some(bucket);
+            }
+            bucket = (bucket + 1) & mask;
+        }
+        None
+    }
+
+    /// Notes in the index the fault of rank `rank` of the ring.
+    fn index_rank(&mut self, rank: usize) {
+        let Some(fault) = self.faults.get(rank).copied() else {
+            return;
+        };
+        if self.index.is_empty() {
+            return;
+        }
+        let mask = self.index.len() - 1;
+        let mut bucket = self.home(&fault);
+        for _ in 0..self.index.len() {
+            let Some(held) = self.index.get_mut(bucket) else {
+                return;
+            };
+            if *held == NO_CASE {
+                *held = t3dd_base::saturated_u32(rank);
+                return;
+            }
+            bucket = (bucket + 1) & mask;
+        }
+    }
+
+    /// Takes the fault of rank `rank` out of the index, before it is replaced: the buckets after
+    /// it shifted back where their probes still find them, never a mark of deletion.
+    fn unindex_rank(&mut self, rank: usize) {
+        let Some(mut hole) = self
+            .faults
+            .get(rank)
+            .copied()
+            .and_then(|fault| self.bucket_of(&fault))
+        else {
+            return;
+        };
+        let mask = self.index.len() - 1;
+        let mut probe = hole;
+        for _ in 0..self.index.len() {
+            probe = (probe + 1) & mask;
+            let Some(&moved) = self.index.get(probe) else {
+                return;
+            };
+            if moved == NO_CASE {
+                break;
+            }
+            let Some(home) = self.faults.get(widen(moved)).map(|fault| self.home(fault)) else {
+                break;
+            };
+            // Kept where it is when its home lies after the hole, up to the probe.
+            let stays = if hole <= probe {
+                hole < home && home <= probe
+            } else {
+                hole < home || home <= probe
+            };
+            if !stays {
+                if let Some(place) = self.index.get_mut(hole) {
+                    *place = moved;
+                }
+                hole = probe;
+            }
+        }
+        if let Some(place) = self.index.get_mut(hole) {
+            *place = NO_CASE;
+        }
+    }
+
+    /// Keeps `fault`: counted again when its fingerprint is kept, else in a free place or in
+    /// place of the oldest. Whether it is new. No allocation: every place reserved.
+    fn keep(&mut self, fault: VerifyFault) -> bool {
+        self.found += 1;
+        let seen = self.found;
+        if let Some(rank) = self
+            .bucket_of(&fault)
+            .and_then(|bucket| self.index.get(bucket).copied())
+            && let Some(known) = self.faults.get_mut(widen(rank))
+        {
+            known.count += 1;
+            known.seen = seen;
+            return false;
+        }
+        if self.places == 0 {
+            return true;
+        }
+        let fault = VerifyFault { seen, ..fault };
+        let rank = self.next;
+        if self.faults.len() < self.places {
+            self.faults.push(fault);
+        } else {
+            self.unindex_rank(rank);
+            if let Some(place) = self.faults.get_mut(rank) {
+                *place = fault;
+            }
+        }
+        self.index_rank(rank);
+        self.next = (rank + 1) % self.places;
+        true
+    }
 }
 
 /// What `gpu.validate.status` reads of the verifier.
@@ -196,7 +401,20 @@ pub struct VerifyStatus {
 #[derive(Debug)]
 pub(crate) struct Verifier {
     declared_accesses: bool,
-    tracking: bool,
+    /// Whether the lists carry a declared entry, fixed at the opening.
+    entries: bool,
+    /// Whether it judges now: turned on at a service point once its state is reserved, off at
+    /// the change of `gpu.validate.tracking`.
+    tracking: AtomicBool,
+    /// What `gpu.validate.tracking` asks, carried at its change.
+    wanted: AtomicBool,
+    /// Whether its state and the facts of the objects are reserved: written by the service
+    /// point alone, and by the opening.
+    reserved: AtomicBool,
+    /// Whether it said already that it cannot track without declared entries.
+    said_no_entries: AtomicBool,
+    /// What it reserves when it tracks.
+    sizes: TrackSizes,
     api: bool,
     api_active: bool,
     /// The realization does not judge the declared accesses itself: the verifier refuses a cut
@@ -272,26 +490,42 @@ impl Verifier {
         let api_active = backend.api_validation();
         say_at_opening(validate.declared_accesses, validate.api, api_active);
         let tracking = validate.tracking;
-        // Every reservation of the verifier, written once: nothing when it does not track.
-        let reserved = |count: usize| if tracking { count } else { 0 };
-        let (cases, ring, undo) = if tracking {
+        // The largest entry a list judged carries: that of an image, or of a background
+        // submission (`docs/design/gpu.md` amendment 79 line 6).
+        let (image, background) = (
+            declared_entry_places(options)?,
+            background_entry_places(options)?,
+        );
+        let (uses, cuts) = (
+            image.uses.max(background.uses),
+            image.cuts.max(background.cuts),
+        );
+        let track = TrackSizes {
+            buffers: widen(sizes.max_buffers),
+            textures: widen(sizes.max_textures),
+            heaps: widen(sizes.max_heaps),
+            cases: validate.max_subresources()?,
+            undo_objects: uses.saturating_add(cuts),
+            undo_cases: cuts.saturating_mul(UNDO_CASES_PER_CUT),
+            ring: widen(validate.error_ring()?),
+        };
+        let (state, births, ring) = if tracking {
             (
-                validate.max_subresources()?,
-                validate.error_ring()?,
-                // A change per access and per cut of an image of one pass per tape, and room.
-                widen(options.tapes.tape.tapes_per_image)
-                    .saturating_mul(widen(validate.declared_per_pass()?).saturating_mul(4)),
+                TrackState::reserved(&track),
+                Births::new(track.buffers, track.textures),
+                track.ring,
             )
         } else {
-            (0, 0, 0)
+            (TrackState::EMPTY, Births::new(0, 0), 0)
         };
-        let (buffers, textures) = (
-            reserved(widen(sizes.max_buffers)),
-            reserved(widen(sizes.max_textures)),
-        );
         Ok(Self {
             declared_accesses: validate.declared_accesses,
-            tracking,
+            entries: validate.declares(),
+            tracking: AtomicBool::new(tracking),
+            wanted: AtomicBool::new(tracking),
+            reserved: AtomicBool::new(tracking),
+            said_no_entries: AtomicBool::new(false),
+            sizes: track,
             api: validate.api,
             api_active,
             refuses_missing: !backend.judges_declared_accesses(),
@@ -299,41 +533,103 @@ impl Verifier {
             contended: AtomicU64::new(0),
             #[cfg(test)]
             refuse_borrows: AtomicU32::new(0),
-            state: AtomicRefCell::new(TrackState {
-                buffers: vec![Tracked::UNSEEN; buffers],
-                textures: vec![Tracked::UNSEEN; textures],
-                heads: vec![NO_CASE; reserved(widen(sizes.max_heaps))],
-                links: vec![(NO_CASE, NO_CASE); buffers.saturating_add(textures)],
-                clock: 0,
-                cases: Vec::with_capacity(widen(cases)),
-                free: [NO_CASE; CLASSES],
-                coarse: 0,
-                undo: Vec::with_capacity(undo),
-                lost_undo: 0,
-            }),
             published: Published {
-                capacity: AtomicU32::new(cases),
+                capacity: AtomicU32::new(t3dd_base::saturated_u32(state.cases.capacity())),
                 ..Published::default()
             },
-            births: Births::new(buffers, textures),
-            faults: AtomicRefCell::new(FaultRing {
-                faults: Vec::with_capacity(widen(ring)),
-                next: 0,
-                found: 0,
-                mark: 0,
-            }),
+            state: AtomicRefCell::new(state),
+            births,
+            faults: AtomicRefCell::new(FaultRing::with_places(ring, (0, 0))),
             found: AtomicU64::new(0),
         })
     }
 
-    /// Whether anything reads a declared entry: the check of the boundary or the verifier.
+    /// Whether the lists carry a declared entry: the check of the boundary or the verifier asked
+    /// at the opening, which reserved them.
     pub(crate) fn declares(&self) -> bool {
-        self.declared_accesses || self.tracking
+        self.entries
+    }
+
+    /// Whether it judges now.
+    fn tracks(&self) -> bool {
+        // Acquire: a judgement that reads it on reads the state the service point reserved.
+        self.tracking.load(Ordering::Acquire)
+    }
+
+    /// Carries a change of `gpu.validate.tracking`: taken at the next service point
+    /// (`serve`), off the frame. Turned off, it stops judging now.
+    pub(crate) fn want_tracking(&self, wanted: bool) {
+        self.wanted.store(wanted, Ordering::Relaxed);
+        if !wanted {
+            self.tracking.store(false, Ordering::Release);
+        }
+    }
+
+    /// At a service point, off the frame: turns the verifier on as `gpu.validate.tracking`
+    /// asks, its state and the facts of the objects reserved first, every object unseen (what
+    /// it did not see is unknown, never refused); or gives them back once it is off and no
+    /// judgement holds them. One load when nothing changed.
+    pub(crate) fn serve(&self) {
+        let wanted = self.wanted.load(Ordering::Relaxed);
+        let reserved = self.reserved.load(Ordering::Relaxed);
+        if wanted == reserved && wanted == self.tracking.load(Ordering::Relaxed) {
+            return;
+        }
+        if !wanted {
+            // A judgement in flight keeps the state: given back at a later service point.
+            if let Ok(mut state) = self.state.try_borrow_mut()
+                && self.births.reserve(0, 0)
+            {
+                *state = TrackState::EMPTY;
+                self.published.publish(&state);
+                self.reserved.store(false, Ordering::Relaxed);
+                journal!(
+                    info,
+                    GPU_CHANNEL,
+                    "the strict verifier is off: its state given back"
+                );
+            }
+            return;
+        }
+        if !self.entries {
+            if !self.said_no_entries.swap(true, Ordering::Relaxed) {
+                journal!(
+                    warn,
+                    GPU_CHANNEL,
+                    "gpu.validate.tracking asked while the lists carry no declared entry (gpu.validate.declared_accesses off at the opening): the verifier judges from the next opening of the device"
+                );
+            }
+            return;
+        }
+        if !reserved {
+            let Ok(mut state) = self.state.try_borrow_mut() else {
+                return;
+            };
+            if !self.births.reserve(self.sizes.buffers, self.sizes.textures) {
+                return;
+            }
+            *state = TrackState::reserved(&self.sizes);
+            self.published.publish(&state);
+            if let Ok(mut ring) = self.faults.try_borrow_mut()
+                && ring.places == 0
+            {
+                // The faults kept before, none: the counts go on.
+                *ring = FaultRing::with_places(self.sizes.ring, (ring.found, ring.mark));
+            }
+            self.reserved.store(true, Ordering::Relaxed);
+        }
+        // Release: a judgement that reads it on reads the state reserved above.
+        self.tracking.store(true, Ordering::Release);
+        journal!(
+            info,
+            GPU_CHANNEL,
+            "the strict verifier judges from now: an object it did not see made is unknown to it"
+        );
     }
 
     /// Says that the pass `pass` declares `object`, destroyed already (`gpu.retired_still_declared`).
     pub(crate) fn retired(&self, pass: u32, object: DeviceObject) {
-        if self.tracking {
+        if self.tracks() {
             self.say(&GpuError::RetiredStillDeclared {
                 pass,
                 resource: object,
@@ -357,7 +653,7 @@ impl Verifier {
         list: &BatchList,
     ) -> Result<Option<Judged<'v>>, GpuError> {
         let view = list.declared();
-        if !self.tracking || view.is_empty() {
+        if view.is_empty() || !self.tracks() {
             return Ok(None);
         }
         let state = match self.borrow_state() {
@@ -424,7 +720,7 @@ impl Verifier {
     /// out; the marks of the judgements still trying stay, each withdrawn by its own judgement.
     /// `false` when the verifier does not track.
     pub(crate) fn take_contended(&self) -> bool {
-        if !self.tracking {
+        if !self.reserved.load(Ordering::Relaxed) {
             return false;
         }
         // The other half of the handshake of `judge`: the state given back (a release of the
@@ -463,28 +759,14 @@ impl Verifier {
             seen: 0,
         };
         self.found.fetch_add(1, Ordering::Relaxed);
-        let Ok(mut ring) = self.faults.try_borrow_mut() else {
-            // Read by a command at this instant: counted, not kept.
-            return;
-        };
-        ring.found += 1;
-        let seen = ring.found;
-        if let Some(known) = ring.faults.iter_mut().find(|known| known.same(&fault)) {
-            known.count += 1;
-            known.seen = seen;
+        // Read by a command at this instant: counted and said, not kept.
+        let new = self
+            .faults
+            .try_borrow_mut()
+            .map_or(true, |mut ring| ring.keep(fault));
+        if !new {
             return;
         }
-        let fault = VerifyFault { seen, ..fault };
-        if ring.faults.len() < ring.faults.capacity() {
-            ring.faults.push(fault);
-        } else if let Some(place) = {
-            let next = ring.next;
-            ring.faults.get_mut(next)
-        } {
-            *place = fault;
-        }
-        ring.next = (ring.next + 1) % ring.faults.capacity().max(1);
-        drop(ring);
         journal!(
             warn,
             GPU_CHANNEL,
@@ -517,7 +799,7 @@ impl Verifier {
         }
         let mut status = VerifyStatus {
             declared_accesses: self.declared_accesses,
-            tracking: self.tracking,
+            tracking: self.tracks(),
             api: self.api,
             api_active: self.api_active,
             found: self.found.load(Ordering::Relaxed),
@@ -532,6 +814,12 @@ impl Verifier {
         status.coarse = published.coarse.load(Ordering::Relaxed);
         status.lost_undo = published.lost_undo.load(Ordering::Relaxed);
         Ok(status)
+    }
+
+    /// What `gpu.status` says of the check of the declared accesses: `on`, or `off`. Fixed at the
+    /// opening.
+    pub(crate) fn declared_access_text(&self) -> &'static str {
+        if self.declared_accesses { "on" } else { "off" }
     }
 
     /// What `gpu.status` says of the validation of the API: `off` when not asked, `on` when in
@@ -618,31 +906,31 @@ impl Judged<'_> {
         let TrackState {
             buffers,
             textures,
-            undo,
+            undo_objects,
+            undo_cases,
             ..
         } = &mut *self.state;
-        for change in undo.iter() {
-            if let Undo::Object(texture, index, _) = *change {
-                let table = if texture {
-                    &mut *textures
-                } else {
-                    &mut *buffers
-                };
-                if let Some(tracked) = table.get_mut(widen(index)) {
-                    if let Some(writer) = tracked.writer.as_mut()
-                        && writer.value == LastAccess::PENDING
-                    {
-                        writer.value = value;
-                    }
-                    for read in tracked.readers.iter_mut().flatten() {
-                        if read.value == LastAccess::PENDING {
-                            read.value = value;
-                        }
+        for &(texture, index, _) in undo_objects.iter() {
+            let table = if texture {
+                &mut *textures
+            } else {
+                &mut *buffers
+            };
+            if let Some(tracked) = table.get_mut(widen(index)) {
+                if let Some(writer) = tracked.writer.as_mut()
+                    && writer.value == LastAccess::PENDING
+                {
+                    writer.value = value;
+                }
+                for read in tracked.readers.iter_mut().flatten() {
+                    if read.value == LastAccess::PENDING {
+                        read.value = value;
                     }
                 }
             }
         }
-        undo.clear();
+        undo_objects.clear();
+        undo_cases.clear();
         self.sent = true;
     }
 
@@ -726,11 +1014,13 @@ impl Judged<'_> {
         if let Some(writer) = tracked.writer
             && !border.orders(used, &writer)
         {
-            return Err(GpuError::CutMissing {
+            let error = GpuError::CutMissing {
                 pass,
                 access: rank,
                 last: writer,
-            });
+            };
+            verifier.say(&error);
+            return Err(error);
         }
         if used.writes {
             for (role, read) in QueueRole::ALL.into_iter().zip(tracked.readers) {
@@ -745,11 +1035,13 @@ impl Judged<'_> {
                     write: false,
                 };
                 if !border.orders(used, &last) {
-                    return Err(GpuError::CutMissing {
+                    let error = GpuError::CutMissing {
                         pass,
                         access: rank,
                         last,
-                    });
+                    };
+                    verifier.say(&error);
+                    return Err(error);
                 }
             }
         }
@@ -836,12 +1128,17 @@ impl Judged<'_> {
                 };
                 if !whole && from != Layout::Undefined && before.layout != from {
                     let error = GpuError::LayoutMismatch { pass, texture };
+                    self.verifier.say(&error);
                     if self.verifier.refuses_layout {
                         return Err(error);
                     }
-                    self.verifier.say(&error);
                 }
-                self.log(Undo::Case(case, before));
+                let state = &mut *self.state;
+                if state.undo_cases.len() < state.undo_cases.capacity() {
+                    state.undo_cases.push((case, before));
+                } else {
+                    state.lost_undo += 1;
+                }
                 if let Some(subresource) = self.state.cases.get_mut(widen(case)) {
                     subresource.layout = to;
                 }
@@ -904,7 +1201,12 @@ impl Judged<'_> {
         let Some(before) = self.held(seat).copied() else {
             return;
         };
-        self.log(Undo::Object(seat.texture, seat.index, before));
+        let state = &mut *self.state;
+        if state.undo_objects.len() < state.undo_objects.capacity() {
+            state.undo_objects.push((seat.texture, seat.index, before));
+        } else {
+            state.lost_undo += 1;
+        }
         if let Some(tracked) = self
             .state
             .table_mut(seat.texture)
@@ -1100,16 +1402,6 @@ impl Judged<'_> {
             *head = first;
         }
     }
-
-    /// Notes a change, or counts it lost when the log is full.
-    fn log(&mut self, change: Undo) {
-        let state = &mut *self.state;
-        if state.undo.len() < state.undo.capacity() {
-            state.undo.push(change);
-        } else {
-            state.lost_undo += 1;
-        }
-    }
 }
 
 impl Drop for Judged<'_> {
@@ -1117,18 +1409,14 @@ impl Drop for Judged<'_> {
         if !self.sent {
             // Not sent: every change undone, the last first.
             let state = &mut *self.state;
-            while let Some(change) = state.undo.pop() {
-                match change {
-                    Undo::Object(texture, index, before) => {
-                        if let Some(place) = state.table_mut(texture).get_mut(widen(index)) {
-                            *place = before;
-                        }
-                    }
-                    Undo::Case(case, before) => {
-                        if let Some(place) = state.cases.get_mut(widen(case)) {
-                            *place = before;
-                        }
-                    }
+            while let Some((texture, index, before)) = state.undo_objects.pop() {
+                if let Some(place) = state.table_mut(texture).get_mut(widen(index)) {
+                    *place = before;
+                }
+            }
+            while let Some((case, before)) = state.undo_cases.pop() {
+                if let Some(place) = state.cases.get_mut(widen(case)) {
+                    *place = before;
                 }
             }
         }

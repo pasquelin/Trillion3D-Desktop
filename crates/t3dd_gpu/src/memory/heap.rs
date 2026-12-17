@@ -414,7 +414,12 @@ impl GpuDevice {
                 upload_ring: false,
             }
         });
-        let facts = Facts::of(&made, desc.bytes, (1, 1));
+        // What it takes in its heap, when placed: the range the verifier compares.
+        let facts = Facts::of(
+            &made,
+            || self.placed_bytes(ResourceDesc::Buffer(desc), desc.bytes),
+            (1, 1),
+        );
         self.publish_resource(buffers, index, made, |backing, taken| BufferInfo {
             resource: ResourceInfo {
                 bytes: desc.bytes,
@@ -449,7 +454,11 @@ impl GpuDevice {
         let made = self.place(ResourceDesc::Texture(desc), desc.kind, at, |at| {
             CreateRequest::Texture { desc, at }
         });
-        let facts = Facts::of(&made, desc.packed_bytes(), (desc.mips, desc.layers));
+        let facts = Facts::of(
+            &made,
+            || self.placed_bytes(ResourceDesc::Texture(desc), desc.packed_bytes()),
+            (desc.mips, desc.layers),
+        );
         let shape = TextureShape {
             width: desc.width,
             height: desc.height,
@@ -500,6 +509,14 @@ impl GpuDevice {
                 Err(error)
             }
         }
+    }
+
+    /// What `resource`, placed, takes in its heap, as the realization reads its footprint;
+    /// `packed` when it refuses to say. Off the frame, once per placed resource.
+    fn placed_bytes(&self, resource: ResourceDesc<'_>, packed: u64) -> u64 {
+        self.backend_ref()
+            .footprint(resource)
+            .map_or(packed, |footprint| footprint.bytes)
     }
 
     /// Makes the native resource `resource` of `kind`: at the placement its owner gives, of its

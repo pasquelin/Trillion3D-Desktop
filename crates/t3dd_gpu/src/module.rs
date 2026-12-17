@@ -57,7 +57,7 @@ use crate::settings::tape::{
     TapeOptions, carry_tape_setting, check_reservoir,
 };
 use crate::settings::timing::GpuTimingSettings;
-use crate::settings::validate::GpuValidateSettings;
+use crate::settings::validate::{GpuValidateSettings, carry_validate_setting};
 use crate::settings::watch::{
     GpuDeviceSettings, GpuEpochSettings, GpuReadSettings, GpuReadbackSettings, GpuWaitSettings,
     GpuWatchSettings, WatchOptions, carry_watch_setting,
@@ -1014,6 +1014,7 @@ impl RunningModule for Running {
             carry_watch_setting(device, values);
             carry_surface_setting(device, values);
             carry_pipeline_setting(device, values);
+            carry_validate_setting(device, values);
         }
     }
 
@@ -1043,6 +1044,8 @@ impl RunningModule for Running {
         // Before the objects, whose service ends the service point and wakes the tools that
         // wait for it: they find the reservoir grown.
         device.serve_tapes();
+        // The verifier turned on or off as `gpu.validate.tracking` asks: one load otherwise.
+        device.verify.serve();
         live.objects.serve(device, state.as_mut());
         live.pipelines.serve(device);
         if let Some(state) = &mut state

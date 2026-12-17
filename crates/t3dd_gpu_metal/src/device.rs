@@ -109,17 +109,17 @@ pub(crate) struct MetalDevice {
 /// Fixed (platform): the variable of the environment that turns on the layer of validation of
 /// Metal for the process, read before its first device.
 const METAL_DEBUG_LAYER: &str = "MTL_DEBUG_LAYER";
-/// Fixed (platform): the variable that turns on the validation of the shaders of Metal.
-const METAL_SHADER_VALIDATION: &str = "MTL_SHADER_VALIDATION";
 
 /// Whether the variable `name` of the environment of the process is set to anything but `0`.
 fn turned_on(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| value != "0" && !value.is_empty())
 }
 
-/// Whether the process runs with the validation of Metal: its layer, or that of its shaders.
+/// Whether the process runs with the layer of validation of Metal, which checks the calls of
+/// the API (`gpu.validate.api`); the validation of the shaders checks the shaders alone, and
+/// does not count.
 fn metal_validation_in_force() -> bool {
-    turned_on(METAL_DEBUG_LAYER) || turned_on(METAL_SHADER_VALIDATION)
+    turned_on(METAL_DEBUG_LAYER)
 }
 
 /// The steps of the copies between a buffer and a texture, in bytes, read from the limits of the
