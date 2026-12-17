@@ -10,9 +10,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    KeptOpener, SPENT_LOT, closed, commands, install_launch, journal_lines_after, launch_target,
-    prepared_host, present, result, said_host, scheduler, serve, serve_in, switch_and_serve, until,
-    world,
+    Bench, KeptOpener, SPENT_LOT, closed, commands, install_launch, journal_lines_after,
+    launch_target, prepared_host, present, result, said_host, scheduler, serve, serve_in,
+    switch_and_serve, until, world,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
@@ -269,28 +269,24 @@ static P_ONCE: PresentModule = present("served_once", &[], &ONCE);
 /// due.
 #[test]
 fn a_due_is_served_once() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_ONCE], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_ONCE], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     ONCE_SEEN.give(1);
     let opener = ONCE_SEEN.opener()?;
     opener.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert!(host.service_due().is_some(), "the host holds its due");
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert!(bench.host.service_due().is_some(), "the host holds its due");
     assert!(until(|| ONCE_SEEN.due_passed()), "the clock passes the due");
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert_eq!(host.service_due(), None, "the due was served");
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert_eq!(bench.host.service_due(), None, "the due was served");
     for _ in 0..10 {
-        assert_eq!(serve(&mut host, &mut ctx).served, 0);
-        assert!(!host.board().pending());
+        assert_eq!(serve(&mut bench.host, &mut ctx).served, 0);
+        assert!(!bench.host.board().pending());
     }
     assert_eq!(ONCE_SEEN.served(), 2);
     drop(opener);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -318,24 +314,21 @@ static P_SERVED: PresentModule = present("due_served", &[], &SERVED);
 /// module served, the due it gives again kept and written on the board, the nearest made again.
 #[test]
 fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_HELD, &P_SERVED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_HELD, &P_SERVED], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     HELD_SEEN.give(1);
     let held = HELD_SEEN.opener()?;
     held.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     let far = HELD_SEEN.last_due().ok_or("the service gave a due")?;
-    assert_eq!(host.service_due(), Some(far));
+    assert_eq!(bench.host.service_due(), Some(far));
 
     // A due held, not passed: each pass reads the clock and goes back to rest.
     let mut served = 0;
     let counted = allocations_of!(|| {
         for _ in 0..PASSES_HOLDING {
-            served += serve(&mut host, &mut ctx).served;
+            served += serve(&mut bench.host, &mut ctx).served;
         }
     });
     assert_eq!(counted, 0);
@@ -345,7 +338,7 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
     SERVED_SEEN.give(usize::MAX);
     let again = SERVED_SEEN.opener()?;
     again.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     for _ in 0..PASSES_SERVING {
         assert!(
             until(|| SERVED_SEEN.due_passed()),
@@ -353,7 +346,7 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
         );
         let mut served = 0;
         let counted = allocations_of!(|| {
-            served = serve(&mut host, &mut ctx).served;
+            served = serve(&mut bench.host, &mut ctx).served;
         });
         assert_eq!(counted, 0);
         assert_eq!(served, 1, "served at its due");
@@ -361,11 +354,10 @@ fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
     assert_eq!(SERVED_SEEN.served(), PASSES_SERVING + 1);
     assert_eq!(HELD_SEEN.served(), 1, "the due far off is never served");
     let near = SERVED_SEEN.last_due().ok_or("the service gave a due")?;
-    assert_eq!(host.service_due(), Some(near.min(far)));
+    assert_eq!(bench.host.service_due(), Some(near.min(far)));
     drop(held);
     drop(again);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -460,19 +452,17 @@ static P_STATUS: PresentModule = present("due_said", &[], &STATUS);
 /// it caused gave none.
 #[test]
 fn module_status_says_each_due() -> Outcome {
-    let scheduler = scheduler()?;
-    let (mut host, said) = said_host(&[&P_STATUS], true, &scheduler)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
-    assert_eq!(dues_said(&said)?, [], "no due before a service");
+    let mut bench = Bench::said(&[&P_STATUS])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
+    assert_eq!(dues_said(&bench.commands)?, [], "no due before a service");
     STATUS_SEEN.give(1);
     let opener = STATUS_SEEN.opener()?;
     opener.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     let due = STATUS_SEEN.last_due().ok_or("the service gave a due")?;
     assert_eq!(
-        dues_said(&said)?,
+        dues_said(&bench.commands)?,
         [DueEntry {
             module: "due_said".to_owned(),
             at: due.0,
@@ -482,12 +472,14 @@ fn module_status_says_each_due() -> Outcome {
         until(|| STATUS_SEEN.due_passed()),
         "the clock passes the due"
     );
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert_eq!(dues_said(&said)?, [], "the service it caused gave none");
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert_eq!(
+        dues_said(&bench.commands)?,
+        [],
+        "the service it caused gave none"
+    );
     drop(opener);
-    scheduler.stop();
-    drop(said);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

@@ -1505,9 +1505,10 @@ pub fn declaring(
 
 // --- The bench of a test: a host opened and closed in one writing -------------------------------
 
-/// A host of a test on its own scheduler, with its world and the registry of its commands: every
-/// module asked on, its board published with the commands `module.*` (`said_host`), so that its
-/// events are said. The test serves it through `ServiceContext::main(&mut bench.world)`. Its
+/// A host of a test on its own scheduler, with its world and the registry of its commands: said
+/// (`said`, `said_on`, `said_off`), its board published with the commands `module.*`
+/// (`said_host`) so that its events are said; or prepared on the registry of the tests without a
+/// command (`prepared`). The test serves it through `ServiceContext::main(&mut bench.world)`. Its
 /// fields are dropped in their order when a test stops early: the scheduler last, after the host.
 pub struct Bench {
     pub world: World,
@@ -1528,7 +1529,41 @@ impl Bench {
         scheduler: Scheduler,
         values: ModuleHostValues,
     ) -> Outcome<Self> {
-        let (host, commands) = said_host_with(present, true, &scheduler, values)?;
+        Self::said_asking(present, true, scheduler, values)
+    }
+
+    /// The bench of `present` on `scheduler`, no module asked on: each waits for its switch.
+    pub fn said_off(present: &[&'static PresentModule], scheduler: Scheduler) -> Outcome<Self> {
+        Self::said_asking(present, false, scheduler, values())
+    }
+
+    /// The bench of `present` on `scheduler`, running with `values`: every module asked on under
+    /// `all_on`, none otherwise.
+    fn said_asking(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+        values: ModuleHostValues,
+    ) -> Outcome<Self> {
+        let (host, commands) = said_host_with(present, all_on, &scheduler, values)?;
+        Ok(Self {
+            scheduler,
+            host,
+            world: world()?,
+            commands,
+        })
+    }
+
+    /// The bench of `present` on `scheduler`, its host prepared on the registry of the tests
+    /// without a command (`prepared_host`): every module asked on under `all_on`, none otherwise;
+    /// its events said to nobody.
+    pub fn prepared(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        scheduler: Scheduler,
+    ) -> Outcome<Self> {
+        let commands = commands()?;
+        let host = prepared_host(present, all_on, &scheduler, &commands)?;
         Ok(Self {
             scheduler,
             host,
@@ -1569,6 +1604,20 @@ impl Bench {
         let gone = closed(host);
         scheduler.stop();
         gone
+    }
+
+    /// Stops the scheduler, then lets the registry go and drops the host without its stop: nothing
+    /// of the scheduler runs as the host goes. Whether the board went with the host.
+    pub fn close_idle(self) -> bool {
+        let Self {
+            scheduler,
+            host,
+            commands,
+            ..
+        } = self;
+        scheduler.stop();
+        drop(commands);
+        closed(host)
     }
 }
 

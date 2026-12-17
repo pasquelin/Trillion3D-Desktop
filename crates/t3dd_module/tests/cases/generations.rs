@@ -8,9 +8,9 @@ use std::sync::Arc;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    Latch, Latched, Log, Step, Witness, ask, behind, board_registry, closed, commands,
-    journal_lines_after, launch_in_force, launch_target, points_with_work, prepared_host, present,
-    result, scheduler, serve_only, until, values, witness, world,
+    Bench, Latch, Latched, Log, Step, Witness, ask, behind, board_registry, journal_lines_after,
+    launch_in_force, launch_target, points_with_work, present, result, scheduler, serve_only,
+    until, values, witness,
 };
 use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_ecs::AuthorityCheck;
@@ -45,23 +45,24 @@ static P_EARLY: PresentModule = present("early", &[], &EARLY);
 /// without a lot at work, and is installed by the pass after they come in force.
 #[test]
 fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_EARLY], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "early", true, 5)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &EARLY_LOG));
+    let mut bench = Bench::prepared(&[&P_EARLY], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "early", true, 5)?;
+    assert!(serve_until_prepared(&mut bench.host, &mut ctx, &EARLY_LOG));
     // Prepared, its graphs not in force: it waits, and node S3 runs no lot in a loop for it.
-    assert_eq!(host.board().state_of("early"), Some(ModuleState::Starting));
+    assert_eq!(
+        bench.host.board().state_of("early"),
+        Some(ModuleState::Starting)
+    );
     assert!(EARLY_LOG.of(Step::Install).is_empty());
-    assert!(!host.board().pending());
-    host.graphs_in_force(host.board().wanted_generation());
-    assert!(host.board().pending(), "graphs in force wake node S3");
-    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
-    assert_eq!(host.board().state_of("early"), Some(ModuleState::On));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(!bench.host.board().pending());
+    bench
+        .host
+        .graphs_in_force(bench.host.board().wanted_generation());
+    assert!(bench.host.board().pending(), "graphs in force wake node S3");
+    assert_eq!(serve_only(&mut bench.host, &mut ctx).installed, 1);
+    assert_eq!(bench.host.board().state_of("early"), Some(ModuleState::On));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -73,20 +74,18 @@ static P_LATE: PresentModule = present("late", &[], &LATE);
 /// before its preparation ends — is installed once its preparation ends.
 #[test]
 fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_LATE], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "late", true, 6)?;
+    let mut bench = Bench::prepared(&[&P_LATE], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "late", true, 6)?;
     // The pass that applies the request marks its generation and posts its preparation; the
     // graphs of that generation are in force at once.
-    serve_only(&mut host, &mut ctx);
-    host.graphs_in_force(host.board().wanted_generation());
-    assert!(serve_only_until_on(&mut host, &mut ctx, "late"));
+    serve_only(&mut bench.host, &mut ctx);
+    bench
+        .host
+        .graphs_in_force(bench.host.board().wanted_generation());
+    assert!(serve_only_until_on(&mut bench.host, &mut ctx, "late"));
     assert_eq!(LATE_LOG.of(Step::Install), ["late"]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -98,21 +97,23 @@ static P_OFF: PresentModule = present("off_one", &[], &OFF);
 /// force stays.
 #[test]
 fn disable_stops_without_waiting_for_graphs() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_OFF], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    host.graphs_in_force(1);
-    serve_only(&mut host, &mut ctx);
-    assert_eq!(host.board().state_of("off_one"), Some(ModuleState::On));
-    let in_force = host.board().generation_in_force();
-    ask(&host, "off_one", false, 7)?;
-    assert_eq!(serve_only(&mut host, &mut ctx).stopped, 1);
-    assert_eq!(host.board().state_of("off_one"), Some(ModuleState::Off));
-    assert_eq!(host.board().generation_in_force(), in_force);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    let mut bench = Bench::prepared(&[&P_OFF], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    bench.host.graphs_in_force(1);
+    serve_only(&mut bench.host, &mut ctx);
+    assert_eq!(
+        bench.host.board().state_of("off_one"),
+        Some(ModuleState::On)
+    );
+    let in_force = bench.host.board().generation_in_force();
+    ask(&bench.host, "off_one", false, 7)?;
+    assert_eq!(serve_only(&mut bench.host, &mut ctx).stopped, 1);
+    assert_eq!(
+        bench.host.board().state_of("off_one"),
+        Some(ModuleState::Off)
+    );
+    assert_eq!(bench.host.board().generation_in_force(), in_force);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -134,26 +135,31 @@ static P_REFUSED: PresentModule = present("refused", &[], &REFUSED);
 /// node S3 woken for the set without it; graphs said in force later install nothing.
 #[test]
 fn a_failed_compilation_fails_its_starts() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_REFUSED], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "refused", true, 8)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &REFUSED_LOG));
-    let wanted = host.board().wanted_generation();
-    host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
+    let mut bench = Bench::prepared(&[&P_REFUSED], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "refused", true, 8)?;
+    assert!(serve_until_prepared(
+        &mut bench.host,
+        &mut ctx,
+        &REFUSED_LOG
+    ));
+    let wanted = bench.host.board().wanted_generation();
+    bench.host.graphs_refused(wanted, codes::GRAPHS_REFUSED);
     // Prepared, it waited for these graphs: off at once, and node S3 woken for the set left.
-    assert_eq!(host.board().state_of("refused"), Some(ModuleState::Off));
-    assert!(host.board().pending());
+    assert_eq!(
+        bench.host.board().state_of("refused"),
+        Some(ModuleState::Off)
+    );
+    assert!(bench.host.board().pending());
     // The module left the set wanted: a generation without it is wanted now.
-    assert!(host.board().wanted_generation() > wanted);
+    assert!(bench.host.board().wanted_generation() > wanted);
     // Graphs said in force later install nothing: the switch-on is over.
-    host.graphs_in_force(host.board().wanted_generation());
-    serve_only(&mut host, &mut ctx);
+    bench
+        .host
+        .graphs_in_force(bench.host.board().wanted_generation());
+    serve_only(&mut bench.host, &mut ctx);
     assert!(REFUSED_LOG.of(Step::Install).is_empty());
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -165,26 +171,25 @@ static P_UNDONE: PresentModule = present("undone", &[], &UNDONE);
 /// module off and prepares nothing; nothing is left to do.
 #[test]
 fn an_undone_request_restores_the_state() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_UNDONE], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let wanted = host.board().wanted_generation();
-    ask(&host, "undone", true, 9)?;
-    ask(&host, "undone", false, 10)?;
+    let mut bench = Bench::prepared(&[&P_UNDONE], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let wanted = bench.host.board().wanted_generation();
+    ask(&bench.host, "undone", true, 9)?;
+    ask(&bench.host, "undone", false, 10)?;
     // Undone before node S3: applied by its pass in the order of the queue, each switch
     // changed what is asked and raised the generation wanted, which node S3 settles without a
     // recipe; nothing prepared.
-    serve_only(&mut host, &mut ctx);
-    assert_eq!(host.board().wanted_generation(), wanted + 2);
-    assert_eq!(host.board().state_of("undone"), Some(ModuleState::Off));
+    serve_only(&mut bench.host, &mut ctx);
+    assert_eq!(bench.host.board().wanted_generation(), wanted + 2);
+    assert_eq!(
+        bench.host.board().state_of("undone"),
+        Some(ModuleState::Off)
+    );
     // A preparation posted by that pass would have run before this job.
-    assert!(behind(&scheduler)?);
+    assert!(behind(&bench.scheduler)?);
     assert!(UNDONE_LOG.of(Step::Prepare).is_empty());
-    assert!(!host.board().pending());
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(!bench.host.board().pending());
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -239,30 +244,25 @@ static P_BARE: PresentModule = present("bare", &[], &BARE);
 /// installed without a compilation.
 #[test]
 fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_BARE], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "bare", true, 4)?;
+    let mut bench = Bench::prepared(&[&P_BARE], false, scheduler()?)?;
+    let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
+    bench.host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "bare", true, 4)?;
     let mut built = false;
     assert!(until(|| {
-        built |= serve_only(&mut host, &mut ctx).recipe_built;
-        built || host.board().state_of("bare") == Some(ModuleState::On)
+        built |= serve_only(&mut bench.host, &mut ctx).recipe_built;
+        built || bench.host.board().state_of("bare") == Some(ModuleState::On)
     }));
     assert!(!built, "a recipe was built for a module without systems");
-    assert!(host.board().take_recipe().is_none());
+    assert!(bench.host.board().take_recipe().is_none());
     assert_eq!(
-        host.board().generation_in_force(),
-        host.board().wanted_generation()
+        bench.host.board().generation_in_force(),
+        bench.host.board().wanted_generation()
     );
     assert_eq!(BARE_LOG.of(Step::Install), ["bare"]);
-    scheduler.stop();
-    drop(commands);
     drop(launch);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -275,23 +275,25 @@ static P_PATIENT: PresentModule = present("patient", &[], &PATIENT);
 /// graphs come in force.
 #[test]
 fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_PATIENT], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "patient", true, 12)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &PATIENT_LOG));
-    assert_eq!(points_with_work(&mut host, &mut ctx, serve_only), 0);
+    let mut bench = Bench::prepared(&[&P_PATIENT], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "patient", true, 12)?;
+    assert!(serve_until_prepared(
+        &mut bench.host,
+        &mut ctx,
+        &PATIENT_LOG
+    ));
+    assert_eq!(points_with_work(&mut bench.host, &mut ctx, serve_only), 0);
     assert_eq!(
-        host.board().state_of("patient"),
+        bench.host.board().state_of("patient"),
         Some(ModuleState::Starting)
     );
-    host.graphs_in_force(host.board().wanted_generation());
-    assert!(host.board().pending());
-    assert_eq!(serve_only(&mut host, &mut ctx).installed, 1);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench
+        .host
+        .graphs_in_force(bench.host.board().wanted_generation());
+    assert!(bench.host.board().pending());
+    assert_eq!(serve_only(&mut bench.host, &mut ctx).installed, 1);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -304,34 +306,32 @@ static P_CHANGED_MIND: PresentModule = present("changed_mind", &[], &CHANGED_MIN
 /// the one wanted by the shortcut, nothing waits, and no other lot is asked.
 #[test]
 fn an_undone_request_compiles_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_CHANGED_MIND], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let launch = host.launch_recipe(launch_target(&world)?, 0)?;
-    host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "changed_mind", true, 13)?;
-    ask(&host, "changed_mind", false, 14)?;
-    assert!(host.board().pending(), "the switches ask a lot");
-    let report = serve_only(&mut host, &mut ctx);
+    let mut bench = Bench::prepared(&[&P_CHANGED_MIND], false, scheduler()?)?;
+    let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
+    bench.host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "changed_mind", true, 13)?;
+    ask(&bench.host, "changed_mind", false, 14)?;
+    assert!(bench.host.board().pending(), "the switches ask a lot");
+    let report = serve_only(&mut bench.host, &mut ctx);
     assert!(!report.recipe_built, "{report:?}");
-    assert!(!host.board().pending(), "the shortcut asks another lot");
+    assert!(
+        !bench.host.board().pending(),
+        "the shortcut asks another lot"
+    );
     assert_eq!(
-        host.board().state_of("changed_mind"),
+        bench.host.board().state_of("changed_mind"),
         Some(ModuleState::Off)
     );
-    assert!(host.board().take_recipe().is_none());
+    assert!(bench.host.board().take_recipe().is_none());
     assert_eq!(
-        host.board().generation_in_force(),
-        host.board().wanted_generation()
+        bench.host.board().generation_in_force(),
+        bench.host.board().wanted_generation()
     );
-    assert!(behind(&scheduler)?);
+    assert!(behind(&bench.scheduler)?);
     assert!(CHANGED_MIND_LOG.of(Step::Prepare).is_empty());
-    scheduler.stop();
-    drop(commands);
     drop(launch);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -345,38 +345,30 @@ static P_BUILT_SECOND: PresentModule = present("built_second", &["built_first"],
 /// one the facade gave back once compiled.
 #[test]
 fn building_a_recipe_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_BUILT_FIRST, &P_BUILT_SECOND],
-        true,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let target = launch_target(&world)?;
-    let mut launch = Some(host.launch_recipe(target.clone(), 0)?);
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_BUILT_FIRST, &P_BUILT_SECOND], true, scheduler()?)?;
+    let target = launch_target(&bench.world)?;
+    let mut launch = Some(bench.host.launch_recipe(target.clone(), 0)?);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     for (round, give_back) in [("the spare recipe", false), ("a recipe given back", true)] {
         if give_back && let Some(compiled) = launch.take() {
-            host.board().give_recipe_back(compiled);
+            bench.host.board().give_recipe_back(compiled);
         }
         // The types of the main world changed: a recipe is due.
-        host.types_changed(Arc::clone(&target.types));
+        bench.host.types_changed(Arc::clone(&target.types));
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
-            report = serve_only(&mut host, &mut ctx);
+            report = serve_only(&mut bench.host, &mut ctx);
         });
         assert!(report.recipe_built, "{round}: {report:?}");
         assert_eq!(counted, 0, "{round}");
-        let built = host
+        let built = bench
+            .host
             .board()
             .take_recipe()
             .ok_or("the recipe built is posted")?;
-        assert_eq!(built.generation(), host.board().wanted_generation());
+        assert_eq!(built.generation(), bench.host.board().wanted_generation());
     }
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -391,54 +383,57 @@ static P_QUICK_TOP: PresentModule = present("quick_top", &[], &QUICK_TOP);
 /// force, never on the graphs in flight, which lack its systems.
 #[test]
 fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_QUICK_BASE, &P_QUICK_TOP], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    serve_only(&mut host, &mut ctx);
-    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::On));
-    ask(&host, "quick_top", false, 21)?;
-    assert!(serve_only(&mut host, &mut ctx).recipe_built);
+    let mut bench = Bench::prepared(&[&P_QUICK_BASE, &P_QUICK_TOP], true, scheduler()?)?;
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    serve_only(&mut bench.host, &mut ctx);
+    assert_eq!(
+        bench.host.board().state_of("quick_top"),
+        Some(ModuleState::On)
+    );
+    ask(&bench.host, "quick_top", false, 21)?;
+    assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
     // The facade takes the recipe without the module: it is in flight.
-    let without = host
+    let without = bench
+        .host
         .board()
         .take_recipe()
         .ok_or("the recipe without the module")?;
-    assert_eq!(host.board().state_of("quick_top"), Some(ModuleState::Off));
-    ask(&host, "quick_top", true, 22)?;
+    assert_eq!(
+        bench.host.board().state_of("quick_top"),
+        Some(ModuleState::Off)
+    );
+    ask(&bench.host, "quick_top", true, 22)?;
     let mut built = false;
     assert!(until(|| {
-        built |= serve_only(&mut host, &mut ctx).recipe_built;
-        QUICK_LOG.of(Step::Prepare).len() >= 3 && !host.board().pending()
+        built |= serve_only(&mut bench.host, &mut ctx).recipe_built;
+        QUICK_LOG.of(Step::Prepare).len() >= 3 && !bench.host.board().pending()
     }));
     // Its preparation gave its outcome before this job ran; one pass takes it.
-    assert!(behind(&scheduler)?);
-    built |= serve_only(&mut host, &mut ctx).recipe_built;
+    assert!(behind(&bench.scheduler)?);
+    built |= serve_only(&mut bench.host, &mut ctx).recipe_built;
     assert!(
-        !host.board().pending(),
+        !bench.host.board().pending(),
         "the outcome of the preparation is taken"
     );
     assert!(built, "a recipe that carries the module is built");
-    let with = host
+    let with = bench
+        .host
         .board()
         .take_recipe()
         .ok_or("the recipe with the module")?;
     assert!(with.generation() > without.generation());
     // The graphs in flight, without its systems, come in force: it waits for its own.
-    host.graphs_in_force(without.generation());
-    serve_only(&mut host, &mut ctx);
+    bench.host.graphs_in_force(without.generation());
+    serve_only(&mut bench.host, &mut ctx);
     assert_eq!(
-        host.board().state_of("quick_top"),
+        bench.host.board().state_of("quick_top"),
         Some(ModuleState::Starting)
     );
-    host.graphs_in_force(with.generation());
-    assert!(serve_only_until_on(&mut host, &mut ctx, "quick_top"));
-    scheduler.stop();
-    drop(commands);
+    bench.host.graphs_in_force(with.generation());
+    assert!(serve_only_until_on(&mut bench.host, &mut ctx, "quick_top"));
     drop((without, with));
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -452,25 +447,29 @@ static P_SPARED_OTHER: PresentModule = present("spared_other", &[], &SPARED_OTHE
 /// refusal of the graphs of a later switch-on of another module: only that one fails.
 #[test]
 fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_SPARED, &P_SPARED_OTHER], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "spared", true, 31)?;
-    assert!(serve_until_prepared(&mut host, &mut ctx, &SPARED_LOG));
+    let mut bench = Bench::prepared(&[&P_SPARED, &P_SPARED_OTHER], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "spared", true, 31)?;
+    assert!(serve_until_prepared(&mut bench.host, &mut ctx, &SPARED_LOG));
     // Its graphs come in force; node S3 has not installed it yet.
-    host.graphs_in_force(host.board().wanted_generation());
-    ask(&host, "spared_other", true, 32)?;
-    host.graphs_refused(host.board().wanted_generation(), codes::GRAPHS_REFUSED);
+    bench
+        .host
+        .graphs_in_force(bench.host.board().wanted_generation());
+    ask(&bench.host, "spared_other", true, 32)?;
+    bench.host.graphs_refused(
+        bench.host.board().wanted_generation(),
+        codes::GRAPHS_REFUSED,
+    );
     assert_eq!(
-        host.board().state_of("spared_other"),
+        bench.host.board().state_of("spared_other"),
         Some(ModuleState::Off)
     );
-    assert_eq!(host.board().state_of("spared"), Some(ModuleState::Starting));
-    assert!(serve_only_until_on(&mut host, &mut ctx, "spared"));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("spared"),
+        Some(ModuleState::Starting)
+    );
+    assert!(serve_only_until_on(&mut bench.host, &mut ctx, "spared"));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -500,42 +499,42 @@ fn compile_posted(host: &ModuleHost) -> Outcome<u64> {
 /// without it.
 #[test]
 fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
-    let scheduler = scheduler()?;
+    let mut bench = Bench::prepared(&[&P_HELD, &P_NEXT], false, scheduler()?)?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let held_latch = HELD_LATCH.held();
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_HELD, &P_NEXT], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "held", true, 61)?;
-    serve_only(&mut host, &mut ctx);
-    compile_posted(&host)?;
-    ask(&host, "held", false, 62)?;
-    ask(&host, "held_next", true, 63)?;
-    serve_only(&mut host, &mut ctx);
-    let without = compile_posted(&host)?;
-    let wanted = host.board().wanted_generation();
-    ask(&host, "held", true, 64)?;
-    let report = serve_only(&mut host, &mut ctx);
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "held", true, 61)?;
+    serve_only(&mut bench.host, &mut ctx);
+    compile_posted(&bench.host)?;
+    ask(&bench.host, "held", false, 62)?;
+    ask(&bench.host, "held_next", true, 63)?;
+    serve_only(&mut bench.host, &mut ctx);
+    let without = compile_posted(&bench.host)?;
+    let wanted = bench.host.board().wanted_generation();
+    ask(&bench.host, "held", true, 64)?;
+    let report = serve_only(&mut bench.host, &mut ctx);
     assert!(
-        host.board().wanted_generation() > wanted,
+        bench.host.board().wanted_generation() > wanted,
         "what is asked changed"
     );
     assert!(report.recipe_built);
-    let with = compile_posted(&host)?;
+    let with = compile_posted(&bench.host)?;
     assert!(with > without);
     drop(held_latch);
-    host.graphs_in_force(without);
+    bench.host.graphs_in_force(without);
     assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("held_next") == Some(ModuleState::On) && !host.board().pending()
+        serve_only(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("held_next") == Some(ModuleState::On)
+            && !bench.host.board().pending()
     }));
-    assert_eq!(host.board().state_of("held"), Some(ModuleState::Starting));
-    host.graphs_in_force(with);
-    assert!(serve_only_until_on(&mut host, &mut ctx, "held"));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(
+        bench.host.board().state_of("held"),
+        Some(ModuleState::Starting)
+    );
+    bench.host.graphs_in_force(with);
+    assert!(serve_only_until_on(&mut bench.host, &mut ctx, "held"));
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -548,46 +547,44 @@ static P_AWAITED: PresentModule = present("awaited", &[], &AWAITED);
 /// longer waited, and the recipes that follow no longer carry it.
 #[test]
 fn the_awaited_authority_clears_once_in_force() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_AWAITED], true, &scheduler, &commands)?;
-    let registry = board_registry(&host, NO_MODULES)?;
-    let mut world = world()?;
-    let target = launch_target(&world)?;
-    let launch = host.launch_recipe(target.clone(), 0)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_AWAITED], true, scheduler()?)?;
+    let registry = board_registry(&bench.host, NO_MODULES)?;
+    let target = launch_target(&bench.world)?;
+    let launch = bench.host.launch_recipe(target.clone(), 0)?;
+    bench.host.graphs_in_force(launch.generation());
+    bench.host.board().give_recipe_back(launch);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let waited = |registry| -> Outcome<(String, bool)> {
         let status: t3dd_module::commands::HostStatus =
             result(registry, ModuleStatusCommand::NAME, "{}")?;
         Ok((status.authority_waited, status.authority_refused))
     };
-    host.board().authority_waits(AuthorityCheck::Remote);
-    assert!(serve_only(&mut host, &mut ctx).recipe_built);
-    let recipe = host
+    bench.host.board().authority_waits(AuthorityCheck::Remote);
+    assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
+    let recipe = bench
+        .host
         .board()
         .take_recipe()
         .ok_or("the recipe for the mode")?;
     assert_eq!(recipe.authority(), Some(AuthorityCheck::Remote));
-    host.graphs_refused(recipe.generation(), codes::GRAPHS_REFUSED);
+    bench
+        .host
+        .graphs_refused(recipe.generation(), codes::GRAPHS_REFUSED);
     assert_eq!(waited(&registry)?, ("remote".to_owned(), true));
-    host.graphs_in_force(recipe.generation());
-    host.board().give_recipe_back(recipe);
+    bench.host.graphs_in_force(recipe.generation());
+    bench.host.board().give_recipe_back(recipe);
     assert_eq!(waited(&registry)?, (String::new(), false));
     assert!(
-        !serve_only(&mut host, &mut ctx).recipe_built,
+        !serve_only(&mut bench.host, &mut ctx).recipe_built,
         "nothing more is due"
     );
-    host.types_changed(Arc::clone(&target.types));
-    assert!(serve_only(&mut host, &mut ctx).recipe_built);
-    let next = host.board().take_recipe().ok_or("the next recipe")?;
+    bench.host.types_changed(Arc::clone(&target.types));
+    assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
+    let next = bench.host.board().take_recipe().ok_or("the next recipe")?;
     assert_eq!(next.authority(), None);
-    scheduler.stop();
-    drop(commands);
     drop(registry);
     drop(next);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -601,34 +598,25 @@ static P_NEWER_SECOND: PresentModule = present("newer_second", &[], &NEWER_SECON
 /// which carries it too: two switch-ons, the graphs of the second said in force at once.
 #[test]
 fn a_newer_generation_still_installs() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_NEWER_FIRST, &P_NEWER_SECOND],
-        false,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_NEWER_FIRST, &P_NEWER_SECOND], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     // Each request applied by its own pass, each marked with its own generation.
-    ask(&host, "newer_first", true, 81)?;
-    serve_only(&mut host, &mut ctx);
-    let first = host.board().wanted_generation();
-    ask(&host, "newer_second", true, 82)?;
-    serve_only(&mut host, &mut ctx);
-    let second = host.board().wanted_generation();
+    ask(&bench.host, "newer_first", true, 81)?;
+    serve_only(&mut bench.host, &mut ctx);
+    let first = bench.host.board().wanted_generation();
+    ask(&bench.host, "newer_second", true, 82)?;
+    serve_only(&mut bench.host, &mut ctx);
+    let second = bench.host.board().wanted_generation();
     assert!(second > first);
-    host.graphs_in_force(second);
+    bench.host.graphs_in_force(second);
     assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
+        serve_only(&mut bench.host, &mut ctx);
         ["newer_first", "newer_second"]
             .iter()
-            .all(|name| host.board().state_of(name) == Some(ModuleState::On))
+            .all(|name| bench.host.board().state_of(name) == Some(ModuleState::On))
     }));
-    assert_eq!(host.board().generation_in_force(), second);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(bench.host.board().generation_in_force(), second);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -640,25 +628,24 @@ static P_BACK: PresentModule = present("back", &[], &BACK);
 /// two recipes due after them are built, one in each.
 #[test]
 fn two_recipes_given_back_are_both_kept() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_BACK], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let target = launch_target(&world)?;
-    let launch = host.launch_recipe(target.clone(), 0)?;
-    host.graphs_in_force(launch.generation());
-    let mut ctx = ServiceContext::main(&mut world);
-    host.types_changed(Arc::clone(&target.types));
-    assert!(serve_only(&mut host, &mut ctx).recipe_built);
-    let spare = host.board().take_recipe().ok_or("the spare recipe")?;
-    host.board().give_recipe_back(launch);
-    host.board().give_recipe_back(spare);
+    let mut bench = Bench::prepared(&[&P_BACK], true, scheduler()?)?;
+    let target = launch_target(&bench.world)?;
+    let launch = bench.host.launch_recipe(target.clone(), 0)?;
+    bench.host.graphs_in_force(launch.generation());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    bench.host.types_changed(Arc::clone(&target.types));
+    assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
+    let spare = bench.host.board().take_recipe().ok_or("the spare recipe")?;
+    bench.host.board().give_recipe_back(launch);
+    bench.host.board().give_recipe_back(spare);
     for round in ["the first given back", "the second given back"] {
-        host.types_changed(Arc::clone(&target.types));
-        assert!(serve_only(&mut host, &mut ctx).recipe_built, "{round}");
-        host.board().take_recipe().ok_or(round)?;
+        bench.host.types_changed(Arc::clone(&target.types));
+        assert!(
+            serve_only(&mut bench.host, &mut ctx).recipe_built,
+            "{round}"
+        );
+        bench.host.board().take_recipe().ok_or(round)?;
     }
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

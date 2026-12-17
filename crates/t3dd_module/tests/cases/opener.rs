@@ -9,8 +9,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, Outcome, held_until};
 
 use super::common::{
-    Inert, KeptOpener, ask, closed, commands, install_launch, prepared_host, prepared_host_on,
-    present, scheduler, scheduler_with, serve, switch_and_serve, until, world,
+    Bench, Inert, KeptOpener, ask, commands, install_launch, prepared_host_on, present, scheduler,
+    scheduler_with, serve, switch_and_serve, until,
 };
 use super::service_due::DueSeen;
 use t3dd_base::{EngineError, ModuleName, MonotonicClock, Nanos};
@@ -98,24 +98,20 @@ static P_KEEPER: PresentModule = present("keeper", &[], &KEEPER);
 /// scheduler lists it; asked to stop by the module's stop, it ends.
 #[test]
 fn opening_at_the_service_node_is_allowed() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_KEEPER], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_KEEPER], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.locked());
     assert_eq!(opened, [Ok(())]);
-    assert!(listed(&scheduler, AT_INSTALL));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    assert!(until(|| !listed(&scheduler, AT_INSTALL)));
+    assert!(listed(&bench.scheduler, AT_INSTALL));
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert!(until(|| !listed(&bench.scheduler, AT_INSTALL)));
     assert_eq!(
         NEVER_ASKED.load(Ordering::Relaxed),
         0,
         "a thread was never asked"
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -177,24 +173,19 @@ static P_NEIGHBOUR: PresentModule = present("neighbour", &[], &NEIGHBOUR);
 /// point says it has no work —, nor when the service of another module is.
 #[test]
 fn serve_is_not_called_at_rest() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_AT_REST, &P_NEIGHBOUR], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_AT_REST, &P_NEIGHBOUR], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     for _ in 0..10 {
-        assert_eq!(serve(&mut host, &mut ctx).served, 0);
-        assert!(!host.board().pending());
+        assert_eq!(serve(&mut bench.host, &mut ctx).served, 0);
+        assert!(!bench.host.board().pending());
     }
     NEIGHBOUR_SEEN.opener.take()?.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     assert_eq!(NEIGHBOUR_SEEN.served(), 1);
     assert_eq!(AT_REST_SEEN.served(), 0);
-    scheduler.stop();
-    drop(commands);
     drop(AT_REST_SEEN.opener.take()?);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -208,19 +199,15 @@ static P_ASKED: PresentModule = present("asked", &[], &ASKED);
 /// A service asked through the opener is served at the next lot, once, and not again after.
 #[test]
 fn serve_is_called_when_asked() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_ASKED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_ASKED], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     ASKED_SEEN.opener.take()?.request_service();
-    assert!(host.board().pending());
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert_eq!(serve(&mut host, &mut ctx).served, 0);
+    assert!(bench.host.board().pending());
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 0);
     assert_eq!(ASKED_SEEN.served(), 1);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -236,12 +223,9 @@ static P_COMMANDED: PresentModule = present("commanded", &[], &COMMANDED);
 /// once the module stopped, a request does nothing and wakes nothing.
 #[test]
 fn a_command_requests_its_module_service() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_COMMANDED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_COMMANDED], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let requester = COMMANDED_SEEN.opener.take()?.service_requester();
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -249,16 +233,17 @@ fn a_command_requests_its_module_service() -> Outcome {
             requester.request();
         });
     });
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     assert_eq!(COMMANDED_SEEN.served(), 1);
 
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     requester.request();
-    assert!(!host.board().pending(), "a stopped life asked a service");
-    scheduler.stop();
-    drop(commands);
+    assert!(
+        !bench.host.board().pending(),
+        "a stopped life asked a service"
+    );
     drop(requester);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -273,23 +258,18 @@ static P_EARLY: PresentModule = present("early", &[], &EARLY);
 /// the module serves it in the same pass.
 #[test]
 fn a_request_during_preparation_is_not_lost() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_EARLY], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "early", true, 5)?;
+    let mut bench = Bench::prepared(&[&P_EARLY], false, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "early", true, 5)?;
     let mut report = ServeReport::default();
     assert!(until(|| {
-        report = serve(&mut host, &mut ctx);
+        report = serve(&mut bench.host, &mut ctx);
         report.installed > 0
     }));
     assert_eq!(report.served, 1, "{report:?}");
     assert_eq!(EARLY_SEEN.served(), 1);
-    scheduler.stop();
-    drop(commands);
     drop(EARLY_SEEN.opener.take()?);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -386,14 +366,11 @@ static P_REVOKED: PresentModule = present("revoked", &[], &REVOKED);
 /// timer, no task — each refused as revoked, and nothing of it is listed.
 #[test]
 fn opener_refused_after_stop() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_REVOKED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_REVOKED], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let opener = REVOKED_LENT.take()?;
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
 
     let lane = opener.open_lane(LaneSpec {
         name: REVOKED_NAME,
@@ -425,27 +402,28 @@ fn opener_refused_after_stop() -> Outcome {
     assert_eq!(fixed, Err(TaskError::OwnerRevoked));
 
     assert!(
-        !scheduler
+        !bench
+            .scheduler
             .thread_list()
             .iter()
             .any(|record| record.name.starts_with(REVOKED_NAME))
     );
     assert!(
-        !scheduler
+        !bench
+            .scheduler
             .timer_list()
             .iter()
             .any(|reading| reading.name == REVOKED_NAME)
     );
     assert!(
-        !scheduler
+        !bench
+            .scheduler
             .lane_list()
             .iter()
             .any(|reading| reading.name == REVOKED_NAME)
     );
-    scheduler.stop();
-    drop(commands);
     drop(opener);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -505,16 +483,17 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         entered: AtomicBool::new(false),
         go: AtomicBool::new(false),
     });
-    let scheduler = scheduler_with(Box::new(HoldingProvider {
-        gate: Arc::clone(&gate),
-    }))?;
+    let mut bench = Bench::prepared(
+        &[&P_RACER],
+        true,
+        scheduler_with(Box::new(HoldingProvider {
+            gate: Arc::clone(&gate),
+        }))?,
+    )?;
     // Raised as it falls, the test failed or not, before the scheduler: the racing thread goes.
     let go = Lift::releasing(&gate.go);
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_RACER], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let opener = RACER_LENT.take()?;
     let racer = std::thread::spawn(move || {
         opener
@@ -522,20 +501,19 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
             .map(drop)
     });
     assert!(until(|| gate.entered.load(Ordering::Acquire)));
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     drop(go);
     let opened = racer
         .join()
         .map_err(|_| "the thread that opened panicked")?;
     assert_eq!(opened, Err(TaskError::OwnerRevoked));
-    assert!(until(|| !listed(&scheduler, RACING)));
+    assert!(until(|| !listed(&bench.scheduler, RACING)));
     assert_eq!(
         NEVER_ASKED.load(Ordering::Relaxed),
         0,
         "a thread was never asked"
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -552,12 +530,9 @@ static P_FORGETFUL: PresentModule = present("forgetful", &[], &FORGETFUL);
 /// in what the module left.
 #[test]
 fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_FORGETFUL], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_FORGETFUL], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let opener = FORGETFUL_LENT.take()?;
     opener.arm_timer(TimerSpec {
         name: FORGOTTEN_TIMER,
@@ -574,14 +549,15 @@ fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
             .iter()
             .any(|reading| reading.name == FORGOTTEN_TIMER)
     };
-    assert!(armed(&scheduler));
-    let left = host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert!(armed(&bench.scheduler));
+    let left = bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
     assert_eq!(left.timers, 1, "{left:?}");
-    assert!(!armed(&scheduler), "the forgotten timer is still armed");
-    scheduler.stop();
-    drop(commands);
+    assert!(
+        !armed(&bench.scheduler),
+        "the forgotten timer is still armed"
+    );
     drop(opener);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -596,27 +572,22 @@ static P_DEAD: PresentModule = present("dead_request", &[], &DEAD);
 /// life of the module: switched on again and served lot after lot, it is never called.
 #[test]
 fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_DEAD], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_DEAD], true, scheduler()?)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     DEAD_SEEN.opener.take()?.request_service();
     for on in [false, true] {
-        switch_and_serve(&mut host, &mut ctx, "dead_request", on)?;
+        switch_and_serve(&mut bench.host, &mut ctx, "dead_request", on)?;
     }
     for _ in 0..3 {
-        serve(&mut host, &mut ctx);
+        serve(&mut bench.host, &mut ctx);
     }
     assert_eq!(
         DEAD_SEEN.served(),
         0,
         "the next life was served for the one before"
     );
-    scheduler.stop();
-    drop(commands);
     drop(DEAD_SEEN.opener.take()?);
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
