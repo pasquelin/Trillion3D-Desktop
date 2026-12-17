@@ -178,7 +178,7 @@ Des aides, dont un banc se sert s'il en a besoin ; elles ne changent rien aux au
   servent `ordonnanceur`, `gpu-plan` et `gpu-encodage-copies`, par leur `Frame` (`pair` le donne à leurs builds).
   `floor_cpu(configuration, cible)`, le plancher d'une cible dans `.cargo/config.toml` du dépôt
   (`REPOSITORY_CARGO_CONFIG`) : le `target-cpu` de sa table `[target.<cible>]`, son nom entre
-  guillemets ou non, les commentaires à part, `None` quand elle n'en pose pas ; la seule lecture
+  guillemets ou non, les commentaires à part, `None` quand elle n'en pose pas ou en pose un vide ; la seule lecture
   du plancher des bancs (`prep-commandes-compilation` pour ses builds `dev`,
   `prep-reglages-formats` pour son programme minimal, à l'hôte lu, `prep-frame-attente` dans un
   essai).

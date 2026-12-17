@@ -59,7 +59,8 @@ pub const REPOSITORY_CARGO_CONFIG: &str = ".cargo/config.toml";
 
 /// The floor of `target` in [`REPOSITORY_CARGO_CONFIG`] (`config`, its text): the `target-cpu`
 /// of its table `[target.<target>]`, the name of the target quoted or not, comments left out;
-/// `None` when that table sets none. The only reading of the floor for the benches.
+/// `None` when that table sets none, or an empty one. The only reading of the floor for the
+/// benches.
 pub fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
     let headers = [
         format!("[target.{target}]"),
@@ -73,7 +74,10 @@ pub fn floor_cpu<'a>(config: &'a str, target: &str) -> Option<&'a str> {
             && !line.starts_with('#')
             && let Some((_, cpu)) = line.split_once("target-cpu=")
         {
-            return cpu.split(['"', '\'', ' ', ',', ']']).next();
+            return cpu
+                .split(['"', '\'', ' ', ',', ']'])
+                .next()
+                .filter(|cpu| !cpu.is_empty());
         }
     }
     None
@@ -448,6 +452,9 @@ mod tests {
                          rustflags = [\"-C\", \"target-cpu=y\"]\n[target.t]\nrunner = \"r\"\n";
         assert_eq!(floor_cpu(commented, "t"), None);
         assert_eq!(floor_cpu(commented, "u"), Some("y"));
+        // An empty level is no floor.
+        let empty = "[target.t]\nrustflags = [\"-C\", \"target-cpu=\"]\n";
+        assert_eq!(floor_cpu(empty, "t"), None);
         // The floor of the repository: one for the aarch64 target of macOS, none for a target it
         // does not name.
         let root = include_str!("../../../.cargo/config.toml");
