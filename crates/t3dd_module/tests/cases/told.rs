@@ -11,8 +11,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    ask, closed, commands, installed, prepared_host, present, put_facts, scheduler, serve_with,
-    settings_service, until, values, world, write_setting,
+    Bench, ask, closed, commands, present, put_facts, scheduler, serve_with, settings_service,
+    until, values, write_setting,
 };
 use super::facts::{GIVEN, gives_given};
 use super::settings::TunedSettings;
@@ -200,25 +200,24 @@ static ALONE_CORE: CoreSeen = CoreSeen {
 /// told of the rank of the set changed, and reads the value written.
 #[test]
 fn a_host_without_modules_applies_a_core_setting() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = settings_service(&SETS, &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = installed(&[], &mut service, &scheduler, &commands)?;
-    host.set_core_settings(Box::new(CoreSink { seen: &ALONE_CORE }));
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[], &mut service)?;
+    bench
+        .host
+        .set_core_settings(Box::new(CoreSink { seen: &ALONE_CORE }));
+    let mut ctx = ServiceContext::main(&mut bench.world);
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
     let rank = rank_of(&service, TunedSettings::DECL).ok_or("the tuned set changed")?;
-    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     let ranks = ALONE_CORE.ranks.locked().clone();
     assert_eq!(ranks, [vec![rank]]);
     assert_eq!(ALONE_CORE.width.load(Ordering::Relaxed), WRITTEN_WIDTH);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -240,24 +239,23 @@ static P_FIRST_TELLER: PresentModule = present("tuned", &[], &FIRST_TELLER);
 /// The core is told of a set changed before the module that declares it.
 #[test]
 fn core_settings_told_before_the_modules() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = settings_service(&SETS, &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = installed(&[&P_FIRST_TELLER], &mut service, &scheduler, &commands)?;
-    host.set_core_settings(Box::new(CoreSink { seen: &FIRST_CORE }));
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_FIRST_TELLER], &mut service)?;
+    bench
+        .host
+        .set_core_settings(Box::new(CoreSink { seen: &FIRST_CORE }));
+    let mut ctx = ServiceContext::main(&mut bench.world);
     FIRST_ORDER.locked().clear();
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
-    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     let order = FIRST_ORDER.locked().clone();
     assert_eq!(order, ["core", "tuned"]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -281,29 +279,21 @@ static P_OWN_LINGER: PresentModule = present("linger", &[], &OWN_LINGER);
 /// A set changed is told to the module that declares it, and to no other module running.
 #[test]
 fn a_set_change_tells_only_its_module() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = settings_service(&SETS, &[], FactSet::new(), &[])?;
-    let (mut host, mut world) = installed(
-        &[&P_OWN_TUNED, &P_OWN_LINGER],
-        &mut service,
-        &scheduler,
-        &commands,
-    )?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_OWN_TUNED, &P_OWN_LINGER], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let (tuned, linger) = (OWN_TUNED_TOLD.settings(), OWN_LINGER_TOLD.settings());
     write_setting(
         &mut service,
-        &commands,
+        &bench.commands,
         "tuned.width",
         SettingValue::Unsigned(WRITTEN_WIDTH),
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.settings_told, 1, "{report:?}");
     assert_eq!(OWN_TUNED_TOLD.settings(), tuned + 1);
     assert_eq!(OWN_LINGER_TOLD.settings(), linger);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -342,20 +332,21 @@ static P_READER: PresentModule = present("reader", &[], &READER);
 /// in the facts it is handed.
 #[test]
 fn a_module_is_told_the_facts_it_reads() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let (mut host, mut world) = installed(&[&P_READER], &mut service, &scheduler, &commands)?;
+    let mut bench = Bench::installed(&[&P_READER], &mut service)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(READER_TOLD.facts());
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let warm = FactValue::Text(Box::from("warm"));
-    put_facts(&mut service, &commands, one_fact(READ_FACT, warm.clone()));
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    put_facts(
+        &mut service,
+        &bench.commands,
+        one_fact(READ_FACT, warm.clone()),
+    );
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.facts_told, 1, "{report:?}");
     assert_eq!(READER_TOLD.facts(), [(vec![READ_FACT], warm)]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -371,23 +362,20 @@ static P_DEAF: PresentModule = present("deaf", &[], &DEAF);
 /// A fact a module does not read changes: the module is told nothing.
 #[test]
 fn a_fact_it_does_not_read_tells_it_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let (mut host, mut world) = installed(&[&P_DEAF], &mut service, &scheduler, &commands)?;
+    let mut bench = Bench::installed(&[&P_DEAF], &mut service)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(DEAF_TOLD.facts());
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     put_facts(
         &mut service,
-        &commands,
+        &bench.commands,
         one_fact(UNREAD_FACT, FactValue::Unsigned(2)),
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.facts_told, 0, "{report:?}");
     assert!(DEAF_TOLD.facts().is_empty());
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -404,20 +392,17 @@ static P_FAMILY_READER: PresentModule = present("family", &[], &FAMILY_READER);
 /// never the name of the member.
 #[test]
 fn a_family_member_change_tells_its_pattern() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let (mut host, mut world) =
-        installed(&[&P_FAMILY_READER], &mut service, &scheduler, &commands)?;
+    let mut bench = Bench::installed(&[&P_FAMILY_READER], &mut service)?;
     // The launch handed the preparation no facts: the installation told the facts read.
     drop(FAMILY_TOLD.facts());
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     put_facts(
         &mut service,
-        &commands,
+        &bench.commands,
         one_fact(MEMBER, FactValue::Bool(true)),
     );
-    let report = serve_with(&mut host, &mut ctx, &mut service);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut service);
     assert_eq!(report.facts_told, 1, "{report:?}");
     let told: Vec<Vec<&str>> = FAMILY_TOLD
         .facts()
@@ -425,8 +410,7 @@ fn a_family_member_change_tells_its_pattern() -> Outcome {
         .map(|(names, _)| names)
         .collect();
     assert_eq!(told, [vec![FAMILY]]);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -479,11 +463,9 @@ static P_QUIET_READER: PresentModule = present("quiet_reader", &[], &QUIET_READE
 /// module each time, and neither the comparison nor the telling allocates.
 #[test]
 fn telling_a_changed_fact_allocates_nothing() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let (mut host, mut world) = installed(&[&P_QUIET_READER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_QUIET_READER], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let changes = [
         (
             "a text",
@@ -492,18 +474,17 @@ fn telling_a_changed_fact_allocates_nothing() -> Outcome {
         ("a member", one_fact(MEMBER, FactValue::Bool(true))),
     ];
     for (what, facts) in changes {
-        put_facts(&mut service, &commands, facts);
+        put_facts(&mut service, &bench.commands, facts);
         let told = QUIET_TOLD.load(Ordering::Relaxed);
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
-            report = serve_with(&mut host, &mut ctx, &mut service);
+            report = serve_with(&mut bench.host, &mut ctx, &mut service);
         });
         assert_eq!(report.facts_told, 1, "{what}: {report:?}");
         assert_eq!(QUIET_TOLD.load(Ordering::Relaxed), told + 1, "{what}");
         assert_eq!(counted, 0, "{what}");
     }
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -520,31 +501,34 @@ static P_LATE_READER: PresentModule = present("late_reader", &[], &LATE_READER);
 /// installation, with the new value, in the pass that installs it.
 #[test]
 fn a_fact_changed_during_preparation_is_told_at_install() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let mut host = prepared_host(&[&P_LATE_READER], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "late_reader", true, 15)?;
+    let mut bench = Bench::prepared(&[&P_LATE_READER], false)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "late_reader", true, 15)?;
     // The preparation is posted, handed the facts of the launch.
-    serve_with(&mut host, &mut ctx, &mut service);
+    serve_with(&mut bench.host, &mut ctx, &mut service);
     let hot = FactValue::Text(Box::from("hot"));
-    put_facts(&mut service, &commands, one_fact(READ_FACT, hot.clone()));
+    put_facts(
+        &mut service,
+        &bench.commands,
+        one_fact(READ_FACT, hot.clone()),
+    );
     let mut installing = None;
     assert!(until(|| {
-        let report = serve_with(&mut host, &mut ctx, &mut service);
+        let report = serve_with(&mut bench.host, &mut ctx, &mut service);
         if report.installed == 1 {
             installing = Some(report);
         }
         installing.is_some()
     }));
-    assert_eq!(host.board().state_of("late_reader"), Some(ModuleState::On));
+    assert_eq!(
+        bench.host.board().state_of("late_reader"),
+        Some(ModuleState::On)
+    );
     assert_eq!(LATE_TOLD.facts(), [(vec![READ_FACT], hot)]);
     let report = installing.ok_or("installed")?;
     assert_eq!(report.facts_told, 0, "told by the installation: {report:?}");
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -586,21 +570,21 @@ fn taken_by_name<'a>(host: &ModuleHost, taken: &'a mut FactSet) -> Vec<(&'a str,
 /// of a family it gives that the registry holds, though it published none of them.
 #[test]
 fn facts_of_a_stopped_module_go_absent() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = facts_service()?;
-    let (mut host, mut world) = installed(&[&P_GIVER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "facade", false, 16)?;
-    assert_eq!(serve_with(&mut host, &mut ctx, &mut service).stopped, 1);
+    let mut bench = Bench::installed(&[&P_GIVER], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "facade", false, 16)?;
+    assert_eq!(
+        serve_with(&mut bench.host, &mut ctx, &mut service).stopped,
+        1
+    );
     let mut taken = FactSet::new();
-    let absent = taken_by_name(&host, &mut taken);
+    let absent = taken_by_name(&bench.host, &mut taken);
     assert_eq!(
         absent,
         [(GIVEN, &FactValue::Absent), (MEMBER, &FactValue::Absent)]
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -635,23 +619,22 @@ static P_PUBLISHING_GIVER: PresentModule = present("facade", &[], &PUBLISHING_GI
 /// registry takes them, its facts move a generation and read absent.
 #[test]
 fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
     let mut service = settings_service(&[], &[], FactSet::new(), &[])?;
-    let (mut host, mut world) =
-        installed(&[&P_PUBLISHING_GIVER], &mut service, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::installed(&[&P_PUBLISHING_GIVER], &mut service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let mut published = FactSet::new();
-    host.board().take_facts(&mut published);
-    put_facts(&mut service, &commands, published);
+    bench.host.board().take_facts(&mut published);
+    put_facts(&mut service, &bench.commands, published);
     assert_eq!(
         service.registry().facts().get(PUBLISHED_MEMBER),
         &FactValue::Bool(true)
     );
     let before = service.registry().facts_generation();
-    host.stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
+    bench
+        .host
+        .stop_all(&mut ctx, t3dd_module::ChangeCause::HostStop);
     let mut taken = FactSet::new();
-    let absent = taken_by_name(&host, &mut taken);
+    let absent = taken_by_name(&bench.host, &mut taken);
     assert_eq!(
         absent,
         [
@@ -659,7 +642,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
             (PUBLISHED_MEMBER, &FactValue::Absent)
         ]
     );
-    put_facts(&mut service, &commands, taken);
+    put_facts(&mut service, &bench.commands, taken);
     assert!(service.registry().facts_generation() > before);
     for name in [GIVEN, PUBLISHED_MEMBER] {
         assert_eq!(
@@ -668,8 +651,7 @@ fn facts_of_a_module_stopped_without_the_registry_go_absent() -> Outcome {
             "{name}"
         );
     }
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 

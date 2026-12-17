@@ -1302,42 +1302,6 @@ pub fn launch_in_force(host: &mut ModuleHost, world: &World) -> Outcome {
     Ok(())
 }
 
-/// A host of `present` and the world that reads the sets of `service`: every module asked on
-/// under `all_on`, none otherwise, and the recipe of the launch taken with those sets.
-pub fn launched(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    service: &mut SettingsService,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-) -> Outcome<(ModuleHost, World)> {
-    let mut world = world()?;
-    world.install_settings(
-        service.registry_mut().track_born(TrackId::MAIN, None, None),
-        service.registry().decl_index(),
-    )?;
-    let mut host = prepared_host(present, all_on, scheduler, commands)?;
-    let set_count = service.registry().set_count();
-    host.launch_recipe(launch_target(&world)?, set_count)?;
-    Ok((host, world))
-}
-
-/// The host of `launched`, every module asked on and installed with the service lent.
-pub fn installed(
-    present: &[&'static PresentModule],
-    service: &mut SettingsService,
-    scheduler: &Scheduler,
-    commands: &Arc<Registry>,
-) -> Outcome<(ModuleHost, World)> {
-    let (mut host, mut world) = launched(present, true, service, scheduler, commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = serve_with(&mut host, &mut ctx, service);
-    if report.installed != u32::try_from(present.len())? {
-        return Err(format!("the launch is not installed: {report:?}").into());
-    }
-    Ok((host, world))
-}
-
 /// The modules of the launch installed by the first service point, once the graphs of their
 /// generation are in force: an installation that failed is the error.
 pub fn install_launch(
@@ -1507,7 +1471,8 @@ pub fn declaring(
 
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
 /// (`said`, `said_off`), its board published with the commands `module.*` (`said_host`) so that
-/// its events are said; or prepared on the registry of the tests without a command (`prepared`).
+/// its events are said; or prepared on the registry of the tests without a command (`prepared`),
+/// its world reading the sets of a settings service (`launched`, `installed`).
 /// Each takes the scheduler of the tests; its form ending in `_on` (`said_on`, `said_off_on`,
 /// `prepared_on`) takes the scheduler given instead. The test serves it through
 /// `ServiceContext::main(&mut bench.world)`. Its fields are dropped in their order when a test
@@ -1584,6 +1549,46 @@ impl Bench {
             world: world()?,
             commands,
         })
+    }
+
+    /// The bench of `present` prepared on the scheduler and the registry of the tests, its world
+    /// reading the sets of `service`: every module asked on under `all_on`, none otherwise, the
+    /// recipe of the launch taken with those sets.
+    pub fn launched(
+        present: &[&'static PresentModule],
+        all_on: bool,
+        service: &mut SettingsService,
+    ) -> Outcome<Self> {
+        let scheduler = scheduler()?;
+        let commands = commands()?;
+        let mut world = world()?;
+        world.install_settings(
+            service.registry_mut().track_born(TrackId::MAIN, None, None),
+            service.registry().decl_index(),
+        )?;
+        let mut host = prepared_host(present, all_on, &scheduler, &commands)?;
+        let set_count = service.registry().set_count();
+        host.launch_recipe(launch_target(&world)?, set_count)?;
+        Ok(Self {
+            scheduler,
+            host,
+            world,
+            commands,
+        })
+    }
+
+    /// The bench of `launched`, every module asked on and installed with `service` lent.
+    pub fn installed(
+        present: &[&'static PresentModule],
+        service: &mut SettingsService,
+    ) -> Outcome<Self> {
+        let mut bench = Self::launched(present, true, service)?;
+        let mut ctx = ServiceContext::main(&mut bench.world);
+        let report = serve_with(&mut bench.host, &mut ctx, service);
+        if report.installed != u32::try_from(present.len())? {
+            return Err(format!("the launch is not installed: {report:?}").into());
+        }
+        Ok(bench)
     }
 
     /// Ends the test: the registry let go, the host stopped, the openers `openers` kept by its
