@@ -318,7 +318,9 @@ fn a_topology_read_again_that_takes_means_away_goes_with_its_facts() {
 
 /// A read of the boundary a lot left at the end of its budget is played at the next lot, with no
 /// read new to it (`docs/design/commandes.md`: a read put off never waits without end), and the
-/// loop has work until then.
+/// loop has work until then. The reads are those of the world of the track, played at node 2;
+/// a dry run is no longer one of them, judged at node 1 under the budget of the boundary as a
+/// call (`docs/design/commandes/amendements/111.md`, point 1).
 #[test]
 fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     use std::sync::Arc;
@@ -330,8 +332,8 @@ fn a_read_left_by_a_lot_is_played_at_the_next_without_a_new_read() {
     let mut test_host = host(&[]);
     let commands = Arc::clone(test_host.host.commands());
     let mut source = interface_person();
-    // A dry run of a write of the boundary is played as a read of it, after its writes.
-    let request = || CallRequest::json("history.clear", r#"{"document":"0v1"}"#).dry_run();
+    // A read of the world of the track, played at node 2 after the writes of the boundary.
+    let request = || CallRequest::json("play.player.list", "{}");
     // Two reads of the boundary: the first is begun whatever the budget, the second waits.
     let first = t3dd_command::test_support::queued(commands.call(&mut source, request()));
     let left = t3dd_command::test_support::queued(commands.call(&mut source, request()));
