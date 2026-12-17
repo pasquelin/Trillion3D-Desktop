@@ -28,8 +28,9 @@ use t3dd_settings::{
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
-    Bench, Log, Witness, ask, launch_in_force, present, scheduler_refusing_preparations,
-    serve_only, serve_with, settings_lot, settings_service, until, witness, world,
+    Bench, Log, Witness, ask, launch_in_force, present, reads_track,
+    scheduler_refusing_preparations, serve_only, serve_with, settings_lot, settings_service, until,
+    witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -788,10 +789,7 @@ const OTHER: TrackId = TrackId::from_raw(1);
 /// effective values of `service`.
 fn held_world(host: &mut ModuleHost, service: &mut SettingsService) -> Outcome<World> {
     let mut other = world()?;
-    other.install_settings(
-        service.registry_mut().track_born(OTHER, None, None),
-        service.registry().decl_index(),
-    )?;
+    reads_track(&mut other, service.registry_mut(), OTHER)?;
     host.hold_world_graph(OTHER, launch_target(&other, service))?;
     Ok(other)
 }
@@ -1063,7 +1061,7 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
 fn a_host_without_the_launch_holds_no_world() -> Outcome {
     let mut bench = Bench::prepared(&[], false)?;
     let mut service = spatial_service()?;
-    // A world of its own, not the main one, which the host refuses with the same code.
+    // A world of its own: the main world is refused with the same code, for being the main one.
     let other = world()?;
     let refused = bench
         .host

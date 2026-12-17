@@ -8,7 +8,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
-    Bench, ask, behind, install_launch, present, serve_with, settings_service, values,
+    Bench, ask, behind, install_launch, present, reads_track, serve_with, settings_service, values,
     write_setting,
 };
 use t3dd_base::{
@@ -129,10 +129,7 @@ fn installed_module_told_of_its_settings_with_every_field() -> Outcome {
         None,
     )?;
     let mut bench = Bench::prepared(&[&P_TUNED], true)?;
-    bench.world.install_settings(
-        registry.track_born(TrackId::MAIN, None, None),
-        registry.decl_index(),
-    )?;
+    reads_track(&mut bench.world, &mut registry, TrackId::MAIN)?;
     install_launch(&mut bench.host, &mut ServiceContext::main(&mut bench.world))?;
     let told = TOLD.locked().clone();
     // The width its world reads: the default of the declaration.

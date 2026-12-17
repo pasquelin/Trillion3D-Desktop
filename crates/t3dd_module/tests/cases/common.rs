@@ -37,7 +37,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service};
 use t3dd_settings::{
     CommandLineSetting, DeclIndex, DeclaredKey, EntryValue, FactSet, ReplyOutcome, SettingSetDecl,
-    SettingValue, SettingsBuilder, SettingsEntry, Source,
+    SettingValue, SettingsBuilder, SettingsEntry, SettingsRegistry, Source,
 };
 use t3dd_tasks::test_support::{start_with_service_held_before_its_class, test_config};
 use t3dd_tasks::{
@@ -1405,6 +1405,15 @@ pub fn declaring(
     Ok(declared)
 }
 
+/// `world` reads the sets of `registry`, born for the track `track`.
+pub fn reads_track(world: &mut World, registry: &mut SettingsRegistry, track: TrackId) -> Outcome {
+    world.install_settings(
+        registry.track_born(track, None, None),
+        registry.decl_index(),
+    )?;
+    Ok(())
+}
+
 // --- The bench of a test: a host opened and closed in one writing -------------------------------
 
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
@@ -1544,11 +1553,7 @@ impl Bench {
 
     /// The world of the bench reads the sets of `service`, born for the main track.
     pub fn reads_settings(&mut self, service: &mut SettingsService) -> Outcome {
-        self.world.install_settings(
-            service.registry_mut().track_born(TrackId::MAIN, None, None),
-            service.registry().decl_index(),
-        )?;
-        Ok(())
+        reads_track(&mut self.world, service.registry_mut(), TrackId::MAIN)
     }
 
     /// The bench of `launched`, every module asked on and installed with `service` lent.
