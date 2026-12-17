@@ -540,7 +540,7 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::{FinishingNode, IdleBlocks, threadless_on_one_core};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::threads::CoreOccupancy;
 
     /// A scheduler without workers nor threads on one core, the thread of the test attached to
     /// it, and a graph of one exclusive node that finishes.
@@ -646,17 +646,17 @@ mod tests {
     /// participant.
     fn started(frame: u32) -> (Scheduler, AttachedThread) {
         let config = SchedulerConfig::for_tests(frame, u32::from(frame > 0));
-        let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
-        let Ok(topology) = CpuTopology::given_one_level(cores) else {
-            panic!("no topology");
-        };
         let scheduler = if frame == 0 {
-            Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+            threadless_on_one_core(&config)
         } else {
-            Scheduler::start(&config, &topology)
-        };
-        let Ok(scheduler) = scheduler else {
-            panic!("no scheduler");
+            let cores = t3dd_base::saturated_u16_of_u32(frame + 1);
+            let Ok(topology) = CpuTopology::given_one_level(cores) else {
+                panic!("no topology");
+            };
+            let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+                panic!("no scheduler");
+            };
+            scheduler
         };
         let Ok(me) = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)

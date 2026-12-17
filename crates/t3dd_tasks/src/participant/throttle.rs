@@ -1483,10 +1483,9 @@ mod measure_tests {
     /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
     #[test]
     fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
-        let topology = CpuTopology::given_one_level(1)?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
-        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let scheduler = crate::test_support::threadless_on_one_core(&config);
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         // The first probe is due at once: its next time starts at 0, whatever the interval.

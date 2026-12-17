@@ -82,17 +82,22 @@ pub fn start_without_workers(
     Scheduler::start_with(&SchedulerConfig::for_tests(0, 0), topology, threads)
 }
 
-/// A scheduler of `config` without any thread of its own, on one core of one level: the thread
-/// of the test does the work. Panics when it does not start. The tests of the crate only.
+/// A scheduler of `config` without any thread of its own, on the machine `topology`: the thread
+/// of the test does the work. Panics when it does not start. The tests of the crate only: the
+/// one writing of that start in the crate, [`start_without_workers`] kept for the threads a test
+/// gives and for the other crates.
 #[cfg(test)]
-pub(crate) fn threadless_on_one_core(config: &SchedulerConfig) -> Scheduler {
-    let Ok(topology) = CpuTopology::given_one_level(1) else {
-        panic!("no topology");
-    };
-    match Scheduler::start_with(config, &topology, Box::new(crate::threads::NoThreads)) {
+pub(crate) fn threadless_on(config: &SchedulerConfig, topology: &CpuTopology) -> Scheduler {
+    match Scheduler::start_with(config, topology, Box::new(crate::threads::NoThreads)) {
         Ok(scheduler) => scheduler,
         Err(error) => panic!("no scheduler: {error}"),
     }
+}
+
+/// [`threadless_on`] on one core of one level. The tests of the crate only.
+#[cfg(test)]
+pub(crate) fn threadless_on_one_core(config: &SchedulerConfig) -> Scheduler {
+    threadless_on(config, &t3dd_topology::test_support::one_level_machine(1))
 }
 
 /// Starts `job`, a job in steps, as the job of a command of `priority`: in a place of the jobs

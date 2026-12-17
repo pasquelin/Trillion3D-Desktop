@@ -2495,9 +2495,10 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
-    use crate::test_support::threadless_on_one_core;
+    use crate::test_support::{threadless_on, threadless_on_one_core};
     use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
     use crate::timer::TimerSpec;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
@@ -2506,10 +2507,8 @@ mod tests {
     /// scheduler stops, it applies nothing and says the stop.
     #[test]
     fn control_applies_like_the_scheduler() {
-        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&SchedulerConfig::for_tests(0, 0), &topology);
         let control = scheduler.control();
         let mut config = SchedulerConfig::for_tests(0, 0);
         let before = scheduler.worker_counts().blocking_allowed;
@@ -2741,10 +2740,8 @@ mod tests {
     #[test]
     fn an_attached_thread_takes_the_turns_again_when_they_move() {
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = threadless_on_one_core(&config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&config, &topology);
         let moved = config.spins_before_yield + 1;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
@@ -2774,10 +2771,8 @@ mod tests {
     #[test]
     fn the_arena_of_an_attached_thread_follows_the_policy() {
         let mut config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = threadless_on_one_core(&config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&config, &topology);
         let words = &scheduler.shared.arena_words;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {

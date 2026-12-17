@@ -1268,13 +1268,14 @@ mod calibration_tests {
     use core::time::Duration;
     use std::sync::mpsc;
     use t3dd_base::test_support::TEST_WAIT_LIMIT;
-    use t3dd_topology::CpuTopology;
 
     use super::{
         BALL_DONE, BALL_IDLE, calibrate_as_pinger, calibrate_as_ponger, unpark_participant,
     };
-    use crate::participant::{AttachedRole, Scheduler, SchedulerConfig, TaskError};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::participant::{AttachedRole, SchedulerConfig, TaskError};
+    use crate::test_support::threadless_on;
+    use crate::threads::CoreOccupancy;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// Rounds of the test: each lasts the longest a calibration may, 20 ms.
     const ROUNDS: usize = 25;
@@ -1291,11 +1292,7 @@ mod calibration_tests {
         use crate::commands::TaskSpinCalibrationSettings;
 
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(2)?,
-            Box::new(NoThreads),
-        )?;
+        let scheduler = threadless_on(&config, &one_level_machine(2));
         let shared = &scheduler.shared;
         let ms = |ms: u32| t3dd_base::NanoDuration(u64::from(ms) * t3dd_base::NS_PER_MS);
         let shortest = ms(*TaskSpinCalibrationSettings::MAX_MS_RANGE.start());
@@ -1334,11 +1331,7 @@ mod calibration_tests {
     #[test]
     fn the_ponger_always_ends_when_the_pinger_stops_at_its_bound() -> Result<(), TaskError> {
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = Scheduler::start_with(
-            &config,
-            &CpuTopology::given_one_level(2)?,
-            Box::new(NoThreads),
-        )?;
+        let scheduler = threadless_on(&config, &one_level_machine(2));
         let pinger = scheduler
             .attach_current_thread(AttachedRole::Participant("pinger"), CoreOccupancy::Sleeping)?;
         let pinger_place = pinger.id().map_or(usize::MAX, |id| id.0);
@@ -1398,24 +1391,22 @@ mod calibration_tests {
 #[cfg(test)]
 mod rule_tests {
     use core::sync::atomic::Ordering;
-    use t3dd_topology::CpuTopology;
 
     use super::{Sleep, StopSearch, stop_searching, wake_worker};
     use crate::fixed::{PooledTask, TaskPayload};
     use crate::participant::{Family, Scheduler, SchedulerConfig, Shared, TaskError};
     use crate::queue::{Band, Shelf, TaskRef};
-    use crate::threads::NoThreads;
+    use t3dd_topology::test_support::one_level_machine;
 
     /// A scheduler without threads whose places are played by hand: four places of
     /// workers (0 to 3), then the attached ones; the frame family said to have workers.
     fn by_hand() -> Result<Scheduler, TaskError> {
         let mut config = SchedulerConfig::default();
         config.throttle.probe = false;
-        let scheduler = Scheduler::start_with(
+        let scheduler = crate::test_support::threadless_on(
             &config,
-            &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
-            Box::new(NoThreads),
-        )?;
+            &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+        );
         scheduler.shared.tunables.wanted[Family::Frame.rank()].store(2, Ordering::Relaxed);
         Ok(scheduler)
     }
