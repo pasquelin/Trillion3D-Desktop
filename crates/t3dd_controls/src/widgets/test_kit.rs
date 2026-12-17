@@ -38,6 +38,24 @@ pub fn look(scale: f64) -> super::Look {
     )
 }
 
+/// The look and the text at one pixel a point: what most tests of the controls lay out with.
+#[cfg(test)]
+pub(super) fn look_and_text() -> (super::Look, Text) {
+    (look(1.0), text(1.0))
+}
+
+/// The middle, down, of the line `index` of a list of lines a control high, in the pixels of its
+/// surface: past its padding, `index` lines and their gaps, then half a line.
+#[cfg(test)]
+pub(super) fn list_line_y(look: &super::Look, index: i64) -> f32 {
+    (look.menu_padding + index * (look.control + look.menu_gap) + look.control / 2) as f32
+}
+
+/// The words of the buttons of the window of a picker of a color, in the tests: the one that
+/// keeps, the one that puts back.
+#[cfg(test)]
+pub(super) const PICKER_WORDS: super::color::PickerWords<'static> = ("Valider", "Annuler");
+
 /// The text at `scale` made with `values`.
 pub fn text_with(scale: f64, values: &crate::settings::TextValues) -> Text {
     let mut text = Text::load(None, values);

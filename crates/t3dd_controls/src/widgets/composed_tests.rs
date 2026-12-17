@@ -176,7 +176,7 @@ fn shelf(many: usize) -> Shelf {
 
 #[test]
 fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_named() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     let shelf = Shelf {
         greyed: Some((0, 1)),
@@ -243,7 +243,7 @@ fn a_thing_greyed_is_never_lit_nor_taken_and_the_arrows_step_over_it_but_it_is_n
 
 #[test]
 fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     // A catalog of one category of many, then of three: the new heads fold.
     let many = shelf(40);
@@ -306,10 +306,7 @@ fn a_panel_follows_its_catalog_as_it_changes_and_its_pointer_as_it_scrolls() {
 
 #[test]
 fn a_panel_says_when_what_is_seen_changed_and_only_then() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let (rect, body) = panel_rect(&look);
-    let shelf = shelf(0);
-    let mut panel = Shelves::new(3, 64);
+    let (look, text, (rect, body), shelf, mut panel) = shelves_rig();
     let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     let line = |index: i64, dy: i64| {
         Event::Move(
@@ -350,7 +347,7 @@ fn a_panel_says_when_what_is_seen_changed_and_only_then() {
 
 #[test]
 fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, _) = panel_rect(&look);
     let shelf = shelf(0);
     let mut panel = Shelves::new(3, 64);
@@ -394,7 +391,7 @@ fn a_line_of_things_takes_no_hover_and_its_sentence_reads_on_the_accent_when_lit
 
 #[test]
 fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(0);
     let all = "Catégorie";
@@ -443,10 +440,7 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
     };
     assert_eq!(surface.anchor, list, "it hangs from the end of the bar");
     // The third line, the lights, in the pixels of the surface.
-    let lights = (
-        (surface.size.0 / 2) as f32,
-        (look.menu_padding + 2 * (look.control + look.menu_gap) + look.control / 2) as f32,
-    );
+    let lights = ((surface.size.0 / 2) as f32, list_line_y(&look, 2));
     let [down, up] = click(lights);
     panel.event_surface(down, &look, (&shelf, all), surface.size);
     assert_eq!(
@@ -498,6 +492,14 @@ fn the_list_at_the_end_of_the_bar_keeps_one_category_by_a_surface_of_its_own() {
     assert_eq!(counted.count_total, 0, "{counted:?}");
 }
 
+/// A panel of the three categories of `shelf(0)`, none folded: the look and the text it is laid
+/// with, its rectangle and the top of its body, its catalog, the panel.
+fn shelves_rig() -> (Look, Text, (Rect, i64), Shelf, Shelves) {
+    let (look, text) = look_and_text();
+    let place = panel_rect(&look);
+    (look, text, place, shelf(0), Shelves::new(3, 64))
+}
+
 /// The panel at the scale 1, and the top of its body.
 fn panel_rect(look: &Look) -> (Rect, i64) {
     (Rect::new(0, 0, 300, 600), look.control + 2 * look.gap)
@@ -510,7 +512,7 @@ fn pitch(look: &Look) -> i64 {
 
 #[test]
 fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, _) = panel_rect(&look);
     let shelf = shelf(0);
     let mut panel = Shelves::new(3, 64);
@@ -540,7 +542,7 @@ fn a_panel_of_categories_gives_where_its_heads_and_its_things_lie() {
 
 #[test]
 fn the_lines_of_a_panel_of_categories_keep_the_spaces_of_the_chart() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, _) = panel_rect(&look);
     let shelf = shelf(0);
     let mut panel = Shelves::new(3, 64);
@@ -638,10 +640,7 @@ fn a_panel_of_categories_gives_back_its_folds_and_the_category_it_shows() {
 
 #[test]
 fn a_panel_of_categories_lights_takes_and_folds() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let (rect, body) = panel_rect(&look);
-    let shelf = shelf(0);
-    let mut panel = Shelves::new(3, 64);
+    let (look, text, (rect, body), shelf, mut panel) = shelves_rig();
     let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     let line = |y: i64| (150.0, (body + y) as f32);
     let second = line(look.control + pitch(&look) + look.tile_row / 2);
@@ -676,10 +675,7 @@ fn a_panel_of_categories_lights_takes_and_folds() {
 
 #[test]
 fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let (rect, body) = panel_rect(&look);
-    let shelf = shelf(0);
-    let mut panel = Shelves::new(3, 64);
+    let (look, text, (rect, body), shelf, mut panel) = shelves_rig();
     let play = |panel: &mut Shelves, event| panel.event(event, (&text, &look), rect, &shelf);
     // Fold the shapes, then search.
     let [down, up] = click((150.0, (body + look.control / 2) as f32));
@@ -751,7 +747,7 @@ fn a_search_opens_every_section_shows_what_it_finds_and_the_arrows_walk_it() {
 /// met is under it no more, and no bubble hangs from where it lay; the line come under it is.
 #[test]
 fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     let draw = |panel: &mut Shelves, shelf: &Shelf| {
         let mut canvas = canvas(300, 600);
@@ -804,7 +800,7 @@ fn a_line_moved_from_under_a_pointer_that_stays_is_under_it_no_more_once_drawn()
 
 #[test]
 fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(10_000);
     let mut panel = Shelves::new(1, 64);
@@ -851,7 +847,7 @@ fn a_panel_of_ten_thousand_things_reads_only_those_in_view() {
 
 #[test]
 fn a_search_in_ten_thousand_things_searches_once_and_an_arrow_reads_only_its_neighbour() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, body) = panel_rect(&look);
     let shelf = shelf(10_000);
     let mut panel = Shelves::new(1, 64);
@@ -894,7 +890,7 @@ fn a_search_in_ten_thousand_things_searches_once_and_an_arrow_reads_only_its_nei
 
 #[test]
 fn an_empty_panel_or_a_tiny_one_takes_every_event_without_harm() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut canvas = canvas(300, 600);
     let empty = shelf(0);
     for (rect, categories) in [
@@ -940,7 +936,7 @@ const HEADS: [Column<'static>; 3] = [
 
 #[test]
 fn a_head_of_columns_kept_wider_than_its_room_writes_nothing_past_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let kept = |title| Column {
         title,
         width: 120,
@@ -1012,6 +1008,14 @@ fn bar_view(grid: bool, tile: i64) -> BarView<'static> {
     }
 }
 
+/// A bar of a browser in a line of title 600 wide, showing tiles of 96 in a grid: the look and the
+/// text it is laid with, where it lies and what it shows.
+fn browser_bar_rig() -> (Look, Text, (Rect, BarLay), BarView<'static>) {
+    let (look, text) = look_and_text();
+    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    (look, text, lay, bar_view(true, 96))
+}
+
 /// Plays `events` on `bar` at `rect` showing `view`; gives the last intent that is not `None`.
 fn play_bar(
     bar: &mut BrowserBar,
@@ -1030,10 +1034,8 @@ fn play_bar(
 
 #[test]
 fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let (look, text, lay, view) = browser_bar_rig();
     let both = (&text, &look);
-    let view = bar_view(true, 96);
     let mut bar = BrowserBar::new(64);
     let part = |part| BrowserBar::part_rect(both, lay, &view, part);
     let (Some(larger), Some(smaller)) = (part(BarPart::Larger), part(BarPart::Smaller)) else {
@@ -1065,9 +1067,7 @@ fn a_bar_gives_where_its_parts_lie_and_says_when_what_it_shows_changed() {
 
 #[test]
 fn a_bar_in_a_line_of_title_keeps_the_gap_of_a_row_between_every_two_parts() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
-    let view = bar_view(true, 96);
+    let (look, text, lay, view) = browser_bar_rig();
     let part = |part| BrowserBar::part_rect((&text, &look), lay, &view, part).unwrap_or_default();
     let line = [
         BarPart::Order,
@@ -1087,10 +1087,8 @@ fn a_bar_in_a_line_of_title_keeps_the_gap_of_a_row_between_every_two_parts() {
 
 #[test]
 fn the_bubble_of_a_search_hangs_from_its_field_and_not_from_its_button_that_clears() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let (look, text, lay, view) = browser_bar_rig();
     let both = (&text, &look);
-    let view = bar_view(true, 96);
     let mut bar = BrowserBar::new(64);
     let search = BrowserBar::part_rect(both, lay, &view, BarPart::Search).unwrap_or_default();
     let tip = |bar: &BrowserBar, point| bar.search_tip_at(both, lay, (&view, point));
@@ -1142,7 +1140,7 @@ const CALLER_TOOLS: [BarTool<'static>; 3] = [
 
 #[test]
 fn a_bar_keeps_the_places_of_its_callers_tools_and_folds_them_one_rank_after_another() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let view = BarView {
         tools: &CALLER_TOOLS,
@@ -1231,8 +1229,7 @@ fn a_bar_keeps_the_places_of_its_callers_tools_and_folds_them_one_rank_after_ano
 
 #[test]
 fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let lay = (Rect::new(0, 0, 600, look.control), BarLay::Header);
+    let (look, text, lay, view) = browser_bar_rig();
     let side = look.control;
     let gap = look.gap;
     let mut bar = BrowserBar::new(64);
@@ -1242,7 +1239,6 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
     let smaller = (larger.0 - (side + gap) as f32, 10.0);
     let list = (smaller.0 - (side + gap) as f32, 10.0);
     let icons = (list.0 - (side + gap) as f32, 10.0);
-    let view = bar_view(true, 96);
     assert_eq!(
         play_bar(&mut bar, both, lay, &view, &click(larger)),
         BarIntent::Tile(120)
@@ -1311,7 +1307,7 @@ fn a_bar_searches_switches_orders_and_sizes_its_tiles_within_their_bounds() {
 
 #[test]
 fn a_narrow_bar_folds_the_order_and_the_sizes_first_then_the_switch() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let side = look.control;
     let (_, least) = look.header_search;
@@ -1366,7 +1362,7 @@ fn tree_view() -> BarView<'static> {
 
 #[test]
 fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_nothing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let view = tree_view();
     let order = MenuButton::width(&text, &look, ORDERS[0]);
@@ -1422,7 +1418,7 @@ fn a_bar_on_its_own_line_grows_its_search_to_its_order_at_the_end_and_folds_noth
 
 #[test]
 fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let view = tree_view();
     let (_, least) = look.header_search;
@@ -1451,7 +1447,7 @@ fn a_bar_in_a_title_that_shows_one_way_folds_only_its_order() {
 
 #[test]
 fn the_menu_of_what_folded_opens_as_the_pointer_comes_over_it_and_the_order_waits_for_a_click() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let view = tree_view();
     // On its own line: the order, a list, at the end.
@@ -1501,7 +1497,7 @@ fn the_menu_of_what_folded_opens_as_the_pointer_comes_over_it_and_the_order_wait
 
 #[test]
 fn in_a_title_the_search_keeps_its_width() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let both = (&text, &look);
     let rect = Rect::new(0, 0, 900, look.control);
     let (wide, _) = look.header_search;
@@ -1518,7 +1514,7 @@ fn in_a_title_the_search_keeps_its_width() {
 
 #[test]
 fn a_name_not_saved_keeps_the_room_of_its_mark_and_gives_way_itself() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let mut canvas = canvas(400, 40);
     let name = "Niveau principal de la démonstration";
     let saved = draw_document_name(
@@ -1593,7 +1589,7 @@ const FIELDS: [FormField<'static>; 4] = [
 /// it at each move of the pointer, and the value it ended on once let go.
 #[test]
 fn a_number_dragged_is_given_until_it_is_let_go() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = (Rect::new(0, 0, 400, 200), 0);
     let mut form = Form::new(&FIELDS, &[], &look);
     let number = Rect::middle(form_line(&look, 1).control);
@@ -1617,7 +1613,7 @@ fn a_number_dragged_is_given_until_it_is_let_go() {
 /// and a key typed leave its value as it was.
 #[test]
 fn a_field_not_developed_yet_is_played_by_nothing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = (Rect::new(0, 0, 400, 200), 0);
     let mut fields = FIELDS;
     fields[1].unbuilt = true;
@@ -1641,7 +1637,7 @@ fn a_field_not_developed_yet_is_played_by_nothing() {
 /// its swatch, before any click and after one in its value.
 #[test]
 fn the_pointer_over_the_color_of_a_form_says_its_part_with_no_motion_given_to_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = (Rect::new(0, 0, 400, 200), 0);
     let fields = [FormField {
         name: "Teinte",
@@ -1668,6 +1664,32 @@ fn the_pointer_over_the_color_of_a_form_says_its_part_with_no_motion_given_to_it
         "after a click in its value"
     );
     assert_eq!(over(&form, value), Cursor::Text);
+}
+
+/// Where the forms of these tests lie: 400 by 600 from (0, 0), not scrolled.
+fn form_rect() -> (Rect, i64) {
+    (Rect::new(0, 0, 400, 600), 0)
+}
+
+/// A form of `FIELDS` at their defaults, where it lies, and the look and the text it is laid with.
+fn form_rig() -> (Look, Text, (Rect, i64), Form) {
+    let (look, text) = look_and_text();
+    let form = Form::new(&FIELDS, &[], &look);
+    (look, text, form_rect(), form)
+}
+
+/// A form of `FIELDS` with its intensity at 2.5 of 0 to 10, drawn with `look` and `text`: the
+/// form, the control of its intensity (the box of a slider) and the canvas it is drawn on.
+fn bounded_form(look: &Look, text: &Text) -> (Form, Rect, Canvas) {
+    let mut form = Form::new(
+        &FIELDS,
+        &[FormValue::On(true), FormValue::Number(2.5)],
+        look,
+    );
+    let control = form_line(look, 1).control;
+    let mut drawn = canvas(400, 600);
+    form.draw(&mut drawn, (text, look), form_rect(), (&FIELDS, ""));
+    (form, control, drawn)
 }
 
 /// The control of the line `index` of a form 400 wide at the scale 1, and its line.
@@ -1722,8 +1744,8 @@ fn generation_fields() -> [FormField<'static>; 5] {
 /// the arrows up and down move from line to line; a click on a line puts the caret on it.
 #[test]
 fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let (look, text) = look_and_text();
+    let rect = form_rect();
     let fields = generation_fields();
     let line = prompt_line(&look, &text);
     let prompt = line.control;
@@ -1776,8 +1798,8 @@ fn the_prompt_stands_under_its_name_on_four_lines_and_enter_breaks_a_line() {
 #[test]
 fn a_form_bounds_its_numbers_takes_the_default_for_a_value_of_another_kind_and_shows_what_is_missing()
  {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let (look, text) = look_and_text();
+    let rect = form_rect();
     // A default past its bounds, a value given of another kind, a name required left empty.
     let fields = [
         FormField {
@@ -1864,8 +1886,8 @@ fn danger_within(canvas: &Canvas, look: &Look, rect: Rect) -> bool {
 /// lines under it moved down by the room of the alert; typed in, the alert goes at once.
 #[test]
 fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_was_tried() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let (look, text) = look_and_text();
+    let rect = form_rect();
     // The panel's fields, played as they will be once the engine generates.
     let fields = generation_fields();
     let prompt_line = prompt_line(&look, &text);
@@ -1942,9 +1964,7 @@ fn the_prompt_of_the_generation_says_it_is_refused_under_it_only_once_a_sending_
 
 #[test]
 fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
-    let mut form = Form::new(&FIELDS, &[], &look);
+    let (look, text, rect, mut form) = form_rig();
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     let clicked = |form: &mut Form, point| {
         let [down, up] = click(point);
@@ -2014,17 +2034,10 @@ fn a_form_draws_each_field_with_its_control_and_puts_back_its_default() {
 /// given once by the next other event; Home and End its bounds, a page key ten steps.
 #[test]
 fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_as_one_gesture() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
+    let (look, text) = look_and_text();
+    let rect = form_rect();
     // Intensity at 2.5 of 0 to 10: a quarter filled.
-    let mut form = Form::new(
-        &FIELDS,
-        &[FormValue::On(true), FormValue::Number(2.5)],
-        &look,
-    );
-    let control = form_line(&look, 1).control;
-    let mut drawn = canvas(400, 600);
-    form.draw(&mut drawn, (&text, &look), rect, (&FIELDS, ""));
+    let (mut form, control, drawn) = bounded_form(&look, &text);
     let quarter = control.x + control.w / 4;
     let low = control.y + control.h - look.edge - 2;
     assert_eq!(
@@ -2077,17 +2090,10 @@ fn a_bounded_number_is_one_box_filled_to_its_share_typed_at_a_click_and_stepped_
 /// value from there, the left arrow grows it.
 #[test]
 fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
-    let (mut look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (mut look, text) = look_and_text();
     look.right_to_left = true;
-    let rect = (Rect::new(0, 0, 400, 600), 0);
-    let mut form = Form::new(
-        &FIELDS,
-        &[FormValue::On(true), FormValue::Number(2.5)],
-        &look,
-    );
-    let control = form_line(&look, 1).control;
-    let mut drawn = canvas(400, 600);
-    form.draw(&mut drawn, (&text, &look), rect, (&FIELDS, ""));
+    let rect = form_rect();
+    let (mut form, control, drawn) = bounded_form(&look, &text);
     let quarter = control.right() - control.w / 4;
     let low = control.y + control.h - look.edge - 2;
     assert_eq!(drawn.pixel(quarter + 4, low), Some(look.elevated), "filled");
@@ -2116,7 +2122,7 @@ fn a_slider_box_written_from_right_to_left_fills_from_its_right_edge() {
 /// while the switch is on, it reads its word, « infinite », and is typed nowhere; off, its number.
 #[test]
 fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_there() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let fields = [
         FormField {
             name: "À l’infini",
@@ -2166,9 +2172,7 @@ fn a_span_opened_by_its_switch_reads_its_word_at_its_far_end_and_takes_nothing_t
 
 #[test]
 fn a_form_gives_back_the_end_of_the_field_left_and_escape_as_a_cancel() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
-    let rect = (Rect::new(0, 0, 400, 600), 0);
-    let mut form = Form::new(&FIELDS, &[], &look);
+    let (look, text, rect, mut form) = form_rig();
     let play = |form: &mut Form, event| form.event_form(event, (&text, &look), rect, &FIELDS);
     // A name typed, then a press on another line: the name is final, never lost.
     for event in click(Rect::middle(form_line(&look, 3).control)) {
@@ -2278,7 +2282,7 @@ fn model_size<M: Models>(choice: &ModelChoice, look: &Look, rect: Rect, models: 
 
 #[test]
 fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, line) = model_places(&look);
     let models = studio(0);
     let mut choice = ModelChoice::new(64);
@@ -2341,17 +2345,10 @@ fn a_choice_of_a_model_opens_walks_what_can_be_chosen_and_takes_it() {
 
 #[test]
 fn a_long_list_of_models_reads_only_its_lines_in_view_and_draws_again_without_allocating() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, _) = model_places(&look);
     let models = studio(5_000);
-    let mut choice = ModelChoice::new(64);
-    choice.event_field(
-        Event::Key(Key::Down, NONE),
-        (&text, &look),
-        (rect, &models),
-        (0, 0),
-    );
-    let size = model_size(&choice, &look, rect, &models);
+    let (mut choice, size) = opened_models(&look, &text, &models);
     let mut canvas = canvas(800, 800);
     let mut list = super::test_kit::canvas(size.0 as u32, size.1 as u32);
     let draw = |canvas: &mut Canvas, list: &mut Canvas, choice: &mut ModelChoice| {
@@ -2393,7 +2390,7 @@ fn opened_models(look: &Look, text: &Text, models: &Studio) -> (ModelChoice, (i6
 /// takes it at the release of the press, not before.
 #[test]
 fn the_line_of_a_model_the_self_test_points_at_is_taken_at_its_release() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(0);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2409,7 +2406,7 @@ fn the_line_of_a_model_the_self_test_points_at_is_taken_at_its_release() {
 
 #[test]
 fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2430,7 +2427,7 @@ fn a_press_on_the_bar_of_the_models_released_over_a_line_chooses_nothing() {
 /// in view.
 #[test]
 fn a_move_over_the_models_reads_only_the_line_under_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2450,7 +2447,7 @@ fn a_move_over_the_models_reads_only_the_line_under_it() {
 /// out too (its button that empties it).
 #[test]
 fn the_pointer_gone_puts_out_the_search_of_the_models_while_the_list_holds_a_press() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2475,7 +2472,7 @@ fn the_pointer_gone_puts_out_the_search_of_the_models_while_the_list_holds_a_pre
 
 #[test]
 fn the_thumb_of_the_models_is_let_go_with_the_focus() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(5_000);
     // The bar pressed then let go by a release, or by the loss of the focus; then a move with no
@@ -2499,7 +2496,7 @@ fn the_thumb_of_the_models_is_let_go_with_the_focus() {
 #[test]
 fn a_press_in_the_search_or_the_margin_released_over_a_line_chooses_nothing_nor_does_its_wheel_close()
  {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(0);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2524,7 +2521,7 @@ fn a_press_in_the_search_or_the_margin_released_over_a_line_chooses_nothing_nor_
 
 #[test]
 fn page_down_by_the_keys_alone_moves_a_page_and_a_search_takes_the_list_back_to_its_top() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2570,7 +2567,7 @@ fn page_down_by_the_keys_alone_moves_a_page_and_a_search_takes_the_list_back_to_
 
 #[test]
 fn the_bar_of_the_models_shows_after_the_wheel_hides_at_its_clock_and_lines_never_cover_the_edge() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (_, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2596,7 +2593,7 @@ fn the_bar_of_the_models_shows_after_the_wheel_hides_at_its_clock_and_lines_neve
 
 #[test]
 fn a_line_hidden_in_the_margin_of_the_models_is_neither_lit_nor_chosen_nor_read() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, line) = model_places(&look);
     let models = studio(5_000);
     let (mut choice, size) = opened_models(&look, &text, &models);
@@ -2630,17 +2627,10 @@ fn a_line_hidden_in_the_margin_of_the_models_is_neither_lit_nor_chosen_nor_read(
 
 #[test]
 fn a_search_among_models_reads_them_once_and_keeps_the_keys_after_tab_or_a_press_in_its_margin() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let (rect, line) = model_places(&look);
     let models = studio(5_000);
-    let mut choice = ModelChoice::new(64);
-    choice.event_field(
-        Event::Key(Key::Down, NONE),
-        (&text, &look),
-        (rect, &models),
-        (0, 0),
-    );
-    let size = model_size(&choice, &look, rect, &models);
+    let (mut choice, size) = opened_models(&look, &text, &models);
     let in_list = |choice: &mut ModelChoice, event| {
         choice.event_surface(event, (&text, &look), &models, size)
     };
@@ -2777,7 +2767,7 @@ fn a_list_of_pages_folds_by_its_chevron_and_its_keys_scrolls_and_keeps_the_page_
 
 #[test]
 fn a_legend_of_a_page_wraps_on_its_lines_within_the_widest_it_runs() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let words = "Ces réglages valent pour tout le projet : chaque scène les lit à son ouverture, \
                  et une scène peut en reprendre certains pour elle seule.";
     let line = text.line_height(Style::Row);
@@ -2927,7 +2917,7 @@ const KEY_WORDS: KeyWords<'static> = KeyWords {
 
 #[test]
 fn a_capture_waits_for_the_next_combination_gives_it_and_escape_leaves_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(10, 10, 200, look.control);
     let mut capture = KeyCapture::default();
     assert_eq!(
@@ -3012,7 +3002,7 @@ struct ManyFiles;
 
 #[test]
 fn the_row_chosen_of_a_table_keeps_a_point_clear_and_lifts_its_quiet_columns() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = Rect::new(0, 0, 300, 4 * look.control);
     let mut table = Table::default();
     table.chosen = Some(0);
@@ -3061,7 +3051,7 @@ fn spills(canvas: &Canvas, rect: Rect, band: i64, ground: crate::canvas::Pixel) 
 
 #[test]
 fn the_lists_that_scroll_cut_their_lines_at_their_edges_and_so_does_text() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let ground = [1, 2, 3, 255];
     // Heights that end in the middle of a line.
     let rect = Rect::new(0, 0, 300, 3 * look.control + look.control / 2);
@@ -3331,7 +3321,7 @@ const CHOSEN: RowIntent = RowIntent::Choose {
 
 #[test]
 fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let forest = Forest::new(20_000);
     let mut tree = ScrolledTree::default();
@@ -3367,7 +3357,7 @@ fn a_tree_of_twenty_thousand_rows_reads_only_those_in_view() {
 /// row read once, and cut to the tree: a row half scrolled out gives only the part in view.
 #[test]
 fn the_eyes_told_are_those_drawn_each_row_read_once_and_cut_to_the_tree() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let forest = Forest::new(100);
     let mut tree = ScrolledTree::default();
@@ -3613,7 +3603,7 @@ fn only_a_bar_pressed_lingers_after_a_release_so_a_click_elsewhere_arms_no_hidin
 
 #[test]
 fn a_tree_scrolled_by_the_keys_leaves_no_row_lit_under_a_pointer_that_did_not_move() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
     let row = ScrolledTree::default().row_rect(&look, rect, (forest.count(), 5));
@@ -3798,7 +3788,7 @@ fn left_from_the_last_of_a_hundred_thousand_children_asks_its_parent_of_the_sour
 
 #[test]
 fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let forest = Forest::new(30);
     let mut tree = ScrolledTree::default();
@@ -3830,7 +3820,7 @@ fn a_tree_scrolled_under_a_pointer_that_stays_lights_the_eye_now_under_it() {
 
 #[test]
 fn an_empty_or_flat_tree_takes_every_event_without_harm() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let empty = Forest::new(0);
     let mut canvas = canvas(300, 400);
     for rect in [
@@ -3918,7 +3908,7 @@ fn light(ink: crate::canvas::Pixel) -> u32 {
 
 #[test]
 fn a_row_greyed_chooses_nothing_its_button_still_plays_and_the_pointer_says_so() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let mut tree = ScrolledTree::default();
     let [down, up] = click(on_row(&look, rect, 1));
@@ -3958,7 +3948,7 @@ fn a_row_greyed_chooses_nothing_its_button_still_plays_and_the_pointer_says_so()
 
 #[test]
 fn a_tree_under_columns_writes_its_cells_quiet_and_grounds_the_whole_row_chosen() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let rect = tree_rect(&look);
     let column = |title, width, drops| Column {
         title,
@@ -4018,7 +4008,7 @@ const ROUNDS: [Round<'static>; 2] = [
 
 #[test]
 fn a_list_of_rounds_lays_each_answer_with_what_it_does_and_a_click_on_a_line_chooses_it() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let width = 400;
     let height = RadioList::height(&text, &look, width, &ROUNDS);
     let rect = Rect::new(10, 20, width, height);
@@ -4074,7 +4064,7 @@ fn a_list_of_rounds_lays_each_answer_with_what_it_does_and_a_click_on_a_line_cho
 
 #[test]
 fn a_list_of_rounds_fills_the_one_chosen_rules_between_its_lines_and_draws_without_allocating() {
-    let (look, text) = (crate::widgets::test_kit::look(1.0), text(1.0));
+    let (look, text) = look_and_text();
     let width = 400;
     let height = RadioList::height(&text, &look, width, &ROUNDS);
     let rect = Rect::new(0, 0, width, height);
