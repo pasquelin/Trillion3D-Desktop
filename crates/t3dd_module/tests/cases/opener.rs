@@ -98,7 +98,7 @@ static P_KEEPER: PresentModule = present("keeper", &[], &KEEPER);
 /// scheduler lists it; asked to stop by the module's stop, it ends.
 #[test]
 fn opening_at_the_service_node_is_allowed() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_KEEPER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_KEEPER], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     let opened = core::mem::take(&mut *OPENED.locked());
@@ -173,7 +173,7 @@ static P_NEIGHBOUR: PresentModule = present("neighbour", &[], &NEIGHBOUR);
 /// point says it has no work —, nor when the service of another module is.
 #[test]
 fn serve_is_not_called_at_rest() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_AT_REST, &P_NEIGHBOUR], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_AT_REST, &P_NEIGHBOUR], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     for _ in 0..10 {
@@ -199,7 +199,7 @@ static P_ASKED: PresentModule = present("asked", &[], &ASKED);
 /// A service asked through the opener is served at the next lot, once, and not again after.
 #[test]
 fn serve_is_called_when_asked() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_ASKED], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_ASKED], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     ASKED_SEEN.opener.take()?.request_service();
@@ -223,7 +223,7 @@ static P_COMMANDED: PresentModule = present("commanded", &[], &COMMANDED);
 /// once the module stopped, a request does nothing and wakes nothing.
 #[test]
 fn a_command_requests_its_module_service() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_COMMANDED], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_COMMANDED], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     let requester = COMMANDED_SEEN.opener.take()?.service_requester();
@@ -258,7 +258,7 @@ static P_EARLY: PresentModule = present("early", &[], &EARLY);
 /// the module serves it in the same pass.
 #[test]
 fn a_request_during_preparation_is_not_lost() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_EARLY], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_EARLY], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "early", true, 5)?;
     let mut report = ServeReport::default();
@@ -366,7 +366,7 @@ static P_REVOKED: PresentModule = present("revoked", &[], &REVOKED);
 /// timer, no task — each refused as revoked, and nothing of it is listed.
 #[test]
 fn opener_refused_after_stop() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_REVOKED], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_REVOKED], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     let opener = REVOKED_LENT.take()?;
@@ -483,7 +483,7 @@ fn an_opening_racing_the_stop_is_closed() -> Outcome {
         entered: AtomicBool::new(false),
         go: AtomicBool::new(false),
     });
-    let mut bench = Bench::prepared(
+    let mut bench = Bench::prepared_on(
         &[&P_RACER],
         true,
         scheduler_with(Box::new(HoldingProvider {
@@ -530,7 +530,7 @@ static P_FORGETFUL: PresentModule = present("forgetful", &[], &FORGETFUL);
 /// in what the module left.
 #[test]
 fn a_forgotten_timer_is_disarmed_and_counted() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_FORGETFUL], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_FORGETFUL], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     let opener = FORGETFUL_LENT.take()?;
@@ -572,7 +572,7 @@ static P_DEAD: PresentModule = present("dead_request", &[], &DEAD);
 /// life of the module: switched on again and served lot after lot, it is never called.
 #[test]
 fn a_request_of_a_dead_life_serves_nothing() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_DEAD], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_DEAD], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     DEAD_SEEN.opener.take()?.request_service();

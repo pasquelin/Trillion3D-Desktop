@@ -105,7 +105,7 @@ static P_LEADING: PresentModule = present("b_leading", &[], &LEADING);
 /// workers of service, are installed in that order all the same.
 #[test]
 fn installation_follows_the_order_not_the_end_of_the_preparations() -> Outcome {
-    let mut bench = Bench::prepared(
+    let mut bench = Bench::prepared_on(
         &[&P_LEADING, &P_TRAILING],
         true,
         scheduler_of_two_services()?,
@@ -416,7 +416,7 @@ static P_LEAKY: PresentModule = present("leaky", &[], &LEAKY);
 #[test]
 fn module_restart_leaves_nothing() -> Outcome {
     RESTART_LOG.restart(3);
-    let mut bench = Bench::prepared(&[&P_PULSE, &P_LEAKY], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_PULSE, &P_LEAKY], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     for _ in 0..100 {
@@ -457,7 +457,7 @@ static P_LEAF: PresentModule = present("leaf", &["root"], &LEAF);
 #[test]
 fn switches_follow_requirements() -> Outcome {
     SWITCH_LOG.restart(4);
-    let mut bench = Bench::prepared(&[&P_ROOT, &P_LEAF], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_ROOT, &P_LEAF], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(bench.host.board().state_of("leaf"), Some(ModuleState::Off));
@@ -531,11 +531,7 @@ static P_REST_TAKER: PresentModule = present("rest_window", &["rest_ring"], &RES
 #[test]
 fn serving_at_rest_allocates_nothing() -> Outcome {
     REST_LOG.restart(5);
-    let mut bench = Bench::prepared(
-        &[&P_IDLE, &P_REST_OFFERER, &P_REST_TAKER],
-        true,
-        scheduler()?,
-    )?;
+    let mut bench = Bench::prepared(&[&P_IDLE, &P_REST_OFFERER, &P_REST_TAKER], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(
@@ -580,7 +576,7 @@ static P_CHILD: PresentModule = present("child", &["brittle"], &CHILD);
 #[test]
 fn a_failed_requirement_leaves_its_dependents_off() -> Outcome {
     BRITTLE_LOG.restart(6);
-    let mut bench = Bench::prepared(&[&P_BRITTLE, &P_CHILD], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_BRITTLE, &P_CHILD], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "child", true, 11)?;
     let off = |host: &ModuleHost, name| host.board().state_of(name) == Some(ModuleState::Off);

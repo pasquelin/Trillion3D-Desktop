@@ -1518,12 +1518,13 @@ pub struct Bench {
 }
 
 impl Bench {
-    /// The bench of `present`, on the scheduler of the tests, with the values of the tests.
+    /// The bench of `present`, on the scheduler of the tests, with the values of the tests: every
+    /// module asked on.
     pub fn said(present: &[&'static PresentModule]) -> Outcome<Self> {
         Self::said_on(present, scheduler()?, values())
     }
 
-    /// The bench of `present`, on `scheduler`, running with `values`.
+    /// The bench of `present`, on `scheduler`, running with `values`: every module asked on.
     pub fn said_on(
         present: &[&'static PresentModule],
         scheduler: Scheduler,
@@ -1554,10 +1555,15 @@ impl Bench {
         })
     }
 
-    /// The bench of `present` on `scheduler`, its host prepared on the registry of the tests
-    /// without a command (`prepared_host`): every module asked on under `all_on`, none otherwise;
-    /// its events said to nobody.
-    pub fn prepared(
+    /// The bench of `present` on the scheduler of the tests, its host prepared on the registry of
+    /// the tests without a command (`prepared_host`): every module asked on under `all_on`, none
+    /// otherwise; its events said to nobody.
+    pub fn prepared(present: &[&'static PresentModule], all_on: bool) -> Outcome<Self> {
+        Self::prepared_on(present, all_on, scheduler()?)
+    }
+
+    /// The bench of `prepared`, on `scheduler`.
+    pub fn prepared_on(
         present: &[&'static PresentModule],
         all_on: bool,
         scheduler: Scheduler,

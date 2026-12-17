@@ -205,7 +205,7 @@ static P_REACH_TAKER: PresentModule = present("reach_window", &["reach_ring"], &
 /// the next rank.
 #[test]
 fn an_offer_reaches_the_module_that_requires_it() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_REACH_OFFERER, &P_REACH_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_REACH_OFFERER, &P_REACH_TAKER], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(REACH_SEEN.found(), [Vec::<u32>::new()]);
@@ -227,7 +227,7 @@ static P_BACK_TAKER: PresentModule = present("back_window", &["back_ring"], &BAC
 /// again finds it, with the mark its first life left.
 #[test]
 fn an_offer_comes_back_when_its_taker_stops() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_BACK_OFFERER, &P_BACK_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_BACK_OFFERER, &P_BACK_TAKER], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     switch_and_serve(&mut bench.host, &mut ctx, "back_window", false)?;
@@ -253,7 +253,7 @@ static P_THREAD_TAKER: PresentModule = present("thread_window", &["thread_ring"]
 /// with its mark.
 #[test]
 fn an_offer_comes_back_when_a_thread_holding_it_ends() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_THREAD_OFFERER, &P_THREAD_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_THREAD_OFFERER, &P_THREAD_TAKER], true)?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let window = "thread_window";
@@ -288,7 +288,7 @@ static P_WAIT_TAKER: PresentModule = present("wait_window", &["wait_ring"], &WAI
 /// thread ends, the lease comes back, and the taker is prepared.
 #[test]
 fn a_taker_restarted_waits_for_its_offer() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_WAIT_OFFERER, &P_WAIT_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_WAIT_OFFERER, &P_WAIT_TAKER], true)?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(serve_until_with(
@@ -348,7 +348,7 @@ static P_PANIC_TAKER: PresentModule = present("panic_window", &["panic_ring"], &
 /// unwinds: switched on again, it finds the value, with the mark the panicking life left.
 #[test]
 fn a_panicking_taker_gives_its_offer_back() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_PANIC_OFFERER, &P_PANIC_TAKER], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_PANIC_OFFERER, &P_PANIC_TAKER], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     switch_and_serve(&mut bench.host, &mut ctx, "panic_ring", true)?;
     PANIC_SEEN.panics.store(true, Ordering::Relaxed);
@@ -378,7 +378,7 @@ static P_DIES_TAKER: PresentModule = present("dies_window", &["dies_ring"], &DIE
 /// gives the value back, the host lets its place go, and the value drops, once.
 #[test]
 fn an_offer_dies_with_its_offerer() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_DIES_OFFERER, &P_DIES_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_DIES_OFFERER, &P_DIES_TAKER], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(DIES_SEEN.dropped.load(Ordering::Relaxed), 0);
@@ -492,7 +492,7 @@ const SERVICE_POINTS_TO_SETTLE: usize = 8;
 /// wakes node S3, so no lot of service runs while nothing changes.
 #[test]
 fn a_taker_waiting_for_a_blocked_supplier_lets_the_node_rest() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_STUCK_OFFERER, &P_STUCK_TAKER], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_STUCK_OFFERER, &P_STUCK_TAKER], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "stuck_window", true, 7)?;
     assert!(served_until(&mut bench.host, &mut ctx, |host| matches!(
@@ -536,7 +536,7 @@ const SERVICE_POINTS_HELD: usize = 3;
 /// within the time its stop gives; the lease comes back, and the taker is prepared and runs.
 #[test]
 fn a_taker_waits_for_a_lease_held_outside_its_threads() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_OUTSIDE_OFFERER, &P_OUTSIDE_TAKER], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_OUTSIDE_OFFERER, &P_OUTSIDE_TAKER], true)?;
     let mut service = grace_service(long_grace_ms()?, &[])?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let window = "outside_window";
@@ -782,7 +782,7 @@ static P_SILENT: PresentModule = present("silent_ring", &[], &SILENT);
 /// « no taker », never an offer accepted.
 #[test]
 fn an_offer_of_a_module_that_offers_nothing_is_refused() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_SILENT], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_SILENT], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     switch_and_serve(&mut bench.host, &mut ctx, "silent_ring", true)?;
     let read = SILENT_ANSWERS
@@ -871,7 +871,7 @@ static P_MISSING: PresentModule = present("host_taker", &[], &MISSING);
 /// module that takes it starts without it: no failure.
 #[test]
 fn a_missing_host_offer_is_absent_not_a_failure() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_MISSING], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_MISSING], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     assert_eq!(*MISSING_SEEN.locked(), [Err(codes::OFFER_ABSENT)]);

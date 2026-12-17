@@ -11,8 +11,8 @@ use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Bench, KeptOpener, SPENT_LOT, closed, commands, install_launch, journal_lines_after,
-    launch_target, prepared_host, present, result, said_host, scheduler, serve, serve_in,
-    switch_and_serve, until, world,
+    launch_target, prepared_host, present, result, scheduler, serve, serve_in, switch_and_serve,
+    until, world,
 };
 use t3dd_base::{EngineError, MonotonicClock, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
@@ -204,36 +204,34 @@ static P_CUT_SECOND: PresentModule = present("cut_second", &[], &CUT_SECOND);
 /// is raised, and the next lot serves it.
 #[test]
 fn a_module_is_served_again_at_its_due() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_AGAIN], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_AGAIN], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     AGAIN_SEEN.give(1);
     let opener = AGAIN_SEEN.opener()?;
     opener.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     let due = AGAIN_SEEN.last_due().ok_or("the service gave a due")?;
-    assert_eq!(host.service_due(), Some(due));
-    assert!(!host.board().pending(), "a due raises no word of demand");
+    assert_eq!(bench.host.service_due(), Some(due));
+    assert!(
+        !bench.host.board().pending(),
+        "a due raises no word of demand"
+    );
     assert!(
         until(|| AGAIN_SEEN.due_passed()),
         "the clock passes the due"
     );
-    let again = serve(&mut host, &mut ctx);
+    let again = serve(&mut bench.host, &mut ctx);
     assert_eq!(again.served, 1, "served again at its due: {again:?}");
     assert_eq!(AGAIN_SEEN.served(), 2);
     drop(opener);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
 
     // The share cuts the pass between the two services its dues cause: the word is raised, and
     // the next lot serves the module left.
-    let scheduler = super::common::scheduler()?;
-    let mut host = prepared_host(&[&P_CUT_FIRST, &P_CUT_SECOND], true, &scheduler, &commands)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_CUT_FIRST, &P_CUT_SECOND], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     let seen = [&CUT_FIRST_SEEN, &CUT_SECOND_SEEN];
     let openers = seen
         .iter()
@@ -243,18 +241,20 @@ fn a_module_is_served_again_at_its_due() -> Outcome {
         })
         .collect::<Outcome<Vec<_>>>()?;
     openers.iter().for_each(ModuleOpener::request_service);
-    assert_eq!(serve(&mut host, &mut ctx).served, 2);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 2);
     assert!(until(|| seen.iter().all(|seen| seen.due_passed())));
-    let cut = serve_in(&mut host, &mut ctx, SPENT_LOT);
+    let cut = serve_in(&mut bench.host, &mut ctx, SPENT_LOT);
     assert_eq!(cut.served, 1, "{cut:?}");
     assert!(cut.unfinished, "{cut:?}");
-    assert!(host.board().pending(), "the service left is asked again");
-    let next = serve(&mut host, &mut ctx);
+    assert!(
+        bench.host.board().pending(),
+        "the service left is asked again"
+    );
+    let next = serve(&mut bench.host, &mut ctx);
     assert_eq!(next.served, 1, "{next:?}");
     assert_eq!(seen.iter().map(|seen| seen.served()).sum::<usize>(), 4);
     drop(openers);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -269,7 +269,7 @@ static P_ONCE: PresentModule = present("served_once", &[], &ONCE);
 /// due.
 #[test]
 fn a_due_is_served_once() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_ONCE], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_ONCE], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     ONCE_SEEN.give(1);
@@ -314,7 +314,7 @@ static P_SERVED: PresentModule = present("due_served", &[], &SERVED);
 /// module served, the due it gives again kept and written on the board, the nearest made again.
 #[test]
 fn a_pass_that_holds_or_serves_a_due_allocates_nothing() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_HELD, &P_SERVED], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_HELD, &P_SERVED], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     install_launch(&mut bench.host, &mut ctx)?;
     HELD_SEEN.give(1);
@@ -385,59 +385,63 @@ static P_DROPPED: PresentModule = present("due_dropped", &[], &DROPPED);
 /// board says none; nor does a host dropped without its stop, whose board outlives it.
 #[test]
 fn a_due_dies_with_its_life() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_ENDED], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::prepared(&[&P_ENDED], true)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     ENDED_SEEN.give(1);
     ENDED_SEEN.opener()?.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert!(host.service_due().is_some(), "the host holds its due");
-    switch_and_serve(&mut host, &mut ctx, "due_ended", false)?;
-    assert_eq!(host.service_due(), None, "the due fell with its life");
-    switch_and_serve(&mut host, &mut ctx, "due_ended", true)?;
-    assert_eq!(host.service_due(), None, "a new life starts without a due");
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert!(bench.host.service_due().is_some(), "the host holds its due");
+    switch_and_serve(&mut bench.host, &mut ctx, "due_ended", false)?;
+    assert_eq!(bench.host.service_due(), None, "the due fell with its life");
+    switch_and_serve(&mut bench.host, &mut ctx, "due_ended", true)?;
+    assert_eq!(
+        bench.host.service_due(),
+        None,
+        "a new life starts without a due"
+    );
     assert_eq!(ENDED_SEEN.served(), 1);
     drop(ENDED_SEEN.opener()?);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
 
     // The stop of the host.
-    let scheduler = super::common::scheduler()?;
-    let (mut host, said) = said_host(&[&P_STOPPED], true, &scheduler)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::said(&[&P_STOPPED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     STOPPED_SEEN.give(1);
     STOPPED_SEEN.opener()?.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert_eq!(dues_said(&said)?.len(), 1, "the board says the due");
-    host.stop_all(&mut ctx, ChangeCause::HostStop);
-    assert_eq!(host.service_due(), None, "the stop leaves no due");
-    assert_eq!(dues_said(&said)?, [], "the board says none");
-    scheduler.stop();
-    drop(said);
-    assert!(closed(host), "the host kept its board");
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
+    assert_eq!(
+        dues_said(&bench.commands)?.len(),
+        1,
+        "the board says the due"
+    );
+    bench.host.stop_all(&mut ctx, ChangeCause::HostStop);
+    assert_eq!(bench.host.service_due(), None, "the stop leaves no due");
+    assert_eq!(dues_said(&bench.commands)?, [], "the board says none");
+    assert!(bench.close_idle(), "the host kept its board");
 
     // The host dropped without its stop: the board, kept by the registry, says no due.
-    let scheduler = super::common::scheduler()?;
-    let (mut host, said) = said_host(&[&P_DROPPED], true, &scheduler)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    install_launch(&mut host, &mut ctx)?;
+    let mut bench = Bench::said(&[&P_DROPPED])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    install_launch(&mut bench.host, &mut ctx)?;
     DROPPED_SEEN.give(1);
     DROPPED_SEEN.opener()?.request_service();
-    assert_eq!(serve(&mut host, &mut ctx).served, 1);
-    assert_eq!(dues_said(&said)?.len(), 1, "the board says the due");
-    let board = host.board();
-    drop(host);
+    assert_eq!(serve(&mut bench.host, &mut ctx).served, 1);
     assert_eq!(
-        dues_said(&said)?,
+        dues_said(&bench.commands)?.len(),
+        1,
+        "the board says the due"
+    );
+    let board = bench.host.board();
+    drop(bench.host);
+    assert_eq!(
+        dues_said(&bench.commands)?,
         [],
         "the board outlives the host, with no due"
     );
     drop(board);
-    scheduler.stop();
+    bench.scheduler.stop();
     Ok(())
 }
 

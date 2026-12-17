@@ -9,8 +9,8 @@ use t3dd_base::test_support::{Outcome, allocations_of};
 
 use super::common::{
     Bench, Latch, Latched, Log, Step, Witness, ask, behind, board_registry, journal_lines_after,
-    launch_in_force, launch_target, points_with_work, present, result, scheduler, serve_only,
-    until, values, witness,
+    launch_in_force, launch_target, points_with_work, present, result, serve_only, until, values,
+    witness,
 };
 use t3dd_base::{MonotonicClock, NO_MODULES};
 use t3dd_ecs::AuthorityCheck;
@@ -45,7 +45,7 @@ static P_EARLY: PresentModule = present("early", &[], &EARLY);
 /// without a lot at work, and is installed by the pass after they come in force.
 #[test]
 fn enable_installs_when_the_preparation_ends_before_the_graphs() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_EARLY], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_EARLY], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "early", true, 5)?;
     assert!(serve_until_prepared(&mut bench.host, &mut ctx, &EARLY_LOG));
@@ -74,7 +74,7 @@ static P_LATE: PresentModule = present("late", &[], &LATE);
 /// before its preparation ends — is installed once its preparation ends.
 #[test]
 fn enable_installs_when_graphs_come_before_the_preparation_ends() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_LATE], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_LATE], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "late", true, 6)?;
     // The pass that applies the request marks its generation and posts its preparation; the
@@ -97,7 +97,7 @@ static P_OFF: PresentModule = present("off_one", &[], &OFF);
 /// force stays.
 #[test]
 fn disable_stops_without_waiting_for_graphs() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_OFF], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_OFF], true)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     bench.host.graphs_in_force(1);
     serve_only(&mut bench.host, &mut ctx);
@@ -135,7 +135,7 @@ static P_REFUSED: PresentModule = present("refused", &[], &REFUSED);
 /// node S3 woken for the set without it; graphs said in force later install nothing.
 #[test]
 fn a_failed_compilation_fails_its_starts() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_REFUSED], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_REFUSED], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "refused", true, 8)?;
     assert!(serve_until_prepared(
@@ -171,7 +171,7 @@ static P_UNDONE: PresentModule = present("undone", &[], &UNDONE);
 /// module off and prepares nothing; nothing is left to do.
 #[test]
 fn an_undone_request_restores_the_state() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_UNDONE], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_UNDONE], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     let wanted = bench.host.board().wanted_generation();
     ask(&bench.host, "undone", true, 9)?;
@@ -244,7 +244,7 @@ static P_BARE: PresentModule = present("bare", &[], &BARE);
 /// installed without a compilation.
 #[test]
 fn enabling_a_module_without_systems_compiles_nothing() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_BARE], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_BARE], false)?;
     let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
     bench.host.graphs_in_force(launch.generation());
     let mut ctx = ServiceContext::main(&mut bench.world);
@@ -275,7 +275,7 @@ static P_PATIENT: PresentModule = present("patient", &[], &PATIENT);
 /// graphs come in force.
 #[test]
 fn waiting_for_graphs_runs_no_empty_lot() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_PATIENT], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_PATIENT], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "patient", true, 12)?;
     assert!(serve_until_prepared(
@@ -306,7 +306,7 @@ static P_CHANGED_MIND: PresentModule = present("changed_mind", &[], &CHANGED_MIN
 /// the one wanted by the shortcut, nothing waits, and no other lot is asked.
 #[test]
 fn an_undone_request_compiles_nothing() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_CHANGED_MIND], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_CHANGED_MIND], false)?;
     let launch = bench.host.launch_recipe(launch_target(&bench.world)?, 0)?;
     bench.host.graphs_in_force(launch.generation());
     let mut ctx = ServiceContext::main(&mut bench.world);
@@ -345,7 +345,7 @@ static P_BUILT_SECOND: PresentModule = present("built_second", &["built_first"],
 /// one the facade gave back once compiled.
 #[test]
 fn building_a_recipe_allocates_nothing() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_BUILT_FIRST, &P_BUILT_SECOND], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_BUILT_FIRST, &P_BUILT_SECOND], true)?;
     let target = launch_target(&bench.world)?;
     let mut launch = Some(bench.host.launch_recipe(target.clone(), 0)?);
     let mut ctx = ServiceContext::main(&mut bench.world);
@@ -383,7 +383,7 @@ static P_QUICK_TOP: PresentModule = present("quick_top", &[], &QUICK_TOP);
 /// force, never on the graphs in flight, which lack its systems.
 #[test]
 fn a_quick_off_then_on_keeps_the_module_systems() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_QUICK_BASE, &P_QUICK_TOP], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_QUICK_BASE, &P_QUICK_TOP], true)?;
     launch_in_force(&mut bench.host, &bench.world)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     serve_only(&mut bench.host, &mut ctx);
@@ -447,7 +447,7 @@ static P_SPARED_OTHER: PresentModule = present("spared_other", &[], &SPARED_OTHE
 /// refusal of the graphs of a later switch-on of another module: only that one fails.
 #[test]
 fn a_refusal_spares_a_module_whose_graphs_are_in_force() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_SPARED, &P_SPARED_OTHER], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_SPARED, &P_SPARED_OTHER], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     ask(&bench.host, "spared", true, 31)?;
     assert!(serve_until_prepared(&mut bench.host, &mut ctx, &SPARED_LOG));
@@ -499,7 +499,7 @@ fn compile_posted(host: &ModuleHost) -> Outcome<u64> {
 /// without it.
 #[test]
 fn a_request_during_preparation_is_in_the_next_recipe() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_HELD, &P_NEXT], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_HELD, &P_NEXT], false)?;
     // Dropped before the scheduler: opened as the test ends, even on a failure.
     let held_latch = HELD_LATCH.held();
     launch_in_force(&mut bench.host, &bench.world)?;
@@ -547,7 +547,7 @@ static P_AWAITED: PresentModule = present("awaited", &[], &AWAITED);
 /// longer waited, and the recipes that follow no longer carry it.
 #[test]
 fn the_awaited_authority_clears_once_in_force() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_AWAITED], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_AWAITED], true)?;
     let registry = board_registry(&bench.host, NO_MODULES)?;
     let target = launch_target(&bench.world)?;
     let launch = bench.host.launch_recipe(target.clone(), 0)?;
@@ -598,7 +598,7 @@ static P_NEWER_SECOND: PresentModule = present("newer_second", &[], &NEWER_SECON
 /// which carries it too: two switch-ons, the graphs of the second said in force at once.
 #[test]
 fn a_newer_generation_still_installs() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_NEWER_FIRST, &P_NEWER_SECOND], false, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_NEWER_FIRST, &P_NEWER_SECOND], false)?;
     let mut ctx = ServiceContext::main(&mut bench.world);
     // Each request applied by its own pass, each marked with its own generation.
     ask(&bench.host, "newer_first", true, 81)?;
@@ -628,7 +628,7 @@ static P_BACK: PresentModule = present("back", &[], &BACK);
 /// two recipes due after them are built, one in each.
 #[test]
 fn two_recipes_given_back_are_both_kept() -> Outcome {
-    let mut bench = Bench::prepared(&[&P_BACK], true, scheduler()?)?;
+    let mut bench = Bench::prepared(&[&P_BACK], true)?;
     let target = launch_target(&bench.world)?;
     let launch = bench.host.launch_recipe(target.clone(), 0)?;
     bench.host.graphs_in_force(launch.generation());
