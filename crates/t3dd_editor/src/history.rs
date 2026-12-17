@@ -230,12 +230,17 @@ impl History {
 
     /// A new document: every edit forgotten, their room kept, the scene as its file holds it.
     pub(crate) fn reset(&mut self) {
-        self.done.clear();
-        self.undone.clear();
         self.trimmed = false;
         self.in_hand = None;
-        self.forget_empty();
+        self.forget_all();
         self.saved = Saved::At(Point::Empty(self.epoch));
+    }
+
+    /// Both piles emptied, their room kept, and a new epoch of the empty pile.
+    fn forget_all(&mut self) {
+        self.done.clear();
+        self.undone.clear();
+        self.forget_empty();
     }
 
     /// Whether the scene, whose edits these are, is the document in front.
@@ -252,8 +257,7 @@ impl History {
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
         self.forget_past(Pile::Undone, 0);
-        let stamp = self.next_stamp;
-        self.next_stamp += 1;
+        let stamp = self.new_stamp();
         self.push(Pile::Done, (stamp, edit));
     }
 
@@ -263,9 +267,7 @@ impl History {
     pub(crate) fn clear(&mut self) {
         self.trimmed |= !self.done.is_empty();
         let saved = !self.unsaved();
-        self.done.clear();
-        self.undone.clear();
-        self.forget_empty();
+        self.forget_all();
         self.saved = if saved {
             Saved::At(Point::Empty(self.epoch))
         } else {
@@ -340,11 +342,17 @@ impl History {
 
     /// The stamp of the edit taken off its pile; a new one if none was taken.
     fn take_in_hand(&mut self) -> u64 {
-        self.in_hand.take().unwrap_or_else(|| {
-            let stamp = self.next_stamp;
-            self.next_stamp += 1;
-            stamp
-        })
+        match self.in_hand.take() {
+            Some(stamp) => stamp,
+            None => self.new_stamp(),
+        }
+    }
+
+    /// A stamp no edit was given before.
+    fn new_stamp(&mut self) -> u64 {
+        let stamp = self.next_stamp;
+        self.next_stamp += 1;
+        stamp
     }
 
     /// The oldest edit of `pile`, `stamp`, was forgotten. Done: an empty pile now stands for the
