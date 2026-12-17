@@ -5,8 +5,10 @@
 
 use std::sync::Arc;
 
-use t3dd_base::TrackId;
-use t3dd_command::{CallRecordEntry, CallRequest, CallSource, InvocationId, Registry, Status};
+use t3dd_base::{PlayerId, TrackId};
+use t3dd_command::{
+    CallRecordEntry, CallRequest, CallSource, InvocationId, PlayerTable, Registry, Status,
+};
 use t3dd_ecs::World;
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::service::{ServiceTemplate, SettingsFanout};
@@ -177,6 +179,45 @@ fn the_service_lot_reads_the_clock_of_its_registry() {
         assert!(
             done.contains(&first) && done.contains(&second),
             "both answered"
+        );
+    });
+}
+
+/// The players of the world of `track`, by their numbers.
+fn players_of(rig: &mut Rig, track: TrackId) -> Vec<PlayerId> {
+    let lot = rig.home_lot(track);
+    let Ok(players) = lot.world.resource::<PlayerTable>() else {
+        panic!("the world of the track has its players");
+    };
+    players.rows().iter().map(|row| row.id).collect()
+}
+
+/// The main track, added by the host and its boundary opened by `open_boundary`, has its table of
+/// players with player 0 before its first step, as a track born has it (`docs/design/frame.md`
+/// amendment 72); its boundary opened again keeps that table, the players added since included.
+#[test]
+fn the_main_track_has_its_player_zero() {
+    within(|| {
+        let (mut rig, _, main) = global_rig();
+        assert_eq!(rig.conductor.track_steps(main), Some(0), "before step 0");
+        assert_eq!(players_of(&mut rig, main), vec![PlayerId::FIRST_LOCAL]);
+        let added = {
+            let lot = rig.home_lot(main);
+            let Ok(mut players) = lot.world.resource_mut::<PlayerTable>() else {
+                panic!("the world of the track has its players");
+            };
+            players.add(false)
+        };
+        let Some(added) = added else {
+            panic!("the table has a place for a second player");
+        };
+        if let Err(error) = rig.conductor.open_boundary(main) {
+            panic!("the boundary opens again: {error}");
+        }
+        assert_eq!(
+            players_of(&mut rig, main),
+            vec![PlayerId::FIRST_LOCAL, added],
+            "the table kept, never made again"
         );
     });
 }

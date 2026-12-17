@@ -6,7 +6,6 @@
 //! A track never exists without its graphs.
 
 use t3dd_base::{NameKey, NanoDuration, TrackId};
-use t3dd_command::PlayerTable;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_ecs::{AuthorityCheck, EcsRules, FrozenTypes, ReservedWorldId, World};
 use t3dd_settings::PreparedSource;
@@ -195,17 +194,9 @@ fn complete(
         Err(error) if error.code == step_codes::TRACK_WITHOUT_COMMANDS => {}
         Err(error) => return Err(error),
     }
-    if let Some(limits) = boundary.play_limits() {
-        let mut players = PlayerTable::new(&limits).map_err(|error| error.0)?;
-        // Player 0, local: a table without its place refuses the birth, never a track without
-        // its first player.
-        if players.add(true).is_none() {
-            return Err(errors::no_player_zero());
-        }
-        world
-            .insert_resource(players)
-            .map_err(|error| errors::of_world(&error))?;
-    }
+    // Player 0, as at the opening of a track the host added: a table without its place
+    // refuses the birth, never a track without its first player.
+    boundary.seat_players(world)?;
     Ok((
         TrackGraphs {
             step,
@@ -306,21 +297,6 @@ pub(crate) mod errors {
             codes::BIRTH_WITHOUT_GRAPHS,
             message!("a track is born with its graph of steps and its graph of service, both compiled";
                      hint = "compile both graphs for the identity reserved before the birth"),
-        )
-    }
-
-    /// The table of the players of a track being born had no place for its player 0.
-    pub(super) fn no_player_zero() -> FrameError {
-        EngineError::new(
-            t3dd_command::codes::TOO_MANY_PLAYERS,
-            message!(
-                "the table of the players of a track being born has no place for its player 0";
-                hint = t3dd_base::joined_text!(
-                    "give `",
-                    t3dd_command::settings::names::COMMAND_PLAY_MAX_PLAYERS,
-                    "` at least one player for the track"
-                )
-            ),
         )
     }
 
