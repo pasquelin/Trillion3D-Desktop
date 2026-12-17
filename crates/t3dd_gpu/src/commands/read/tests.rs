@@ -36,17 +36,11 @@ pub(crate) fn texture_sent(
     usage: TextureUsage,
     texels: &[u8],
 ) -> TextureId {
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                width,
-                height,
-                usage: usage.with(TextureUsage::COPY_DESTINATION),
-                ..texture_desc(1)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texture = texture_of(
+        device,
+        [width, height],
+        usage.with(TextureUsage::COPY_DESTINATION),
+    );
     let header = PassHeader::main(1, leased.pass_region());
     let tape = copy_tape(device, &header, |pass| {
         pass.upload_texels(texels, texture, [width, height], TextureFormat::Rgba8Unorm)
@@ -58,6 +52,44 @@ pub(crate) fn texture_sent(
         "{sent:?}"
     );
     texture
+}
+
+/// A texture of `width` × `height` texels of `rgba8_unorm` made with `usage` on `device`.
+fn texture_of(device: &GpuDevice, [width, height]: [u32; 2], usage: TextureUsage) -> TextureId {
+    device
+        .create_texture(
+            &TextureDesc {
+                width,
+                height,
+                usage,
+                ..texture_desc(1)
+            },
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"))
+}
+
+/// The bytes the passes under `header` took from the upload ring of `device`, as of each call.
+fn taken_of<'a>(device: &'a GpuDevice, header: &PassHeader) -> impl Fn() -> u64 + 'a {
+    let (region, _) = header.region.parts();
+    move || {
+        device
+            .backend_ref()
+            .upload_taken(region)
+            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
+    }
+}
+
+/// The whole of mip 0, layer 0 of `object`, read back tight from `device`.
+fn read_whole(device: &GpuDevice, object: DeviceObject) -> Vec<u8> {
+    let what = read_of(
+        device,
+        object,
+        ReadPart::Whole { mip: 0, layer: 0 },
+        u64::MAX,
+    )
+    .unwrap_or_else(|error| panic!("what to read: {error}"));
+    read_tight(device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"))
 }
 
 /// The instant a read of the tests waits until: the deadline of a step of the tests of the
@@ -113,26 +145,8 @@ fn a_texture_read_sizes_its_case_on_the_step_of_the_rows() {
         device.upload_align(),
         "the rows step past the slices of the ring"
     );
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                width: 3,
-                height: 2,
-                usage: TextureUsage::COPY_SOURCE,
-                ..texture_desc(1)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
-    let what = read_of(
-        &device,
-        DeviceObject::Texture(texture),
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
-    let read =
-        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let texture = texture_of(&device, [3, 2], TextureUsage::COPY_SOURCE);
+    let read = read_whole(&device, DeviceObject::Texture(texture));
     assert_eq!(read.len(), 3 * 2 * 4, "its rows read tight");
 }
 
@@ -149,15 +163,7 @@ fn texels_sent_follow_the_step_of_the_rows() {
     // Rows of twelve bytes, short of the step of the rows.
     let pattern: Vec<u8> = (1..=24).collect();
     let texture = texture_holding(&device, [3, 2], TextureUsage::COPY_SOURCE, &pattern);
-    let what = read_of(
-        &device,
-        DeviceObject::Texture(texture),
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
-    let read =
-        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let read = read_whole(&device, DeviceObject::Texture(texture));
     assert_eq!(read, pattern, "the rows sent apart, read back as given");
 }
 
@@ -172,25 +178,9 @@ fn texels_refused_take_nothing_from_the_ring() {
     let leased = device
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                width: 3,
-                height: 2,
-                usage: TextureUsage::COPY_DESTINATION,
-                ..texture_desc(1)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texture = texture_of(&device, [3, 2], TextureUsage::COPY_DESTINATION);
     let header = PassHeader::main(1, leased.pass_region());
-    let (region, _) = header.region.parts();
-    let taken = || {
-        device
-            .backend_ref()
-            .upload_taken(region)
-            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
-    };
+    let taken = taken_of(&device, &header);
     let format = TextureFormat::Rgba8Unorm;
     let whole: Vec<u8> = (1..=25).collect();
     let before = taken();
@@ -235,25 +225,13 @@ fn texels_in_a_render_pass_are_refused_by_usage() {
     let leased = device
         .begin_background_region()
         .unwrap_or_else(|error| panic!("a lease: {error}"));
-    let texture = device
-        .create_texture(
-            &TextureDesc {
-                width: 3,
-                height: 2,
-                usage: TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION),
-                ..texture_desc(1)
-            },
-            None,
-        )
-        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let texture = texture_of(
+        &device,
+        [3, 2],
+        TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_DESTINATION),
+    );
     let header = PassHeader::main(1, leased.pass_region());
-    let (region, _) = header.region.parts();
-    let taken = || {
-        device
-            .backend_ref()
-            .upload_taken(region)
-            .unwrap_or_else(|error| panic!("the bytes taken: {error}"))
-    };
+    let taken = taken_of(&device, &header);
     let colors = [ColorAttachment {
         target: TextureRegion::corner(texture),
         load: LoadAction::Clear([0.0, 0.0, 0.0, 1.0]),
@@ -367,15 +345,7 @@ fn a_read_waits_for_every_queue() {
     };
     assert!(!device.reached(written), "the queue of copies is held");
     // The copy of the read waits for the value of the queue of copies.
-    let what = read_of(
-        &device,
-        DeviceObject::Buffer(buffer),
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
-    let read =
-        read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    let read = read_whole(&device, DeviceObject::Buffer(buffer));
     let mut waits = [NativeWait {
         queue: main,
         value: 0,
@@ -407,14 +377,7 @@ fn a_read_waits_for_every_queue() {
     reference.hold_queue(copy, false);
     reference.simulate_progress(copy, written.value);
     assert!(device.reached(written));
-    let what = read_of(
-        &device,
-        DeviceObject::Buffer(buffer),
-        ReadPart::Whole { mip: 0, layer: 0 },
-        u64::MAX,
-    )
-    .unwrap_or_else(|error| panic!("what to read: {error}"));
-    read_tight(&device, what, later()).unwrap_or_else(|error| panic!("a read: {error:?}"));
+    read_whole(&device, DeviceObject::Buffer(buffer));
     assert_eq!(
         reference.last_waits(main, &mut waits),
         0,
