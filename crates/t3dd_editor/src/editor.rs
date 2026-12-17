@@ -453,14 +453,14 @@ mod tests {
             // The place it would take: the zone of the layout with the palette moved there open.
             let mut moved = Editor::new(crate::history::DEPTH);
             move_open(&mut moved, PanelId::Palette, zone);
-            let zones = arrange(size.0, 1.0, &moved, moved.kept().layout.sizes);
+            let zones = arranged(&moved, moved.kept().layout.sizes);
             assert_eq!(Some(veil), zones.of(zone), "{zone:?}");
             assert_eq!(zones.zone_at(veil.centre()), Some(zone), "{zone:?}");
         }
         // To the left column's second half, the column holding nothing else open: it takes the
         // column whole, as it would.
         let whole = arrival(size, &editor, PanelId::Palette, PanelZone::LeftBottom);
-        let now = arrange(size.0, 1.0, &editor, editor.kept().layout.sizes);
+        let now = arranged(&editor, editor.kept().layout.sizes);
         assert_eq!(
             whole.map(|rect| (rect.y, rect.h)),
             now.left.map(|rect| (rect.y, rect.h))
