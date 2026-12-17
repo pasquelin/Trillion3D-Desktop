@@ -78,6 +78,7 @@ with the paths of the code it describes, for the developers of the engine.
 |------|----------------|
 | [The graphics card and the gate of the image](gpu-and-display/gpu.md) | reach the device of the module to build the graph of an image, the nodes of the card in their order, after a fault of a node, one image at a time per device, the end of a device, what `gpu.status` says of the gate |
 | [Reading the graphics card back](gpu-and-display/gpu-readback.md) | wait for a point of the card's work, read the bytes of a buffer or a texture, write a texture into a PNG file |
+| [Checking the order of the work of the graphics card](gpu-and-display/gpu-validation.md) | the check of the declared accesses, the strict verifier, what it refuses and what it reports, its codes, `gpu.validate.status` and `gpu.validate.clear`, the validation of the API under Metal |
 | [The tapes of an image and their waits](gpu-and-display/gpu-tapes.md) | the two ways a queue waits for another, the order of folded queues, the cycles refused |
 | [Surfaces of presentation](gpu-and-display/gpu-surfaces.md) | what a surface does from its making to its drop, list the surfaces, write the last image into a PNG file |
 | [Input](gpu-and-display/input.md) | choose the module, read the devices from a terminal, the events of the devices, inject keys, touches and texts |

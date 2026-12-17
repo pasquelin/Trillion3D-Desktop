@@ -99,6 +99,9 @@ longer than that.
 
 ## What `gpu.status` says
 
+What the strict verifier found is read with `gpu.validate.status`: see
+[Checking the order of the work of the graphics card](gpu-validation.md).
+
 | Field | Meaning |
 |-------|---------|
 | `image_gate.closed` | the gate is closed: the device ends |
@@ -108,6 +111,8 @@ longer than that.
 | `image_gate.image_tapes_recovered` | the lists left by a fault, emptied back to their case |
 | `image_gate.lends_refused` | the lends refused by `gpu.usage_mismatch`, two images of one device overlapping |
 | `devices_kept` | the devices of the process kept until its end |
+| `api_validation` | the validation of the graphics API (`gpu.validate.api`): `off` when not asked, `on` when in force, `needs_relaunch` when asked and the process was not launched with it |
+| `declared_access_check` | the check of the declared accesses at each submission (`gpu.validate.declared_accesses`): `on`, or `off` when the project turned it off |
 
 ## A resource made ready asks for an image
 

@@ -207,6 +207,10 @@ impl VerifyFault {
     }
 }
 
+/// Fixed (structure): the buckets of the table of the ring per place: a table at most half full
+/// ends a linear probe after a few buckets.
+const BUCKETS_PER_PLACE: usize = 2;
+
 /// The ring of the faults, deduplicated by fingerprint: a fault already kept is found by a small
 /// table of the hashes of the fingerprints, in a few probes whatever the size of the ring.
 #[derive(Debug)]
@@ -229,7 +233,7 @@ impl FaultRing {
         let buckets = if places == 0 {
             0
         } else {
-            places.saturating_mul(2).next_power_of_two()
+            places.saturating_mul(BUCKETS_PER_PLACE).next_power_of_two()
         };
         Self {
             faults: Vec::with_capacity(places),
@@ -441,9 +445,9 @@ pub(crate) struct Verifier {
     found: AtomicU64,
 }
 
-/// One judgement trying again in `Verifier::contended`.
+/// Fixed (format): one judgement trying again in `Verifier::contended`, the unit of its low half.
 const TRYING: u64 = 1;
-/// One judgement refused in `Verifier::contended`.
+/// Fixed (format): one judgement refused in `Verifier::contended`, the unit of its high half.
 const REFUSED: u64 = 1 << u32::BITS;
 
 /// The counts of the state `gpu.validate.status` reads, as the last judgement left them.

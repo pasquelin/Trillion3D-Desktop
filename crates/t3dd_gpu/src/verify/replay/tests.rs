@@ -468,16 +468,26 @@ fn verifier_runs_with_parallel_recording() {
 /// A read on the main queue of what the compute queue, folded on the same native queue, wrote
 /// asks the wait of the main queue on the compute queue (`SAME_QUEUE`) beside the cut at its head:
 /// the true logical queues are judged, though the native queue orders both. Without the wait,
-/// refused; with it, it goes. Fault seen failing: the folded queues judged as one, the wait
-/// forgotten goes.
+/// refused; with it, it goes. The compute queue is folded by the options, never left to the
+/// machine. Fault seen failing: the folded queues judged as one, the wait forgotten goes.
 #[test]
 fn verifier_sees_a_folded_wait_forgotten() {
-    let device = tracked_device();
+    let mut options = DeviceOptions::default();
+    options.validate.tracking = true;
+    assert_eq!(
+        options.paths.set(
+            crate::model::path::Technique::AsyncCompute,
+            crate::model::path::PathForce::Fallback
+        ),
+        Ok(())
+    );
+    let device = device(&options);
     let queues = device.queues();
-    if queues.native(QueueRole::Compute) != queues.native(QueueRole::Main) {
-        eprintln!("skipped: the compute queue is not folded on the main one");
-        return;
-    }
+    assert_eq!(
+        queues.native(QueueRole::Compute),
+        queues.native(QueueRole::Main),
+        "the compute queue folded by the options"
+    );
     let (target, scratch) = (buffer(&device), buffer(&device));
     let compute = [copy_access(target, true)];
     let header = PassHeader {
@@ -1163,8 +1173,9 @@ fn tracking_turned_on_while_running_judges_from_the_next_service_point() {
 /// after a hole not shifted back, a fault kept is no longer found and kept twice.
 #[test]
 fn the_ring_of_faults_finds_a_fingerprint_in_its_table() {
-    /// Fixed (test): the places of the ring, and the faults found, three rounds of it.
+    /// Fixed (test): the places of the ring.
     const PLACES: usize = 16;
+    /// Fixed (test): the faults found, three rounds of the ring.
     const FOUND: u32 = 48;
     let fault = |pass| VerifyFault {
         code: codes::CUT_MISSING,
