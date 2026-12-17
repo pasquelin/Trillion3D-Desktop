@@ -1060,8 +1060,9 @@ fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
 #[test]
 fn a_host_without_the_launch_holds_no_world() -> Outcome {
     let mut bench = Bench::prepared(&[], false)?;
-    let mut service = spatial_service()?;
-    // A world of its own: the main world is refused with the same code, for being the main one.
+    let service = spatial_service()?;
+    // A world of its own, so the refusal comes from the missing launch alone: on a host with the
+    // launch, the main world is refused with the same code.
     let other = world()?;
     let refused = bench
         .host
@@ -1071,7 +1072,6 @@ fn a_host_without_the_launch_holds_no_world() -> Outcome {
         Some(codes::WORLD_NOT_HELD)
     );
     assert!(!bench.host.holds_world_graph(OTHER));
-    let _copies = service.registry_mut().track_born(OTHER, None, None);
     assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
