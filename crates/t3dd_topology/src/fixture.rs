@@ -5,6 +5,9 @@ use std::path::Path;
 
 use t3dd_base::test_support::TestFolder;
 
+use crate::description::TopologyDescription;
+use crate::topology::CpuTopology;
+
 /// The values of the tests, written once (the folder `values`): the files the unit tests read.
 pub(crate) mod values {
     pub(crate) mod levels;
@@ -28,5 +31,14 @@ impl Tree {
     /// Writes `text` to the file `path`, under the root, with its folders.
     pub(crate) fn write(&self, path: &str, text: &str) {
         t3dd_base::test_support::write_file(&self.root().join(path), text);
+    }
+}
+
+/// The topology `description` builds; fails with `what` and the refusal when it builds none.
+#[track_caller]
+pub(crate) fn machine(description: &TopologyDescription, what: &str) -> CpuTopology {
+    match CpuTopology::from_description(description) {
+        Ok(topology) => topology,
+        Err(error) => panic!("{what}: {error}"),
     }
 }
