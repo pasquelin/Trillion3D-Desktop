@@ -262,9 +262,10 @@ pub enum ReloadApplied {
     },
 }
 
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 impl ReloadApplied {
     /// What the reading met, or why it was refused; what the session no longer needs dropped
-    /// here, on the calling thread.
+    /// here, on the calling thread: for the tests only.
     pub fn outcome(self) -> Result<ReadReport, SaveError> {
         match self {
             Self::Applied { report, .. } => Ok(report),

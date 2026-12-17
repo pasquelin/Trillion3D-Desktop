@@ -3049,3 +3049,99 @@ fn a_refused_reload_gives_back_its_reading() -> Outcome {
     assert_eq!(document.slots().count(), 4);
     Ok(())
 }
+
+/// A document in shards opened from its files (`SavedState::opened_in_shards`, as the opening
+/// does) knows each shard as read: unchanged, a save writes nothing; one object changed, its
+/// shard alone is written.
+#[test]
+fn a_document_opened_in_shards_writes_only_its_dirty_shard() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let header = project_path("scenes/city.scene/scene.toml")?;
+    let shards = 4;
+    let mut document = open(&crates_in_shards(40, shards), &types)?;
+    document.advance_revision();
+    let mut state = SavedState::never_saved(Some(header.clone()));
+    let mut saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a first save")?;
+    state.record(&mut saved, &mut document, &types).outcome?;
+    // Opened again from its files.
+    let header_bytes = bytes_at(&storage, &header)?;
+    let (mut text, mut files) = (String::new(), Vec::new());
+    read_shards(
+        &mut StorageCalls::immediate(&storage),
+        &header,
+        shards,
+        (&header_bytes, None),
+        &mut text,
+        &mut files,
+    )?;
+    let mut document = open(&text, &types)?;
+    let stamp = FileStamp {
+        path: header.clone(),
+        hash: ContentHash::of(&header_bytes),
+    };
+    let mut state = SavedState::opened_in_shards(stamp, &files, &document);
+    assert!(state.is_clean(&document));
+    assert!(
+        save_all(
+            &mut document,
+            &mut state,
+            SaveOptions::default(),
+            &storage,
+            &types
+        )?
+        .is_none()
+    );
+    let last = StableId::parse("1f2c4a1b7e3d5f60-0000000000000028")?;
+    let slot = document.find(last).ok_or("the last crate")?;
+    document.advance_revision();
+    document.set_name(slot, Some("Renamed"))?;
+    let saved = save_all(
+        &mut document,
+        &mut state,
+        SaveOptions::default(),
+        &storage,
+        &types,
+    )?
+    .ok_or("a save of one shard")?;
+    let shard = shard_path(&header, shard_of(last, shards), shards)?;
+    assert_eq!(saved.written.files.len(), 1);
+    assert_eq!(
+        saved.written.files.first().map(|file| &file.path),
+        Some(&shard)
+    );
+    Ok(())
+}
+
+/// A save given up before its job ends, and its copy, whole or in part, comes back to drop off
+/// the thread of the frame: the next save is taken.
+#[test]
+fn an_abandoned_save_gives_its_copy_back() -> Outcome {
+    let types = types()?;
+    let storage = MemoryStorage::new();
+    let path = project_path("scenes/crates.scene.toml")?;
+    put(&storage, &path, crates(8).as_bytes())?;
+    let (mut document, mut state) = opened(&storage, &path, &types)?;
+    let settings = SceneSaveSettings::default();
+    let options = followed_at("scenes/copy.scene.toml", 79)?;
+    let SaveBegin::Begun(mut run) = begin_save(&mut document, &mut state, options, &settings)?
+    else {
+        return Err("a save under another path is begun".into());
+    };
+    run.copy_at_node(&document, &types, NanoDuration(0))?;
+    let released = run.abandon().ok_or("the copy given back")?;
+    assert!(!state.saves());
+    std::thread::spawn(move || drop(released.into_document()))
+        .join()
+        .map_err(|_| "the drop of the copy")?;
+    let options = followed_at("scenes/copy-2.scene.toml", 81)?;
+    assert!(save_all(&mut document, &mut state, options, &storage, &types)?.is_some());
+    Ok(())
+}

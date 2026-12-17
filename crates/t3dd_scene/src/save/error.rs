@@ -217,8 +217,8 @@ impl fmt::Display for SaveError {
             Self::SaveUnderWay => {
                 t3dd_base::write_code_head(f, self.code())?;
                 f.write_str(
-                    "a save of this document is under way: wait for its end (scene.saved), then \
-                     save or read the document again",
+                    "a save of this document is under way: wait for its end (scene.saved, or the \
+                     refusal of that save), then save or read the document again",
                 )
             }
             Self::NotFollowed(path) => {

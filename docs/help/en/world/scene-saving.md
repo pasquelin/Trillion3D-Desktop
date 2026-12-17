@@ -40,17 +40,17 @@ and in a browser.
   (`scene.heavy_inline_refused`). Heavy data — tiles, brush weights — belongs in a binary file
   named by an asset identity, not in the text you merge.
 - **A path too long.** A file whose path a system the project may be opened on would refuse is
-  refused before anything is copied, with the path (`scene.path_too_long`): a name longer than
-  255 bytes, or a path longer than 1 024 bytes under its root — counting the room the save
-  needs beside the file while it writes (a temporary file whose name adds 69 bytes) and the
-  path of its kept copy. A project travels from one
-  system to another, so the shortest limit holds everywhere. Save the document under a shorter
-  path.
+  refused before anything is copied, with the path (`scene.path_too_long`): a file name
+  longer than 186 bytes, a folder name longer than 255 bytes, or a path longer than 955 bytes
+  under its root. The systems allow 255 bytes a name and, the strictest, 1 024 bytes a path;
+  the save keeps the room it needs while it writes — a temporary file beside the file, whose
+  name adds 69 bytes, and the path of its kept copy. A project travels from one system to
+  another, so the shortest limit holds everywhere. Save the document under a shorter path.
 - **No file yet.** A document never saved and given no path is refused: save it under a path
   with `scene.save_as`.
 - **A save already under way.** One save of a document runs at a time: another save of the
-  same document is refused until the first ends (`scene.save_under_way`) — wait for
-  `scene.saved`.
+  same document is refused until the first ends (`scene.save_under_way`) — wait for its end:
+  `scene.saved` when it is written, or the refusal it reports when it is not.
 
 ## A file changed by another tool
 
@@ -62,7 +62,7 @@ nothing is written. You then choose:
 - save with **overwrite**: your version is written, and the other version goes to the store of
   kept copies, so nothing is lost;
 - save under **another path** (`scene.save_as`);
-- **drop your changes** and read the file again (`scene.reload`).
+- **drop your changes** (`scene.changes.clear`), then read the file again (`scene.reload`).
 
 A file that already holds exactly the bytes about to be written is no conflict, nor a file that
 disappeared (the save writes it again).
@@ -125,12 +125,13 @@ open document:
   or drop them first — nothing is lost by accident;
 - it is refused while a save under another path that the session follows is under way
   (`scene.save_under_way`): the end of that save would put the copy over what was read; and a
-  reload that ends while any save of the document runs is not applied. Wait for
-  `scene.saved`, then reload;
+  reload that ends while any save of the document runs is not applied. Wait for the end of the
+  save — `scene.saved`, or its refusal —, then reload;
 - when the files still hold what was read or written last, nothing happens, and your history
   stays;
-- for a document in shards, each shard file is only compared first; the document is read again
-  only when one of them changed;
+- for a document in shards whose header is unchanged, each shard file is only compared first;
+  the document is read again only when one of them changed. A changed header rereads the whole
+  text;
 - a file that is not UTF-8 text is refused, naming the file and the offset of its first wrong
   byte;
 - if you edit the document while it is being read again, the reload gives up and keeps your

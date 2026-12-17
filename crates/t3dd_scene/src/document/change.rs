@@ -881,6 +881,9 @@ impl Document {
         if let Some(record) = self.records.get_mut(at as usize) {
             let before = core::mem::replace(&mut record.revision, revision);
             self.watch.note(at, before);
+            if before == AS_READ {
+                self.origins.note_left(at);
+            }
         }
     }
 

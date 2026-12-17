@@ -183,6 +183,11 @@ impl SaveSnapshot {
         self.copy_up_to(document, types, self.length)
     }
 
+    /// Takes the copy as it is, whole or in part: a save given up (`SaveRun::abandon`).
+    pub(crate) fn take_copy(&mut self) -> Option<Box<Document>> {
+        self.copy.take()
+    }
+
     /// Takes the copy, once every page is copied; `None` while pages are left. The snapshot is
     /// then spent: its copy is the job's.
     pub fn finish(&mut self) -> Option<Box<Document>> {
@@ -509,19 +514,15 @@ impl Document {
     /// the save began (`restart_watch`); without that note, they are found by their revision.
     ///
     /// Nothing is freed here: the document replaced comes back whole, for the caller to drop
-    /// off the thread of the frame (`Taken::Taken`). Refused, the copy given back the same way,
-    /// when the content of the document was replaced whole since the copy (`Taken::Replaced`:
+    /// off the thread of the frame (`Take::Taken`). Refused, the copy given back the same way,
+    /// when the content of the document was replaced whole since the copy (`Take::Replaced`:
     /// read again, cleared); nothing done when the copy was already taken.
-    pub fn take_renewed(
-        &mut self,
-        renewed: &mut Renewed,
-        types: &FrozenTypes,
-    ) -> Result<Taken, DocumentError> {
+    pub(crate) fn take_renewed(&mut self, renewed: &mut Renewed, types: &FrozenTypes) -> Take {
         let Some(copy) = renewed.copy.take() else {
-            return Ok(Taken::Nothing);
+            return Take::Nothing;
         };
         if copy.generation != self.generation {
-            return Ok(Taken::Replaced(copy));
+            return Take::Replaced(copy);
         }
         // The box of the copy holds the old document from now: nothing allocated nor freed.
         let mut old = copy;
@@ -572,38 +573,21 @@ impl Document {
             climbed.remove(at as usize);
         }
         self.first_root = old.first_root;
-        // Every place changed is emptied first, then filled: an object taken again at a place
-        // where the copy held another object of the document (a subtree removed and given back
-        // swaps their places) never meets that one still in the index.
-        for &at in &changed {
-            self.step();
-            if self
-                .records
-                .get(at as usize)
-                .is_some_and(|record| record.has(flag::LIVE))
-            {
-                self.drop_components(at)?;
-                self.drop_record_room(at);
-            }
-        }
         let mut places = core::mem::take(&mut self.work.id_places);
-        for &at in &changed {
-            let Some(record) = copied_record(&old, types, at, self, Some(&renewed.ids))? else {
-                continue;
-            };
-            if let Some(slot) = self.records.get_mut(at as usize) {
-                *slot = record;
-            }
-            if !record.has(flag::LIVE) {
-                continue;
-            }
-            self.index.entry(record.id).or_insert(at);
-            for index in record.links.0..record.links.1 {
-                if let Some(&link) = self.links.get(index as usize) {
-                    self.refer(at, link.key, link.row);
-                }
-            }
-            self.renumber_object_texts(at, &renewed.ids, &mut places);
+        let taken_again = self.take_again(&old, (types, &renewed.ids), &changed, &mut places);
+        self.work.id_places = places;
+        if let Err(error) = taken_again {
+            // The copy holds a part of the changes: the open document goes back in place as it
+            // was — its notes, its free places, its buffers —, the copy comes back whole.
+            old.watch.places = changed;
+            self.work.kin = kin;
+            self.work.climbed = climbed;
+            core::mem::swap(&mut self.work, &mut old.work);
+            core::mem::swap(&mut self.free, &mut old.free);
+            #[cfg(test)]
+            core::mem::swap(&mut self.steps, &mut old.steps);
+            core::mem::swap(self, &mut *old);
+            return Take::Failed(error, old);
         }
         for &at in &kin {
             self.step();
@@ -619,14 +603,61 @@ impl Document {
                 record.generation = now.generation;
             }
         }
+        // The blocks the copy kept as read for the places taken again are dead room now.
+        for &at in &changed {
+            self.origins.note_left(at);
+        }
         // The buffers keep their room for the next save watched.
         changed.clear();
         self.watch.places = changed;
         self.work.kin = kin;
         self.work.climbed = climbed;
-        self.work.id_places = places;
         self.compact_if_wasteful();
-        Ok(Taken::Taken(old))
+        Take::Taken(old)
+    }
+
+    /// Takes again from `old` the objects of the places `changed`, their identities renewed by
+    /// `renewed`: every place emptied first, then filled — an object taken again at a place where
+    /// the copy held another object of the document (a subtree removed and given back swaps
+    /// their places) never meets that one still in the index. The part of `take_renewed` that
+    /// may fail; `places` is a buffer.
+    fn take_again(
+        &mut self,
+        old: &Document,
+        (types, renewed): (&FrozenTypes, &FastMap<StableId, StableId>),
+        changed: &[u32],
+        places: &mut Vec<IdPlace>,
+    ) -> Result<(), DocumentError> {
+        for &at in changed {
+            self.step();
+            if self
+                .records
+                .get(at as usize)
+                .is_some_and(|record| record.has(flag::LIVE))
+            {
+                self.drop_components(at)?;
+                self.drop_record_room(at);
+            }
+        }
+        for &at in changed {
+            let Some(record) = copied_record(old, types, at, self, Some(renewed))? else {
+                continue;
+            };
+            if let Some(slot) = self.records.get_mut(at as usize) {
+                *slot = record;
+            }
+            if !record.has(flag::LIVE) {
+                continue;
+            }
+            self.index.entry(record.id).or_insert(at);
+            for index in record.links.0..record.links.1 {
+                if let Some(&link) = self.links.get(index as usize) {
+                    self.refer(at, link.key, link.row);
+                }
+            }
+            self.renumber_object_texts(at, renewed, places);
+        }
+        Ok(())
     }
 
     /// Adds to `out` the record `at`, its siblings before and after, the first child of its
@@ -856,8 +887,7 @@ impl Document {
     pub(crate) fn reserve_for_take(&mut self) {
         let records = self.records.len();
         if self.work.climbed.capacity() < records {
-            // Twice the records: the objects made during the save grow it rarely.
-            self.work.climbed = BitSet::with_capacity(records.saturating_mul(2));
+            self.work.climbed = BitSet::with_capacity(records.saturating_mul(RESERVE_GROWTH));
         }
         let most = records.saturating_mul(KIN_PER_RECORD);
         self.work
@@ -877,18 +907,35 @@ impl Document {
     }
 
     /// Forgets the blocks as their file had them of the objects removed or touched since the
-    /// reading: what a save does once written (`SavedState::record`).
-    pub fn purge_origins(&mut self) {
-        let records = &self.records;
+    /// reading: what a save does once written (`SavedState::record`). Only the objects noted
+    /// when they left the reading are walked (`MigratedOrigins::note_left`), their room counted
+    /// dead — the writer already passes over them, their record no longer as read —; the arena
+    /// is built again, whole, only when its dead room passes the factor of compaction, as the
+    /// texts of the document are: a cost that follows what changed, not what was migrated.
+    pub(crate) fn purge_origins(&mut self) {
+        let mut left = core::mem::take(&mut self.origins.left);
+        for &at in &left {
+            self.step();
+            self.origins.dead += self
+                .origins
+                .of_record(at)
+                .iter()
+                .map(|origin| (origin.text.1 - origin.text.0) as usize)
+                .sum::<usize>();
+        }
+        left.clear();
+        self.origins.left = left;
         let factor = usize::try_from(self.compact_dead_factor).unwrap_or(usize::MAX);
-        self.origins.retain(
-            |at| {
-                records
-                    .get(at as usize)
-                    .is_some_and(|record| record.has(flag::LIVE) && record.revision == AS_READ)
-            },
-            factor,
-        );
+        if !self.origins.wasteful(factor) {
+            return;
+        }
+        let records = &self.records;
+        self.steps_of(self.origins.origins.len());
+        self.origins.rebuild(|at| {
+            records
+                .get(at as usize)
+                .is_some_and(|record| record.has(flag::LIVE) && record.revision == AS_READ)
+        });
     }
 }
 
@@ -926,7 +973,7 @@ impl core::fmt::Debug for SnapshotRoom {
 }
 
 /// What `Document::take_renewed` did.
-pub enum Taken {
+pub(crate) enum Take {
     /// The copy is the document now: the document it replaced, whole, to drop off the thread
     /// of the frame.
     Taken(Box<Document>),
@@ -935,6 +982,9 @@ pub enum Taken {
     Replaced(Box<Document>),
     /// The copy was already taken, or never handed over.
     Nothing,
+    /// Taking the objects changed since the copy failed: the open document is as it was, the
+    /// copy — part taken — comes back whole, to drop off the thread of the frame.
+    Failed(DocumentError, Box<Document>),
 }
 
 impl Renewed {
@@ -969,6 +1019,12 @@ pub(crate) struct ChangeWatch {
     from: Option<u64>,
     places: Vec<u32>,
 }
+
+/// Fixed (structure): how much the bits of the climbed ancestors are reserved past the records,
+/// each time they fall short: doubling, so that the objects made during a save, however many,
+/// make the set grow a number of times that is a logarithm of their count — the whole cost of
+/// the growth stays linear, as a `Vec` grows.
+const RESERVE_GROWTH: usize = 2;
 
 /// Fixed (structure): the most places the neighbours of the end of a save take per record:
 /// for each record changed, in each of the two versions, itself, its two siblings and the first
@@ -1013,6 +1069,9 @@ pub(crate) struct MigratedOrigins {
     texts: String,
     /// The bytes of `texts` no origin holds any more.
     dead: usize,
+    /// The records that left the reading — touched or removed — since the last purge, each
+    /// once: their blocks are dead room.
+    left: Vec<u32>,
 }
 
 impl MigratedOrigins {
@@ -1064,22 +1123,24 @@ impl MigratedOrigins {
         }
     }
 
-    /// Keeps only those of the records `keep` says; the arena is built again when its whole
-    /// length passes `factor` times its live room (`scene.documents.compact_dead_factor`).
-    fn retain(&mut self, keep: impl Fn(u32) -> bool, factor: usize) {
-        let mut dead = 0;
-        self.origins.retain(|origin| {
-            let kept = keep(origin.at);
-            if !kept {
-                dead += (origin.text.1 - origin.text.0) as usize;
-            }
-            kept
-        });
-        self.dead += dead;
-        let length = self.texts.len();
-        if self.dead == 0 || length <= length.saturating_sub(self.dead).saturating_mul(factor) {
-            return;
+    /// Notes that the record `at` left the reading (touched, removed): its blocks, if it has
+    /// any, are dead room at the next purge. Nothing when nothing is kept.
+    pub(crate) fn note_left(&mut self, at: u32) {
+        if !self.origins.is_empty() {
+            self.left.push(at);
         }
+    }
+
+    /// Whether the arena passes `factor` times its live room
+    /// (`scene.documents.compact_dead_factor`).
+    fn wasteful(&self, factor: usize) -> bool {
+        let length = self.texts.len();
+        self.dead > 0 && length > length.saturating_sub(self.dead).saturating_mul(factor)
+    }
+
+    /// Keeps only those of the records `keep` says, and builds the arena again.
+    fn rebuild(&mut self, keep: impl Fn(u32) -> bool) {
+        self.origins.retain(|origin| keep(origin.at));
         let old = core::mem::take(&mut self.texts);
         // Already sorted: each goes at the end.
         for origin in &mut self.origins {
@@ -1097,6 +1158,7 @@ impl MigratedOrigins {
         self.origins.clear();
         self.texts.clear();
         self.dead = 0;
+        self.left.clear();
     }
 }
 
@@ -1279,19 +1341,42 @@ mod tests {
         document.purge_origins();
         assert!(document.origins.of(0, key).is_some());
         assert!(document.origins.of(1, key).is_some());
-        let second = document.records.get_mut(1).ok_or("the second")?;
-        second.revision = AS_READ + 2;
+        document.advance_revision();
+        document.touch(1);
         let length = document.origins.texts.len();
         document.purge_origins();
         assert!(document.origins.of(0, key).is_some());
-        assert!(document.origins.of(1, key).is_none());
-        // Half the arena dead: under the factor of compaction (2), nothing is copied.
+        // Half the arena dead: under the factor of compaction (2), nothing is copied; the
+        // writer passes over the block of an object no longer as read.
         assert_eq!(document.origins.texts.len(), length);
+        assert_eq!(document.origins.dead * 2, length);
+        document.touch(0);
         let first = document.records.get_mut(0).ok_or("the first")?;
         first.flags &= !flag::LIVE;
         document.purge_origins();
         assert!(document.origins.is_empty());
         assert!(document.origins.texts.is_empty());
+        Ok(())
+    }
+
+    /// The purge at the end of a save walks the objects that left the reading, not every block
+    /// the reading migrated: one object touched among many costs one step.
+    #[test]
+    fn the_purge_walks_only_the_objects_that_left_the_reading() -> Outcome {
+        let mut document = opened(TWO)?;
+        let key = document.links.first().ok_or("a value")?.key;
+        for at in 0..2 {
+            for _ in 0..500 {
+                document
+                    .origins
+                    .keep(at, (key, 0), "[object.\"test.thing@0\"]\n");
+            }
+        }
+        document.advance_revision();
+        document.touch(1);
+        let before = document.steps.get();
+        document.purge_origins();
+        assert_eq!(document.steps.get() - before, 1);
         Ok(())
     }
 
@@ -1420,8 +1505,8 @@ mod tests {
         let mut renewed = followed_copy(&mut document, &mut state, &types, 7)?;
         let slot = document.find(child).ok_or("the child")?;
         document.set_name(slot, Some("changed"))?;
-        let taken = document.take_renewed(&mut renewed, &types)?;
-        assert!(matches!(taken, Taken::Taken(_)));
+        let taken = document.take_renewed(&mut renewed, &types);
+        assert!(matches!(taken, Take::Taken(_)));
         let (new_parent, new_child) = (
             renewed.of(parent).ok_or("the parent renewed")?,
             renewed.of(child).ok_or("the child renewed")?,
@@ -1450,6 +1535,61 @@ mod tests {
         document.replace_with(opened(TWO)?);
         assert_eq!(document.work.climbed.capacity(), climbed);
         assert_eq!(document.work.kin.capacity(), kin);
+        Ok(())
+    }
+
+    /// Taking again the objects changed since the copy may fail (a value that no longer reads):
+    /// the open document is then as it was — its identities, its changes, its note of the
+    /// changes, its buffers —, and the copy comes back whole, nothing freed in the frame.
+    #[test]
+    fn a_take_that_fails_leaves_the_document_as_it_was() -> Outcome {
+        let types = things()?;
+        let mut document = opened(TWO)?;
+        let mut state = crate::save::SavedState::default();
+        let mut renewed = followed_copy(&mut document, &mut state, &types, 19)?;
+        let first = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 1);
+        let slot = document.find(first).ok_or("the first")?;
+        document.set_name(slot, Some("changed"))?;
+        // The value of the object changed can no longer be read: its column is gone.
+        let key = document.links.first().ok_or("a value")?.key;
+        let column = document
+            .columns
+            .get_mut(usize::from(key.raw()))
+            .ok_or("its column")?
+            .take();
+        let (revision, kin) = (document.revision(), document.work.kin.capacity());
+        let Take::Failed(_, copy) = document.take_renewed(&mut renewed, &types) else {
+            return Err("the take fails".into());
+        };
+        drop(copy);
+        assert_eq!(document.find(first), Some(slot));
+        assert_eq!(document.name(slot), Some("changed"));
+        assert_eq!(document.revision(), revision);
+        assert_eq!(document.watch.places, vec![slot.raw().index()]);
+        assert_eq!(document.work.kin.capacity(), kin);
+        if let Some(place) = document.columns.get_mut(usize::from(key.raw())) {
+            *place = column;
+        }
+        assert_eq!(document.len(), 2);
+        Ok(())
+    }
+
+    /// The note of the changes holds each place once, however often its object changes: it
+    /// never grows past the records, even when no save follows it.
+    #[test]
+    fn the_note_of_the_changes_never_passes_the_records() -> Outcome {
+        let types = things()?;
+        let mut document = opened(TWO)?;
+        let mut state = crate::save::SavedState::default();
+        let _renewed = followed_copy(&mut document, &mut state, &types, 21)?;
+        let slots: Vec<ObjectSlot> = document.slots().collect();
+        for round in 0..100 {
+            document.advance_revision();
+            for &slot in &slots {
+                document.set_name(slot, Some(if round % 2 == 0 { "a" } else { "b" }))?;
+            }
+        }
+        assert_eq!(document.watch.places.len(), slots.len());
         Ok(())
     }
 
@@ -1504,8 +1644,8 @@ mod tests {
             document.work.climbed.capacity(),
             document.work.kin.capacity(),
         );
-        let taken = document.take_renewed(&mut renewed, &types)?;
-        assert!(matches!(taken, Taken::Taken(_)));
+        let taken = document.take_renewed(&mut renewed, &types);
+        assert!(matches!(taken, Take::Taken(_)));
         assert_eq!(document.work.climbed.capacity(), climbed);
         assert_eq!(document.work.kin.capacity(), kin);
         assert_eq!(document.len(), 64 + 80);
@@ -1589,7 +1729,10 @@ mod tests {
             let made = ids.next();
             document.insert_object(made, None, None, Some("made"), "")?;
             let before = document.steps.get();
-            document.take_renewed(&mut renewed, &types)?;
+            assert!(matches!(
+                document.take_renewed(&mut renewed, &types),
+                Take::Taken(_)
+            ));
             work.push(document.steps.get() - before);
             let new = renewed.of(renamed).ok_or("renewed")?;
             assert_eq!(document.find(renamed), None);

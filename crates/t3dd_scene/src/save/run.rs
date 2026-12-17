@@ -24,7 +24,7 @@ use t3dd_ecs::FrozenTypes;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, SnapshotRoom, Taken};
+use crate::document::{Document, DocumentKey, Renewed, SaveSnapshot, SnapshotRoom, Take};
 use crate::index::DocumentIndex;
 use crate::save::error::SaveError;
 use crate::save::files::{OnDisk, SaveFile, check_path_length, check_unchanged, on_disk};
@@ -111,6 +111,7 @@ impl SavedState {
 
     /// A document in shards opened from the header `header` at `revision`: the hash of each
     /// shard file read (`None` for a shard without a file), with the members `document` holds.
+    /// Called by the opening of a document (`scene-L7`), as `opened` for a document of one file.
     pub fn opened_in_shards(
         header: FileStamp,
         files: &[Option<ContentHash>],
@@ -184,7 +185,9 @@ impl SavedState {
     /// a job of the service family. Refused (`scene.save_not_followed`), the session left on its
     /// file, when the document was replaced whole since the copy: the copy is written, the
     /// document is not the one it was taken from; the copy comes back the same way. A `Saved`
-    /// already recorded changes nothing: whether `document` is clean, and nothing released.
+    /// already recorded changes nothing: whether `document` is clean, and nothing released. When
+    /// taking again the objects changed since the copy fails, the document stays as it was, the
+    /// copy comes back the same way, and the error is said.
     pub fn record(
         &mut self,
         saved: &mut Saved,
@@ -209,21 +212,23 @@ impl SavedState {
         if saved.followed {
             if let Some(mut renewed) = saved.renewed.take() {
                 match document.take_renewed(&mut renewed, types) {
-                    Ok(Taken::Taken(old)) => released = Some(Released::of(old, Some(renewed))),
-                    Ok(Taken::Replaced(copy)) => {
+                    Take::Taken(old) => released = Some(Released::of(old, Some(renewed))),
+                    Take::Replaced(copy) => {
                         document.stop_watch();
                         return Recorded {
                             outcome: Err(SaveError::NotFollowed(saved.file.path.clone())),
                             released: Some(Released::of(copy, Some(renewed))),
                         };
                     }
-                    Ok(Taken::Nothing) => saved.renewed = Some(renewed),
-                    Err(error) => {
+                    Take::Nothing => saved.renewed = Some(renewed),
+                    // The document is as it was before the end of the save: its copy, part
+                    // taken, comes back; the session stays on its file.
+                    Take::Failed(error, copy) => {
                         document.stop_watch();
                         saved.renewed = Some(renewed);
                         return Recorded {
                             outcome: Err(error.into()),
-                            released: None,
+                            released: Some(Released::of(copy, None)),
                         };
                     }
                 }
@@ -434,6 +439,15 @@ impl SaveRun {
     /// (amendment 28 points 3 and 23).
     pub fn snapshot_mut(&mut self) -> &mut SaveSnapshot {
         &mut self.snapshot
+    }
+
+    /// Gives the save up before its job: the save ends (its token dropped), and its copy, whole
+    /// or in part, comes back to drop off the thread of the frame, in a job of the service
+    /// family — never freed with the run. `None` once the copy went to the job (`take_work`).
+    pub fn abandon(mut self: Box<Self>) -> Option<Released> {
+        self.snapshot
+            .take_copy()
+            .map(|copy| Released::of(copy, None))
     }
 
     /// Copies pages at the boundary of the edit track, under `scene.save.snapshot_budget_fraction`
