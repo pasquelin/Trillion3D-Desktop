@@ -65,6 +65,7 @@ pub(super) fn world_reading_link(run: &Path) -> Outcome<(World, SettingsService)
         settings
             .registry_mut()
             .track_born(TrackId::MAIN, None, None),
+        settings.registry().decl_index(),
     )?;
     Ok((world, settings))
 }

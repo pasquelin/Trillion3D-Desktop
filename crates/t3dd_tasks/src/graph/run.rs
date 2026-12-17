@@ -1931,7 +1931,6 @@ fn fit_to_blocks(fit: f64) -> u32 {
 mod tests {
     use core::ops::Range;
     use core::sync::atomic::Ordering;
-    use t3dd_topology::CpuTopology;
 
     use super::{Exec, GraphWork, NO_NODE, RunOutcome};
     use crate::fixed::TaskPayload;
@@ -1942,8 +1941,8 @@ mod tests {
         AttachedRole, Count, Scheduler, SchedulerConfig, TaskContext, TaskError,
     };
     use crate::queue::Band;
-    use crate::test_support::{AlwaysPanics, IdleBlocks};
-    use crate::threads::{CoreOccupancy, NoThreads};
+    use crate::test_support::{AlwaysPanics, IdleBlocks, threadless_on_one_core};
+    use crate::threads::CoreOccupancy;
 
     /// The fewest places of a global shelf its setting admits: the tests fill it soon.
     const FEWEST_GLOBAL: u32 = *crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
@@ -2081,12 +2080,7 @@ mod tests {
     ) -> (Scheduler, crate::participant::AttachedThread) {
         let mut config = SchedulerConfig::for_tests(0, 0);
         change(&mut config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        let Ok(scheduler) = Scheduler::start_with(&config, &topology, Box::new(NoThreads)) else {
-            panic!("no scheduler");
-        };
+        let scheduler = threadless_on_one_core(&config);
         let Ok(me) = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
         else {
@@ -2261,12 +2255,7 @@ mod tests {
             generation,
             "a signal after an early end closed the run again"
         );
-        assert_eq!(
-            signal,
-            Err(crate::graph::GraphError::MilestoneRefused),
-            "a signal was taken out of a run"
-        );
-        assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
+        assert_refused_uncounted(signal, state);
     }
 
     /// A body installed is armed past the mark of its slot: a signal before its first run is
@@ -2277,15 +2266,7 @@ mod tests {
         let Some(state) = scheduler.shared.graphs.slot(slot.index) else {
             panic!("no state");
         };
-        state.run.busy.store(true, Ordering::Release);
-        let signal = scheduler.signal_milestone(loaded(slot, 0));
-        state.run.busy.store(false, Ordering::Release);
-        assert_eq!(
-            signal,
-            Err(crate::graph::GraphError::MilestoneRefused),
-            "a signal was taken out of a run"
-        );
-        assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
+        assert_refused_in_a_release(&scheduler, state, slot);
     }
 
     /// A start refused after it opened its step (every queue full) arms its milestones past
@@ -2323,20 +2304,55 @@ mod tests {
         // The queues emptied, then the slot taken as a release takes it, while the host
         // signals.
         let _ = me.pump(t3dd_base::NanoDuration(1_000_000));
-        state.run.busy.store(true, Ordering::Release);
-        let signal = scheduler.signal_milestone(loaded(slot, 0));
-        state.run.busy.store(false, Ordering::Release);
+        assert_refused_in_a_release(&scheduler, state, slot);
+        assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
+    }
+
+    /// The signal of a milestone `signal` was refused, and the run of `state` counted none.
+    fn assert_refused_uncounted(
+        signal: Result<(), crate::graph::GraphError>,
+        state: &crate::graph::table::SlotState,
+    ) {
         assert_eq!(
             signal,
             Err(crate::graph::GraphError::MilestoneRefused),
             "a signal was taken out of a run"
         );
         assert_eq!(state.run.signals.load(Ordering::Acquire), 0);
-        assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
+    }
+
+    /// The slot `slot` of `state` taken, as a release takes it, while the host signals its first
+    /// milestone: the signal is refused and counts nothing.
+    fn assert_refused_in_a_release(
+        scheduler: &Scheduler,
+        state: &crate::graph::table::SlotState,
+        slot: crate::graph::GraphSlot,
+    ) {
+        state.run.busy.store(true, Ordering::Release);
+        let signal = scheduler.signal_milestone(loaded(slot, 0));
+        state.run.busy.store(false, Ordering::Release);
+        assert_refused_uncounted(signal, state);
     }
 
     /// A port of end that counts the inputs that came back.
     struct Counts(std::sync::Arc<core::sync::atomic::AtomicU32>);
+
+    /// A port that counts the inputs that came back, registered on `scheduler`: their count, and
+    /// the port.
+    fn counting_port(
+        scheduler: &Scheduler,
+    ) -> (
+        std::sync::Arc<core::sync::atomic::AtomicU32>,
+        crate::graph::PortId,
+    ) {
+        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
+        let Ok(port) =
+            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
+        else {
+            panic!("no port");
+        };
+        (back, port)
+    }
 
     impl super::CompletionPort for Counts {
         fn finish(&self, _: Box<dyn crate::graph::RunInput>, _: &super::RunReport, _: RunOutcome) {
@@ -2376,12 +2392,7 @@ mod tests {
     fn a_port_held_an_instant_still_gets_its_input() {
         let (scheduler, mut me, slot) = with_milestone();
         let shared = &scheduler.shared;
-        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-        let Ok(port) =
-            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
-        else {
-            panic!("no port");
-        };
+        let (back, port) = counting_port(&scheduler);
         let Some(cell) = shared.graphs.ports.get(usize::from(port.0)) else {
             panic!("no place");
         };
@@ -2574,12 +2585,8 @@ mod tests {
                 ),
             ],
         );
-        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-        let Ok(port) =
-            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
-        else {
-            panic!("no port");
-        };
+        // A run of an owned input needs a port to give it back to; what comes back is not read.
+        let (_back, port) = counting_port(&scheduler);
         let Ok(ticket) =
             me.run_graph_owned(slot, Band::Frame, VersionBase(0), Box::new(Brittle), port)
         else {
@@ -2659,12 +2666,8 @@ mod tests {
                 ),
             ],
         );
-        let back = std::sync::Arc::new(core::sync::atomic::AtomicU32::new(0));
-        let Ok(port) =
-            scheduler.register_port(std::sync::Arc::new(Counts(std::sync::Arc::clone(&back))))
-        else {
-            panic!("no port");
-        };
+        // A run of an owned input needs a port to give it back to; what comes back is not read.
+        let (_back, port) = counting_port(&scheduler);
         let Ok(ticket) = me.run_graph_owned(
             slot,
             Band::Frame,

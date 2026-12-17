@@ -56,6 +56,8 @@ pub(crate) mod reference_table;
 #[cfg(test)]
 mod reference_table_tests;
 pub(crate) mod sent;
+#[cfg(test)]
+mod test_chains;
 pub(crate) mod values;
 mod writer;
 #[cfg(test)]

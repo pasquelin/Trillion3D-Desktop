@@ -72,4 +72,4 @@ pub use trim::{
     AllocatorRelease, NudgeReport, ReleaseUnavailable, TrimReport, TrimScope,
     check_allocator_release, memory_returns_to_system, request_trim, trim_requested_epoch,
 };
-pub use zeroed::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64, zeroed_u64};
+pub use zeroed::{ZeroedRefused, zeroed_atomics_u32, zeroed_atomics_u64, zeroed_u32, zeroed_u64};

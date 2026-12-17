@@ -157,58 +157,22 @@ impl CellKey64 {
             })
     }
 
-    /// The level.
-    pub fn level(self) -> u8 {
-        WIDTHS_64.unpack(u128::from(self.0)).0
-    }
-
-    /// The coordinate along x.
-    pub fn x(self) -> i64 {
-        WIDTHS_64.unpack(u128::from(self.0)).1
-    }
-
-    /// The coordinate along y.
-    pub fn y(self) -> i64 {
-        WIDTHS_64.unpack(u128::from(self.0)).2
-    }
-
-    /// The coordinate along z.
-    pub fn z(self) -> i64 {
-        WIDTHS_64.unpack(u128::from(self.0)).3
-    }
-
     /// The packed word: what the groups are ordered by, and the fingerprint of the cell in the
     /// identity of a generated object.
     pub const fn word(self) -> u64 {
         self.0
     }
 
+    /// The packed word on 128 bits, the width every key unpacks from.
+    fn wide_word(self) -> u128 {
+        u128::from(self.0)
+    }
+
     /// The same key on 128 bits.
     pub fn widen(self) -> CellKey128 {
-        let (level, x, y, z) = WIDTHS_64.unpack(u128::from(self.0));
+        let (level, x, y, z) = WIDTHS_64.unpack(self.wide_word());
         // Every key of 64 bits fits in 128.
         CellKey128(WIDTHS_128.pack(level, x, y, z).unwrap_or(0))
-    }
-
-    /// The level and the coordinates, as the reflection carries them.
-    pub fn to_coords(self) -> CellCoords {
-        let (level, x, y, z) = WIDTHS_64.unpack(u128::from(self.0));
-        CellCoords { level, x, y, z }
-    }
-
-    /// The key of `coords`, checked.
-    pub fn from_coords(coords: CellCoords) -> Result<Self, EcsError> {
-        Self::new(coords.level, coords.x, coords.y, coords.z)
-    }
-
-    /// Writes the text form `L<level>:<x>,<y>,<z>` at the start of `out`; returns its length.
-    pub fn write_text(self, out: &mut CellKeyText) -> usize {
-        self.to_coords().write_text(out)
-    }
-
-    /// Reads the text form, strictly; a part out of its bits is refused.
-    pub fn parse(text: &str) -> Result<Self, EcsError> {
-        Self::from_coords(CellCoords::parse(text)?)
     }
 }
 
@@ -219,56 +183,20 @@ impl CellKey128 {
         WIDTHS_128.pack(level, x, y, z).map(Self)
     }
 
-    /// The level.
-    pub fn level(self) -> u8 {
-        WIDTHS_128.unpack(self.0).0
-    }
-
-    /// The coordinate along x.
-    pub fn x(self) -> i64 {
-        WIDTHS_128.unpack(self.0).1
-    }
-
-    /// The coordinate along y.
-    pub fn y(self) -> i64 {
-        WIDTHS_128.unpack(self.0).2
-    }
-
-    /// The coordinate along z.
-    pub fn z(self) -> i64 {
-        WIDTHS_128.unpack(self.0).3
-    }
-
     /// The packed word.
     pub const fn word(self) -> u128 {
         self.0
     }
 
+    /// The packed word on 128 bits, the width every key unpacks from: the word itself.
+    fn wide_word(self) -> u128 {
+        self.0
+    }
+
     /// The same key on 64 bits, when every part fits there.
     pub fn try_narrow(self) -> Result<CellKey64, EcsError> {
-        let (level, x, y, z) = WIDTHS_128.unpack(self.0);
+        let (level, x, y, z) = WIDTHS_128.unpack(self.wide_word());
         CellKey64::new(level, x, y, z)
-    }
-
-    /// The level and the coordinates, as the reflection carries them.
-    pub fn to_coords(self) -> CellCoords {
-        let (level, x, y, z) = WIDTHS_128.unpack(self.0);
-        CellCoords { level, x, y, z }
-    }
-
-    /// The key of `coords`, checked.
-    pub fn from_coords(coords: CellCoords) -> Result<Self, EcsError> {
-        Self::new(coords.level, coords.x, coords.y, coords.z)
-    }
-
-    /// Writes the text form `L<level>:<x>,<y>,<z>` at the start of `out`; returns its length.
-    pub fn write_text(self, out: &mut CellKeyText) -> usize {
-        self.to_coords().write_text(out)
-    }
-
-    /// Reads the text form, strictly; a part out of its bits is refused.
-    pub fn parse(text: &str) -> Result<Self, EcsError> {
-        Self::from_coords(CellCoords::parse(text)?)
     }
 
     /// The word folded on 64 bits by one block of the generator of the engine
@@ -283,41 +211,77 @@ impl CellKey128 {
     }
 }
 
-impl GroupKey for CellKey64 {
-    fn group_value(&self) -> u128 {
-        u128::from(self.0)
-    }
+/// What the two widths of a key read and write alike, written once: their parts, their
+/// coordinates, their text, their group, their display. `$widths` are the fields of the width of
+/// `$key`; its `wide_word` gives its word on 128 bits, and its `new` checks the parts.
+macro_rules! cell_key_parts {
+    ($key:ident, $widths:ident) => {
+        impl $key {
+            /// The level.
+            pub fn level(self) -> u8 {
+                $widths.unpack(self.wide_word()).0
+            }
+
+            /// The coordinate along x.
+            pub fn x(self) -> i64 {
+                $widths.unpack(self.wide_word()).1
+            }
+
+            /// The coordinate along y.
+            pub fn y(self) -> i64 {
+                $widths.unpack(self.wide_word()).2
+            }
+
+            /// The coordinate along z.
+            pub fn z(self) -> i64 {
+                $widths.unpack(self.wide_word()).3
+            }
+
+            /// The level and the coordinates, as the reflection carries them.
+            pub fn to_coords(self) -> CellCoords {
+                let (level, x, y, z) = $widths.unpack(self.wide_word());
+                CellCoords { level, x, y, z }
+            }
+
+            /// The key of `coords`, checked.
+            pub fn from_coords(coords: CellCoords) -> Result<Self, EcsError> {
+                Self::new(coords.level, coords.x, coords.y, coords.z)
+            }
+
+            /// Writes the text form `L<level>:<x>,<y>,<z>` at the start of `out`; returns its
+            /// length.
+            pub fn write_text(self, out: &mut CellKeyText) -> usize {
+                self.to_coords().write_text(out)
+            }
+
+            /// Reads the text form, strictly; a part out of its bits is refused.
+            pub fn parse(text: &str) -> Result<Self, EcsError> {
+                Self::from_coords(CellCoords::parse(text)?)
+            }
+        }
+
+        impl GroupKey for $key {
+            fn group_value(&self) -> u128 {
+                self.wide_word()
+            }
+        }
+
+        impl fmt::Display for $key {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Display::fmt(&self.to_coords(), f)
+            }
+        }
+
+        impl fmt::Debug for $key {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                write!(f, "{}({self})", stringify!($key))
+            }
+        }
+    };
 }
 
-impl GroupKey for CellKey128 {
-    fn group_value(&self) -> u128 {
-        self.0
-    }
-}
-
-impl fmt::Display for CellKey64 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.to_coords(), f)
-    }
-}
-
-impl fmt::Debug for CellKey64 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CellKey64({self})")
-    }
-}
-
-impl fmt::Display for CellKey128 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.to_coords(), f)
-    }
-}
-
-impl fmt::Debug for CellKey128 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "CellKey128({self})")
-    }
-}
+cell_key_parts!(CellKey64, WIDTHS_64);
+cell_key_parts!(CellKey128, WIDTHS_128);
 
 /// Fixed (format): the key of the block that folds a key of 128 bits, a constant of the
 /// identities generated under `cell-key-128`, never of the machine; changing it changes them

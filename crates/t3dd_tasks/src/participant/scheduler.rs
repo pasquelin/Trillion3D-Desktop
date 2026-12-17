@@ -2495,19 +2495,10 @@ mod tests {
     };
     use crate::queue::Band;
     use crate::test_support::TEST_POLL;
-    use crate::threads::{DedicatedRole, NativeThreads, NoThreads, ThreadProvider};
+    use crate::test_support::{threadless_on, threadless_on_one_core};
+    use crate::threads::{DedicatedRole, NativeThreads, ThreadProvider};
     use crate::timer::TimerSpec;
-
-    /// A scheduler of `config` without any thread of its own, on one fast core.
-    fn quiet(config: &SchedulerConfig) -> Scheduler {
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
-        match Scheduler::start_with(config, &topology, Box::new(NoThreads)) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        }
-    }
+    use t3dd_topology::test_support::one_level_machine;
 
     /// The period of an image the tests give, at 120 Hz.
     const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
@@ -2516,10 +2507,8 @@ mod tests {
     /// scheduler stops, it applies nothing and says the stop.
     #[test]
     fn control_applies_like_the_scheduler() {
-        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&SchedulerConfig::for_tests(0, 0), &topology);
         let control = scheduler.control();
         let mut config = SchedulerConfig::for_tests(0, 0);
         let before = scheduler.worker_counts().blocking_allowed;
@@ -2554,7 +2543,7 @@ mod tests {
     /// and no step of a job is cut; the period given, they do.
     #[test]
     fn no_frame_period_waits_nothing() {
-        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
         let shared = &scheduler.shared;
         let tunables = &shared.tunables;
         // A wake that costs, as a calibration finds: only the period keeps the spinning off.
@@ -2643,7 +2632,7 @@ mod tests {
     /// the value it gave, read from outside and in `task.status`.
     #[test]
     fn the_wake_cost_is_read_once_calibrated() {
-        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
         // No worker: no calibration ran.
         assert_eq!(scheduler.wake_cost(), None);
         assert_eq!(crate::diagnostics::status_of(&scheduler).wake_cost_ns, None);
@@ -2664,7 +2653,7 @@ mod tests {
         config.dedicated_class = ThreadClass::Prompt;
         config.peripheral_class = ThreadClass::Economy;
         config.peripheral_clock_class = ThreadClass::Critical;
-        let scheduler = quiet(&config);
+        let scheduler = threadless_on_one_core(&config);
         let classes = scheduler.shared.creation.locked().dedicated_classes;
         assert_eq!(classes[DedicatedRole::Service.index()], ThreadClass::Prompt);
         assert_eq!(
@@ -2687,7 +2676,7 @@ mod tests {
         config.stack_bytes_dedicated = stack(1);
         config.stack_bytes_peripheral = stack(2);
         config.stack_bytes_peripheral_clock = stack(4);
-        let scheduler = quiet(&config);
+        let scheduler = threadless_on_one_core(&config);
         let stacks = scheduler.shared.creation.locked().dedicated_stacks;
         assert_eq!(stacks[DedicatedRole::Service.index()], stack(1));
         assert_eq!(
@@ -2706,7 +2695,7 @@ mod tests {
             threads_per_place: per_place,
             ..SchedulerConfig::for_tests(0, 0)
         };
-        let scheduler = quiet(&config);
+        let scheduler = threadless_on_one_core(&config);
         let record = || crate::threads::ThreadRecord {
             name: "test".to_owned(),
             kind: crate::threads::ThreadKind::Attached(crate::participant::AttachedRole::Main),
@@ -2751,10 +2740,8 @@ mod tests {
     #[test]
     fn an_attached_thread_takes_the_turns_again_when_they_move() {
         let config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = quiet(&config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&config, &topology);
         let moved = config.spins_before_yield + 1;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
@@ -2784,10 +2771,8 @@ mod tests {
     #[test]
     fn the_arena_of_an_attached_thread_follows_the_policy() {
         let mut config = SchedulerConfig::for_tests(0, 0);
-        let scheduler = quiet(&config);
-        let Ok(topology) = CpuTopology::given_one_level(1) else {
-            panic!("no topology");
-        };
+        let topology = one_level_machine(1);
+        let scheduler = threadless_on(&config, &topology);
         let words = &scheduler.shared.arena_words;
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
@@ -2820,7 +2805,7 @@ mod tests {
         let default = crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT;
         let (own, first, second) = (default + 1, default + 2, default + 3);
         let attach = |spins| {
-            quiet(&SchedulerConfig {
+            threadless_on_one_core(&SchedulerConfig {
                 spins_before_yield: spins,
                 ..SchedulerConfig::for_tests(0, 0)
             })
@@ -2871,7 +2856,7 @@ mod tests {
                 perf_hint: on,
                 ..SchedulerConfig::for_tests(0, 0)
             };
-            let scheduler = quiet(&config);
+            let scheduler = threadless_on_one_core(&config);
             scheduler.set_target_frame_period(IMAGE_PERIOD);
             assert_eq!(
                 scheduler.shared.perf_hint_switch.load(Ordering::Acquire),
@@ -2905,7 +2890,7 @@ mod tests {
             }
         };
         // A thousand per participant: past the least of each.
-        let status = quiet(&per(1_000)).status();
+        let status = threadless_on_one_core(&per(1_000)).status();
         let places = status.participant_places;
         assert_eq!(status.global_queue_slots, places * 1_000);
         assert_eq!(
@@ -2918,7 +2903,7 @@ mod tests {
             max_participants: Count::Set(*T::MAX_PARTICIPANTS_RANGE.end() / 8),
             ..per(*most.end())
         };
-        let status = quiet(&wide).status();
+        let status = threadless_on_one_core(&wide).status();
         assert_eq!(
             u32::try_from(status.global_queue_slots).ok(),
             Some(*T::GLOBAL_QUEUE_SLOTS_RANGE.end())
@@ -3015,7 +3000,7 @@ mod tests {
     /// test fills by hand, on a scheduler without threads.
     #[test]
     fn the_stop_leaves_a_worker_of_service_back_at_rest() {
-        let scheduler = quiet(&SchedulerConfig::for_tests(0, 0));
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
         let shared = &scheduler.shared;
         let Some(slot) = shared.slots.first().filter(|_| shared.worker_places > 0) else {
             panic!("no place of worker");

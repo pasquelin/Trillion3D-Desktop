@@ -168,6 +168,7 @@ impl World {
         }
         self.rules.authority_check = mode;
         self.given.authority_check = mode;
+        self.note_rules_waiting();
         Ok(())
     }
 

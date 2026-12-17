@@ -1,5 +1,35 @@
-//! Shader front ends (Slang and Rust), pipeline creation at load time and on-disk pipeline cache.
-//!
-//! Work package P2. Design: `docs/design/shaders-et-pipelines.md`.
-//! Intentionally empty until that design is validated
-//! (`docs/regles/01-lire-specifier-concevoir.md`).
+//! The module `shader` (`docs/design/shaders-et-pipelines.md`): recipes declared once, the
+//! inventory of every pipeline of a game, the gate of loading, the chain of fallback and the table
+//! of the variants. A pipeline is prepared at the loading and never waited for; this crate compiles
+//! nothing and signs nothing.
+
+mod commands;
+
+// The crate of the module `gpu`, the dependency `requires` asks: named, never called.
+use t3dd_gpu_module as _;
+
+mod durations;
+mod error;
+mod fill;
+mod gate;
+mod known;
+mod module;
+mod order;
+mod recipe;
+pub mod settings;
+mod system;
+mod variants;
+
+#[cfg(test)]
+mod sealed_tests;
+
+// The interface of §4 of the design, and the module a game names: nothing else leaves the crate.
+pub use error::ShaderError;
+use error::codes;
+pub use gate::LoadGate;
+pub use module::{MODULE, MODULE_NAME, ShaderModule, ShaderState};
+pub use recipe::{
+    AxisKind, AxisValues, Need, OwnerKey, PackageId, PipelineQuality, RecipeId, Resolved,
+};
+pub use system::{RecipeDecl, ShaderSystem};
+pub use variants::{ListFill, VariantTable};

@@ -31,6 +31,14 @@ fn at(x: f64, turn: f32, scale: f32) -> Placement {
     }
 }
 
+/// Asserts that `after` keeps the position of `before`, each coordinate within 1e-5.
+#[track_caller]
+fn assert_same_position(after: &GlobalPlacement, before: &GlobalPlacement) {
+    let [x, y, z] = after.position.to_array();
+    let [x0, y0, z0] = before.position.to_array();
+    assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
+}
+
 #[test]
 fn entity_list_pages_by_filter_on_world_and_share() -> Outcome {
     let mut bench = Bench::new()?;
@@ -293,9 +301,7 @@ fn set_parent_at_a_place_and_back() -> Outcome {
     assert!(!kept.sheared);
     let local = reflected::<Placement>(&bench.world, children[0])?;
     let after = reflected::<GlobalPlacement>(&bench.world, other)?.then_local(&local);
-    let [x, y, z] = after.position.to_array();
-    let [x0, y0, z0] = before.position.to_array();
-    assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
+    assert_same_position(&after, &before);
     assert_eq!(
         bench.refusal(
             EntitySetParentCommand::NAME,
@@ -489,9 +495,7 @@ fn keep_global_reads_the_chain_before_any_propagation() -> Outcome {
     let parent_place =
         t3dd_ecs::spatial::GlobalPlacement::of_root(&reflected::<Placement>(&bench.world, parent)?);
     let after = parent_place.then_local(&local);
-    let [x, y, z] = after.position.to_array();
-    let [x0, y0, z0] = before.position.to_array();
-    assert!((x - x0).abs() < 1e-5 && (y - y0).abs() < 1e-5 && (z - z0).abs() < 1e-5);
+    assert_same_position(&after, &before);
     Ok(())
 }
 

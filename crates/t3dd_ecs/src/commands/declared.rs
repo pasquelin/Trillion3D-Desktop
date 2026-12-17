@@ -12,16 +12,16 @@ mod set {
         ArchetypeListArgs, ArchetypeListResult, ChangeListArgs, ChangeListResult,
         ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs, ComponentListResult,
         EntityDestroyArgs, EntityDestroyResult, EntityListArgs, EntityListResult, EntitySearchArgs,
-        EntitySearchResult, FingerprintArgs, FingerprintResult, RandomSetArgs, RandomSetResult,
-        RelationArgs, RelationListArgs, RelationListResult, RelationResult, ResourceListArgs,
-        ResourceListResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult,
-        TypesReloadResult,
+        EntitySearchResult, EventListArgs, EventListResult, FingerprintArgs, FingerprintResult,
+        RandomSetArgs, RandomSetResult, RelationArgs, RelationListArgs, RelationListResult,
+        RelationResult, ResourceListArgs, ResourceListResult, SetParentArgs, SetParentResult,
+        SwitchArgs, SwitchResult, TypesReloadResult, WorldStatusResult,
     };
     use crate::commands::reach::{read_cells, type_of, write_world};
     use crate::commands::{observe, write};
     use crate::registry::error::codes::{
-        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PARENT_REFUSED,
-        QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
+        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING,
+        PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
     };
     use crate::spatial::HierarchyStatus;
 
@@ -364,6 +364,50 @@ mod set {
         observe::hierarchy_status(read_cells(ctx.world())?)
     }
 
+    /// The state of the world: its sizes, its memory, its version, its counters and what waits.
+    ///
+    /// The entities, the archetypes, the chunks and the bytes it holds; the refusals and the
+    /// losses counted since it was made (identities, values, deferred changes, authority, gaps
+    /// of the structure log, events lost); the settings given and not yet taken, the mode of
+    /// authority that waits, the reload of the types that waits and the outcome of the last.
+    /// Read from counters the world keeps: no walk of the entities.
+    #[command(
+        name = "world.status",
+        effect = observe,
+        idempotent,
+        errors(BUSY),
+        example(args = "{}"),
+    )]
+    fn world_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<WorldStatusResult, CommandError> {
+        observe::world_status(read_cells(ctx.world())?)
+    }
+
+    /// The declared types of events, their queues and their readers.
+    ///
+    /// Each with its module, the bytes of one event, the steps its queues keep and how many
+    /// events each holds, then each reader with the events it lost. A page from `cursor`, the
+    /// `next` of the page before.
+    #[command(
+        name = "world.event.list",
+        effect = observe,
+        idempotent,
+        errors(BUSY),
+        example(args = r#"{"module":"spatial","limit":20}"#),
+    )]
+    fn world_event_list(
+        args: &EventListArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<EventListResult, CommandError> {
+        observe::event_list(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
+    }
+
     /// The records of the structure log after a version: what was created, destroyed, added.
     ///
     /// Each with its version, its kind, its entity and its type. When the log no longer keeps
@@ -439,33 +483,98 @@ mod set {
     ///
     /// What a reload of the code of the game does to the world: each type keeps its rows,
     /// its chunks, its marks and its version under its new key; nothing is copied, no entity
-    /// moves. Refused while a graph is bound to the world, a step is open, a share of its
-    /// storage lives or a deferred change waits (`ecs.rekey_refused`, `ecs.binding_open`,
+    /// moves. Refused while a graph is bound to the world, in a running host
+    /// (`ecs.binding_open`), until its service gives the new keys out of the frame; refused
+    /// too while the world is one side of a running pair (`world.pair_running`), a step is
+    /// open, a share of its storage lives or a deferred change waits (`ecs.rekey_refused`,
     /// `ecs.step_open`), and for a type whose shape changed: the world is then as it was.
     #[command(
         name = "world.types.reload",
         effect = control,
-        errors(REKEY_REFUSED, BINDING_OPEN, STEP_OPEN, BUSY),
+        errors(REKEY_REFUSED, PAIR_RUNNING, STEP_OPEN, BINDING_OPEN, BUSY),
         example(args = "{}"),
     )]
     fn world_types_reload(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TypesReloadResult, CommandError> {
-        let declared = write::declared_types(ctx.registry())?;
-        write::types_reload(write_world(ctx.world()?)?, declared)
+        let freeze = write::declared_freeze(ctx.registry())?;
+        write::types_reload(write_world(ctx.world()?)?, &freeze)
     }
 
-    /// What `world.types.reload` would give new keys to.
+    /// What `world.types.reload` would give new keys to: nothing to change, the refusal of a
+    /// type the reload would give, or the types kept and added, read on the share without a
+    /// table made.
     #[plan]
     fn world_types_reload_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let declared = write::declared_types(ctx.registry())?;
-        observe::types_reload_plan(read_cells(ctx.world())?, declared)
+        let freeze = write::declared_freeze(ctx.registry())?;
+        observe::types_reload_plan(read_cells(ctx.world())?, &freeze)
     }
+
+    // ----- topics of the structure ------------------------------------------------------------
+
+    /// Entities were created since the last boundary that said so.
+    ///
+    /// `{from, to, count, first, last, gap}`: the window of versions, the creations in it, the
+    /// first and the last entity created, `gap` 1 when the log lost records of the window.
+    /// `world.change.list {after: from, kinds: ["create"]}` gives each.
+    #[event_topic(name = "entity.created")]
+    pub type EntityCreated;
+
+    /// Entities were destroyed since the last boundary that said so.
+    ///
+    /// The words of `entity.created`, for the destructions.
+    #[event_topic(name = "entity.destroyed")]
+    pub type EntityDestroyed;
+
+    /// Links were made since the last boundary that said so.
+    ///
+    /// The words of `entity.created`, for the links made, the first and the last source.
+    #[event_topic(name = "entity.related")]
+    pub type EntityRelated;
+
+    /// Links were undone since the last boundary that said so.
+    ///
+    /// The words of `entity.related`, for the links undone.
+    #[event_topic(name = "entity.unrelated")]
+    pub type EntityUnrelated;
+
+    /// Entities changed parent since the last boundary that said so.
+    ///
+    /// `{from, to, count, first, last, 0}`: the rows whose link to the parent changed in the
+    /// window; `entity.list {with: ["spatial.parent"], changed_since: from}` gives each.
+    #[event_topic(name = "entity.reparented")]
+    pub type EntityReparented;
+
+    /// The values of a type changed since the last boundary that said so.
+    ///
+    /// `{type, from, to}`: the type by the first eight bytes of the hash of its stable name, and
+    /// the window of versions; one event per type that changed.
+    #[event_topic(name = "component.changed")]
+    pub type ComponentChanged;
+
+    /// Stable identities already held were refused since the last event.
+    ///
+    /// `{count, entity, holder, system, from, to}`: the refusals since the last event, the
+    /// first of them (the entity refused, the entity that holds the identity, the system that
+    /// wrote it by the head of its name, 0 for none), the window of versions.
+    #[event_topic(name = "world.identity_refused")]
+    pub type IdentityRefused;
+
+    /// A reload of the types of the world asked in a running host was done, or refused.
+    ///
+    /// `{invocation, rekeyed, types, archetypes, log_records, code}`: the call that asked it,
+    /// 1 when the world took new keys, the types and the archetypes of the new keys, the
+    /// records of the log written again, the head of the code of the refusal or 0.
+    #[event_topic(name = "world.types_reloaded")]
+    pub type TypesReloaded;
 }
 
-pub use set::SET;
 pub use set::markers::*;
+pub use set::{
+    COMPONENT_CHANGED, ENTITY_CREATED, ENTITY_DESTROYED, ENTITY_RELATED, ENTITY_REPARENTED,
+    ENTITY_UNRELATED, IDENTITY_REFUSED, SET, TYPES_RELOADED,
+};
 
 /// The public names of the commands of the world, written in clear: besides their declarations, the
 /// one place they are written, since every other citation takes `<Function>Command::NAME`; a
@@ -473,7 +582,7 @@ pub use set::markers::*;
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 18] = [
+    const NAMES: [&str; 20] = [
         "component.describe",
         "component.disable",
         "component.enable",
@@ -487,10 +596,12 @@ mod declared_names {
         "entity.set_parent",
         "world.archetype.list",
         "world.change.list",
+        "world.event.list",
         "world.get_fingerprint",
         "world.hierarchy.status",
         "world.random.set",
         "world.resource.list",
+        "world.status",
         "world.types.reload",
     ];
 

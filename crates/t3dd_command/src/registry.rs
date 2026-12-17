@@ -319,6 +319,12 @@ pub(crate) struct TrackInbound {
     /// Written by the boundary of the track alone, when it changes (`boundary_ended`); lowered
     /// at the closing and at the opening of the track.
     pub(crate) table_full: AtomicBool,
+    /// Reads node 2 finished wait for room in the table of reads of the track: raised by node 2
+    /// as it leaves one there, before it asks for room (`reads_ended`); lowered by the boundary
+    /// that takes them, and at the closing and at the opening of the track. Read by an end put
+    /// out off the boundary that lowers the bit of room the track shares (`room_came_for`), to
+    /// ask the lot those reads would have had, and none for a table of reads empty.
+    pub(crate) reads_wait_room: AtomicBool,
     /// The jobs whose end found the queue of the track full, asleep until its boundary has
     /// read the queue and made room: filled by their workers, emptied by the end of that
     /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
@@ -926,8 +932,9 @@ pub struct Registry {
     /// guards no data; never taken by a boundary nor on the path of a frame.
     pub(crate) track_births: std::sync::Mutex<()>,
     /// The jobs the runner refused to take again, waiting for the service to end them:
-    /// a place per job.
-    pub(crate) refused: BoundedQueue<Box<crate::jobs::SpawnRefused>>,
+    /// a place per job. Shared with the job of a call gone on as a job at a boundary, which
+    /// comes here when its `pending` is let go before it goes out (`ContinuedJob`).
+    pub(crate) refused: std::sync::Arc<BoundedQueue<Box<crate::jobs::SpawnRefused>>>,
     pub(crate) waker: OnceLock<Box<dyn OutboundWaker>>,
     pub(crate) runner: OnceLock<Box<dyn BackgroundRunner>>,
     pub(crate) storage: Box<dyn StorageBackend>,
@@ -1553,7 +1560,7 @@ impl RegistryBuilder {
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
             track_births: std::sync::Mutex::new(()),
-            refused: BoundedQueue::new(running_places),
+            refused: std::sync::Arc::new(BoundedQueue::new(running_places)),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
             waker: OnceLock::new(),
@@ -2572,6 +2579,7 @@ impl Registry {
                 wake_asked: AtomicBool::new(false),
                 room_bit: bit_place(usize::from(track.to_raw())),
                 table_full: AtomicBool::new(false),
+                reads_wait_room: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
                 sleepers_arrived: BoundedQueue::new(self.jobs.places()),
@@ -2878,7 +2886,7 @@ impl Registry {
         self.room_groups
             .raise(room_group_bit(word), Ordering::Release);
         core::sync::atomic::fence(Ordering::SeqCst);
-        !self.outbound.is_full() && cell.lower(bit, Ordering::Relaxed)
+        self.has_out_room() && cell.lower(bit, Ordering::Relaxed)
     }
 
     /// The track of `inbound` closes or opens again: its answers that waited for room went
@@ -2890,6 +2898,7 @@ impl Registry {
             word.lower_if_up(bit, Ordering::Relaxed);
         }
         inbound.table_full.store(false, Ordering::Relaxed);
+        inbound.reads_wait_room.store(false, Ordering::Relaxed);
     }
 
     /// Wakes the service for what the lot of the track of `inbound` reads or goes on with (a call
@@ -3006,6 +3015,11 @@ impl Registry {
         }
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => {
+                // Raised before the bit of room, which an end put out off the boundary may
+                // lower (`room_came_for`): that end then sees it.
+                if answers_wait {
+                    inbound.reads_wait_room.store(true, Ordering::Relaxed);
+                }
                 // Past the return above, no read left means answers wait.
                 let goes_on = reads_left || self.want_room_for(inbound);
                 if goes_on {
@@ -3020,6 +3034,55 @@ impl Registry {
             }
             None => false,
         }
+    }
+
+    /// The reads node 2 finished for `track` no longer wait for room: the boundary or node 2
+    /// took them out of its table (`TrackInbound::reads_wait_room`). One read when none waited.
+    pub(crate) fn reads_no_longer_wait(&self, track: TrackId) {
+        if let Some(inbound) = self.tracks.get(usize::from(track.to_raw()))
+            && inbound.reads_wait_room.load(Ordering::Relaxed)
+        {
+            inbound.reads_wait_room.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// Answers of `track` were left waiting for room off its boundary (the end of a call held,
+    /// `TrackCommands::answer_held`): the track asks for room. Whether room came meanwhile, its
+    /// bit lowered by this ask: the caller then puts its answers out again itself, and asks
+    /// again for what is left. `false`: the bit stays up, and the take of an envelope that makes
+    /// room asks a lot of the track. A track without a word of room (never) asks a lot now.
+    ///
+    /// The bit is the track's, shared by all that waits for room there: lowered here, the wake a
+    /// take would have brought to the others is asked now, when its table was left full, its
+    /// queue holds calls, or reads its node 2 finished wait for room
+    /// (`TrackInbound::reads_wait_room`). As a take does (`outbound_room_made`), the mark of the
+    /// track is raised first, then its wake called when it has one: on the thread that holds a
+    /// track with its own wake, the mark alone, which its boundary finds. No wake is lost, and
+    /// no lot is asked for nothing.
+    pub(crate) fn room_came_for(&self, track: TrackId) -> bool {
+        let Some(inbound) = self.tracks.get(usize::from(track.to_raw())) else {
+            return false;
+        };
+        if self.tracks_want_room.word(inbound.room_bit.0).is_none() {
+            self.wake_service_for(inbound);
+            return false;
+        }
+        let came = self.want_room_for(inbound);
+        if !came {
+            return false;
+        }
+        // The bit lowered may be the one node 2 raised past its flag: seen from here.
+        core::sync::atomic::fence(Ordering::Acquire);
+        let others_wait = inbound.reads_wait_room.load(Ordering::Relaxed)
+            || inbound.table_full.load(Ordering::Relaxed)
+            || !inbound.inbound.is_empty();
+        if others_wait
+            && raise_mark(&inbound.wake_asked)
+            && let Some(waker) = self.waker_of(inbound)
+        {
+            waker.wake();
+        }
+        true
     }
 
     /// A pass of node S2 begins: the ends of global jobs its workers left for want of room
@@ -3151,7 +3214,8 @@ impl Registry {
 
     /// Whether global work waits for node S2, for the conductor's look at the service of the
     /// main track: a wait of an end gone whose module is still to be told, room made for what
-    /// waits for it, a start held whose `pending` now finds room; and, only while the waiting
+    /// waits for it, a job the runner refused to close (`refused`), a start held whose `pending`
+    /// now finds room (`has_out_room`); and, only while the waiting
     /// table of node S2 has a place for their answers (`global_waiting`), commands or ends of
     /// jobs in the global queue, ends applied in several slices going on, preparations due
     /// again past the last deadline, and the stop of the host released in its place, deposited
@@ -3162,7 +3226,8 @@ impl Registry {
     pub fn global_work(&self) -> bool {
         self.endings_owed.owes()
             || self.room_made.load(Ordering::Acquire)
-            || (!self.held_starts.is_empty() && !self.outbound.is_full())
+            || !self.refused.is_empty()
+            || (!self.held_starts.is_empty() && self.has_out_room())
             || ((!self.global_queue.is_empty()
                 || !self.global_front.is_empty()
                 || !self.poses.is_empty()

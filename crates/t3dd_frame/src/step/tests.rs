@@ -396,7 +396,7 @@ impl Versions {
     /// The copies of the world of `track`.
     fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
         let copies = settings::born(&mut self.registry, track, "crowd");
-        world.install_settings(copies)?;
+        world.install_settings(copies, self.registry.decl_index())?;
         Ok(())
     }
 

@@ -606,9 +606,7 @@ fn a_work_cancelled_before_any_step_after_its_life_ended_gives_back_its_case() -
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = UNPLAYED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
     drop(opener);
@@ -853,9 +851,7 @@ fn a_cancelled_work_gives_back_what_it_holds() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = GIVES_BACK_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(33)), indivisible())?;
     assert!(opener.cancel_background(ticket));
@@ -970,9 +966,7 @@ fn the_cap_per_module_refuses_with_busy() -> Outcome {
     let opener = CAPPED_SEEN.opener.take()?;
     for round in 1..=2_u32 {
         let places = HeldPlaces::default();
-        let let_go = Lift::releasing(places.let_go());
-        places.hold(&scheduler, 1)?;
-        assert!(until(|| places.started() == 1));
+        let let_go = places.hold_one(&scheduler)?;
         for _ in 0..CAP {
             opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
         }
@@ -1100,9 +1094,7 @@ fn background_list_names_each_work() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = LISTED_SEEN.opener.take()?;
     opener.spawn_background(Box::new(Sum::of(1)), indivisible())?;
     opener.spawn_background(
@@ -1334,9 +1326,7 @@ fn an_idle_cancel_cancels_a_queued_work() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = IDLE_QUEUED_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(33)), indivisible())?;
     assert!(opener.cancel_background_idle(ticket));
@@ -1451,9 +1441,7 @@ fn an_idle_cancel_of_another_life_is_false() -> Outcome {
         ModuleState::On
     ));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = IDLE_OTHER_LIFE_SEEN.opener.take()?;
     let ticket = opener.spawn_background(Box::new(Sum::of(12)), indivisible())?;
     // A ticket the former life kept, of the same case and number of post.
@@ -1494,9 +1482,7 @@ fn a_ticket_reads_the_case_and_sequence_of_the_list() -> Outcome {
     let mut ctx = ServiceContext::main(&mut world);
     assert!(rest(&mut host, &mut ctx));
     let places = HeldPlaces::default();
-    let let_go = Lift::releasing(places.let_go());
-    places.hold(&scheduler, 1)?;
-    assert!(until(|| places.started() == 1));
+    let let_go = places.hold_one(&scheduler)?;
     let opener = TICKET_READ_SEEN.opener.take()?;
     let tickets = [
         opener.spawn_background(Box::new(Sum::of(1)), indivisible())?,

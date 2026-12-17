@@ -168,7 +168,11 @@ fn render_settings_are_copied_only_when_their_version_advanced() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
     let copies = registry.track_born(TrackId::MAIN, "l4_world");
-    assert!(world.install_settings(copies).is_ok());
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     // The preparation reads the two sets of the world, and one the world does not read.
     let mut extraction = SettingsExtraction::new(&[
         TrialTrack::DECL,
@@ -334,7 +338,11 @@ fn a_skipped_slot_still_gives_its_settings() {
     let mut registry = TrialSettings::new();
     let mut world = l2_common::world();
     let copies = registry.track_born(TrackId::MAIN, "l4_skip");
-    assert!(world.install_settings(copies).is_ok());
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     let mut extraction = SettingsExtraction::new(&[TrialTrack::DECL]);
     // The phase master, then a stage that may skip steps.
     let Ok(mut ring) = FrameRing::new(TrackId::MAIN, 4, 4, RingOrder::new(2, 1)) else {
@@ -406,6 +414,7 @@ fn levels(fast: u32, most: u32) -> FactValue {
         l1d_bytes: 65_536,
         l2_bytes: 4_194_304,
         cores_per_l2: 4,
+        frame_workers: 0,
     };
     FactValue::Levels(vec![level("fast", fast, most), level("slow", 4, 4)].into_boxed_slice())
 }
@@ -471,8 +480,13 @@ fn seen_by(views: usize) -> Vec<Vec<StepSeen>> {
     // sets of the publication gives it.
     let sets: Vec<(&'static str, &'static SettingSetDecl)> =
         PUBLISH_SETS.iter().map(|&set| ("frame", set)).collect();
-    let copies = TrialSettings::of(&sets).track_born(TrackId::MAIN, "l4_views");
-    assert!(world.install_settings(copies).is_ok());
+    let mut registry = TrialSettings::of(&sets);
+    let copies = registry.track_born(TrackId::MAIN, "l4_views");
+    assert!(
+        world
+            .install_settings(copies, registry.decl_index())
+            .is_ok()
+    );
     for at in 0..DRIFTERS {
         let placed = Placement {
             position: WorldPosition::from_array([f64::from(at), 0.0, 0.0]),

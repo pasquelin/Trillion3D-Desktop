@@ -4,12 +4,14 @@
 //! record when the fact changes; the pump of the topics of the state reads its counters and
 //! tells a change in fixed words.
 
+mod applied;
 mod l5_common;
 
 use t3dd_base::NanoDuration;
 use t3dd_base::test_support::allocations_of;
 use t3dd_tasks::{Count, TaskEvents, ThrottleEvents, ThrottleReading};
 
+use applied::applied;
 use l5_common::bound::within;
 use l5_common::{one_level, registry, start};
 use t3dd_command::test_support::{TEST_LISTENER, listen};
@@ -83,9 +85,7 @@ fn state_topics_pump_allocates_nothing() {
         let mut events = TaskEvents::new(&registry, &scheduler);
         // A change made before the count: the pump tells it inside the count.
         config.frame_workers = Count::Set(1);
-        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
-            panic!("{error}");
-        }
+        applied(&scheduler, &config, &one_level(4));
         let mut emitted = 0_u32;
         let counted = allocations_of!(|| {
             for _ in 0..1_000 {

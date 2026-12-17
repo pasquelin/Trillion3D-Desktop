@@ -672,6 +672,20 @@ impl ObjectBackend for MetalDevice {
             reached_epoch: Some(self.bridge().reached_epoch()),
         }
     }
+
+    fn boundary_word(&self, slot: NativeSlot) -> u64 {
+        // Read only when the boundary judges the declared accesses: its word is read nowhere else.
+        if !self.access_check {
+            return 0;
+        }
+        match self.objects().find(slot) {
+            Found::Live(held) => held
+                .as_deref()
+                .and_then(Native::bridge_slot)
+                .map_or(0, bridge::NativeSlot::packed),
+            Found::OtherDevice | Found::Stale => 0,
+        }
+    }
 }
 
 /// Whether a service point made ready resources made before it, `taken` of them read off the

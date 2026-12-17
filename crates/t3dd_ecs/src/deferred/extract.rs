@@ -363,7 +363,7 @@ impl World {
         self.live_relations = relations;
         self.live_keyed = keyed;
         if matches!(outcome, Err(EcsError::Reflect(ReflectError::PathTooLong))) {
-            self.values_refused = self.values_refused.saturating_add(1);
+            crate::entity::world::WorldTally::add(&self.cells.tally.values_refused, 1);
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
@@ -733,9 +733,8 @@ impl World {
         }
         if mode == ExtractMode::Move {
             for &relation in cells.relations_by_name.iter() {
-                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
-                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
-                });
+                let destroys =
+                    cells.relation_rules.of(relation) == OnTargetDestroyed::DestroySource;
                 if destroys
                     && !selection.follow.contains(&relation)
                     && cells.pairs(relation)?.shared()?.len() != 0

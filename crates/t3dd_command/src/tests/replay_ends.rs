@@ -29,6 +29,20 @@ fn script_of(lines: &[&str]) -> String {
     text
 }
 
+/// A registry of the tests, its runner and its main track open.
+fn opened() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track)> {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let track = Track::open(&registry, TrackId::MAIN)?;
+    Ok((registry, runner, track))
+}
+
+/// As `opened`, and the script of one `MOVE`.
+fn one_move() -> Outcome<(Registry, std::sync::Arc<HeldJobs>, Track, String)> {
+    let (registry, runner, track) = opened()?;
+    Ok((registry, runner, track, script_of(&[MOVE])))
+}
+
 /// The places of a player in the windows of duplicates of the main track.
 fn places(track: &Track) -> u64 {
     u64::from(track.limits.seq_sources_per_player)
@@ -102,10 +116,7 @@ fn replay_with(
 
 #[test]
 fn a_finished_replay_gives_back_its_places() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     // One replay more than a player has places: each one finished before the next.
     for round in 1..=places(&track) + 1 {
         let report = replay(&registry, &runner, &mut track, &script)?;
@@ -121,10 +132,7 @@ fn a_finished_replay_gives_back_its_places() -> Outcome {
 
 #[test]
 fn a_cancelled_replay_gives_back_its_places() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     for round in 1..=places(&track) + 1 {
         // Its move given, still in the queue of the track when the stop comes.
         let pending = start(&registry, &script, serde_json::json!({}))?;
@@ -139,9 +147,7 @@ fn a_cancelled_replay_gives_back_its_places() -> Outcome {
 
 #[test]
 fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
-    let registry = registry()?;
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let runner = held_jobs(&registry);
+    let (registry, runner, mut track) = opened()?;
     // Its move given, then a line that stops it: past the gate, its handler, played at once on
     // the caller's thread, refuses an unknown player; the move is still to apply.
     let refused = "{\"call\":\"play.binding.set\",\"args\":{\"player\":40},\"track\":0}";
@@ -163,9 +169,7 @@ fn a_replay_stopped_at_a_failure_gives_back_its_places() -> Outcome {
 
 #[test]
 fn every_source_of_a_replay_ends_with_it() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (registry, runner, mut track) = opened()?;
     // Two sources recorded, each a place of the player in each replay.
     let first = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0,\"player\":0,\"source\":\"3\",\"seq\":0}";
     let second = "{\"call\":\"demo.move\",\"args\":{\"dx\":1},\"track\":0,\"player\":0,\"source\":\"4\",\"seq\":0}";
@@ -184,10 +188,7 @@ fn every_source_of_a_replay_ends_with_it() -> Outcome {
 
 #[test]
 fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     for round in 1..=places(&track) + 1 {
         let pending = start(&registry, &script, serde_json::json!({}))?;
         runner.run_once(&registry);
@@ -209,10 +210,7 @@ fn an_action_applied_after_the_end_holds_no_place_for_ever() -> Outcome {
 
 #[test]
 fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
-    let script = script_of(&[MOVE]);
+    let (registry, runner, mut track, script) = one_move()?;
     let pending = start(&registry, &script, serde_json::json!({"timing": "asap"}))?;
     // The move given and applied; its answer wakes the replay, whose next turn ends it.
     runner.run_once(&registry);
@@ -264,9 +262,7 @@ fn a_mark_refused_by_a_full_queue_is_deposited_again() -> Outcome {
 
 #[test]
 fn a_game_action_called_by_name_gives_back_its_place() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (registry, runner, mut track) = opened()?;
     // The gate says the call it unwraps is a game action: the replay marks its track.
     let by_name = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1}},\"track\":0}";
     let script = script_of(&[by_name]);
@@ -438,9 +434,7 @@ fn a_mark_is_done_with_on_a_closed_track_and_kept_by_a_full_queue() -> Outcome {
 
 #[test]
 fn a_mark_owed_to_a_closed_track_is_given_up() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let (registry, runner, _track) = opened()?;
     // Stopped with its move still in the queue: the mark waits for the move.
     let pending = start(&registry, &script_of(&[MOVE]), serde_json::json!({}))?;
     runner.run_once(&registry);
@@ -512,9 +506,7 @@ fn a_replay_whose_job_panics_gives_back_its_places() -> Outcome {
 /// its source keeps no key (it gives no answer to `remember`), and both lines apply.
 #[test]
 fn a_replay_of_two_lines_of_one_key_ends() -> Outcome {
-    let registry = registry()?;
-    let runner = held_jobs(&registry);
-    let mut track = Track::open(&registry, TrackId::MAIN)?;
+    let (registry, runner, mut track) = opened()?;
     let keyed = "{\"call\":\"command.call\",\"args\":{\"name\":\"demo.move\",\"args\":{\"dx\":1},\"request_key\":\"twice\"},\"track\":0}";
     let report = replay(&registry, &runner, &mut track, &script_of(&[keyed, keyed]))?;
     assert_eq!(report.status, "done", "{report:?}");

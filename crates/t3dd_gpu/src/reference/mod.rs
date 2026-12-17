@@ -14,6 +14,7 @@ mod readback;
 mod retire;
 pub(crate) mod seal;
 mod surface;
+mod timing;
 
 #[cfg(test)]
 pub(crate) use surface::CopyStep;
