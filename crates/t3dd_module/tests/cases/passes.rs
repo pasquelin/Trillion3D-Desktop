@@ -28,9 +28,8 @@ use t3dd_settings::{
 use t3dd_tasks::{GraphSpec, Scheduler};
 
 use super::common::{
-    Log, Witness, ask, closed, commands, launch_in_force, prepared_host, present, scheduler,
-    scheduler_refusing_preparations, serve_only, serve_with, settings_lot, settings_service, until,
-    witness, world,
+    Bench, Log, Witness, ask, launch_in_force, present, scheduler_refusing_preparations,
+    serve_only, serve_with, settings_lot, settings_service, until, witness, world,
 };
 
 /// The log of the module of the tests that shapes no graph.
@@ -149,9 +148,8 @@ impl LentSettings {
 }
 
 /// A host launched in a registry that holds `ecs.spatial.*`, its launch compiled and in force,
-/// with what it runs on: its scheduler, the host, its world, its settings, and the nodes of the
-/// propagation of the launch.
-type Launched = (Scheduler, ModuleHost, World, LentSettings, usize);
+/// with what it runs on: its bench, its settings, and the nodes of the propagation of the launch.
+type Launched = (Bench, LentSettings, usize);
 
 /// The host of `Launched`, the modules `present` in it, none asked on. Unlike `launch_in_force`
 /// and `launched` of the common aids, whose launch reads no setting of passes and whose
@@ -159,22 +157,22 @@ type Launched = (Scheduler, ModuleHost, World, LentSettings, usize);
 /// registry, as the facade reads them, and the launch is compiled — the nodes of its propagation
 /// counted — and its graphs said in force.
 fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
+    let mut bench = Bench::prepared(present, false)?;
     let mut service = spatial_service()?;
-    let mut world = world()?;
-    world.install_settings(
+    bench.world.install_settings(
         service.registry_mut().track_born(TrackId::MAIN, None, None),
         service.registry().decl_index(),
     )?;
-    let mut host = prepared_host(present, false, &scheduler, &commands)?;
-    let target = launch_target(&world, &service);
-    let launch = host.launch_recipe(target, service.registry().set_count())?;
-    let propagation = propagation_nodes(&launch, &scheduler, &commands)?;
-    host.graphs_in_force(launch.generation());
-    host.board().give_recipe_back(launch);
+    let target = launch_target(&bench.world, &service);
+    let launch = bench
+        .host
+        .launch_recipe(target, service.registry().set_count())?;
+    let propagation = propagation_nodes(&launch, &bench.scheduler, &bench.commands)?;
+    bench.host.graphs_in_force(launch.generation());
+    bench.host.board().give_recipe_back(launch);
+    let commands = Arc::clone(&bench.commands);
     let settings = LentSettings { service, commands };
-    Ok((scheduler, host, world, settings, propagation))
+    Ok((bench, settings, propagation))
 }
 
 /// A second recipe of a host that holds `ecs.spatial.*` keeps the count of the propagation:
@@ -182,23 +180,22 @@ fn passes_host(present: &[&'static PresentModule]) -> Outcome<Launched> {
 /// count not read (`ecs.passes_refused`).
 #[test]
 fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, propagation) = passes_host(&[])?;
+    let (mut bench, mut settings, propagation) = passes_host(&[])?;
     let declared = usize::try_from(default_passes())?;
     assert_eq!(propagation, declared);
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
     // The types of the main world changed: a second recipe is due.
-    host.types_changed(types);
-    let report = serve_with(&mut host, &mut ctx, &mut settings.service);
+    bench.host.types_changed(types);
+    let report = serve_with(&mut bench.host, &mut ctx, &mut settings.service);
     assert!(report.recipe_built, "{report:?}");
-    let second = taken(&host, None)?;
+    let second = taken(&bench.host, None)?;
     assert_eq!(
-        propagation_nodes(&second, &scheduler, &settings.commands)?,
+        propagation_nodes(&second, &bench.scheduler, &settings.commands)?,
         declared
     );
-    host.board().give_recipe_back(second);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(second);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -391,27 +388,27 @@ fn passes_wait_over(
 /// value running before any graph held it.
 #[test]
 fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let written = other_passes();
     let setting = EcsSpatialSettings::DEPTH_PASSES;
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
     // An older recipe, due for the types of the main world, taken by the facade.
-    let older = older_recipe(&mut host, &mut ctx, &mut settings, 1, types)?;
+    let older = older_recipe(&mut bench.host, &mut ctx, &mut settings, 1, types)?;
     // Then the count is written: a newer recipe of the same generation holds it.
-    assert!(passes_served(&mut host, &mut ctx, &mut settings, 2, written)?.recipe_built);
-    let newer = taken(&host, None)?;
+    assert!(passes_served(&mut bench.host, &mut ctx, &mut settings, 2, written)?.recipe_built);
+    let newer = taken(&bench.host, None)?;
     assert_eq!(older.generation(), newer.generation());
     assert_ne!(older.id(), newer.id());
     assert_eq!(
-        propagation_nodes(&newer, &scheduler, &settings.commands)?,
+        propagation_nodes(&newer, &bench.scheduler, &settings.commands)?,
         usize::try_from(written)?
     );
     // The graphs of the older recipe come in force: nothing reloaded by graphs that do not hold
     // the value, which still waits, lots after.
-    in_force(&mut host, older);
+    in_force(&mut bench.host, older);
     passes_wait_over(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut settings,
         3..6,
@@ -419,12 +416,11 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
         written,
     )?;
     // Those of the newer recipe: said reloaded, once.
-    in_force(&mut host, newer);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 6);
+    in_force(&mut bench.host, newer);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 6);
     let (running, effective) = running_and_effective(&settings.service, setting)?;
     assert_eq!(running, effective);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -435,27 +431,27 @@ fn only_the_graphs_of_the_recipe_that_holds_the_waits_say_them_reloaded() -> Out
 /// compiled again.
 #[test]
 fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, propagation) = passes_host(&[])?;
+    let (mut bench, mut settings, propagation) = passes_host(&[])?;
     let (declared, written) = (default_passes(), other_passes());
     assert_eq!(propagation, usize::try_from(declared)?);
     let setting = EcsSpatialSettings::DEPTH_PASSES;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = passes_served(&mut host, &mut ctx, &mut settings, 1, written)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = passes_served(&mut bench.host, &mut ctx, &mut settings, 1, written)?;
     assert!(report.recipe_built, "{report:?}");
-    let recipe = taken(&host, None)?;
+    let recipe = taken(&bench.host, None)?;
     assert!(
         recipe.renews_graphs_in_force(),
         "not out of date at its generation"
     );
     assert_eq!(
-        propagation_nodes(&recipe, &scheduler, &settings.commands)?,
+        propagation_nodes(&recipe, &bench.scheduler, &settings.commands)?,
         usize::try_from(written)?
     );
     // Compiled, not in force yet: the value still waits, a lot after as well.
     let waiting = passes_waiting(written);
     assert_eq!(running_and_effective(&settings.service, setting)?, waiting);
     passes_wait_over(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut settings,
         2..3,
@@ -463,12 +459,11 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
         written,
     )?;
     // Its graphs installed.
-    in_force(&mut host, recipe);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 3);
+    in_force(&mut bench.host, recipe);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 3);
     let (running, effective) = running_and_effective(&settings.service, setting)?;
     assert_eq!(running, effective);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -478,32 +473,31 @@ fn a_count_of_passes_written_on_a_running_host_compiles_the_graph_again() -> Out
 /// graph was compiled again.
 #[test]
 fn a_mode_of_authority_written_on_a_running_host_compiles_the_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let setting = EcsAuthoritySettings::CHECK;
     let declared = EcsAuthoritySettings::default().check;
     let written = AuthorityCheck::Remote;
     assert_ne!(written, declared);
     let write = mode_written(TrackId::MAIN, written);
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write));
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(write));
     assert!(report.recipe_built, "{report:?}");
-    let recipe = taken(&host, None)?;
+    let recipe = taken(&bench.host, None)?;
     assert_eq!(recipe.authority(), Some(written));
     // The graphs, which hold the board by their node of service, go at once.
-    let carried = compiled(&recipe, &scheduler, &settings.commands, None)?.authority;
+    let carried = compiled(&recipe, &bench.scheduler, &settings.commands, None)?.authority;
     assert_eq!(carried, Some(written), "the graphs carry the new mode");
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
         modes(declared, written)
     );
-    in_force(&mut host, recipe);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 2);
+    in_force(&mut bench.host, recipe);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 2);
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
         modes(written, written)
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -565,16 +559,17 @@ const FACADE_LOTS: u64 = 12;
 /// the value waited for ever (`docs/design/core.md` amendment 51).
 #[test]
 fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[&P_QUIET])?;
+    let (mut bench, mut settings, _) = passes_host(&[&P_QUIET])?;
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let written = other_passes();
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
-    let older = older_recipe(&mut host, &mut ctx, &mut settings, 1, types)?;
-    assert!(passes_served(&mut host, &mut ctx, &mut settings, 2, written)?.recipe_built);
-    in_force(&mut host, older);
-    ask(&host, "quiet", true, 1)?;
-    let (said, dropped) = lots_with_the_facade(&mut host, &mut ctx, &mut settings, 3, FACADE_LOTS);
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let older = older_recipe(&mut bench.host, &mut ctx, &mut settings, 1, types)?;
+    assert!(passes_served(&mut bench.host, &mut ctx, &mut settings, 2, written)?.recipe_built);
+    in_force(&mut bench.host, older);
+    ask(&bench.host, "quiet", true, 1)?;
+    let (said, dropped) =
+        lots_with_the_facade(&mut bench.host, &mut ctx, &mut settings, 3, FACADE_LOTS);
     // The recipe of the new generation, which holds the count, comes in force; none that holds
     // it is dropped as out of date behind a generation raised without a recipe.
     assert_eq!(dropped, 0, "no recipe dropped");
@@ -582,8 +577,7 @@ fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
     let (running, effective) = running_and_effective(&settings.service, setting)?;
     assert_eq!(running, Some(passes_value(written)));
     assert_eq!(running, effective);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -591,21 +585,21 @@ fn a_recipe_holding_the_waits_is_not_lost_behind_a_switch() -> Outcome {
 /// which holds them, and its graphs coming in force say the value running, once.
 #[test]
 fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let setting = EcsSpatialSettings::DEPTH_PASSES;
     let written = other_passes();
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(passes_served(&mut host, &mut ctx, &mut settings, 1, written)?.recipe_built);
-    let held = taken(&host, None)?;
-    host.recipe_dropped(held.id());
-    host.board().give_recipe_back(held);
-    let (said, dropped) = lots_with_the_facade(&mut host, &mut ctx, &mut settings, 2, FACADE_LOTS);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(passes_served(&mut bench.host, &mut ctx, &mut settings, 1, written)?.recipe_built);
+    let held = taken(&bench.host, None)?;
+    bench.host.recipe_dropped(held.id());
+    bench.host.board().give_recipe_back(held);
+    let (said, dropped) =
+        lots_with_the_facade(&mut bench.host, &mut ctx, &mut settings, 2, FACADE_LOTS);
     assert_eq!(dropped, 0, "the recipe due again comes in force");
     assert_eq!(said, [1], "the count said running once");
     let (running, _) = running_and_effective(&settings.service, setting)?;
     assert_eq!(running, Some(passes_value(written)));
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -617,29 +611,34 @@ fn a_dropped_recipe_that_held_the_waits_makes_another_due() -> Outcome {
 /// running value of a world left `off` (`docs/design/core.md` amendment 51).
 #[test]
 fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let setting = EcsAuthoritySettings::CHECK;
     let written = AuthorityCheck::Remote;
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
-    let older = older_recipe(&mut host, &mut ctx, &mut settings, 1, Arc::clone(&types))?;
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let older = older_recipe(
+        &mut bench.host,
+        &mut ctx,
+        &mut settings,
+        1,
+        Arc::clone(&types),
+    )?;
     assert_eq!(older.authority(), None);
     let write = mode_written(TrackId::MAIN, written);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 2, Some(write)).recipe_built);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 2, Some(write)).recipe_built);
     // The older graphs come in force: the mode is not reached by them.
-    in_force(&mut host, older);
-    host.types_changed(types);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 3, None).recipe_built);
-    let newer = taken(&host, None)?;
+    in_force(&mut bench.host, older);
+    bench.host.types_changed(types);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 3, None).recipe_built);
+    let newer = taken(&bench.host, None)?;
     assert_eq!(newer.authority(), Some(written), "the mode is still waited");
-    in_force(&mut host, newer);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 4);
+    in_force(&mut bench.host, newer);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 4);
     assert_eq!(
         running_and_effective(&settings.service, setting)?,
         modes(written, written)
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -662,42 +661,35 @@ static P_LOWER_NEXT: PresentModule = present("lower_next", &[], &LOWER_NEXT);
 /// the end.
 #[test]
 fn a_refused_recipe_of_a_lower_generation_fails_its_starts() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(
-        &[&P_LOWER_FIRST, &P_LOWER_NEXT],
-        false,
-        &scheduler,
-        &commands,
-    )?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "lower_first", true, 1)?;
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let first = taken(&host, None)?;
-    ask(&host, "lower_next", true, 2)?;
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let next = taken(&host, None)?;
+    let mut bench = Bench::prepared(&[&P_LOWER_FIRST, &P_LOWER_NEXT], false)?;
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "lower_first", true, 1)?;
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let first = taken(&bench.host, None)?;
+    ask(&bench.host, "lower_next", true, 2)?;
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let next = taken(&bench.host, None)?;
     assert!(next.generation() > first.generation());
-    host.recipe_refused(first.generation(), first.id(), codes::GRAPHS_REFUSED);
+    bench
+        .host
+        .recipe_refused(first.generation(), first.id(), codes::GRAPHS_REFUSED);
     // Its switch-on failed: it goes off, through its stop while its preparation still runs.
     let failed = |name| {
         matches!(
-            host.board().state_of(name),
+            bench.host.board().state_of(name),
             Some(ModuleState::Off | ModuleState::Stopping)
         )
     };
     assert!(failed("lower_first"), "its switch-on failed");
     assert!(!failed("lower_next"), "the later switch-on is spared");
     assert!(
-        host.board().wanted_generation() > next.generation(),
+        bench.host.board().wanted_generation() > next.generation(),
         "a set without it is wanted"
     );
-    host.board().give_recipe_back(first);
-    host.board().give_recipe_back(next);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(first);
+    bench.host.board().give_recipe_back(next);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -713,38 +705,38 @@ static P_KEPT: PresentModule = present("set_kept", &[], &KEPT);
 /// systems (`docs/design/core.md` amendment 51 point 3b (b)).
 #[test]
 fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_KEPT], true, &scheduler, &commands)?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut bench = Bench::prepared(&[&P_KEPT], true)?;
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
     assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("set_kept") == Some(ModuleState::On)
+        serve_only(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("set_kept") == Some(ModuleState::On)
     }));
-    ask(&host, "set_kept", false, 1)?;
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let without = taken(&host, None)?;
-    host.types_changed(types);
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let renewed = taken(&host, None)?;
+    ask(&bench.host, "set_kept", false, 1)?;
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let without = taken(&bench.host, None)?;
+    bench.host.types_changed(types);
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let renewed = taken(&bench.host, None)?;
     assert_eq!(renewed.generation(), without.generation());
     // The older graphs come in force; the renewed recipe is refused.
-    host.recipe_in_force(without.generation(), without.id());
-    host.recipe_refused(renewed.generation(), renewed.id(), codes::GRAPHS_REFUSED);
-    host.board().give_recipe_back(without);
-    host.board().give_recipe_back(renewed);
-    ask(&host, "set_kept", true, 2)?;
+    bench
+        .host
+        .recipe_in_force(without.generation(), without.id());
+    bench
+        .host
+        .recipe_refused(renewed.generation(), renewed.id(), codes::GRAPHS_REFUSED);
+    bench.host.board().give_recipe_back(without);
+    bench.host.board().give_recipe_back(renewed);
+    ask(&bench.host, "set_kept", true, 2)?;
     assert!(
-        serve_until_built(&mut host, &mut ctx),
+        serve_until_built(&mut bench.host, &mut ctx),
         "a recipe that carries its systems"
     );
-    let with = taken(&host, None)?;
-    host.board().give_recipe_back(with);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    let with = taken(&bench.host, None)?;
+    bench.host.board().give_recipe_back(with);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -760,33 +752,33 @@ static P_REFUSED_POST: PresentModule = present("refused_post", &[], &REFUSED_POS
 /// force last (`docs/design/core.md` amendment 51 point 3b (d)).
 #[test]
 fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
-    let scheduler = scheduler_refusing_preparations()?;
-    let commands = commands()?;
-    let mut host = prepared_host(&[&P_REFUSED_POST], false, &scheduler, &commands)?;
-    let mut world = world()?;
-    launch_in_force(&mut host, &world)?;
-    let types = Arc::new(world.types().clone());
-    let mut ctx = ServiceContext::main(&mut world);
-    ask(&host, "refused_post", true, 1)?;
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let with = taken(&host, None)?;
+    let mut bench = Bench::prepared_on(
+        &[&P_REFUSED_POST],
+        false,
+        scheduler_refusing_preparations()?,
+    )?;
+    launch_in_force(&mut bench.host, &bench.world)?;
+    let types = Arc::new(bench.world.types().clone());
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    ask(&bench.host, "refused_post", true, 1)?;
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let with = taken(&bench.host, None)?;
     assert!(until(|| {
-        serve_only(&mut host, &mut ctx);
-        host.board().state_of("refused_post") == Some(ModuleState::Off)
+        serve_only(&mut bench.host, &mut ctx);
+        bench.host.board().state_of("refused_post") == Some(ModuleState::Off)
     }));
     // The facade is done with the recipe that held it.
     let with_generation = with.generation();
-    host.board().give_recipe_back(with);
-    host.types_changed(types);
-    assert!(serve_until_built(&mut host, &mut ctx));
-    let without = taken(&host, None)?;
+    bench.host.board().give_recipe_back(with);
+    bench.host.types_changed(types);
+    assert!(serve_until_built(&mut bench.host, &mut ctx));
+    let without = taken(&bench.host, None)?;
     assert!(
         without.generation() > with_generation,
         "a set without the module is of a new generation"
     );
-    host.board().give_recipe_back(without);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(without);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -843,20 +835,20 @@ fn in_force(host: &mut ModuleHost, recipe: GraphRecipe) {
 /// in force (`docs/design/ecs.md` amendment 57).
 #[test]
 fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
     let setting = EcsAuthoritySettings::CHECK;
     let declared = EcsAuthoritySettings::default().check;
     let written = AuthorityCheck::Remote;
     assert_ne!(written, declared);
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let write = mode_written(OTHER, written);
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write));
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(write));
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
     assert!(!report.recipe_built, "the main world is not compiled again");
-    let recipe = taken(&host, Some(OTHER))?;
+    let recipe = taken(&bench.host, Some(OTHER))?;
     assert_eq!(recipe.authority(), Some(written));
-    let graphs = compiled(&recipe, &scheduler, &settings.commands, None)?;
+    let graphs = compiled(&recipe, &bench.scheduler, &settings.commands, None)?;
     assert_eq!(
         graphs.authority,
         Some(written),
@@ -869,21 +861,20 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
         waiting
     );
     // Compiled, not in force yet: the value still waits, a lot after as well.
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 2, None);
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 2, None);
     assert!(!report.recipe_built, "{report:?}");
     assert_eq!(report.world_recipes_built, 0, "{report:?}");
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?,
         waiting
     );
-    in_force(&mut host, recipe);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 3);
+    in_force(&mut bench.host, recipe);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 3);
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?,
         modes(written, written)
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -894,32 +885,32 @@ fn a_wait_of_another_world_compiles_its_graph_again() -> Outcome {
 /// force too, it is said running, by one `Reloaded` (`docs/design/ecs.md` amendment 57).
 #[test]
 fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
     let written = other_passes();
     let setting = EcsSpatialSettings::DEPTH_PASSES;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = passes_served(&mut host, &mut ctx, &mut settings, 1, written)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = passes_served(&mut bench.host, &mut ctx, &mut settings, 1, written)?;
     assert!(report.recipe_built, "{report:?}");
-    let main = taken(&host, None)?;
+    let main = taken(&bench.host, None)?;
     // The place free: the recipe of the other world, at the next pass.
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 2, None);
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 2, None);
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
-    let other = taken(&host, Some(OTHER))?;
+    let other = taken(&bench.host, Some(OTHER))?;
     let count = usize::try_from(written)?;
     assert_eq!(
-        propagation_nodes(&main, &scheduler, &settings.commands)?,
+        propagation_nodes(&main, &bench.scheduler, &settings.commands)?,
         count
     );
     assert_eq!(
-        propagation_nodes(&other, &scheduler, &settings.commands)?,
+        propagation_nodes(&other, &bench.scheduler, &settings.commands)?,
         count
     );
     // The graphs of the main world in force: the other world keeps the former count, so the
     // value still waits.
-    in_force(&mut host, main);
+    in_force(&mut bench.host, main);
     passes_wait_over(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut settings,
         3..6,
@@ -927,12 +918,11 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
         written,
     )?;
     // Those of the other world: said reloaded, once.
-    in_force(&mut host, other);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 6);
+    in_force(&mut bench.host, other);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 6);
     let (running, effective) = running_and_effective(&settings.service, setting)?;
     assert_eq!(running, effective);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -943,31 +933,30 @@ fn a_common_value_is_in_force_once_every_world_is_compiled_again() -> Outcome {
 /// compiled again, and the value was said running while the other world kept its former count.
 #[test]
 fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
     let written = other_passes();
     let swap = passes_written(&settings.service, written)?;
     settings.quiet_lot(1, Some(swap), NOTHING_RUNNING);
-    t3dd_module::test_support::lot_without_host(&host.board(), &mut settings.service);
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 2, None).recipe_built);
-    let main = taken(&host, None)?;
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 3, None);
+    t3dd_module::test_support::lot_without_host(&bench.host.board(), &mut settings.service);
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 2, None).recipe_built);
+    let main = taken(&bench.host, None)?;
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 3, None);
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
-    let other = taken(&host, Some(OTHER))?;
-    in_force(&mut host, main);
+    let other = taken(&bench.host, Some(OTHER))?;
+    in_force(&mut bench.host, main);
     passes_wait_over(
-        &mut host,
+        &mut bench.host,
         &mut ctx,
         &mut settings,
         4..7,
         NOTHING_RUNNING,
         written,
     )?;
-    in_force(&mut host, other);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 7);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    in_force(&mut bench.host, other);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 7);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -979,12 +968,12 @@ fn a_common_value_said_without_the_host_waits_for_every_world() -> Outcome {
 /// built, and the next recipe carried `remote` again.
 #[test]
 fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let remote = mode_written(OTHER, AuthorityCheck::Remote);
-    let _report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(remote));
-    let first_id = given_back(&host, taken(&host, Some(OTHER))?);
+    let _report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(remote));
+    let first_id = given_back(&bench.host, taken(&bench.host, Some(OTHER))?);
     // A count written: the main world, then the other world again.
     let mut lot = 2;
     let mut count_built = |host: &mut ModuleHost, count: u32| -> Outcome<GraphRecipe> {
@@ -994,20 +983,21 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
         lot += 2;
         taken(host, Some(OTHER))
     };
-    let second = count_built(&mut host, other_passes())?;
+    let second = count_built(&mut bench.host, other_passes())?;
     assert_eq!(second.authority(), Some(AuthorityCheck::Remote));
-    let second_id = given_back(&host, second);
-    host.recipe_in_force(0, first_id);
-    host.recipe_refused(0, second_id, codes::GRAPHS_REFUSED);
-    let third = count_built(&mut host, other_passes() + 1)?;
+    let second_id = given_back(&bench.host, second);
+    bench.host.recipe_in_force(0, first_id);
+    bench
+        .host
+        .recipe_refused(0, second_id, codes::GRAPHS_REFUSED);
+    let third = count_built(&mut bench.host, other_passes() + 1)?;
     assert_eq!(
         third.authority(),
         None,
         "the world runs the mode of the first already"
     );
-    host.board().give_recipe_back(third);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(third);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1018,28 +1008,30 @@ fn the_mode_of_a_world_follows_the_recipe_installed() -> Outcome {
 /// world kept a graph built for a value no longer wanted.
 #[test]
 fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let remote = mode_written(OTHER, AuthorityCheck::Remote);
-    let _report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(remote));
-    host.board().give_recipe_back(taken(&host, Some(OTHER))?);
+    let _report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(remote));
+    bench
+        .host
+        .board()
+        .give_recipe_back(taken(&bench.host, Some(OTHER))?);
     let remote = mode_written(TrackId::MAIN, AuthorityCheck::Remote);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 2, Some(remote)).recipe_built);
-    let main = taken(&host, None)?;
-    in_force(&mut host, main);
-    let _report = lot_served(&mut host, &mut ctx, &mut settings, 3, None);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 2, Some(remote)).recipe_built);
+    let main = taken(&bench.host, None)?;
+    in_force(&mut bench.host, main);
+    let _report = lot_served(&mut bench.host, &mut ctx, &mut settings, 3, None);
     // The lot applies the `Reloaded` of the main world, and the value of the other world goes
     // back to the running one.
     let off = mode_written(OTHER, AuthorityCheck::Off);
     assert_eq!(settings.lot(4, Some(off)), [1]);
-    let report = node_s3(&mut host, &mut ctx, &mut settings.service);
+    let report = node_s3(&mut bench.host, &mut ctx, &mut settings.service);
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
-    let back = taken(&host, Some(OTHER))?;
+    let back = taken(&bench.host, Some(OTHER))?;
     assert_eq!(back.authority(), None, "built for the running mode");
-    host.board().give_recipe_back(back);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(back);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1048,42 +1040,42 @@ fn an_end_of_another_world_beside_a_reloaded_moves_it() -> Outcome {
 /// that world never came (`docs/design/core.md` amendment 54 point 1).
 #[test]
 fn a_world_let_go_holds_back_no_reloaded() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(passes_served(&mut host, &mut ctx, &mut settings, 1, other_passes())?.recipe_built);
-    let main = taken(&host, None)?;
-    let _report = lot_served(&mut host, &mut ctx, &mut settings, 2, None);
-    let other = taken(&host, Some(OTHER))?;
-    host.release_world_graph(OTHER);
-    assert!(!host.holds_world_graph(OTHER));
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(
+        passes_served(&mut bench.host, &mut ctx, &mut settings, 1, other_passes())?.recipe_built
+    );
+    let main = taken(&bench.host, None)?;
+    let _report = lot_served(&mut bench.host, &mut ctx, &mut settings, 2, None);
+    let other = taken(&bench.host, Some(OTHER))?;
+    bench.host.release_world_graph(OTHER);
+    assert!(!bench.host.holds_world_graph(OTHER));
     // Its recipe comes back, its fate reaches nothing.
-    let other_id = given_back(&host, other);
-    host.recipe_dropped(other_id);
-    in_force(&mut host, main);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 3);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    let other_id = given_back(&bench.host, other);
+    bench.host.recipe_dropped(other_id);
+    in_force(&mut bench.host, main);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 3);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
 /// A host that builds no graph — no recipe of the launch — holds no world either, and says so.
 #[test]
 fn a_host_without_the_launch_holds_no_world() -> Outcome {
-    let scheduler = scheduler()?;
-    let commands = commands()?;
+    let mut bench = Bench::prepared(&[], false)?;
     let mut service = spatial_service()?;
-    let mut host = prepared_host(&[], false, &scheduler, &commands)?;
     let other = world()?;
-    let refused = host.hold_world_graph(OTHER, launch_target(&other, &service));
+    let refused = bench
+        .host
+        .hold_world_graph(OTHER, launch_target(&other, &service));
     assert_eq!(
         refused.err().map(|error| error.code),
         Some(codes::WORLD_NOT_HELD)
     );
-    assert!(!host.holds_world_graph(OTHER));
+    assert!(!bench.host.holds_world_graph(OTHER));
     let _copies = service.registry_mut().track_born(OTHER, None, None);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1092,22 +1084,24 @@ fn a_host_without_the_launch_holds_no_world() -> Outcome {
 /// at the launch (`docs/design/ecs.md` amendment 57 point 7).
 #[test]
 fn building_a_world_recipe_allocates_nothing() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     for (at, mode) in [(1, AuthorityCheck::Remote), (2, AuthorityCheck::Off)] {
         let write = mode_written(OTHER, mode);
         settings.quiet_lot(at, Some(write), NOTHING_RUNNING);
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
-            report = node_s3(&mut host, &mut ctx, &mut settings.service);
+            report = node_s3(&mut bench.host, &mut ctx, &mut settings.service);
         });
         assert_eq!(report.world_recipes_built, 1, "lot {at}: {report:?}");
         assert_eq!(counted, 0, "lot {at}");
-        host.board().give_recipe_back(taken(&host, Some(OTHER))?);
+        bench
+            .host
+            .board()
+            .give_recipe_back(taken(&bench.host, Some(OTHER))?);
     }
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1118,21 +1112,21 @@ fn building_a_world_recipe_allocates_nothing() -> Outcome {
 /// ends, waits for every world (`docs/design/ecs.md` amendment 57 point 5).
 #[test]
 fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
     let setting = EcsAuthoritySettings::CHECK;
     let written = AuthorityCheck::Remote;
-    let mut ctx = ServiceContext::main(&mut world);
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let write = mode_written(OTHER, written);
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write));
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(write));
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
-    let other = taken(&host, Some(OTHER))?;
+    let other = taken(&bench.host, Some(OTHER))?;
     let write = mode_written(TrackId::MAIN, written);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 2, Some(write)).recipe_built);
-    let main = taken(&host, None)?;
-    in_force(&mut host, main);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 2, Some(write)).recipe_built);
+    let main = taken(&bench.host, None)?;
+    in_force(&mut bench.host, main);
     // The graph of the other world still to come: the main world says its own.
-    reloaded_once(&mut host, &mut ctx, &mut settings, 3);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 3);
     let running = Some(written.to_value());
     assert_eq!(
         running_and_effective(&settings.service, setting)?.0,
@@ -1142,14 +1136,13 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
         running_and_effective_in(&settings.service, setting, OTHER)?.0,
         running
     );
-    in_force(&mut host, other);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 6);
+    in_force(&mut bench.host, other);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 6);
     assert_eq!(
         running_and_effective_in(&settings.service, setting, OTHER)?.0,
         running
     );
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1159,22 +1152,21 @@ fn a_value_of_the_main_world_is_not_held_back_by_another_world() -> Outcome {
 /// graphs are in force (`docs/design/ecs.md` amendment 57 point 3).
 #[test]
 fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let swap = passes_written(&settings.service, other_passes())?;
     settings.quiet_lot(1, Some(swap), NOTHING_RUNNING);
     // Born after the write: the target of its graphs reads the count that waits.
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
-    let report = node_s3(&mut host, &mut ctx, &mut settings.service);
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    let report = node_s3(&mut bench.host, &mut ctx, &mut settings.service);
     assert!(report.recipe_built, "{report:?}");
-    let main = taken(&host, None)?;
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 2, None);
+    let main = taken(&bench.host, None)?;
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 2, None);
     assert_eq!(report.world_recipes_built, 0, "{report:?}");
-    assert!(host.board().take_recipe().is_none());
-    in_force(&mut host, main);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 3);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.host.board().take_recipe().is_none());
+    in_force(&mut bench.host, main);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 3);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1184,31 +1176,32 @@ fn a_common_value_rebuilds_no_world_whose_counts_hold() -> Outcome {
 /// and the binding was refused (`AuthorityMismatch`).
 #[test]
 fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
+    let (mut bench, mut settings, _) = passes_host(&[])?;
     let written = AuthorityCheck::Remote;
     let write = mode_written(TrackId::MAIN, written);
-    let mut ctx = ServiceContext::main(&mut world);
-    assert!(lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write)).recipe_built);
-    let moded = taken(&host, None)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
+    assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(write)).recipe_built);
+    let moded = taken(&bench.host, None)?;
     assert_eq!(moded.authority(), Some(written));
-    in_force(&mut host, moded);
-    reloaded_once(&mut host, &mut ctx, &mut settings, 2);
+    in_force(&mut bench.host, moded);
+    reloaded_once(&mut bench.host, &mut ctx, &mut settings, 2);
     // A count of passes written then: the recipe due for it carries no mode any more.
-    assert!(passes_served(&mut host, &mut ctx, &mut settings, 5, other_passes())?.recipe_built);
-    let after = taken(&host, None)?;
+    assert!(
+        passes_served(&mut bench.host, &mut ctx, &mut settings, 5, other_passes())?.recipe_built
+    );
+    let after = taken(&bench.host, None)?;
     assert_eq!(after.authority(), None);
-    let graphs = compiled(&after, &scheduler, &settings.commands, None)?;
-    host.board().give_recipe_back(after);
+    let graphs = compiled(&after, &bench.scheduler, &settings.commands, None)?;
+    bench.host.board().give_recipe_back(after);
     // The graph of service holds the board by its node of the modules: it goes at once.
     drop(graphs.service);
     let step = graphs.step.ok_or("the graph of steps")?;
     // The world in the mode reached, as its graphs of that mode set it.
-    world.set_authority_check(written)?;
-    let bound = step.bind(&mut world);
+    bench.world.set_authority_check(written)?;
+    let bound = step.bind(&mut bench.world);
     assert!(bound.is_ok(), "the graph is built for the mode reached");
     drop(bound);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1219,13 +1212,13 @@ fn a_recipe_after_a_mode_reached_is_built_for_it() -> Outcome {
 /// the modes, the recipe out was forgotten, and the world kept its former mode.
 #[test]
 fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let _other = held_world(&mut host, &mut settings.service)?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let _other = held_world(&mut bench.host, &mut settings.service)?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     let write = mode_written(OTHER, AuthorityCheck::Remote);
-    let _report = lot_served(&mut host, &mut ctx, &mut settings, 1, Some(write));
+    let _report = lot_served(&mut bench.host, &mut ctx, &mut settings, 1, Some(write));
     // Compiled, its graphs to be carried.
-    let out_id = given_back(&host, taken(&host, Some(OTHER))?);
+    let out_id = given_back(&bench.host, taken(&bench.host, Some(OTHER))?);
     let modes = [
         AuthorityCheck::Off,
         AuthorityCheck::Remote,
@@ -1234,23 +1227,22 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
     ];
     for (lot, mode) in (2..).zip(modes) {
         let write = mode_written(OTHER, mode);
-        let report = lot_served(&mut host, &mut ctx, &mut settings, lot, Some(write));
+        let report = lot_served(&mut bench.host, &mut ctx, &mut settings, lot, Some(write));
         assert_eq!(report.world_recipes_built, 1, "lot {lot}: {report:?}");
     }
     // The graphs of the recipe out come in force: the world runs `remote`.
-    host.recipe_in_force(0, out_id);
+    bench.host.recipe_in_force(0, out_id);
     let write = mode_written(OTHER, AuthorityCheck::Off);
-    let report = lot_served(&mut host, &mut ctx, &mut settings, 6, Some(write));
+    let report = lot_served(&mut bench.host, &mut ctx, &mut settings, 6, Some(write));
     assert_eq!(report.world_recipes_built, 1, "{report:?}");
-    let next = taken(&host, Some(OTHER))?;
+    let next = taken(&bench.host, Some(OTHER))?;
     assert_eq!(
         next.authority(),
         Some(AuthorityCheck::Off),
         "the world runs `remote`: the mode `off` is carried"
     );
-    host.board().give_recipe_back(next);
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    bench.host.board().give_recipe_back(next);
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }
 
@@ -1258,23 +1250,29 @@ fn replaced_recipes_never_hide_the_recipe_out() -> Outcome {
 /// its target (`docs/design/ecs.md` amendment 57 point 8b).
 #[test]
 fn the_main_world_is_never_held_as_another() -> Outcome {
-    let (scheduler, mut host, mut world, mut settings, _) = passes_host(&[])?;
-    let mut ctx = ServiceContext::main(&mut world);
+    let (mut bench, mut settings, _) = passes_host(&[])?;
+    let mut ctx = ServiceContext::main(&mut bench.world);
     // Node S3 lent once: the host knows the track of the main world.
-    let _report = node_s3(&mut host, &mut ctx, &mut settings.service);
-    let other = held_world(&mut host, &mut settings.service)?;
-    let refused = host.hold_world_graph(TrackId::MAIN, launch_target(&other, &settings.service));
+    let _report = node_s3(&mut bench.host, &mut ctx, &mut settings.service);
+    let other = held_world(&mut bench.host, &mut settings.service)?;
+    let refused = bench
+        .host
+        .hold_world_graph(TrackId::MAIN, launch_target(&other, &settings.service));
     assert_eq!(
         refused.err().map(|error| error.code),
         Some(codes::WORLD_NOT_HELD)
     );
-    let refused = host.hold_world_graph(OTHER, launch_target(&world, &settings.service));
+    let refused = bench
+        .host
+        .hold_world_graph(OTHER, launch_target(&bench.world, &settings.service));
     assert_eq!(
         refused.err().map(|error| error.code),
         Some(codes::WORLD_NOT_HELD)
     );
-    assert!(host.holds_world_graph(OTHER), "the world held before stays");
-    scheduler.stop();
-    assert!(closed(host), "the host kept its board");
+    assert!(
+        bench.host.holds_world_graph(OTHER),
+        "the world held before stays"
+    );
+    assert!(bench.close_idle(), "the host kept its board");
     Ok(())
 }

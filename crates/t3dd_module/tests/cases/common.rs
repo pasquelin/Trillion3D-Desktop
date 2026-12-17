@@ -767,16 +767,7 @@ fn registry_of_board(
 
 /// A host of `present` whose board is published with a registry of the commands that holds the
 /// set `module.*`, so that its events are said: declared, prepared on `scheduler` — every module
-/// asked on under `all_on`, none otherwise —, the registry attached.
-pub fn said_host(
-    present: &[&'static PresentModule],
-    all_on: bool,
-    scheduler: &Scheduler,
-) -> Outcome<(ModuleHost, Arc<Registry>)> {
-    said_host_with(present, all_on, scheduler, values())
-}
-
-/// The host of `said_host`, running with `values`.
+/// asked on under `all_on`, none otherwise —, the registry attached; running with `values`.
 fn said_host_with(
     present: &[&'static PresentModule],
     all_on: bool,
@@ -1434,10 +1425,11 @@ pub fn declaring(
 // --- The bench of a test: a host opened and closed in one writing -------------------------------
 
 /// A host of a test on its own scheduler, with its world and the registry of its commands: said
-/// (`said`, `said_off`), its board published with the commands `module.*` (`said_host`) so that
-/// its events are said; or prepared on the registry of the tests without a command (`prepared`),
-/// its world reading the sets of a settings service (`launched`, `installed`); or prepared on the
-/// registry given (`prepared_by`), or running with the values given (`prepared_with`).
+/// (`said`, `said_off`), its board published with the commands `module.*` (`said_host_with`) so
+/// that its events are said; or prepared on the registry of the tests without a command
+/// (`prepared`), its world reading the sets of a settings service (`launched`, `installed`); or
+/// prepared on the registry given (`prepared_by`), or running with the values given
+/// (`prepared_with`).
 /// Each takes the scheduler of the tests; its form ending in `_on` (`said_on`, `said_off_on`,
 /// `prepared_on`) takes the scheduler given instead. The test serves it through
 /// `ServiceContext::main(&mut bench.world)`. Its fields are dropped in their order when a test
