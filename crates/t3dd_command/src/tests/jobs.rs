@@ -2144,16 +2144,14 @@ fn a_point_gone_between_its_listing_and_its_reading_is_skipped() -> Outcome {
 #[test]
 fn an_adopted_folder_waiting_on_the_storage_stays_adopted_until_given_back() -> Outcome {
     for answers in BOTH {
-        let storage = std::sync::Arc::new(crate::persist::MemoryStorage::new());
-        storage.exclusive_locks(true);
-        let paths = dead_folder(&storage, 1)?;
+        let Inherited {
+            storage,
+            dead: paths,
+            lock,
+            heir,
+            runner,
+        } = inherited(1)?;
         let token = crate::jobs::folder_token(&paths[0]);
-        let lock = lock_of(&token)?;
-        let (heir, runner) = {
-            let heir = registry_in_memory(&storage, &settings())?;
-            let runner = held_jobs(&heir);
-            (heir, runner)
-        };
         storage.answer_later(answers == Answers::AtRelease);
         storage.apply_at_release(answers == Answers::AtRelease);
         let call = ask_resume(&heir, &mut interface(), &paths[0])?
