@@ -254,7 +254,7 @@ pub const STRIDE: u64 = NODES as u64 + 1;
 pub use t3dd_ecs::test_support::step_versions;
 
 /// The keys of `Position` and of `Velocity` in `world`.
-pub fn place_and_speed(world: &World) -> Result<(ComponentKey, ComponentKey), EcsError> {
+pub fn position_and_velocity_keys(world: &World) -> Result<(ComponentKey, ComponentKey), EcsError> {
     let types = world.types();
     let position = types.key_of::<Position>().ok_or(EcsError::UnknownType)?;
     let velocity = types.key_of::<Velocity>().ok_or(EcsError::UnknownType)?;

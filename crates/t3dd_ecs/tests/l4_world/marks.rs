@@ -11,7 +11,7 @@ use t3dd_ecs::{EcsError, EntityHandle, World};
 
 use crate::support::{
     Bundle, Heading, Holds, Mood, Moving, Position, Velocity, changed, executed, in_node,
-    move_by_velocity, nodes, place_and_speed, step_versions, world,
+    move_by_velocity, nodes, position_and_velocity_keys, step_versions, world,
 };
 
 /// A world of `count` entities with a position and a velocity, those of an even rank moving
@@ -76,7 +76,7 @@ fn a_read_marks_nothing() -> Outcome {
 #[test]
 fn tracked_write_marks_only_changes() -> Outcome {
     let mut world = moving_world(1000)?;
-    let (position, velocity) = place_and_speed(&world)?;
+    let (position, velocity) = position_and_velocity_keys(&world)?;
     let mut integrate = QueryState::<(&mut Position, &Velocity)>::new(world.types())?;
     move_by_velocity(&mut world, &mut integrate, WorldVersion(0))?;
     // Half the bodies move: half the rows marked, the still ones not.
@@ -320,7 +320,7 @@ fn rebase_loses_nothing() -> Outcome {
 #[test]
 fn type_versions_follow_the_structure() -> Outcome {
     let mut world = world(4096)?;
-    let (position, velocity) = place_and_speed(&world)?;
+    let (position, velocity) = position_and_velocity_keys(&world)?;
     let types = world.types();
     let mood = types.key_of::<Mood>().ok_or("mood")?;
     let holds = types.key_of::<Holds>().ok_or("holds")?;
@@ -365,7 +365,7 @@ fn type_versions_follow_the_structure() -> Outcome {
 #[test]
 fn a_chunk_emptied_then_taken_again_starts_unmarked() -> Outcome {
     let mut world = world(4096)?;
-    let (position, velocity) = place_and_speed(&world)?;
+    let (position, velocity) = position_and_velocity_keys(&world)?;
     // Bodies with a velocity, their positions last changed at 20.
     in_node(&mut world, 20, 0)?;
     let mut movers = Vec::new();
