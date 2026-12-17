@@ -87,7 +87,7 @@ pub(super) fn color_intents(
     field: &mut super::ColorField,
     events: &[Event<'_>],
     rect: super::Rect,
-    (look, text): (&super::Look, &Text),
+    (text, look): (&Text, &super::Look),
 ) -> Vec<super::ColorIntent> {
     events
         .iter()
@@ -96,7 +96,8 @@ pub(super) fn color_intents(
         .collect()
 }
 
-/// The width of the canvas of a line of a vector in the tests: the line, 436 wide, and air past it.
+/// The width of the canvas of a line of a vector in the tests: the widest line they lay, 436, and
+/// air past it.
 #[cfg(test)]
 const VECTOR_LINE_CANVAS_WIDTH: u32 = 460;
 

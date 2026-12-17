@@ -459,7 +459,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let default = rgb(0x33, 0x36, 0x3b);
     let mut field = ColorField::new(default, Some(default));
     let play = |field: &mut ColorField, events: &[Event<'_>]| {
-        color_intents(field, events, rect, (&look, &text))
+        color_intents(field, events, rect, (&text, &look))
     };
     let window = picker_window(&look);
     let in_picker = |field: &mut ColorField, events: &[Event<'_>]| -> Vec<ColorIntent> {

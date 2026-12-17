@@ -1117,7 +1117,7 @@ mod tests {
         let mut field = ColorField::new(rgb(10, 20, 30), None);
         let (swatch, hex_rect, _) = field.parts(&look, rect);
         let play = |field: &mut ColorField, events: &[Event<'_>]| {
-            test_kit::color_intents(field, events, rect, (&look, &text))
+            test_kit::color_intents(field, events, rect, (&text, &look))
         };
         // The value typed, then a click on the swatch: kept, and the picker opens.
         type_over(&mut field, hex_rect, "#ff0000", |field, event| {
