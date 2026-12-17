@@ -803,11 +803,11 @@ fn consumer_feed_allocates_nothing_once_warm() {
     });
 }
 
-/// The account of the cases, the lanes and the spares of the publication, and that of the lanes
-/// the consumers' packages are given (`frame.md` amendment 71).
+/// Fixed (format): the account of the cases, the lanes and the spares of the publication, and
+/// that of the lanes the consumers' packages are given (`frame.md` amendment 71).
 const PUBLICATION_ACCOUNTS: [&str; 2] = ["frame.publish", "frame.consumer_lanes"];
 
-/// What node S5 writes in the journal when it trims a track.
+/// Fixed (format): what node S5 writes in the journal when it trims a track.
 const TRIM_SAID: &str = "by its free slots";
 
 /// The blocks and the bytes each account of `PUBLICATION_ACCOUNTS` holds now.

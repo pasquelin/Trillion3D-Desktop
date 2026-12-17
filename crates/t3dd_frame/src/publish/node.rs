@@ -279,10 +279,10 @@ impl PublishReserves {
     }
 
     /// The trim of the lot of service, node S5, off the steps (`frame.md` amendment 71): the
-    /// last lots of the free slots it trimmed needed `transforms` and `sets`
-    /// (`FrameSlot::trim_measured`, none for a family no slot measured). For each family
-    /// measured, its marks come down to the part `keep_permille` of that need
-    /// (`LaneReserve::lower_marks`), the lanes of each slot of `slots` are brought to them
+    /// free slots it trimmed keep `transforms` and `sets` (`FrameSlot::trim_measured`: the part
+    /// `frame.pipeline.trim_keep_permille` keeps of what their last lots needed, or of their
+    /// room; none for a family no slot measured). For each family measured, its marks come down
+    /// to that part (`LaneReserve::lower_marks`), the lanes of each slot of `slots` are brought to them
     /// (`LaneFamily::bring_to`), the spares last (`LaneReserve::settle_spares`), then the cases
     /// of the publication `feed` the track last published by (`PublishFeed::bring_cases`); a
     /// family not measured is left as it is, never brought to marks the trim did not read; and
@@ -291,7 +291,6 @@ impl PublishReserves {
     pub(crate) fn trim(
         &mut self,
         (transforms, sets): (Option<KeptLanes>, Option<KeptLanes>),
-        keep_permille: u32,
         slots: &mut [FrameSlot],
         feed: Option<&PublishFeed>,
     ) -> TrimBytes {
@@ -303,7 +302,7 @@ impl PublishReserves {
             let Some(kept) = kept else {
                 continue;
             };
-            reserve.lower_marks(kept, keep_permille);
+            reserve.lower_marks(kept);
             for slot in slots.iter_mut() {
                 bytes.add(family.of(slot).bring_to(reserve));
             }
@@ -743,10 +742,14 @@ impl PublishFeed {
                     }
                 } else {
                     if transforms {
-                        bytes.freed += reserves.transforms.lower(&mut case.transforms);
+                        bytes.freed = bytes
+                            .freed
+                            .saturating_add(reserves.transforms.lower(&mut case.transforms));
                     }
                     if sets {
-                        bytes.freed += reserves.sets.lower(&mut case.sets);
+                        bytes.freed = bytes
+                            .freed
+                            .saturating_add(reserves.sets.lower(&mut case.sets));
                     }
                 }
             });

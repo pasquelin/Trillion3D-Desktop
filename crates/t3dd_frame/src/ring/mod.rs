@@ -227,58 +227,69 @@ impl FrameSlot {
     }
 
     /// The trim of the slot at the lot of service when the track's publication keeps its lanes
-    /// ready (`frame.md` amendment 71): what the last lot needed of the placements and of the
-    /// display sets, read before the slot starts again — the most lanes one step of that lot
-    /// wrote, and the most values node 10 noted in a case it exchanged —; then the lanes give back
-    /// their room above `keep_permille` thousandths of their need, but those of a family the
-    /// reserve brings (`reserved`): brought to the reserve's room by the trim of the reserve
-    /// (`PublishReserves::trim`), never shrunk here first; a family the reserve does not bring
-    /// is not measured. A second trim at a share as high gives
-    /// nothing and measures nothing; a lot that closed no step (refused, or failed before its
-    /// first step entered the index) measures nothing. The bytes given back, and the needs.
+    /// ready (`frame.md` amendment 71), with what it keeps of each family the reserve brings
+    /// (`reserved`), for the trim of the reserve (`PublishReserves::trim`). A slot whose last lot
+    /// closed a step, at its first trim since: what that lot needed is read before the slot
+    /// starts again — the most lanes one step wrote, and the part `keep_permille` keeps of the
+    /// most values node 10 noted in a case it exchanged —; the lanes of the channels, and of a
+    /// family the reserve does not bring, give back their room above that part of their need;
+    /// those of a family the reserve brings are left to it, never shrunk here first. Otherwise —
+    /// a lot that closed no step (refused, or failed before its first step entered the index:
+    /// its room stands for its need), or a second trim at a lower share — the trim of the slot
+    /// is `release_capacity_keeping`'s for every family, and what the lanes of a family the
+    /// reserve brings kept is what the reserve comes down to. A second trim at a share as high,
+    /// or a slot without a step at the whole share, gives nothing and keeps nothing. The bytes
+    /// given back, and what each family the reserve brings keeps.
     pub(crate) fn trim_measured(
         &mut self,
         keep_permille: u32,
         reserved: Reserved,
     ) -> (usize, Option<KeptLanes>, Option<KeptLanes>) {
-        let whole = t3dd_base::PERMILLE_U32;
-        let share = match self.trimmed_at {
-            None if self.steps.is_empty() => TrimShare::OfRoom {
-                keep_permille,
-                kept_permille: whole,
-            },
-            None => TrimShare::OfNeed { keep_permille },
-            Some(kept_permille) if keep_permille < kept_permille => TrimShare::OfRoom {
-                keep_permille,
-                kept_permille,
-            },
-            Some(_) => return (0, None, None),
-        };
-        let needed = if self.steps.is_empty() {
-            (None, None)
-        } else {
-            let (mut transforms, mut sets) = (0_u32, 0_u32);
-            let mut before = SegmentEnds::default();
-            for step in &self.steps {
-                transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
-                sets = sets.max(step.ends.sets.saturating_sub(before.sets));
-                before = step.ends;
+        if self.trimmed_at.is_some() || self.steps.is_empty() {
+            let had = (
+                self.publication.transforms().has_lanes(),
+                self.publication.sets().has_lanes(),
+            );
+            let trimmed_before = self.trimmed_at;
+            let given = self.release_capacity_keeping(keep_permille);
+            if self.trimmed_at == trimmed_before {
+                // Nothing applied: a second trim at a share as high, or the whole share.
+                return (given, None, None);
             }
-            let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
-            (
-                Some(self.publication.transforms().needed(width(transforms))),
-                Some(self.publication.sets().needed(width(sets))),
-            )
-        };
+            let kept = (
+                self.publication.transforms().kept_room(had.0),
+                self.publication.sets().kept_room(had.1),
+            );
+            return (
+                given,
+                kept.0.filter(|_| reserved.transforms),
+                kept.1.filter(|_| reserved.sets),
+            );
+        }
+        let share = TrimShare::OfNeed { keep_permille };
+        let (mut transforms, mut sets) = (0_u32, 0_u32);
+        let mut before = SegmentEnds::default();
+        for step in &self.steps {
+            transforms = transforms.max(step.ends.transforms.saturating_sub(before.transforms));
+            sets = sets.max(step.ends.sets.saturating_sub(before.sets));
+            before = step.ends;
+        }
+        let width = |lanes: u32| usize::try_from(lanes).unwrap_or(usize::MAX);
+        let needed = (
+            self.publication
+                .transforms()
+                .needed(width(transforms), share),
+            self.publication.sets().needed(width(sets), share),
+        );
         self.trimmed_at = Some(keep_permille);
         self.steps.clear();
         self.last_changed = None;
         let given = self.publication.release_unreserved_keeping(share, reserved);
-        let needed = (
-            needed.0.filter(|_| reserved.transforms),
-            needed.1.filter(|_| reserved.sets),
-        );
-        (given, needed.0, needed.1)
+        (
+            given,
+            reserved.transforms.then_some(needed.0),
+            reserved.sets.then_some(needed.1),
+        )
     }
 
     /// Starts the slot again from step `first`, empty: when a lot of steps takes a free slot.

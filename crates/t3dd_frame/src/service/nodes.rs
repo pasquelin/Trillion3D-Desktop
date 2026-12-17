@@ -556,7 +556,7 @@ fn trim_slots(
         kept.1 = KeptLanes::join(kept.1, sets);
         given.saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX))
     });
-    let mut bytes = reserves.trim(kept, keep, slots, feed);
+    let mut bytes = reserves.trim(kept, slots, feed);
     bytes.freed = bytes.freed.saturating_add(given);
     bytes
 }
