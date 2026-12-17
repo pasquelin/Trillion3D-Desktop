@@ -11,7 +11,7 @@ use t3dd_base::{BuiltDetail, EngineError, ErrorCode, MessageTemplate, NS_PER_MS,
 use t3dd_settings::SettingRef;
 
 use crate::clock::{
-    CatchupLimits, ClockMode, ClockSettings, SimSpeed, VariableBounds, lockstep_substeps,
+    CatchupLimits, ClockMode, ClockSettings, SimSpeed, StepMode, VariableBounds, lockstep_substeps,
     ticks_per_job_for_span,
 };
 use crate::settings::{
@@ -362,6 +362,8 @@ impl FrameSettings {
                 min_step_fraction: fraction,
                 max_step_ticks: sets.variable.max_step_ticks,
                 lockstep_substeps: sets.lockstep.substeps,
+                rate_hz: None,
+                step_mode: None,
             },
             settings_mailbox_slots: count(sets.mailbox.mailbox_slots),
             external_timeout_periods: sets.clock_source.external_timeout_periods,
@@ -543,6 +545,12 @@ pub struct TrackClockSettings {
     pub max_step_ticks: Option<u32>,
     /// `frame.lockstep.substeps`; `None`: `auto`.
     pub lockstep_substeps: Option<u32>,
+    /// `frame.sim.rate_hz` as the copies of the track's world say it; `None`: the rate the
+    /// track was added with, which no copy changed.
+    pub rate_hz: Option<Rate>,
+    /// `frame.sim.step_mode` as the copies of the track's world say it; `None`: the mode the
+    /// track was added with.
+    pub step_mode: Option<StepMode>,
 }
 
 impl TrackClockSettings {

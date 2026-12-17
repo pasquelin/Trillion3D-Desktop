@@ -5298,15 +5298,21 @@ impl FrameConductor {
                 }
             }
         }
+        let mut history_resized = false;
         if let Some(reload) = reload
             && !stale
         {
+            // A rate that changes the steps the span of the history covers: its rings are
+            // reserved anew, by the door of a new span (`frame.md` amendment 69 point 1 (g)).
+            let span_ms = self.history_target.unwrap_or(self.history_spans).0;
+            let before = steps_for(span_ms, sim.clock.rate());
             Self::take_reload(
                 track,
                 (sim, entry),
                 (reload, new_ring, self.ring_order),
                 (&mut self.status, &mut self.reloaded, &mut self.rest, now),
             );
+            history_resized = steps_for(span_ms, sim.clock.rate()) != before;
         }
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
@@ -5397,6 +5403,10 @@ impl FrameConductor {
                 self.set_propagation_costs(costs);
             }
         }
+        if history_resized {
+            let target = self.history_target.unwrap_or(self.history_spans);
+            self.reserve_history_anew(target);
+        }
         self.say_history_reloaded();
         reloaded_due(&self.reloaded, &mut self.service_due, self.last_now);
         if let Some(lent) = group_lent {
@@ -5422,13 +5432,20 @@ impl FrameConductor {
         self.reloaded.retain(|said| {
             !matches!(said, SettingsEntry::Reloaded(reloaded) if reloaded.target == FRAME_HISTORY)
         });
+        self.reserve_history_anew(target);
+        self.say_history_reloaded();
+    }
+
+    /// Opens a new reserve of the rings of the history, for `target` (the span and the ceiling):
+    /// every track and every stage takes it at its next lot of service. For a new span, and for
+    /// a rate that changes the steps a span covers. Off the steady state.
+    fn reserve_history_anew(&mut self, target: (u32, u32)) {
         self.history_generation = self.history_generation.wrapping_add(1);
         self.history_target = Some(target);
         self.history_owed = (
             t3dd_base::saturated_u32(self.entries.iter().flatten().count()),
             t3dd_base::saturated_u32(self.stages.iter().flatten().count()),
         );
-        self.say_history_reloaded();
     }
 
     /// The rings of images node S6 of the main track reserved, handed to the stages whose ring
@@ -5688,6 +5705,12 @@ impl FrameConductor {
             limits.max_pending_ticks = running;
         }
         sim.clock.reload_limits(limits);
+        if reload.rate != sim.clock.rate() {
+            // The rate changes: the first step not played is the first at the new rate, from a
+            // new anchor; an asleep track leaves its sleep first.
+            rest.wake(sim, now);
+            sim.clock.reload_rate(reload.rate, now);
+        }
         if reload.substeps != sim.clock.lockstep_substeps() {
             // The steps per image change: an asleep track leaves its sleep first, on the steps
             // per image it slept with.
@@ -8444,7 +8467,16 @@ fn follow_clock(
     let (mode, master, order) = how;
     // The values asked, said beside those in effect (`frame.md` amendment 14 point 137 (b)).
     entry.asked = TrackAsked::of(&clock);
-    let wanted = clock.clock_settings(mode, sim.clock.rate(), master);
+    // The step mode at the boundary; the rate with a reload of the clock, at the service point
+    // (`frame.md` amendment 14 point 134).
+    if let Some(step_mode) = clock.step_mode
+        && step_mode != sim.clock.step_mode()
+    {
+        rest.wake(sim, now);
+        sim.clock.set_step_mode(step_mode, now);
+    }
+    let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());
+    let wanted = clock.clock_settings(mode, rate, master);
     if wanted.speed != sim.clock.real_anchor().speed {
         rest.wake(sim, now);
         sim.clock.set_speed(wanted.speed, now);
@@ -8457,7 +8489,11 @@ fn follow_clock(
     if let Some((raised, _)) = &entry.pending_raise {
         limits.max_pending_ticks = *raised;
     }
-    if wanted.limits == limits && wanted.lockstep_substeps == sim.clock.lockstep_substeps() {
+    let rate_moved = rate != sim.clock.rate();
+    if wanted.limits == limits
+        && wanted.lockstep_substeps == sim.clock.lockstep_substeps()
+        && !rate_moved
+    {
         entry.clock_reload = None;
         return false;
     }
@@ -8465,8 +8501,9 @@ fn follow_clock(
     entry.clock_reload = Some(ClockReload {
         limits: wanted.limits,
         substeps: wanted.lockstep_substeps,
-        step: NanoDuration(sim.clock.step().duration_ns),
-        facts: wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
+        rate,
+        step: NanoDuration(crate::clock::SimStep::of_rate(rate).duration_ns),
+        facts: rate_moved || wanted.limits.max_backlog_ticks != limits.max_backlog_ticks,
         // A ring of another size than the one it runs and the one that waits: the same size is
         // never asked again.
         ring: (pending != running && pending != limits.max_pending_ticks)

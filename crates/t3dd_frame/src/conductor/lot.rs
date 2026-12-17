@@ -348,9 +348,12 @@ pub struct ClockReload {
     pub limits: CatchupLimits,
     /// The new steps per image in lockstep.
     pub substeps: u32,
-    /// The nominal step of the track.
+    /// The rate the clock takes (`frame.sim.rate_hz`), its own when it does not change.
+    pub rate: t3dd_base::Rate,
+    /// The nominal step of the track, at `rate`.
     pub step: NanoDuration,
-    /// Whether `max_backlog_ticks` changed: node S6 gives the world the facts of its step.
+    /// Whether `max_backlog_ticks` or the rate changed: node S6 gives the world the facts of its
+    /// step.
     pub facts: bool,
     /// The slots of the ring to reserve for the new `max_pending_ticks`, and their order;
     /// none when it did not change.
