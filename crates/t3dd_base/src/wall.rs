@@ -6,8 +6,8 @@ use core::fmt;
 
 use crate::error::BaseError;
 use crate::text::{
-    CLOCK_FIELD_DIGITS, CLOCK_FIELD_STEP, DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword,
-    read_number, write_ascii, write_padded,
+    CLOCK_FIELD_DIGITS, CLOCK_FIELD_STEP, DECIMAL_BASE, LeadingZeros, decimal_digits,
+    display_written, read_keyword, read_number, write_padded,
 };
 use crate::time::{self, MonotonicClock, NS_PER_SECOND_SIGNED, Nanos, signed};
 use crate::units;
@@ -442,9 +442,7 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
 
 impl fmt::Display for UtcTime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut out = [0u8; UTC_TIME_TEXT_BYTES];
-        self.write_text(&mut out);
-        write_ascii(&out, f)
+        display_written(f, |out| self.write_text(out))
     }
 }
 

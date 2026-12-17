@@ -412,9 +412,38 @@ pub fn read_signed_decimal(text: &str) -> Option<i64> {
     }
 }
 
-/// Writes the text held by `bytes` (ASCII, written by this crate) to a formatter.
-pub(crate) fn write_ascii(bytes: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    f.write_str(core::str::from_utf8(bytes).map_err(|_| fmt::Error)?)
+/// The length of the text a `write_text` of this crate put in its room: the one it returns, or
+/// the whole room for a text of fixed length.
+pub(crate) trait WrittenLen {
+    /// The bytes written, in a room of `room` bytes.
+    fn written(self, room: usize) -> usize;
+}
+
+impl WrittenLen for usize {
+    #[inline]
+    fn written(self, _room: usize) -> usize {
+        self
+    }
+}
+
+impl WrittenLen for () {
+    #[inline]
+    fn written(self, room: usize) -> usize {
+        room
+    }
+}
+
+/// Writes to a formatter the text (ASCII, written by this crate) that `write` puts in a room of
+/// `N` bytes on the stack: the `Display` of a type that writes its text form itself. No
+/// allocation.
+#[inline]
+pub(crate) fn display_written<const N: usize, L: WrittenLen>(
+    f: &mut fmt::Formatter<'_>,
+    write: impl FnOnce(&mut [u8; N]) -> L,
+) -> fmt::Result {
+    let mut out = [0u8; N];
+    let len = write(&mut out).written(N);
+    f.write_str(core::str::from_utf8(&out[..len]).map_err(|_| fmt::Error)?)
 }
 
 /// A text of at most `N` bytes written on the stack, for a number or a short line shown or
