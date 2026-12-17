@@ -1200,17 +1200,18 @@ impl Judged<'_> {
         };
         let generation = raw.generation().get();
         let node = self.state.node(seat)?;
-        let place = self.state.place(node);
-        let known = place.and_then(|place| self.state.seen.get(place));
-        if known.is_some_and(|known| known.tracked.generation == generation) {
+        let known = self
+            .state
+            .place(node)
+            .and_then(|place| Some((place, self.state.seen.get(place)?.tracked)));
+        if known.is_some_and(|(_, known)| known.generation == generation) {
             return Some(seat);
         }
-        let known = known.map(|known| known.tracked);
         // Read once per generation of its slot, from the facts its creation wrote, without a
         // lock (amendment 79 line 3); an object gone is not tracked.
         let facts = self.verifier.births.read(object)?;
-        let place = match (place, known) {
-            (Some(place), Some(known)) => {
+        let place = match known {
+            Some((place, known)) => {
                 self.free_run(known.first, known.class);
                 if let Some((heap, ..)) = known.facts.placed {
                     self.unlink(heap, node);
@@ -1218,7 +1219,7 @@ impl Judged<'_> {
                 place
             }
             // Never seen: nothing held to give back.
-            _ => self.state.first_sight(node)?,
+            None => self.state.first_sight(node)?,
         };
         let mut fresh = Tracked {
             generation,
